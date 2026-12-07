@@ -12,6 +12,25 @@ subprojects {
     def newSubprojectBuildDir = newBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 }
+subprojects { subproject ->
+    // AGP 9 strictly enforces CheckAarMetadata on library subprojects too.
+    // Several legacy Flutter plugins (e.g. audio_service, desktop_drop,
+    // flutter_file_dialog, flutter_keyboard_visibility, fluttertoast) hardcode
+    // compileSdk 31-33 while transitive AndroidX libraries require >= 34.
+    // Registering afterEvaluate here ensures it runs before AGP finalizes
+    // library variants.
+    subproject.afterEvaluate {
+        if (subproject.plugins.hasPlugin('com.android.library')) {
+            def androidExt = subproject.extensions.findByName('android')
+            if (androidExt != null) {
+                def current = androidExt.hasProperty('compileSdk') ? androidExt.compileSdk : null
+                if (current == null || (current instanceof Integer && current < 36)) {
+                    androidExt.compileSdk = 36
+                }
+            }
+        }
+    }
+}
 subprojects {
     project.evaluationDependsOn(':app')
 }
