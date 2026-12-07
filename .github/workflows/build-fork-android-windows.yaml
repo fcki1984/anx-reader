@@ -189,10 +189,12 @@ jobs:
           name: android-smoke-diagnostics
           path: |
             android-launch-screenshot.png
+            android-home-screenshot.png
             android-logcat.txt
             android-app-logcat.txt
             android-gfxinfo.txt
             android-ui-dump.xml
+            android-home-ui-dump.xml
           if-no-files-found: ignore
 
   build-windows:

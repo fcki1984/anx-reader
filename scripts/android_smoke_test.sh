@@ -4,17 +4,149 @@ set -euo pipefail
 APK="${1:?Usage: android_smoke_test.sh <path-to-x86_64-apk>}"
 ls -lh "$APK"
 
+# Suppress background ANR dialogs (such as Pixel Launcher during cold emulator boot).
+adb shell settings put secure anr_show_background 0 || true
+adb shell settings put global show_first_crash_dialog 0 || true
+
 adb logcat -c
 adb install -r "$APK"
 adb shell am start -W -n com.anxcye.anx_reader/.MainActivity
 
-# Allow Flutter engine, DB creation, pdfrx warmup, and HomePage render.
-sleep 20
+# Wait for Flutter engine, DB init, pdfrx warmup, and UI render while dismissing
+# any emulator system ANR dialogs (e.g. "Pixel Launcher isn't responding").
+python3 - <<'PY'
+import os
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+
+APP_PKG = "com.anxcye.anx_reader"
+BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+
+
+def adb(*args, check=False):
+    return subprocess.run(
+        ["adb", *args],
+        capture_output=True,
+        text=True,
+        check=check,
+    )
+
+
+def dump_ui(dest_file):
+    adb("shell", "uiautomator", "dump", "/sdcard/window_dump.xml")
+    res = adb("pull", "/sdcard/window_dump.xml", dest_file)
+    return res.returncode == 0 and os.path.exists(dest_file)
+
+
+def parse_bounds(bounds_str):
+    m = BOUNDS_RE.match(bounds_str or "")
+    if not m:
+        return None
+    x1, y1, x2, y2 = map(int, m.groups())
+    return ((x1 + x2) // 2, (y1 + y2) // 2)
+
+
+def inspect_ui(xml_file):
+    app_nodes = 0
+    labeled_nodes = 0
+    sample_labels = []
+    anr_button = None
+    skip_button = None
+
+    if not os.path.exists(xml_file):
+        return app_nodes, labeled_nodes, sample_labels, anr_button, skip_button
+
+    tree = ET.parse(xml_file)
+    for node in tree.iter("node"):
+        pkg = node.attrib.get("package", "")
+        rid = node.attrib.get("resource-id", "")
+        text = node.attrib.get("text", "")
+        desc = node.attrib.get("content-desc", "")
+        label = desc or text
+
+        if pkg == "android" and (
+            rid in ("android:id/aerr_close", "android:id/aerr_wait")
+            or text in ("Close app", "Wait")
+        ):
+            if anr_button is None or rid == "android:id/aerr_close":
+                center = parse_bounds(node.attrib.get("bounds", ""))
+                if center:
+                    anr_button = (rid or text, center)
+
+        if pkg == APP_PKG:
+            app_nodes += 1
+            if label:
+                labeled_nodes += 1
+                if len(sample_labels) < 12:
+                    sample_labels.append(label)
+                if skip_button is None and label.strip().lower() == "skip":
+                    center = parse_bounds(node.attrib.get("bounds", ""))
+                    if center:
+                        skip_button = center
+
+    return app_nodes, labeled_nodes, sample_labels, anr_button, skip_button
+
+
+# Give initial boot + Flutter first frame a moment to settle.
+time.sleep(10)
+
+ready = False
+skip_coords = None
+for attempt in range(1, 8):
+    dump_ui("android-ui-dump.xml")
+    app_nodes, labeled_nodes, labels, anr_btn, skip_btn = inspect_ui("android-ui-dump.xml")
+    print(
+        f"[Attempt {attempt}] app_nodes={app_nodes}, labeled_nodes={labeled_nodes}, "
+        f"anr_dialog={anr_btn}, labels={labels}"
+    )
+
+    if anr_btn is not None:
+        name, (cx, cy) = anr_btn
+        print(f"Dismissing system ANR dialog via {name} at ({cx}, {cy})...")
+        adb("shell", "input", "tap", str(cx), str(cy))
+        time.sleep(2)
+        adb("shell", "am", "start", "-W", "-n", f"{APP_PKG}/.MainActivity")
+        time.sleep(3)
+        continue
+
+    if app_nodes >= 2 and labeled_nodes >= 1:
+        ready = True
+        skip_coords = skip_btn
+        break
+
+    time.sleep(3)
+
+# Capture launch screenshot (Onboarding or HomePage).
+with open("android-launch-screenshot.png", "wb") as f:
+    subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, check=True)
+
+# If onboarding "Skip" is visible, tap it to verify entering HomePage / Bookshelf too.
+if skip_coords is not None:
+    cx, cy = skip_coords
+    print(f"Tapping onboarding Skip button at ({cx}, {cy})...")
+    adb("shell", "input", "tap", str(cx), str(cy))
+    time.sleep(5)
+    dump_ui("android-home-ui-dump.xml")
+    h_nodes, h_labeled, h_labels, h_anr, _ = inspect_ui("android-home-ui-dump.xml")
+    if h_anr is not None:
+        _, (ax, ay) = h_anr
+        adb("shell", "input", "tap", str(ax), str(ay))
+        time.sleep(2)
+        dump_ui("android-home-ui-dump.xml")
+        h_nodes, h_labeled, h_labels, _, _ = inspect_ui("android-home-ui-dump.xml")
+    print(f"[HomePage] app_nodes={h_nodes}, labeled_nodes={h_labeled}, labels={h_labels}")
+    with open("android-home-screenshot.png", "wb") as f:
+        subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, check=True)
+
+if not ready:
+    print("WARNING: UI dump did not reach labeled Flutter nodes within polling window; checking logcat + screenshot next.")
+PY
 
 PID="$(adb shell pidof com.anxcye.anx_reader | tr -d '\r' || true)"
 echo "Running PID: ${PID}"
 
-adb exec-out screencap -p > android-launch-screenshot.png
 adb logcat -d > android-logcat.txt
 if [ -n "$PID" ]; then
   adb logcat -d --pid="$PID" > android-app-logcat.txt || true
@@ -23,16 +155,10 @@ else
 fi
 adb shell dumpsys gfxinfo com.anxcye.anx_reader > android-gfxinfo.txt || true
 
-# First uiautomator dump triggers Flutter's lazy semantics tree; second dump reads it.
-adb shell uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1 || true
-sleep 2
-adb shell uiautomator dump /sdcard/window_dump.xml || true
-adb pull /sdcard/window_dump.xml android-ui-dump.xml || true
-
 echo "=== Key App Logcat Lines ==="
 grep -E "flutter|Anx|pdfrx|Database|AudioService|AndroidRuntime|FATAL|Exception|Error" android-app-logcat.txt | tail -n 80 || true
-echo "=== GfxInfo Summary ==="
-grep -E "Total frames rendered|Janky frames|50th percentile|90th percentile" android-gfxinfo.txt || true
+echo "=== Activity Launch Lines ==="
+grep -E "Displayed com\.anxcye\.anx_reader|Fully drawn com\.anxcye\.anx_reader|Splash Screen com\.anxcye\.anx_reader" android-logcat.txt | tail -n 20 || true
 
 if [ -z "$PID" ]; then
   echo "::error::Anx Reader process exited or crashed during startup!"
@@ -53,7 +179,6 @@ fi
 
 python3 - <<'PY'
 import os
-import re
 import struct
 import xml.etree.ElementTree as ET
 import zlib
@@ -83,34 +208,30 @@ print(f"Launch screenshot: {width}x{height}, raw_bytes={len(raw)}, sampled_uniqu
 if width == 0 or height == 0 or unique_vals < 16:
     raise SystemExit("ERROR: Screenshot appears blank or stuck on a flat splash screen!")
 
-frames_rendered = 0
-if os.path.exists("android-gfxinfo.txt"):
-    gfx = open("android-gfxinfo.txt", errors="ignore").read()
-    m = re.search(r"Total frames rendered:\s*(\d+)", gfx)
-    if m:
-        frames_rendered = int(m.group(1))
-
 app_nodes = 0
 labeled_nodes = 0
-sample_labels = []
-if os.path.exists("android-ui-dump.xml"):
-    tree = ET.parse("android-ui-dump.xml")
+for dump_file in ("android-home-ui-dump.xml", "android-ui-dump.xml"):
+    if not os.path.exists(dump_file):
+        continue
+    tree = ET.parse(dump_file)
     for node in tree.iter("node"):
         if node.attrib.get("package") == "com.anxcye.anx_reader":
             app_nodes += 1
-            label = node.attrib.get("content-desc") or node.attrib.get("text") or ""
-            if label:
+            if node.attrib.get("content-desc") or node.attrib.get("text"):
                 labeled_nodes += 1
-                if len(sample_labels) < 12:
-                    sample_labels.append(label)
 
-print(f"GfxInfo frames_rendered={frames_rendered}, UI dump app_nodes={app_nodes}, labeled_nodes={labeled_nodes}")
-if sample_labels:
-    print(f"Sample UI labels: {sample_labels}")
+logcat = open("android-logcat.txt", errors="ignore").read()
+splash_exited = "Splash Screen com.anxcye.anx_reader EXITING" in logcat
+fully_drawn = "Fully drawn com.anxcye.anx_reader/.MainActivity" in logcat
 
-if frames_rendered < 2 and labeled_nodes < 1:
+print(
+    f"Verification: app_nodes={app_nodes}, labeled_nodes={labeled_nodes}, "
+    f"splash_exited={splash_exited}, fully_drawn={fully_drawn}"
+)
+if labeled_nodes < 1 and not (splash_exited and fully_drawn):
     raise SystemExit(
-        f"ERROR: Flutter UI did not appear to leave splash screen (frames_rendered={frames_rendered}, labeled_nodes={labeled_nodes})!"
+        "ERROR: Flutter UI did not appear to leave splash screen "
+        f"(labeled_nodes={labeled_nodes}, splash_exited={splash_exited}, fully_drawn={fully_drawn})!"
     )
 PY
 
