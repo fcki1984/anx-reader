@@ -1932,6 +1932,86 @@ trailer
       expect(extractChatMessageImageBytes(imageOnlyMsg).length, 1);
     });
   });
+
+  group('PdfReflowFormatter two-column edge cases', () {
+    test('detects short 2-line-per-column layout and does not false-split TOC',
+        () {
+      const shortTwoCol = [
+        PdfReflowFragment(
+          text: 'LEFT_COL_FIRST_LINE',
+          left: 60,
+          right: 220,
+          top: 734,
+          bottom: 720,
+        ),
+        PdfReflowFragment(
+          text: 'LEFT_COL_SECOND_LINE',
+          left: 60,
+          right: 230,
+          top: 708,
+          bottom: 694,
+        ),
+        PdfReflowFragment(
+          text: 'RIGHT_COL_FIRST_LINE',
+          left: 340,
+          right: 510,
+          top: 734,
+          bottom: 720,
+        ),
+        PdfReflowFragment(
+          text: 'RIGHT_COL_SECOND_LINE',
+          left: 340,
+          right: 520,
+          top: 708,
+          bottom: 694,
+        ),
+      ];
+      final reflowed = PdfReflowFormatter.formatStructuredFragments(
+        shortTwoCol,
+        pageWidth: 600,
+      ).join('\n');
+      expect(
+        reflowed.indexOf('LEFT_COL_SECOND_LINE'),
+        lessThan(reflowed.indexOf('RIGHT_COL_FIRST_LINE')),
+      );
+
+      // Single-column TOC with narrow right-aligned page numbers must NOT split.
+      const singleColToc = [
+        PdfReflowFragment(
+          text: 'Chapter 1 Introduction',
+          left: 60,
+          right: 240,
+          top: 734,
+          bottom: 720,
+        ),
+        PdfReflowFragment(
+          text: '12',
+          left: 520,
+          right: 536,
+          top: 734,
+          bottom: 720,
+        ),
+        PdfReflowFragment(
+          text: 'Chapter 2 Methods',
+          left: 60,
+          right: 220,
+          top: 708,
+          bottom: 694,
+        ),
+        PdfReflowFragment(
+          text: '24',
+          left: 520,
+          right: 536,
+          top: 708,
+          bottom: 694,
+        ),
+      ];
+      expect(
+        PdfReflowFormatter.detectTwoColumnSplit(singleColToc, pageWidth: 600),
+        isNull,
+      );
+    });
+  });
 }
 
 class _InMemorySyncClient implements SyncClientBase {

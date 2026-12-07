@@ -78,7 +78,7 @@ class PdfReflowFormatter {
     List<PdfReflowFragment> fragments, {
     required double pageWidth,
   }) {
-    if (fragments.length < 8 || pageWidth <= 0) return null;
+    if (fragments.length < 4 || pageWidth <= 0) return null;
 
     double? bestGutter;
     int bestCrossCount = 1 << 30;
@@ -89,13 +89,29 @@ class PdfReflowFormatter {
       int leftCount = 0;
       int rightCount = 0;
       int crossCount = 0;
+      double leftMinX = double.infinity;
+      double leftMaxX = double.negativeInfinity;
+      double rightMinX = double.infinity;
+      double rightMaxX = double.negativeInfinity;
+      double leftMinY = double.infinity;
+      double leftMaxY = double.negativeInfinity;
+      double rightMinY = double.infinity;
+      double rightMaxY = double.negativeInfinity;
 
       for (final f in fragments) {
         if (f.text.trim().isEmpty) continue;
         if (f.right <= gutterX + pageWidth * 0.01) {
           leftCount++;
+          leftMinX = math.min(leftMinX, f.left);
+          leftMaxX = math.max(leftMaxX, f.right);
+          leftMinY = math.min(leftMinY, math.min(f.bottom, f.top));
+          leftMaxY = math.max(leftMaxY, math.max(f.bottom, f.top));
         } else if (f.left >= gutterX - pageWidth * 0.01) {
           rightCount++;
+          rightMinX = math.min(rightMinX, f.left);
+          rightMaxX = math.max(rightMaxX, f.right);
+          rightMinY = math.min(rightMinY, math.min(f.bottom, f.top));
+          rightMaxY = math.max(rightMaxY, math.max(f.bottom, f.top));
         } else {
           crossCount++;
         }
@@ -103,13 +119,26 @@ class PdfReflowFormatter {
 
       final minSide = math.min(leftCount, rightCount);
       final total = leftCount + rightCount + crossCount;
-      if (minSide >= 4 && total > 0 && crossCount <= total * 0.25) {
-        if (crossCount < bestCrossCount ||
-            (crossCount == bestCrossCount && minSide > bestMinSide)) {
-          bestCrossCount = crossCount;
-          bestMinSide = minSide;
-          bestGutter = gutterX;
-        }
+      if (minSide < 2 || total == 0 || crossCount > total * 0.25) continue;
+
+      // Guard against false positives on single-column tables of contents
+      // (narrow right-aligned page numbers) or vertically disjoint blocks:
+      // require both columns to span meaningful horizontal width and overlap in Y.
+      final leftSpan = leftMaxX - leftMinX;
+      final rightSpan = rightMaxX - rightMinX;
+      final overlapY =
+          math.min(leftMaxY, rightMaxY) - math.max(leftMinY, rightMinY);
+      if (leftSpan < pageWidth * 0.12 ||
+          rightSpan < pageWidth * 0.12 ||
+          overlapY <= 0) {
+        continue;
+      }
+
+      if (crossCount < bestCrossCount ||
+          (crossCount == bestCrossCount && minSide > bestMinSide)) {
+        bestCrossCount = crossCount;
+        bestMinSide = minSide;
+        bestGutter = gutterX;
       }
     }
     return bestGutter;

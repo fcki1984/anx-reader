@@ -143,12 +143,17 @@ jobs:
           unzip -l "dist-android/Anx-Reader-android-${VERSION}-armeabi-v7a.apk" | grep -E "lib/armeabi-v7a/libpdfium\.so"
           unzip -l "dist-android/Anx-Reader-android-${VERSION}-universal.apk" | grep -E "lib/arm64-v8a/libpdfium\.so"
           echo "=== APK Signing Certificate ==="
-          CERT_INFO="$(keytool -printcert -jarfile "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk" || true)"
-          echo "$CERT_INFO" | grep -E "Owner:|Issuer:|SHA256:" || echo "$CERT_INFO"
-          if echo "$CERT_INFO" | grep -q "CN=Android Debug"; then
-            echo "::warning::APK is signed with ephemeral Android Debug key. Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_PASSWORD, and KEY_ALIAS secrets to keep a permanent signing key for in-place upgrades."
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            CERT_INFO="$("$APKSIGNER" verify --print-certs "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk" 2>&1 || true)"
+            echo "$CERT_INFO"
+            if echo "$CERT_INFO" | grep -q "CN=Android Debug"; then
+              echo "::warning::APK is signed with ephemeral Android Debug key. Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_PASSWORD, and KEY_ALIAS secrets to keep a permanent signing key for in-place upgrades."
+            else
+              echo "Verified: APK is signed with a custom release keystore."
+            fi
           else
-            echo "Verified: APK is signed with a custom release keystore."
+            echo "::notice::apksigner not found; skipped APK certificate inspection."
           fi
 
       - name: Upload Android artifacts
