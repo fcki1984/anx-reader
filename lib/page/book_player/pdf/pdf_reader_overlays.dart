@@ -1,0 +1,484 @@
+import 'dart:math' as math;
+
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/models/pdf_config.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_annotation_manager.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_context_menu.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
+import 'package:anx_reader/utils/env_var.dart';
+import 'package:flutter/material.dart';
+import 'package:iconsx_plus/iconsx_plus.dart';
+import 'package:pdfrx/pdfrx.dart';
+
+/// Subtle bottom reading status strip shown when the main chrome is hidden.
+class PdfBottomPageIndicator extends StatelessWidget {
+  const PdfBottomPageIndicator({
+    super.key,
+    required this.chapterTitle,
+    required this.currentPage,
+    required this.totalPages,
+    required this.percentage,
+    required this.colorMode,
+    required this.rotationQuarterTurns,
+    required this.horizontalScrollLock,
+  });
+
+  final String chapterTitle;
+  final int currentPage;
+  final int totalPages;
+  final double percentage;
+  final PdfColorMode colorMode;
+  final int rotationQuarterTurns;
+  final bool horizontalScrollLock;
+
+  @override
+  Widget build(BuildContext context) {
+    final textColor =
+        colorMode == PdfColorMode.darkInvert ? Colors.white54 : Colors.black45;
+    return Positioned(
+      left: 16,
+      right: 16,
+      bottom: MediaQuery.of(context).padding.bottom + 6,
+      child: IgnorePointer(
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Flexible(
+              child: Text(
+                chapterTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: textColor),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (rotationQuarterTurns != 0) ...[
+                  Icon(Icons.rotate_right, size: 12, color: textColor),
+                  const SizedBox(width: 4),
+                ],
+                if (horizontalScrollLock) ...[
+                  Icon(Icons.swap_vert, size: 12, color: textColor),
+                  const SizedBox(width: 4),
+                ],
+                Text(
+                  '$currentPage / $totalPages  (${(percentage * 100).toStringAsFixed(1)}%)',
+                  style: TextStyle(fontSize: 11, color: textColor),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Floating back/forward navigation pill shown after TOC/link/search jumps.
+class PdfHistoryCapsule extends StatelessWidget {
+  const PdfHistoryCapsule({
+    super.key,
+    required this.canGoBack,
+    required this.canGoForward,
+    required this.onBack,
+    required this.onForward,
+    required this.onDismiss,
+  });
+
+  final bool canGoBack;
+  final bool canGoForward;
+  final VoidCallback onBack;
+  final VoidCallback onForward;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      left: 16,
+      bottom: MediaQuery.of(context).padding.bottom + 32,
+      child: Material(
+        elevation: 3,
+        borderRadius: BorderRadius.circular(24),
+        color: Theme.of(context)
+            .colorScheme
+            .surfaceContainerHigh
+            .withValues(alpha: 0.92),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (canGoBack)
+              IconButton(
+                icon: const Icon(Icons.arrow_back, size: 18),
+                visualDensity: VisualDensity.compact,
+                onPressed: onBack,
+              ),
+            if (canGoForward)
+              IconButton(
+                icon: const Icon(Icons.arrow_forward, size: 18),
+                visualDensity: VisualDensity.compact,
+                onPressed: onForward,
+              ),
+            IconButton(
+              icon: const Icon(Icons.close, size: 16),
+              visualDensity: VisualDensity.compact,
+              onPressed: onDismiss,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Top AppBar inside the PDF reader chrome, with adaptive desktop zoom pill,
+/// quick rotate, thumbnails, marquee capture, AI chat, copy, bookmark & info.
+class PdfTopAppBar extends StatelessWidget {
+  const PdfTopAppBar({
+    super.key,
+    required this.title,
+    required this.isDocumentReady,
+    required this.currentZoom,
+    required this.currentBookmarkExists,
+    required this.onBack,
+    required this.onZoomOut,
+    required this.onResetZoom,
+    required this.onZoomIn,
+    required this.onRotateClockwise,
+    required this.onOpenThumbnails,
+    required this.onStartRegionCapture,
+    required this.onToggleAiChat,
+    required this.onCopyChapterContent,
+    required this.onToggleBookmark,
+    required this.onOpenBookDetails,
+  });
+
+  final String title;
+  final bool isDocumentReady;
+  final double currentZoom;
+  final bool currentBookmarkExists;
+  final VoidCallback onBack;
+  final VoidCallback onZoomOut;
+  final VoidCallback onResetZoom;
+  final VoidCallback onZoomIn;
+  final VoidCallback onRotateClockwise;
+  final VoidCallback onOpenThumbnails;
+  final VoidCallback onStartRegionCapture;
+  final VoidCallback onToggleAiChat;
+  final VoidCallback onCopyChapterContent;
+  final VoidCallback onToggleBookmark;
+  final VoidCallback onOpenBookDetails;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final isWide = MediaQuery.of(context).size.width >= 720;
+
+    return AppBar(
+      title: Text(title, overflow: TextOverflow.ellipsis),
+      leading: IconButton(
+        icon: const Icon(Icons.arrow_back),
+        onPressed: onBack,
+      ),
+      actions: [
+        if (isWide) ...[
+          IconButton(
+            tooltip: '${l10n.pdfZoom} (-)',
+            icon: const Icon(Icons.zoom_out, size: 20),
+            onPressed: isDocumentReady ? onZoomOut : null,
+          ),
+          TextButton(
+            onPressed: isDocumentReady ? onResetZoom : null,
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              minimumSize: const Size(48, 32),
+            ),
+            child: Text(PdfZoomHelper.formatZoomPercent(currentZoom)),
+          ),
+          IconButton(
+            tooltip: '${l10n.pdfZoom} (+)',
+            icon: const Icon(Icons.zoom_in, size: 20),
+            onPressed: isDocumentReady ? onZoomIn : null,
+          ),
+          IconButton(
+            tooltip: l10n.pdfRotatePage,
+            icon: const Icon(Icons.rotate_right, size: 20),
+            onPressed: isDocumentReady ? onRotateClockwise : null,
+          ),
+          IconButton(
+            tooltip: l10n.pdfThumbnails,
+            icon: const Icon(Icons.grid_view_outlined),
+            onPressed: isDocumentReady ? onOpenThumbnails : null,
+          ),
+        ],
+        IconButton(
+          tooltip: l10n.pdfAreaNoteAction,
+          icon: const Icon(Icons.crop),
+          onPressed: isDocumentReady ? onStartRegionCapture : null,
+        ),
+        if (EnvVar.enableAIFeature)
+          IconButton(
+            tooltip: l10n.aiChat,
+            icon: const Icon(Icons.auto_awesome),
+            onPressed: onToggleAiChat,
+          ),
+        if (isWide)
+          IconButton(
+            icon: const Icon(Icons.copy),
+            tooltip: l10n.readingPageCopyChapterContent,
+            onPressed: isDocumentReady ? onCopyChapterContent : null,
+          ),
+        IconButton(
+          tooltip: l10n.readingPageBookmark,
+          onPressed: isDocumentReady ? onToggleBookmark : null,
+          icon: Icon(
+            currentBookmarkExists ? Icons.bookmark : Icons.bookmark_border,
+          ),
+        ),
+        if (isWide)
+          IconButton(
+            tooltip: l10n.readingPageBookDetails,
+            icon: const Icon(EvaIcons.more_vertical),
+            onPressed: onOpenBookDetails,
+          )
+        else
+          PopupMenuButton<String>(
+            icon: const Icon(EvaIcons.more_vertical),
+            onSelected: (value) {
+              switch (value) {
+                case 'thumbnails':
+                  if (isDocumentReady) onOpenThumbnails();
+                case 'rotate':
+                  if (isDocumentReady) onRotateClockwise();
+                case 'copy':
+                  if (isDocumentReady) onCopyChapterContent();
+                case 'details':
+                  onOpenBookDetails();
+              }
+            },
+            itemBuilder: (ctx) => [
+              PopupMenuItem(
+                value: 'thumbnails',
+                enabled: isDocumentReady,
+                child: Row(
+                  children: [
+                    const Icon(Icons.grid_view_outlined, size: 18),
+                    const SizedBox(width: 10),
+                    Text(l10n.pdfThumbnails),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'rotate',
+                enabled: isDocumentReady,
+                child: Row(
+                  children: [
+                    const Icon(Icons.rotate_right, size: 18),
+                    const SizedBox(width: 10),
+                    Text(l10n.pdfRotatePage),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'copy',
+                enabled: isDocumentReady,
+                child: Row(
+                  children: [
+                    const Icon(Icons.copy, size: 18),
+                    const SizedBox(width: 10),
+                    Text(l10n.readingPageCopyChapterContent),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'details',
+                child: Row(
+                  children: [
+                    const Icon(Icons.info_outline, size: 18),
+                    const SizedBox(width: 10),
+                    Text(l10n.readingPageBookDetails),
+                  ],
+                ),
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+/// Bridges `PdfViewerParams.buildContextMenu` to [PdfContextMenuOverlay],
+/// asynchronously resolving the structured-text selection ranges (`PdfPageTextRange`)
+/// into a canonical `pdf-sel:v1:...` anchor and surrounding context text.
+class PdfSelectionMenuHost extends StatefulWidget {
+  const PdfSelectionMenuHost({
+    super.key,
+    required this.params,
+    required this.controller,
+    required this.book,
+    required this.chapterTitle,
+    required this.onNoteSaved,
+    required this.onNoteDeleted,
+    required this.onAskAi,
+    required this.onNarrateFromHere,
+  });
+
+  final PdfViewerContextMenuBuilderParams params;
+  final PdfViewerController controller;
+  final Book book;
+  final String chapterTitle;
+  final ValueChanged<BookNote> onNoteSaved;
+  final ValueChanged<BookNote> onNoteDeleted;
+  final ValueChanged<String> onAskAi;
+  final Future<void> Function(String anchorCfi) onNarrateFromHere;
+
+  @override
+  State<PdfSelectionMenuHost> createState() => _PdfSelectionMenuHostState();
+}
+
+class _PdfSelectionMenuHostState extends State<PdfSelectionMenuHost> {
+  String _selectedText = '';
+  String _anchorCfi = '';
+  String? _contextText;
+  bool _isCrossPageSelection = false;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveSelection();
+  }
+
+  @override
+  void didUpdateWidget(covariant PdfSelectionMenuHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.params.anchorA != widget.params.anchorA ||
+        oldWidget.params.anchorB != widget.params.anchorB) {
+      _resolveSelection();
+    }
+  }
+
+  Future<void> _resolveSelection() async {
+    final delegate = widget.params.textSelectionDelegate;
+    if (!delegate.hasSelectedText) {
+      if (mounted) setState(() => _loaded = true);
+      return;
+    }
+
+    try {
+      final ranges = await delegate.getSelectedTextRanges();
+      final text = (await delegate.getSelectedText()).trim();
+      String anchor = '';
+      String? contextText;
+      bool isCrossPage = false;
+
+      if (ranges.isNotEmpty) {
+        final first = ranges.first;
+        final last = ranges.last;
+        final pageSpan = (last.pageNumber - first.pageNumber).abs() + 1;
+        isCrossPage = pageSpan > PdfAnnotationManager.maxCrossPageSpan;
+        if (!isCrossPage) {
+          anchor = PdfLocator.encodeSelectionAnchor(
+            startPage: first.pageNumber,
+            startOffset: first.start,
+            endPage: last.pageNumber,
+            endOffset: last.end,
+          );
+        }
+
+        final fullText = first.pageText.fullText;
+        final ctxStart = math.max(0, first.start - 120);
+        final ctxEnd = math.min(
+          fullText.length,
+          (first.pageNumber == last.pageNumber ? last.end : first.end) + 120,
+        );
+        contextText = fullText
+            .substring(ctxStart, ctxEnd)
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _selectedText = text;
+        _anchorCfi = anchor;
+        _contextText = contextText;
+        _isCrossPageSelection = isCrossPage;
+        _loaded = true;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loaded = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_loaded || _selectedText.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final Offset anchorTopCenter;
+    final double selectionBottomY;
+    final selA = widget.params.a;
+    final selB = widget.params.b;
+    if (widget.controller.isReady && selA != null && selB != null) {
+      final docTopLeft = Offset(
+        math.min(selA.rect.left, selB.rect.left),
+        math.min(selA.rect.top, selB.rect.top),
+      );
+      final docBottomRight = Offset(
+        math.max(selA.rect.right, selB.rect.right),
+        math.max(selA.rect.bottom, selB.rect.bottom),
+      );
+      final localTopLeft = widget.controller.documentToLocal(docTopLeft);
+      final localBottomRight =
+          widget.controller.documentToLocal(docBottomRight);
+      anchorTopCenter = Offset(
+        (localTopLeft.dx + localBottomRight.dx) / 2,
+        math.min(localTopLeft.dy, localBottomRight.dy),
+      );
+      selectionBottomY = math.max(localTopLeft.dy, localBottomRight.dy);
+    } else if (widget.params.anchorB != null) {
+      final a = widget.params.anchorA;
+      final b = widget.params.anchorB!;
+      anchorTopCenter = Offset(
+        (a.dx + b.dx) / 2,
+        math.min(a.dy, b.dy),
+      );
+      selectionBottomY = math.max(a.dy, b.dy);
+    } else {
+      anchorTopCenter = widget.params.anchorA;
+      selectionBottomY = widget.params.anchorA.dy + 20.0;
+    }
+
+    return LayoutBuilder(
+      builder: (ctx, constraints) => PdfContextMenuOverlay(
+        book: widget.book,
+        chapterTitle: widget.chapterTitle,
+        selectedText: _selectedText,
+        anchorCfi: _anchorCfi,
+        anchorPoint: anchorTopCenter,
+        selectionBottomY: selectionBottomY,
+        viewportSize: constraints.biggest,
+        // Let pdfrx keep receiving handle-drag & tap-outside gestures cleanly.
+        dismissOnBackgroundTap: false,
+        contextText: _contextText,
+        allowCopy: widget.params.textSelectionDelegate.isCopyAllowed,
+        isCrossPageSelection: _isCrossPageSelection,
+        onNoteSaved: widget.onNoteSaved,
+        onNoteDeleted: widget.onNoteDeleted,
+        onAskAi: widget.onAskAi,
+        onNarrateFromHere: widget.onNarrateFromHere,
+        onDismiss: () {
+          widget.params.dismissContextMenu();
+          widget.params.textSelectionDelegate.clearTextSelection();
+        },
+      ),
+    );
+  }
+}

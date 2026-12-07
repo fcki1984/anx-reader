@@ -75,6 +75,8 @@ class Prefs extends ChangeNotifier {
   static const String _enabledAiToolsKey = 'enabledAiTools';
   static const String _userPromptsKey = 'userPrompts';
   static const String _pdfConfigKey = 'pdfConfig';
+  static const String _pdfBookConfigsKey = 'pdfBookConfigs';
+  static const int _maxStoredPdfBookConfigs = 200;
 
   Future<void> initPrefs() async {
     prefs = await SharedPreferences.getInstance();
@@ -1801,6 +1803,60 @@ class Prefs extends ChangeNotifier {
   set pdfConfig(PdfConfig config) {
     prefs.setString(_pdfConfigKey, config.toJsonString());
     notifyListeners();
+  }
+
+  Map<String, dynamic> _readPdfBookConfigsMap() {
+    final raw = prefs.getString(_pdfBookConfigsKey);
+    if (raw == null || raw.isEmpty) return <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return <String, dynamic>{};
+  }
+
+  bool hasCustomPdfConfigForBook(int bookId) {
+    if (bookId <= 0) return false;
+    final map = _readPdfBookConfigsMap();
+    return map.containsKey(bookId.toString());
+  }
+
+  PdfConfig pdfConfigForBook(int bookId) {
+    if (bookId <= 0) return pdfConfig;
+    final map = _readPdfBookConfigsMap();
+    final entry = map[bookId.toString()];
+    if (entry is Map) {
+      return PdfConfig.fromJson(Map<String, dynamic>.from(entry));
+    }
+    return pdfConfig;
+  }
+
+  void savePdfConfigForBook(int bookId, PdfConfig config) {
+    if (bookId <= 0) {
+      pdfConfig = config;
+      return;
+    }
+    final map = _readPdfBookConfigsMap();
+    final key = bookId.toString();
+    // Refresh insertion order for bounded LRU eviction.
+    map.remove(key);
+    map[key] = config.toJson();
+    while (map.length > _maxStoredPdfBookConfigs) {
+      map.remove(map.keys.first);
+    }
+    prefs.setString(_pdfBookConfigsKey, jsonEncode(map));
+    notifyListeners();
+  }
+
+  void resetPdfConfigForBook(int bookId) {
+    if (bookId <= 0) return;
+    final map = _readPdfBookConfigsMap();
+    if (map.remove(bookId.toString()) != null) {
+      prefs.setString(_pdfBookConfigsKey, jsonEncode(map));
+      notifyListeners();
+    }
   }
 }
 

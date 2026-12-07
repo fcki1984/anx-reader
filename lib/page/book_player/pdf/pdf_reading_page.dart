@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:image/image.dart' as img;
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/enums/ai_chat_display_mode.dart';
 import 'package:anx_reader/enums/ai_panel_position.dart';
@@ -25,8 +26,11 @@ import 'package:anx_reader/page/book_player/pdf/pdf_bottom_panels.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_color_filters.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_context_menu.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_drawer.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_keyboard_handler.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_progress_guard.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_reader_overlays.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_thumbnail_grid.dart';
@@ -104,9 +108,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     implements ActiveReaderBridge {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final GlobalKey _viewerKey = GlobalKey();
+  final GlobalKey _pdfViewerInnerKey = GlobalKey();
   final GlobalKey _captureBoundaryKey = GlobalKey();
   final PdfViewerController _pdfController = PdfViewerController();
-  late final _TrackingPdfTextSearchSession _searchSession;
+  late final TrackingPdfTextSearchSession _searchSession;
   late final PdfAnnotationManager _annotationManager;
   late final PdfTtsAdapter _ttsAdapter;
   final FocusNode _readerFocusNode = FocusNode(debugLabel: 'pdf_reader_focus');
@@ -138,13 +143,13 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   String _chapterHref = '';
 
   // Navigation history stack (for internal link / TOC jumps)
-  final List<int> _backHistory = [];
-  final List<int> _forwardHistory = [];
+  final PdfNavigationHistory _navHistory = PdfNavigationHistory();
   bool _showHistoryCapsule = false;
 
   // UI chrome state
   bool _chromeHidden = true;
   _PdfBottomPanelType _activePanel = _PdfBottomPanelType.none;
+  int _drawerFocusSearchToken = 0;
   final Stopwatch _readTimeWatch = Stopwatch();
   DateTime? _sessionStart;
   Timer? _awakeTimer;
@@ -154,10 +159,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   // Existing annotation tap context menu state
   BookNote? _tappedNote;
   Offset? _tappedNoteAnchor;
+  double? _tappedNoteBottomY;
 
-  // Phase 3: region capture overlay & auto-crop bounds cache
+  // Phase 3 / Enhanced PDF features: region capture, full-screen reflow, odd/even crop cache
   bool _isRegionCaptureActive = false;
-  final Map<int, Rect> _autoCropBoundsCache = {};
+  bool _isReflowMode = false;
+  final PdfOddEvenCropCache _cropCache = PdfOddEvenCropCache();
   int _cropApplyToken = 0;
 
   // AI chat panel state
@@ -182,7 +189,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   void initState() {
     super.initState();
     _book = widget.book;
-    _pdfConfig = Prefs().pdfConfig;
+    _pdfConfig = Prefs().pdfConfigForBook(_book.id);
     final pendingProgress =
         PdfPersistenceCoordinator.instance.pendingProgressForBook(_book.id);
     _progressGuard = PdfProgressSaveGuard(
@@ -198,7 +205,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     _annotationManager = PdfAnnotationManager();
     _annotationManager.addListener(_onAnnotationsUpdated);
 
-    _searchSession = _TrackingPdfTextSearchSession(
+    _searchSession = TrackingPdfTextSearchSession(
       _pdfController,
       contextLength: 60,
       useCompactText: true,
@@ -469,10 +476,17 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       );
     }
 
-    // If opened with a selection anchor (from note/search), resolve via the
-    // exact same safe single-page resolution pipeline used by rendering.
+    // If opened with a selection or region anchor (from note/search), resolve
+    // via the exact same safe resolution pipeline used by rendering. Page-only
+    // bookmark CFIs (`epubcfi(/6/N)`) are already positioned by `goToPage` above.
     if (_progressGuard.isTargetedOpen && widget.cfi != null) {
-      await _jumpToSelectionLocation(widget.cfi!, recordHistory: false);
+      final rawTarget = widget.cfi!;
+      if (PdfLocator.decodeSelectionAnchor(rawTarget, maxPage: _totalPages) !=
+              null ||
+          PdfLocator.decodeRegionAnchor(rawTarget, maxPage: _totalPages) !=
+              null) {
+        await _jumpToSelectionLocation(rawTarget, recordHistory: false);
+      }
     }
 
     _registerChapterContentBridge();
@@ -693,39 +707,32 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   // ==================== Navigation & History ====================
 
   void _pushHistory(int fromPage) {
-    if (fromPage < 1 || fromPage == _currentPage && _backHistory.isNotEmpty && _backHistory.last == fromPage) {
-      return;
-    }
-    _backHistory.add(fromPage);
-    if (_backHistory.length > 50) {
-      _backHistory.removeAt(0);
-    }
-    _forwardHistory.clear();
-    if (mounted) {
+    _navHistory.push(fromPage);
+    if (mounted && _navHistory.hasHistory) {
       setState(() => _showHistoryCapsule = true);
     }
   }
 
   Future<void> _goBackHistory() async {
-    if (_backHistory.isEmpty || !_pdfController.isReady) return;
-    final target = _backHistory.removeLast();
-    _forwardHistory.add(_currentPage);
+    if (!_pdfController.isReady) return;
+    final target = _navHistory.popBack(_currentPage);
+    if (target == null) return;
     await _goToPageInternal(target, recordHistory: false);
     if (mounted) {
       setState(() {
-        _showHistoryCapsule = _backHistory.isNotEmpty || _forwardHistory.isNotEmpty;
+        _showHistoryCapsule = _navHistory.hasHistory;
       });
     }
   }
 
   Future<void> _goForwardHistory() async {
-    if (_forwardHistory.isEmpty || !_pdfController.isReady) return;
-    final target = _forwardHistory.removeLast();
-    _backHistory.add(_currentPage);
+    if (!_pdfController.isReady) return;
+    final target = _navHistory.popForward(_currentPage);
+    if (target == null) return;
     await _goToPageInternal(target, recordHistory: false);
     if (mounted) {
       setState(() {
-        _showHistoryCapsule = _backHistory.isNotEmpty || _forwardHistory.isNotEmpty;
+        _showHistoryCapsule = _navHistory.hasHistory;
       });
     }
   }
@@ -1080,7 +1087,21 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       setState(() {
         _tappedNote = null;
         _tappedNoteAnchor = null;
+        _tappedNoteBottomY = null;
       });
+      return true;
+    }
+
+    if (details.type == PdfViewerGeneralTapType.doubleTap) {
+      if (details.tapOn == PdfViewerPart.selectedText || !controller.isReady) {
+        return false;
+      }
+      final targetZoom = PdfZoomHelper.resolveDoubleTapZoom(
+        currentZoom: controller.currentZoom,
+        baselineZoom: _baselineZoomForCurrentPage(),
+      );
+      unawaited(controller.setZoom(details.documentPosition, targetZoom));
+      setState(() {});
       return true;
     }
 
@@ -1100,13 +1121,18 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       return true;
     }
 
-    // Check if the user tapped on an existing persistent highlight/underline.
+    final outerTapPos = _pdfViewerToOuterPoint(details.localPosition);
+
+    // Check if the user tapped on an existing persistent highlight/underline
+    // or scanned-PDF area highlight.
     if (controller.isReady && _document != null) {
       final hit = _hitTestAnnotationAt(details.documentPosition);
       if (hit != null) {
+        final anchorBounds = _computeOuterBoundsForNote(hit.note);
         setState(() {
           _tappedNote = hit.note;
-          _tappedNoteAnchor = details.localPosition;
+          _tappedNoteAnchor = anchorBounds?.topCenter ?? outerTapPos;
+          _tappedNoteBottomY = anchorBounds?.bottom ?? (outerTapPos.dy + 16.0);
         });
         return true;
       }
@@ -1118,12 +1144,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final size = renderBox?.size ?? MediaQuery.of(context).size;
     if (size.width <= 0 || size.height <= 0) return false;
 
-    final normX = (details.localPosition.dx / size.width).clamp(0.0, 1.0);
-    final normY = (details.localPosition.dy / size.height).clamp(0.0, 1.0);
+    final normX = (outerTapPos.dx / size.width).clamp(0.0, 1.0);
+    final normY = (outerTapPos.dy / size.height).clamp(0.0, 1.0);
     final action = _resolveTapZoneAction(normX, normY);
 
-    final isZoomedIn =
-        controller.isReady && controller.currentZoom > (_homeZoom + 0.15);
+    final isZoomedIn = controller.isReady &&
+        controller.currentZoom > (_baselineZoomForCurrentPage() + 0.15);
 
     switch (action) {
       case PageTurningType.menu:
@@ -1146,6 +1172,61 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     }
   }
 
+  Offset _outerToPdfViewerPoint(Offset outerLocal) {
+    final outerBox =
+        _viewerKey.currentContext?.findRenderObject() as RenderBox?;
+    final innerBox =
+        _pdfViewerInnerKey.currentContext?.findRenderObject() as RenderBox?;
+    if (outerBox == null || innerBox == null || !outerBox.attached || !innerBox.attached) {
+      return outerLocal;
+    }
+    return innerBox.globalToLocal(outerBox.localToGlobal(outerLocal));
+  }
+
+  Offset _pdfViewerToOuterPoint(Offset pdfLocal) {
+    final outerBox =
+        _viewerKey.currentContext?.findRenderObject() as RenderBox?;
+    final innerBox =
+        _pdfViewerInnerKey.currentContext?.findRenderObject() as RenderBox?;
+    if (outerBox == null || innerBox == null || !outerBox.attached || !innerBox.attached) {
+      return pdfLocal;
+    }
+    return outerBox.globalToLocal(innerBox.localToGlobal(pdfLocal));
+  }
+
+  Rect? _computeOuterBoundsForNote(BookNote note) {
+    if (!_pdfController.isReady) return null;
+    final region = PdfLocator.decodeRegionAnchor(
+      note.cfi,
+      maxPage: _totalPages > 0 ? _totalPages : null,
+    );
+    if (region != null) {
+      final pageLayouts = _pdfController.layout.pageLayouts;
+      final idx = region.pageNumber - 1;
+      if (idx >= 0 && idx < pageLayouts.length) {
+        final pageRect = pageLayouts[idx];
+        final docRect = Rect.fromLTRB(
+          pageRect.left + region.left * pageRect.width,
+          pageRect.top + region.top * pageRect.height,
+          pageRect.left + region.right * pageRect.width,
+          pageRect.top + region.bottom * pageRect.height,
+        );
+        final corners = [
+          _pdfViewerToOuterPoint(_pdfController.documentToLocal(docRect.topLeft)),
+          _pdfViewerToOuterPoint(_pdfController.documentToLocal(docRect.topRight)),
+          _pdfViewerToOuterPoint(_pdfController.documentToLocal(docRect.bottomLeft)),
+          _pdfViewerToOuterPoint(_pdfController.documentToLocal(docRect.bottomRight)),
+        ];
+        final left = corners.map((c) => c.dx).reduce(math.min);
+        final top = corners.map((c) => c.dy).reduce(math.min);
+        final right = corners.map((c) => c.dx).reduce(math.max);
+        final bottom = corners.map((c) => c.dy).reduce(math.max);
+        return Rect.fromLTRB(left, top, right, bottom);
+      }
+    }
+    return null;
+  }
+
   ResolvedPdfAnnotation? _hitTestAnnotationAt(Offset documentPosition) {
     final doc = _document;
     if (doc == null || !_pdfController.isReady) return null;
@@ -1155,11 +1236,21 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       if (!rect.contains(documentPosition)) continue;
       final page = doc.pages[i];
       final localInPage = documentPosition - rect.topLeft;
+      final normalizedPoint = rect.width > 0 && rect.height > 0
+          ? Offset(
+              (localInPage.dx / rect.width).clamp(0.0, 1.0),
+              (localInPage.dy / rect.height).clamp(0.0, 1.0),
+            )
+          : null;
       final pdfPoint = localInPage.toPdfPoint(
         page: page,
         scaledPageSize: rect.size,
       );
-      return _annotationManager.hitTest(page.pageNumber, pdfPoint);
+      return _annotationManager.hitTest(
+        page.pageNumber,
+        pdfPoint,
+        normalizedPagePoint: normalizedPoint,
+      );
     }
     return null;
   }
@@ -1192,46 +1283,136 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent || !_chromeHidden) return KeyEventResult.ignored;
-    final key = event.logicalKey;
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
-    if (key == LogicalKeyboardKey.arrowRight ||
-        key == LogicalKeyboardKey.pageDown ||
-        key == LogicalKeyboardKey.space) {
-      _nextPage();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowLeft ||
-        key == LogicalKeyboardKey.pageUp) {
-      _prevPage();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.enter) {
-      _toggleChrome(true);
-      return KeyEventResult.handled;
-    }
-    if (Prefs().keyboardShortcutTurnPage &&
-        HardwareKeyboard.instance.isControlPressed) {
-      if (key == LogicalKeyboardKey.bracketLeft) {
-        _prevPage();
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.bracketRight) {
+    final action = PdfKeyboardHandler.resolveKeyDown(
+      logicalKey: event.logicalKey,
+      physicalKey: event.physicalKey,
+      isControlOrMetaPressed: HardwareKeyboard.instance.isControlPressed ||
+          HardwareKeyboard.instance.isMetaPressed,
+      isAltPressed: HardwareKeyboard.instance.isAltPressed,
+      chromeHidden: _chromeHidden,
+      keyboardShortcutTurnPage: Prefs().keyboardShortcutTurnPage,
+      volumeKeyTurnPage: Prefs().volumeKeyTurnPage,
+      isRightToLeft: _pdfConfig.viewMode == PdfViewMode.facingPages &&
+          _pdfConfig.readingDirection == PdfReadingDirection.rtl,
+    );
+
+    switch (action) {
+      case PdfKeyboardAction.none:
+        return KeyEventResult.ignored;
+      case PdfKeyboardAction.nextPage:
         _nextPage();
         return KeyEventResult.handled;
-      }
-    }
-    if (Prefs().volumeKeyTurnPage) {
-      if (event.physicalKey == PhysicalKeyboardKey.audioVolumeUp) {
+      case PdfKeyboardAction.prevPage:
         _prevPage();
         return KeyEventResult.handled;
-      }
-      if (event.physicalKey == PhysicalKeyboardKey.audioVolumeDown) {
-        _nextPage();
+      case PdfKeyboardAction.firstPage:
+        if (_isDocumentReady) unawaited(_goToPageInternal(1));
         return KeyEventResult.handled;
-      }
+      case PdfKeyboardAction.lastPage:
+        if (_isDocumentReady && _totalPages > 0) {
+          unawaited(_goToPageInternal(_totalPages));
+        }
+        return KeyEventResult.handled;
+      case PdfKeyboardAction.toggleChrome:
+        _toggleChrome(_chromeHidden);
+        return KeyEventResult.handled;
+      case PdfKeyboardAction.dismissOverlay:
+        if (_isRegionCaptureActive) {
+          setState(() => _isRegionCaptureActive = false);
+          return KeyEventResult.handled;
+        }
+        if (_isReflowMode) {
+          setState(() => _isReflowMode = false);
+          return KeyEventResult.handled;
+        }
+        if (_tappedNote != null) {
+          setState(() {
+            _tappedNote = null;
+            _tappedNoteAnchor = null;
+            _tappedNoteBottomY = null;
+          });
+          return KeyEventResult.handled;
+        }
+        if (_pdfController.isReady &&
+            _pdfController.textSelectionDelegate.hasSelectedText) {
+          _pdfController.textSelectionDelegate.clearTextSelection();
+          return KeyEventResult.handled;
+        }
+        if (!_chromeHidden) {
+          _toggleChrome(false);
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      case PdfKeyboardAction.openSearch:
+        if (!_isDocumentReady) return KeyEventResult.ignored;
+        _toggleChrome(false);
+        setState(() => _drawerFocusSearchToken++);
+        _scaffoldKey.currentState?.openDrawer();
+        return KeyEventResult.handled;
+      case PdfKeyboardAction.openJumpToPage:
+        if (!_isDocumentReady || _totalPages <= 0) {
+          return KeyEventResult.ignored;
+        }
+        unawaited(_openJumpToPageDialog());
+        return KeyEventResult.handled;
+      case PdfKeyboardAction.zoomIn:
+        _zoomBy(1.2);
+        return KeyEventResult.handled;
+      case PdfKeyboardAction.zoomOut:
+        _zoomBy(1 / 1.2);
+        return KeyEventResult.handled;
+      case PdfKeyboardAction.resetZoom:
+        _resetZoom();
+        return KeyEventResult.handled;
+      case PdfKeyboardAction.rotateClockwise:
+        _rotateClockwise();
+        return KeyEventResult.handled;
+      case PdfKeyboardAction.historyBack:
+        unawaited(_goBackHistory());
+        return KeyEventResult.handled;
+      case PdfKeyboardAction.historyForward:
+        unawaited(_goForwardHistory());
+        return KeyEventResult.handled;
     }
-    return KeyEventResult.ignored;
+  }
+
+  Future<void> _openJumpToPageDialog() async {
+    final target = await showPdfJumpToPageDialog(
+      context,
+      currentPage: _currentPage,
+      totalPages: _totalPages,
+    );
+    if (target != null && mounted) {
+      await _goToPageInternal(target);
+    }
+  }
+
+  void _updatePdfConfig(PdfConfig next) {
+    final cropChanged = next.marginCropMode != _pdfConfig.marginCropMode ||
+        next.useOddEvenCrop != _pdfConfig.useOddEvenCrop ||
+        (next.marginCropMode == PdfMarginCropMode.manual &&
+            next.manualCropPercent != _pdfConfig.manualCropPercent);
+    final rotationChanged =
+        next.rotationQuarterTurns != _pdfConfig.rotationQuarterTurns;
+    Prefs().savePdfConfigForBook(_book.id, next);
+    setState(() => _pdfConfig = next);
+    if (rotationChanged) {
+      _cropCache.clear();
+    }
+    if (cropChanged) {
+      unawaited(_applyMarginCropForPage(_currentPage));
+    }
+  }
+
+  void _rotateClockwise() {
+    if (!_isDocumentReady) return;
+    _updatePdfConfig(
+      _pdfConfig.copyWith(
+        rotationQuarterTurns: (_pdfConfig.rotationQuarterTurns + 1) % 4,
+      ),
+    );
   }
 
   // ==================== Chrome, Panels & AI Chat ====================
@@ -1250,7 +1431,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     });
   }
 
-  void _showAiChat({String? content}) {
+  void _showAiChat({String? content, Uint8List? imageBytes}) {
     final quickPrompts = <AiQuickPromptChip>[
       AiQuickPromptChip(
         icon: Icons.summarize_outlined,
@@ -1286,6 +1467,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           child: AiChatStream(
             key: _aiChatKey,
             initialMessage: content,
+            initialImageBytes: imageBytes,
             sendImmediate: false,
             quickPromptChips: quickPrompts,
           ),
@@ -1298,6 +1480,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       _aiChat = AiChatStream(
         key: _aiChatKey,
         initialMessage: content,
+        initialImageBytes: imageBytes,
         sendImmediate: false,
         quickPromptChips: quickPrompts,
         trailing: [
@@ -1308,9 +1491,15 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         ],
       );
     });
-    if (content != null && content.isNotEmpty) {
+    if ((content != null && content.isNotEmpty) ||
+        (imageBytes != null && imageBytes.isNotEmpty)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _aiChatKey.currentState?.inputController.text = content;
+        if (content != null && content.isNotEmpty) {
+          _aiChatKey.currentState?.inputController.text = content;
+        }
+        if (imageBytes != null && imageBytes.isNotEmpty) {
+          _aiChatKey.currentState?.setPendingImage(imageBytes);
+        }
       });
     }
   }
@@ -1332,8 +1521,37 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       case PdfViewMode.facingPages:
         return FacingPagesLayout(
           coverPage: _pdfConfig.coverPageSeparate,
+          rightToLeft: _pdfConfig.readingDirection == PdfReadingDirection.rtl,
           fitMode: PdfFitMode.fit,
         );
+    }
+  }
+
+  PanAxis _buildPanAxis() {
+    if (_pdfConfig.viewMode == PdfViewMode.verticalScroll &&
+        _pdfConfig.horizontalScrollLock) {
+      return PanAxis.vertical;
+    }
+    return PanAxis.free;
+  }
+
+  double _baselineZoomForCurrentPage() {
+    switch (_pdfConfig.marginCropMode) {
+      case PdfMarginCropMode.off:
+        return _homeZoom;
+      case PdfMarginCropMode.manual:
+        final transform = PdfMarginCropper.computeManualCropTransform(
+          _pdfConfig.manualCropPercent,
+        );
+        return PdfZoomHelper.clampZoom(_homeZoom * transform.zoomFactor);
+      case PdfMarginCropMode.auto:
+        final cached = _cropCache.boundsForPage(
+          _currentPage,
+          useOddEven: _pdfConfig.useOddEvenCrop,
+        );
+        if (cached == null) return _homeZoom;
+        final transform = PdfMarginCropper.computeAutoCropTransform(cached);
+        return PdfZoomHelper.clampZoom(_homeZoom * transform.zoomFactor);
     }
   }
 
@@ -1349,14 +1567,17 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   void _zoomBy(double factor) {
     if (!_pdfController.isReady) return;
-    final next = (_pdfController.currentZoom * factor).clamp(0.5, 6.0);
+    final next = PdfZoomHelper.clampZoom(_pdfController.currentZoom * factor);
     _pdfController.setZoom(_pdfController.centerPosition, next);
     setState(() {});
   }
 
   void _resetZoom() {
     if (!_pdfController.isReady) return;
-    _pdfController.setZoom(_pdfController.centerPosition, _homeZoom);
+    _pdfController.setZoom(
+      _pdfController.centerPosition,
+      _baselineZoomForCurrentPage(),
+    );
     setState(() {});
   }
 
@@ -1375,7 +1596,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         final transform = PdfMarginCropper.computeManualCropTransform(
           _pdfConfig.manualCropPercent,
         );
-        final targetZoom = (_homeZoom * transform.zoomFactor).clamp(0.5, 6.0);
+        final targetZoom =
+            PdfZoomHelper.clampZoom(_homeZoom * transform.zoomFactor);
         await _pdfController.setZoom(
           _pdfController.centerPosition,
           targetZoom,
@@ -1383,27 +1605,35 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         return;
       case PdfMarginCropMode.auto:
         final idx = (pageNumber - 1).clamp(0, doc.pages.length - 1);
-        Rect? bounds = _autoCropBoundsCache[pageNumber];
+        Rect? bounds = _cropCache.boundsForPage(
+          pageNumber,
+          useOddEven: _pdfConfig.useOddEvenCrop,
+        );
         if (bounds == null) {
-          bounds = await PdfMarginCropper.probePageContentBounds(doc.pages[idx]);
+          final probed =
+              await PdfMarginCropper.probePageContentBounds(doc.pages[idx]);
           if (!mounted || token != _cropApplyToken) return;
-          if (_autoCropBoundsCache.length >= 64) {
-            _autoCropBoundsCache.remove(_autoCropBoundsCache.keys.first);
-          }
-          _autoCropBoundsCache[pageNumber] = bounds;
+          _cropCache.recordPageBounds(pageNumber, probed);
+          bounds = _cropCache.boundsForPage(
+                pageNumber,
+                useOddEven: _pdfConfig.useOddEvenCrop,
+              ) ??
+              probed;
         }
         if (!mounted || token != _cropApplyToken || !_pdfController.isReady) {
           return;
         }
         final transform = PdfMarginCropper.computeAutoCropTransform(bounds);
-        final targetZoom = (_homeZoom * transform.zoomFactor).clamp(0.5, 6.0);
+        final targetZoom =
+            PdfZoomHelper.clampZoom(_homeZoom * transform.zoomFactor);
         final pageLayouts = _pdfController.layout.pageLayouts;
         Offset focusPoint = _pdfController.centerPosition;
         if (idx < pageLayouts.length) {
           final pageRect = pageLayouts[idx];
           focusPoint = Offset(
             pageRect.left + pageRect.width * transform.centerXRatio,
-            _pdfController.centerPosition.dy.clamp(pageRect.top, pageRect.bottom),
+            _pdfController.centerPosition.dy
+                .clamp(pageRect.top, pageRect.bottom),
           );
         }
         await _pdfController.setZoom(focusPoint, targetZoom);
@@ -1435,36 +1665,167 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     );
   }
 
-  void _openReflowSheet() {
+  void _openReflowMode() {
     if (!_isDocumentReady || _totalPages <= 0) return;
     _toggleChrome(false);
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (ctx) => SizedBox(
-        height: MediaQuery.of(ctx).size.height * 0.92,
-        child: PdfReflowSheet(
-          initialPage: _currentPage,
-          totalPages: _totalPages,
-          colorMode: _pdfConfig.colorMode,
-          initialFontSize: _pdfConfig.reflowFontSize,
-          loadPageRawText: (page) async {
-            final pageText =
-                await _annotationManager.loadPageStructuredText(page);
-            return pageText?.fullText ?? '';
-          },
-          onFontSizeChanged: (nextSize) {
-            final updated = _pdfConfig.copyWith(reflowFontSize: nextSize);
-            Prefs().pdfConfig = updated;
-            if (mounted) {
-              setState(() => _pdfConfig = updated);
-            }
-          },
-          onPageChanged: (page) => _goToPageInternal(page),
-        ),
-      ),
+    setState(() => _isReflowMode = true);
+  }
+
+  Future<List<String>> _loadReflowParagraphs(int page) async {
+    final doc = _document;
+    if (doc == null || page < 1 || page > doc.pages.length) return const [];
+    final pageText = await _annotationManager.loadPageStructuredText(page);
+    return PdfReflowFormatter.formatPdfPageText(
+      pageText,
+      pageWidth: doc.pages[page - 1].width,
     );
+  }
+
+  Future<void> _saveRegionNote({
+    required String content,
+    required String readerNote,
+    required int pageNumber,
+    required String color,
+    PdfRegionAnchor? regionAnchor,
+  }) async {
+    final now = DateTime.now();
+    final cfi = regionAnchor != null
+        ? PdfLocator.encodeRegionAnchor(
+            pageNumber: regionAnchor.pageNumber,
+            left: regionAnchor.left,
+            top: regionAnchor.top,
+            right: regionAnchor.right,
+            bottom: regionAnchor.bottom,
+          )
+        : PdfLocator.encodePageCfi(pageNumber);
+    final note = BookNote(
+      bookId: _book.id,
+      content: content,
+      cfi: cfi,
+      chapter: chapterTitle,
+      type: 'highlight',
+      color: color,
+      readerNote: readerNote.isEmpty ? null : readerNote,
+      createTime: now,
+      updateTime: now,
+    );
+    final insertedId = await bookNoteDao.save(note);
+    note.id = insertedId;
+    _annotationManager.upsertNote(note);
+    ref.invalidate(bookNotesControllerProvider(_book));
+  }
+
+  /// Resolves an unrotated marquee [viewportRect] into a normalized page-space
+  /// [PdfRegionAnchor] (`pdf-rect:v1:...`), handling zoom and rotation cleanly.
+  PdfRegionAnchor? _resolveViewportRectToRegionAnchor(Rect viewportRect) {
+    final doc = _document;
+    if (doc == null || !_pdfController.isReady) return null;
+
+    final docCorners = [
+      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.topLeft)),
+      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.topRight)),
+      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.bottomLeft)),
+      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.bottomRight)),
+    ];
+    final docRect = Rect.fromLTRB(
+      docCorners.map((p) => p.dx).reduce(math.min),
+      docCorners.map((p) => p.dy).reduce(math.min),
+      docCorners.map((p) => p.dx).reduce(math.max),
+      docCorners.map((p) => p.dy).reduce(math.max),
+    );
+
+    final pageLayouts = _pdfController.layout.pageLayouts;
+    int? bestIdx;
+    double bestArea = 0.0;
+    Rect? bestIntersect;
+    for (int i = 0; i < pageLayouts.length && i < doc.pages.length; i++) {
+      final pageRect = pageLayouts[i];
+      if (!pageRect.overlaps(docRect)) continue;
+      final inter = pageRect.intersect(docRect);
+      final area = math.max(0.0, inter.width) * math.max(0.0, inter.height);
+      if (area > bestArea) {
+        bestArea = area;
+        bestIdx = i;
+        bestIntersect = inter;
+      }
+    }
+    if (bestIdx == null || bestIntersect == null) return null;
+    final pageRect = pageLayouts[bestIdx];
+    if (pageRect.width <= 0 || pageRect.height <= 0) return null;
+
+    final left = ((bestIntersect.left - pageRect.left) / pageRect.width)
+        .clamp(0.0, 1.0);
+    final top = ((bestIntersect.top - pageRect.top) / pageRect.height)
+        .clamp(0.0, 1.0);
+    final right = ((bestIntersect.right - pageRect.left) / pageRect.width)
+        .clamp(0.0, 1.0);
+    final bottom = ((bestIntersect.bottom - pageRect.top) / pageRect.height)
+        .clamp(0.0, 1.0);
+    if ((right - left) < 0.008 || (bottom - top) < 0.008) return null;
+
+    return PdfRegionAnchor(
+      pageNumber: doc.pages[bestIdx].pageNumber,
+      left: left,
+      top: top,
+      right: right,
+      bottom: bottom,
+    );
+  }
+
+  /// Renders a saved [PdfRegionAnchor] directly via PDFium as PNG bytes so
+  /// tapping an existing scanned-PDF highlight can send its image to Vision AI.
+  Future<Uint8List?> _renderRegionAnchorPng(PdfRegionAnchor region) async {
+    final doc = _document;
+    if (doc == null ||
+        region.pageNumber < 1 ||
+        region.pageNumber > doc.pages.length) {
+      return null;
+    }
+    try {
+      final page = doc.pages[region.pageNumber - 1];
+      final safeW = page.width > 0 ? page.width : 595.0;
+      final safeH = page.height > 0 ? page.height : 842.0;
+      // Render at high-enough virtual full page scale so cropped region <= 1400px.
+      final regionW = math.max(0.02, region.right - region.left);
+      final regionH = math.max(0.02, region.bottom - region.top);
+      final scale = math.min(
+        3.0,
+        math.min(1200.0 / (safeW * regionW), 1200.0 / (safeH * regionH)),
+      );
+      final fullW = safeW * scale;
+      final fullH = safeH * scale;
+      final cropX = (region.left * fullW).round().clamp(0, fullW.round() - 1);
+      final cropY = (region.top * fullH).round().clamp(0, fullH.round() - 1);
+      final cropW = (regionW * fullW).round().clamp(4, fullW.round() - cropX);
+      final cropH = (regionH * fullH).round().clamp(4, fullH.round() - cropY);
+
+      final rendered = await page.render(
+        x: cropX,
+        y: cropY,
+        width: cropW,
+        height: cropH,
+        fullWidth: fullW,
+        fullHeight: fullH,
+        backgroundColor: 0xFFFFFFFF,
+      );
+      if (rendered == null) return null;
+      try {
+        final image = img.Image.fromBytes(
+          width: rendered.width,
+          height: rendered.height,
+          bytes: rendered.pixels.buffer,
+          bytesOffset: rendered.pixels.offsetInBytes,
+          numChannels: 4,
+          order: img.ChannelOrder.bgra,
+        );
+        return Uint8List.fromList(img.encodePng(image));
+      } finally {
+        rendered.dispose();
+      }
+    } catch (e, s) {
+      AnxLog.warning('PdfReadingPage: failed to render region PNG: $e', s);
+      return null;
+    }
   }
 
   /// Extracts any structured PDF text whose bounding box falls inside
@@ -1473,11 +1834,18 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final doc = _document;
     if (doc == null || !_pdfController.isReady) return '';
 
-    final topLeftDoc = _pdfController.localToDocument(viewportRect.topLeft);
-    final bottomRightDoc =
-        _pdfController.localToDocument(viewportRect.bottomRight);
-
-    final docRect = Rect.fromPoints(topLeftDoc, bottomRightDoc);
+    final docCorners = [
+      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.topLeft)),
+      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.topRight)),
+      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.bottomLeft)),
+      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.bottomRight)),
+    ];
+    final docRect = Rect.fromLTRB(
+      docCorners.map((p) => p.dx).reduce(math.min),
+      docCorners.map((p) => p.dy).reduce(math.min),
+      docCorners.map((p) => p.dx).reduce(math.max),
+      docCorners.map((p) => p.dy).reduce(math.max),
+    );
     final pageLayouts = _pdfController.layout.pageLayouts;
     final buf = StringBuffer();
 
@@ -1610,7 +1978,11 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       location,
       maxPage: _totalPages,
     );
-    if (anchor != null) {
+    final region = PdfLocator.decodeRegionAnchor(
+      location,
+      maxPage: _totalPages,
+    );
+    if (anchor != null || region != null) {
       unawaited(_jumpToSelectionLocation(location, recordHistory: true));
       return;
     }
@@ -1706,191 +2078,191 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
             child: Container(
               key: _viewerKey,
               color: viewerBg,
-              child: PdfViewer.file(
-                _book.fileFullPath,
-                controller: _pdfController,
-                initialPageNumber: _progressGuard.initialPageNumber,
-                passwordProvider: _requestPassword,
-                params: PdfViewerParams(
-                backgroundColor: viewerBg,
-                layoutStrategy: _buildLayoutStrategy(),
-                paging: _buildPaging(),
-                pageImageColorFilter: colorFilter,
-                onViewerReady: _onViewerReady,
-                onPageChanged: _onPageChanged,
-                onGeneralTap: _onGeneralTap,
-                linkHandlerParams: PdfLinkHandlerParams(
-                  onLinkTap: _onLinkTap,
-                ),
-                pagePaintCallbacks: [
-                  _searchSession.pageTextMatchPaintCallback,
-                  _annotationManager.paintPage,
-                ],
-                textSelectionParams: const PdfTextSelectionParams(
-                  enabled: true,
-                  showContextMenuAutomatically: true,
-                ),
-                buildContextMenu: (ctx, params) => _PdfSelectionMenuHost(
-                  params: params,
-                  book: _book,
-                  chapterTitle: chapterTitle,
-                  onNoteSaved: (note) {
-                    _annotationManager.upsertNote(note);
-                    ref.invalidate(bookNotesControllerProvider(_book));
-                  },
-                  onNoteDeleted: (note) {
-                    if (note.id != null) {
-                      _annotationManager.removeNoteById(note.id!);
-                    } else {
-                      _annotationManager.removeNoteByCfi(note.cfi);
-                    }
-                    ref.invalidate(bookNotesControllerProvider(_book));
-                  },
-                  onAskAi: (text) => _showAiChat(content: text),
-                  onNarrateFromHere: (cfi) => _startTts(fromLocation: cfi),
-                ),
-                loadingBannerBuilder: (ctx, bytesDownloaded, totalBytes) =>
-                    const Center(child: CircularProgressIndicator()),
-                errorBannerBuilder: (ctx, error, stackTrace, documentRef) =>
-                    Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.error_outline, size: 48),
-                        const SizedBox(height: 12),
-                        Text(
-                          error.toString(),
-                          textAlign: TextAlign.center,
+              child: RotatedBox(
+                quarterTurns: _pdfConfig.rotationQuarterTurns,
+                child: PdfViewer.file(
+                  _book.fileFullPath,
+                  key: _pdfViewerInnerKey,
+                  controller: _pdfController,
+                  initialPageNumber: _progressGuard.initialPageNumber,
+                  passwordProvider: _requestPassword,
+                  params: PdfViewerParams(
+                    backgroundColor: viewerBg,
+                    layoutStrategy: _buildLayoutStrategy(),
+                    panAxis: _buildPanAxis(),
+                    paging: _buildPaging(),
+                    pageImageColorFilter: colorFilter,
+                    onViewerReady: _onViewerReady,
+                    onPageChanged: _onPageChanged,
+                    onGeneralTap: _onGeneralTap,
+                    linkHandlerParams: PdfLinkHandlerParams(
+                      onLinkTap: _onLinkTap,
+                    ),
+                    pagePaintCallbacks: [
+                      _searchSession.pageTextMatchPaintCallback,
+                      _annotationManager.paintPage,
+                    ],
+                    textSelectionParams: const PdfTextSelectionParams(
+                      enabled: true,
+                      showContextMenuAutomatically: true,
+                    ),
+                    buildContextMenu: (ctx, params) => Positioned.fill(
+                      key: const Key('anxPdfContextMenuFill'),
+                      child: PdfSelectionMenuHost(
+                        params: params,
+                        controller: _pdfController,
+                        book: _book,
+                        chapterTitle: chapterTitle,
+                        onNoteSaved: (note) {
+                          _annotationManager.upsertNote(note);
+                          ref.invalidate(bookNotesControllerProvider(_book));
+                        },
+                        onNoteDeleted: (note) {
+                          if (note.id != null) {
+                            _annotationManager.removeNoteById(note.id!);
+                          } else {
+                            _annotationManager.removeNoteByCfi(note.cfi);
+                          }
+                          ref.invalidate(bookNotesControllerProvider(_book));
+                        },
+                        onAskAi: (text) => _showAiChat(content: text),
+                        onNarrateFromHere: (cfi) =>
+                            _startTts(fromLocation: cfi),
+                      ),
+                    ),
+                    loadingBannerBuilder: (ctx, bytesDownloaded, totalBytes) =>
+                        const Center(child: CircularProgressIndicator()),
+                    errorBannerBuilder: (ctx, error, stackTrace, documentRef) =>
+                        Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.error_outline, size: 48),
+                            const SizedBox(height: 12),
+                            Text(
+                              error.toString(),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 16),
+                            FilledButton(
+                              onPressed: _handleBackNavigation,
+                              child: Text(L10n.of(ctx).commonOk),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 16),
-                        FilledButton(
-                          onPressed: _handleBackNavigation,
-                          child: Text(L10n.of(ctx).commonOk),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
           ),
-          ),
 
-          // Subtle bottom page indicator when chrome is hidden
-          if (_chromeHidden && _isDocumentReady && _totalPages > 0)
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: MediaQuery.of(context).padding.bottom + 6,
-              child: IgnorePointer(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        chapterTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: _pdfConfig.colorMode == PdfColorMode.darkInvert
-                              ? Colors.white54
-                              : Colors.black45,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Text(
-                      '$_currentPage / $_totalPages  (${(_percentage * 100).toStringAsFixed(1)}%)',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: _pdfConfig.colorMode == PdfColorMode.darkInvert
-                            ? Colors.white54
-                            : Colors.black45,
-                      ),
-                    ),
-                  ],
-                ),
+          // Full-screen pure-text reflow reader view (2-column aware)
+          if (_isReflowMode && _isDocumentReady && _totalPages > 0)
+            Positioned.fill(
+              child: PdfReflowSheet(
+                initialPage: _currentPage,
+                totalPages: _totalPages,
+                colorMode: _pdfConfig.colorMode,
+                initialFontSize: _pdfConfig.reflowFontSize,
+                loadPageParagraphs: _loadReflowParagraphs,
+                onFontSizeChanged: (nextSize) {
+                  _updatePdfConfig(
+                    _pdfConfig.copyWith(reflowFontSize: nextSize),
+                  );
+                },
+                onPageChanged: (page) => _goToPageInternal(page),
+                onClose: () => setState(() => _isReflowMode = false),
+                onAskAi: EnvVar.enableAIFeature
+                    ? (prompt) {
+                        setState(() => _isReflowMode = false);
+                        _showAiChat(content: prompt);
+                      }
+                    : null,
               ),
             ),
 
+          // Subtle bottom page indicator when chrome is hidden
+          if (_chromeHidden &&
+              !_isReflowMode &&
+              _isDocumentReady &&
+              _totalPages > 0)
+            PdfBottomPageIndicator(
+              chapterTitle: chapterTitle,
+              currentPage: _currentPage,
+              totalPages: _totalPages,
+              percentage: _percentage,
+              colorMode: _pdfConfig.colorMode,
+              rotationQuarterTurns: _pdfConfig.rotationQuarterTurns,
+              horizontalScrollLock: _pdfConfig.horizontalScrollLock &&
+                  _pdfConfig.viewMode == PdfViewMode.verticalScroll,
+            ),
+
           // Navigation history back/forward capsule
-          if (_showHistoryCapsule &&
-              (_backHistory.isNotEmpty || _forwardHistory.isNotEmpty))
-            Positioned(
-              left: 16,
-              bottom: MediaQuery.of(context).padding.bottom + 32,
-              child: Material(
-                elevation: 3,
-                borderRadius: BorderRadius.circular(24),
-                color: Theme.of(context)
-                    .colorScheme
-                    .surfaceContainerHigh
-                    .withValues(alpha: 0.92),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_backHistory.isNotEmpty)
-                      IconButton(
-                        icon: const Icon(Icons.arrow_back, size: 18),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _goBackHistory,
-                      ),
-                    if (_forwardHistory.isNotEmpty)
-                      IconButton(
-                        icon: const Icon(Icons.arrow_forward, size: 18),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _goForwardHistory,
-                      ),
-                    IconButton(
-                      icon: const Icon(Icons.close, size: 16),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () =>
-                          setState(() => _showHistoryCapsule = false),
-                    ),
-                  ],
-                ),
-              ),
+          if (_showHistoryCapsule && !_isReflowMode && _navHistory.hasHistory)
+            PdfHistoryCapsule(
+              canGoBack: _navHistory.canGoBack,
+              canGoForward: _navHistory.canGoForward,
+              onBack: _goBackHistory,
+              onForward: _goForwardHistory,
+              onDismiss: () => setState(() => _showHistoryCapsule = false),
             ),
 
           // Context menu for tapping an existing persisted annotation
           if (_tappedNote != null && _tappedNoteAnchor != null)
             Positioned.fill(
               child: LayoutBuilder(
-                builder: (ctx, constraints) => PdfContextMenuOverlay(
-                  book: _book,
-                  chapterTitle: _tappedNote!.chapter.isNotEmpty
-                      ? _tappedNote!.chapter
-                      : chapterTitle,
-                  selectedText: _tappedNote!.content,
-                  anchorCfi: _tappedNote!.cfi,
-                  anchorPoint: _tappedNoteAnchor!,
-                  viewportSize: constraints.biggest,
-                  existingNoteId: _tappedNote!.id,
-                  allowCopy: _document?.permissions?.allowsCopying != false,
-                  onNoteSaved: (note) {
-                    _annotationManager.upsertNote(note);
-                    ref.invalidate(bookNotesControllerProvider(_book));
-                  },
-                  onNoteDeleted: (note) {
-                    if (note.id != null) {
-                      _annotationManager.removeNoteById(note.id!);
-                    } else {
-                      _annotationManager.removeNoteByCfi(note.cfi);
-                    }
-                    ref.invalidate(bookNotesControllerProvider(_book));
-                  },
-                  onAskAi: (text) => _showAiChat(content: text),
-                  onNarrateFromHere: (cfi) => _startTts(fromLocation: cfi),
-                  onDismiss: () {
-                    setState(() {
-                      _tappedNote = null;
-                      _tappedNoteAnchor = null;
-                    });
-                  },
-                ),
+                builder: (ctx, constraints) {
+                  final tappedNote = _tappedNote!;
+                  return PdfContextMenuOverlay(
+                    book: _book,
+                    chapterTitle: tappedNote.chapter.isNotEmpty
+                        ? tappedNote.chapter
+                        : chapterTitle,
+                    selectedText: tappedNote.content,
+                    anchorCfi: tappedNote.cfi,
+                    anchorPoint: _tappedNoteAnchor!,
+                    selectionBottomY: _tappedNoteBottomY,
+                    viewportSize: constraints.biggest,
+                    existingNoteId: tappedNote.id,
+                    allowCopy: _document?.permissions?.allowsCopying != false,
+                    onNoteSaved: (note) {
+                      _annotationManager.upsertNote(note);
+                      ref.invalidate(bookNotesControllerProvider(_book));
+                    },
+                    onNoteDeleted: (note) {
+                      if (note.id != null) {
+                        _annotationManager.removeNoteById(note.id!);
+                      } else {
+                        _annotationManager.removeNoteByCfi(note.cfi);
+                      }
+                      ref.invalidate(bookNotesControllerProvider(_book));
+                    },
+                    onAskAi: (text) async {
+                      final region = PdfLocator.decodeRegionAnchor(
+                        tappedNote.cfi,
+                        maxPage: _totalPages > 0 ? _totalPages : null,
+                      );
+                      Uint8List? regionPng;
+                      if (region != null) {
+                        regionPng = await _renderRegionAnchorPng(region);
+                      }
+                      if (!mounted) return;
+                      _showAiChat(content: text, imageBytes: regionPng);
+                    },
+                    onNarrateFromHere: (cfi) => _startTts(fromLocation: cfi),
+                    onDismiss: () {
+                      setState(() {
+                        _tappedNote = null;
+                        _tappedNoteAnchor = null;
+                        _tappedNoteBottomY = null;
+                      });
+                    },
+                  );
+                },
               ),
             ),
           if (_isRegionCaptureActive)
@@ -1900,7 +2272,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               currentPage: _currentPage,
               allowCopyText: _document?.permissions?.allowsCopying != false,
               extractTextInViewportRect: _extractTextInViewportRect,
-              onAskAi: (prompt) => _showAiChat(content: prompt),
+              resolveRegionAnchor: _resolveViewportRectToRegionAnchor,
+              onAskAi: (prompt, {imageBytes}) =>
+                  _showAiChat(content: prompt, imageBytes: imageBytes),
+              onSaveRegionNote: _saveRegionNote,
               onClose: () => setState(() => _isRegionCaptureActive = false),
             ),
         ],
@@ -1920,91 +2295,52 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           ),
           Column(
             children: [
-              AppBar(
-                title: Text(_book.title, overflow: TextOverflow.ellipsis),
-                leading: IconButton(
-                  icon: const Icon(Icons.arrow_back),
-                  onPressed: _handleBackNavigation,
-                ),
-                actions: [
-                  IconButton(
-                    tooltip: l10n.pdfThumbnails,
-                    icon: const Icon(Icons.grid_view_outlined),
-                    onPressed: !_isDocumentReady
-                        ? null
-                        : () => _openThumbnailGrid(bookmarks),
-                  ),
-                  IconButton(
-                    tooltip: l10n.pdfRegionCapture,
-                    icon: const Icon(Icons.crop),
-                    onPressed: !_isDocumentReady
-                        ? null
-                        : () {
-                            _toggleChrome(false);
-                            setState(() => _isRegionCaptureActive = true);
-                          },
-                  ),
-                  if (EnvVar.enableAIFeature)
-                    IconButton(
-                      tooltip: l10n.aiChat,
-                      icon: const Icon(Icons.auto_awesome),
-                      onPressed: () {
-                        if (_aiChat != null) {
-                          setState(() => _aiChat = null);
-                          return;
-                        }
-                        _toggleChrome(false);
-                        _showAiChat();
-                      },
+              PdfTopAppBar(
+                title: _book.title,
+                isDocumentReady: _isDocumentReady,
+                currentZoom:
+                    _pdfController.isReady ? _pdfController.currentZoom : 1.0,
+                currentBookmarkExists: currentBookmarkExists,
+                onBack: _handleBackNavigation,
+                onZoomOut: () => _zoomBy(0.8),
+                onResetZoom: _resetZoom,
+                onZoomIn: () => _zoomBy(1.25),
+                onRotateClockwise: _rotateClockwise,
+                onOpenThumbnails: () => _openThumbnailGrid(bookmarks),
+                onStartRegionCapture: () {
+                  _toggleChrome(false);
+                  setState(() => _isRegionCaptureActive = true);
+                },
+                onToggleAiChat: () {
+                  if (_aiChat != null) {
+                    setState(() => _aiChat = null);
+                    return;
+                  }
+                  _toggleChrome(false);
+                  _showAiChat();
+                },
+                onCopyChapterContent: () async {
+                  try {
+                    final content = await _extractCurrentChapterText();
+                    if (content.isNotEmpty) {
+                      await Clipboard.setData(ClipboardData(text: content));
+                    }
+                    AnxToast.show(
+                      l10n.readingPageCopiedCharacters(content.length),
+                    );
+                  } catch (_) {
+                    AnxToast.show(l10n.readingPageErrorCopyingContent);
+                  }
+                },
+                onToggleBookmark: () => _toggleCurrentPageBookmark(bookmarks),
+                onOpenBookDetails: () {
+                  Navigator.push(
+                    context,
+                    CupertinoPageRoute(
+                      builder: (_) => BookDetail(book: _book),
                     ),
-                  IconButton(
-                    icon: const Icon(Icons.copy),
-                    tooltip: l10n.readingPageCopyChapterContent,
-                    onPressed: !_isDocumentReady
-                        ? null
-                        : () async {
-                            try {
-                              final content =
-                                  await _extractCurrentChapterText();
-                              if (content.isNotEmpty) {
-                                await Clipboard.setData(
-                                  ClipboardData(text: content),
-                                );
-                              }
-                              AnxToast.show(
-                                l10n.readingPageCopiedCharacters(
-                                  content.length,
-                                ),
-                              );
-                            } catch (_) {
-                              AnxToast.show(l10n.readingPageErrorCopyingContent);
-                            }
-                          },
-                  ),
-                  IconButton(
-                    tooltip: l10n.readingPageBookmark,
-                    onPressed: !_isDocumentReady
-                        ? null
-                        : () => _toggleCurrentPageBookmark(bookmarks),
-                    icon: Icon(
-                      currentBookmarkExists
-                          ? Icons.bookmark
-                          : Icons.bookmark_border,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: l10n.readingPageBookDetails,
-                    icon: const Icon(EvaIcons.more_vertical),
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        CupertinoPageRoute(
-                          builder: (_) => BookDetail(book: _book),
-                        ),
-                      );
-                    },
-                  ),
-                ],
+                  );
+                },
               ),
               const Spacer(),
               BottomSheet(
@@ -2103,6 +2439,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               onStartSearch: _startSearch,
               onCancelSearch: _cancelSearch,
               onClearSearch: _clearSearch,
+              focusSearchToken: _drawerFocusSearchToken,
               onCloseDrawer: () {
                 _toggleChrome(false);
                 _scaffoldKey.currentState?.closeDrawer();
@@ -2161,13 +2498,35 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       case _PdfBottomPanelType.none:
         return const SizedBox.shrink();
       case _PdfBottomPanelType.notes:
-        return ReadingNotes(book: _book);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.tonalIcon(
+                  icon: const Icon(Icons.crop, size: 18),
+                  label: Text(L10n.of(context).pdfAreaNoteAction),
+                  onPressed: _isDocumentReady
+                      ? () {
+                          _toggleChrome(false);
+                          setState(() => _isRegionCaptureActive = true);
+                        }
+                      : null,
+                ),
+              ),
+            ),
+            Flexible(child: ReadingNotes(book: _book)),
+          ],
+        );
       case _PdfBottomPanelType.progress:
         return PdfProgressPanel(
           currentPage: _currentPage,
           totalPages: _totalPages,
           chapterTitle: chapterTitle,
           isDocumentReady: _isDocumentReady,
+          document: _document,
           onGoToPage: (p) => _goToPageInternal(p),
           onPrevChapter: _prevChapter,
           onNextChapter: _nextChapter,
@@ -2181,20 +2540,23 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           config: _pdfConfig,
           currentZoom: _pdfController.isReady ? _pdfController.currentZoom : 1.0,
           isDocumentReady: _isDocumentReady,
-          onConfigChanged: (next) {
-            final cropChanged = next.marginCropMode != _pdfConfig.marginCropMode ||
-                (next.marginCropMode == PdfMarginCropMode.manual &&
-                    next.manualCropPercent != _pdfConfig.manualCropPercent);
-            Prefs().pdfConfig = next;
-            setState(() => _pdfConfig = next);
-            if (cropChanged) {
-              unawaited(_applyMarginCropForPage(_currentPage));
-            }
+          hasCustomBookConfig: Prefs().hasCustomPdfConfigForBook(_book.id),
+          onConfigChanged: _updatePdfConfig,
+          onSaveAsGlobalDefault: () {
+            Prefs().pdfConfig = _pdfConfig;
+            AnxToast.show(L10n.of(context).pdfConfigSaveAsGlobal);
+          },
+          onResetToGlobalDefault: () {
+            Prefs().resetPdfConfigForBook(_book.id);
+            final global = Prefs().pdfConfig;
+            _cropCache.clear();
+            setState(() => _pdfConfig = global);
+            unawaited(_applyMarginCropForPage(_currentPage));
           },
           onZoomIn: () => _zoomBy(1.25),
           onZoomOut: () => _zoomBy(0.8),
           onResetZoom: _resetZoom,
-          onOpenReflow: _openReflowSheet,
+          onOpenReflow: _openReflowMode,
         );
       case _PdfBottomPanelType.tts:
         return PdfTtsPanel(
@@ -2214,213 +2576,5 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           },
         );
     }
-  }
-}
-
-/// Subclass of [PdfTextSearchSession] that observes every page loaded during
-/// the actual full-document search scan so we only report "no searchable text
-/// layer" when 100% of pages were scanned and confirmed empty (zero sampling
-/// false positives on hybrid PDFs).
-class _TrackingPdfTextSearchSession extends PdfTextSearchSession {
-  _TrackingPdfTextSearchSession(
-    super.controller, {
-    super.contextLength,
-    super.useCompactText,
-  });
-
-  int _observedSessionId = -1;
-  final Set<int> _observedPages = {};
-  bool _observedNonEmptyText = false;
-
-  void _syncObservationSession() {
-    if (_observedSessionId != searchSession) {
-      _observedSessionId = searchSession;
-      _observedPages.clear();
-      _observedNonEmptyText = false;
-    }
-  }
-
-  bool get confirmedNoTextLayer {
-    final total = totalPageCount ?? 0;
-    return isSearchComplete &&
-        total > 0 &&
-        _observedSessionId == searchSession &&
-        _observedPages.length == total &&
-        !_observedNonEmptyText;
-  }
-
-  @override
-  void resetTextSearch() {
-    _observedPages.clear();
-    _observedNonEmptyText = false;
-    _observedSessionId = -1;
-    super.resetTextSearch();
-  }
-
-  @override
-  Future<String?> loadSearchText({required int pageNumber}) async {
-    final sessionAtStart = searchSession;
-    final text = await super.loadSearchText(pageNumber: pageNumber);
-    if (text != null && searchSession == sessionAtStart) {
-      _syncObservationSession();
-      _observedPages.add(pageNumber);
-      if (text.trim().isNotEmpty) {
-        _observedNonEmptyText = true;
-      }
-    }
-    return text;
-  }
-
-  @override
-  Future<PdfPageText?> loadText({required int pageNumber}) async {
-    final sessionAtStart = searchSession;
-    final pageText = await super.loadText(pageNumber: pageNumber);
-    if (pageText != null && searchSession == sessionAtStart) {
-      _syncObservationSession();
-      _observedPages.add(pageNumber);
-      if (pageText.fullText.trim().isNotEmpty) {
-        _observedNonEmptyText = true;
-      }
-    }
-    return pageText;
-  }
-}
-
-/// Bridges `PdfViewerParams.buildContextMenu` to [PdfContextMenuOverlay],
-/// asynchronously resolving the structured-text selection ranges (`PdfPageTextRange`)
-/// into a canonical `pdf-sel:v1:...` anchor and surrounding context text.
-class _PdfSelectionMenuHost extends StatefulWidget {
-  const _PdfSelectionMenuHost({
-    required this.params,
-    required this.book,
-    required this.chapterTitle,
-    required this.onNoteSaved,
-    required this.onNoteDeleted,
-    required this.onAskAi,
-    required this.onNarrateFromHere,
-  });
-
-  final PdfViewerContextMenuBuilderParams params;
-  final Book book;
-  final String chapterTitle;
-  final ValueChanged<BookNote> onNoteSaved;
-  final ValueChanged<BookNote> onNoteDeleted;
-  final ValueChanged<String> onAskAi;
-  final Future<void> Function(String anchorCfi) onNarrateFromHere;
-
-  @override
-  State<_PdfSelectionMenuHost> createState() => _PdfSelectionMenuHostState();
-}
-
-class _PdfSelectionMenuHostState extends State<_PdfSelectionMenuHost> {
-  String _selectedText = '';
-  String _anchorCfi = '';
-  String? _contextText;
-  bool _isCrossPageSelection = false;
-  bool _loaded = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _resolveSelection();
-  }
-
-  @override
-  void didUpdateWidget(covariant _PdfSelectionMenuHost oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.params.anchorA != widget.params.anchorA ||
-        oldWidget.params.anchorB != widget.params.anchorB) {
-      _resolveSelection();
-    }
-  }
-
-  Future<void> _resolveSelection() async {
-    final delegate = widget.params.textSelectionDelegate;
-    if (!delegate.hasSelectedText) {
-      if (mounted) setState(() => _loaded = true);
-      return;
-    }
-
-    try {
-      final ranges = await delegate.getSelectedTextRanges();
-      final text = (await delegate.getSelectedText()).trim();
-      String anchor = '';
-      String? contextText;
-      bool isCrossPage = false;
-
-      if (ranges.isNotEmpty) {
-        final first = ranges.first;
-        final last = ranges.last;
-        final pageSpan = (last.pageNumber - first.pageNumber).abs() + 1;
-        isCrossPage =
-            pageSpan > PdfAnnotationManager.maxCrossPageSpan;
-        if (!isCrossPage) {
-          anchor = PdfLocator.encodeSelectionAnchor(
-            startPage: first.pageNumber,
-            startOffset: first.start,
-            endPage: last.pageNumber,
-            endOffset: last.end,
-          );
-        }
-
-        final fullText = first.pageText.fullText;
-        final ctxStart = math.max(0, first.start - 120);
-        final ctxEnd = math.min(
-          fullText.length,
-          (first.pageNumber == last.pageNumber ? last.end : first.end) + 120,
-        );
-        contextText = fullText
-            .substring(ctxStart, ctxEnd)
-            .replaceAll(RegExp(r'\s+'), ' ')
-            .trim();
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _selectedText = text;
-        _anchorCfi = anchor;
-        _contextText = contextText;
-        _isCrossPageSelection = isCrossPage;
-        _loaded = true;
-      });
-    } catch (_) {
-      if (mounted) setState(() => _loaded = true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!_loaded || _selectedText.isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    final anchorPoint = widget.params.anchorB != null
-        ? Offset(
-            (widget.params.anchorA.dx + widget.params.anchorB!.dx) / 2,
-            math.min(widget.params.anchorA.dy, widget.params.anchorB!.dy),
-          )
-        : widget.params.anchorA;
-
-    return LayoutBuilder(
-      builder: (ctx, constraints) => PdfContextMenuOverlay(
-        book: widget.book,
-        chapterTitle: widget.chapterTitle,
-        selectedText: _selectedText,
-        anchorCfi: _anchorCfi,
-        anchorPoint: anchorPoint,
-        viewportSize: constraints.biggest,
-        contextText: _contextText,
-        allowCopy: widget.params.textSelectionDelegate.isCopyAllowed,
-        isCrossPageSelection: _isCrossPageSelection,
-        onNoteSaved: widget.onNoteSaved,
-        onNoteDeleted: widget.onNoteDeleted,
-        onAskAi: widget.onAskAi,
-        onNarrateFromHere: widget.onNarrateFromHere,
-        onDismiss: () {
-          widget.params.dismissContextMenu();
-          widget.params.textSelectionDelegate.clearTextSelection();
-        },
-      ),
-    );
   }
 }

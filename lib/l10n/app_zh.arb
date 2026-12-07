@@ -1033,5 +1033,27 @@
   "pdfMarginCropAuto": "自动",
   "pdfMarginCropManual": "手动",
   "pdfPrevPage": "上一页",
-  "pdfNextPage": "下一页"
+  "pdfNextPage": "下一页",
+  "pdfRotatePage": "旋转页面",
+  "pdfReadingDirection": "阅读方向",
+  "pdfDirectionLtr": "从左到右",
+  "pdfDirectionRtl": "从右到左",
+  "pdfHorizontalScrollLock": "锁定水平滚动",
+  "pdfOddEvenCrop": "奇偶页独立切白边",
+  "pdfConfigScopePerBook": "当前书籍专属配置",
+  "pdfConfigSaveAsGlobal": "设为全局默认",
+  "pdfConfigResetToGlobal": "恢复全局默认",
+  "pdfSaveRegionNote": "存为笔记",
+  "pdfRegionNoteDefaultContent": "区域摘录（第 {page} 页）",
+  "@pdfRegionNoteDefaultContent": {
+    "placeholders": {
+      "page": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfRegionNoteSaved": "已保存到笔记",
+  "pdfReflowExit": "返回原版",
+  "pdfAreaNoteAction": "框选笔记 / 截屏问 AI",
+  "aiAttachedImage": "已附带截屏图片"
 }

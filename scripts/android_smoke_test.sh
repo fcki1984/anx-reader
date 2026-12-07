@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APK="${1:?Usage: android_smoke_test.sh <path-to-x86_64-apk>}"
+APK="${1:?Usage: android_smoke_test.sh <path-to-x86_64-apk> [--run-pdf-e2e]}"
+RUN_PDF_E2E="${2:-}"
 ls -lh "$APK"
 
 # Suppress background ANR dialogs (such as Pixel Launcher during cold emulator boot).
@@ -235,4 +236,15 @@ if labeled_nodes < 1 and not (splash_exited and fully_drawn):
     )
 PY
 
-echo "Android emulator smoke test PASSED!"
+echo "Android emulator release APK smoke test PASSED!"
+
+if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
+  echo "=== Phase 2: Native PDFium & PdfReadingPage On-Device E2E Test ==="
+  # Uninstall release APK first so debug-signed integration_test APK never hits
+  # INSTALL_FAILED_UPDATE_INCOMPATIBLE when custom release keystore is enabled.
+  adb uninstall com.anxcye.anx_reader || true
+  DEVICE_ID="$(adb devices | awk '$2=="device" {print $1; exit}')"
+  echo "Running integration_test/pdf_e2e_test.dart on device: ${DEVICE_ID:-emulator-5554}"
+  flutter test integration_test/pdf_e2e_test.dart -d "${DEVICE_ID:-emulator-5554}"
+  echo "Android emulator PDF E2E integration test PASSED!"
+fi

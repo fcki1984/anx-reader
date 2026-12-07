@@ -2,7 +2,10 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/constants/note_annotations.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/save_img.dart';
@@ -14,8 +17,8 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 /// Fullscreen interactive marquee selection overlay for capturing a rectangular
-/// region of the current PDF viewport (ideal for scanned formulas, diagrams,
-/// tables, and charts).
+/// region of the current PDF viewport (ideal for scanned/image-only PDF notes,
+/// persistent area highlights, formulas, diagrams, and multimodal Vision AI).
 class PdfRegionCaptureOverlay extends StatefulWidget {
   const PdfRegionCaptureOverlay({
     super.key,
@@ -24,7 +27,9 @@ class PdfRegionCaptureOverlay extends StatefulWidget {
     required this.currentPage,
     required this.allowCopyText,
     required this.extractTextInViewportRect,
+    this.resolveRegionAnchor,
     required this.onAskAi,
+    this.onSaveRegionNote,
     required this.onClose,
   });
 
@@ -33,7 +38,15 @@ class PdfRegionCaptureOverlay extends StatefulWidget {
   final int currentPage;
   final bool allowCopyText;
   final Future<String> Function(Rect viewportRect) extractTextInViewportRect;
-  final ValueChanged<String> onAskAi;
+  final PdfRegionAnchor? Function(Rect viewportRect)? resolveRegionAnchor;
+  final void Function(String prompt, {Uint8List? imageBytes}) onAskAi;
+  final Future<void> Function({
+    required String content,
+    required String readerNote,
+    required int pageNumber,
+    required String color,
+    PdfRegionAnchor? regionAnchor,
+  })? onSaveRegionNote;
   final VoidCallback onClose;
 
   @override
@@ -67,7 +80,7 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
       }
 
       final pixelRatio =
-          math.min(3.0, MediaQuery.of(context).devicePixelRatio * 1.5);
+          math.min(2.5, MediaQuery.of(context).devicePixelRatio);
       final fullImage = await boundary.toImage(pixelRatio: pixelRatio);
       Uint8List? pngBytes;
       try {
@@ -77,16 +90,25 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
           (rect.right * pixelRatio).clamp(0.0, fullImage.width.toDouble()),
           (rect.bottom * pixelRatio).clamp(0.0, fullImage.height.toDouble()),
         );
-        final outW = srcRect.width.round();
-        final outH = srcRect.height.round();
-        if (outW > 2 && outH > 2) {
+        final rawW = srcRect.width.round();
+        final rawH = srcRect.height.round();
+        if (rawW > 2 && rawH > 2) {
+          // Cap max output dimension at 1600px so screenshots stay crisp for
+          // Vision AI OCR/formulas while remaining fast & memory-safe.
+          const maxDim = 1600.0;
+          final scale = math.min(
+            1.0,
+            maxDim / math.max(rawW.toDouble(), rawH.toDouble()),
+          );
+          final outW = math.max(2, (rawW * scale).round());
+          final outH = math.max(2, (rawH * scale).round());
           final recorder = ui.PictureRecorder();
           final canvas = Canvas(recorder);
           canvas.drawImageRect(
             fullImage,
             srcRect,
             Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
-            Paint(),
+            Paint()..filterQuality = FilterQuality.medium,
           );
           final picture = recorder.endRecording();
           final cropped = await picture.toImage(outW, outH);
@@ -107,12 +129,14 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
         return;
       }
 
+      final regionAnchor = widget.resolveRegionAnchor?.call(rect);
       final extractedText = (await widget.extractTextInViewportRect(rect)).trim();
       if (!mounted) return;
 
       await _showCapturePreviewSheet(
         pngBytes: pngBytes,
         extractedText: extractedText,
+        regionAnchor: regionAnchor,
       );
     } finally {
       if (mounted) {
@@ -124,132 +148,234 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
   Future<void> _showCapturePreviewSheet({
     required Uint8List pngBytes,
     required String extractedText,
+    PdfRegionAnchor? regionAnchor,
   }) async {
     final l10n = L10n.of(context);
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Text(
-                    '${l10n.pdfRegionCapture} · Page ${widget.currentPage}',
-                    style: Theme.of(ctx).textTheme.titleMedium,
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.of(ctx).pop(),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(ctx).size.height * 0.42,
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
-                    child: InteractiveViewer(
-                      child: Image.memory(pngBytes, fit: BoxFit.contain),
-                    ),
-                  ),
-                ),
-              ),
-              if (extractedText.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Container(
-                  constraints: const BoxConstraints(maxHeight: 96),
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Theme.of(ctx).colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      extractedText,
-                      style: Theme.of(ctx).textTheme.bodySmall,
-                    ),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.end,
-                children: [
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.save_alt, size: 18),
-                    label: Text(l10n.commonSave),
-                    onPressed: () async {
-                      final safeName = widget.bookTitle
-                          .replaceAll(RegExp(r'[^\w\u4e00-\u9fa5]+'), '_')
-                          .trim();
-                      final stem =
-                          '${safeName.isEmpty ? 'pdf' : safeName}_p${widget.currentPage}';
-                      await SaveImg.downloadImg(pngBytes, 'png', stem);
-                    },
-                  ),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.share, size: 18),
-                    label: Text(l10n.contextMenuShare),
-                    onPressed: () async {
-                      final cacheDir = await getAnxCacheDir();
-                      final tempPath = p.join(
-                        cacheDir.path,
-                        'pdf_capture_p${widget.currentPage}_${DateTime.now().millisecondsSinceEpoch}.png',
-                      );
-                      final file = File(tempPath);
-                      await file.writeAsBytes(pngBytes, flush: true);
-                      await shareFile(
-                        file: file,
-                        title: '${widget.bookTitle} - Page ${widget.currentPage}',
-                      );
-                    },
-                  ),
-                  if (extractedText.isNotEmpty && widget.allowCopyText)
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.copy, size: 18),
-                      label: Text(l10n.contextMenuCopy),
-                      onPressed: () async {
-                        await Clipboard.setData(
-                          ClipboardData(text: extractedText),
-                        );
-                        AnxToast.show(l10n.notesPageCopied);
-                      },
-                    ),
-                  if (EnvVar.enableAIFeature)
-                    FilledButton.icon(
-                      icon: const Icon(Icons.auto_awesome, size: 18),
-                      label: Text(l10n.navBarAI),
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        widget.onClose();
-                        final prompt = extractedText.isNotEmpty
-                            ? '[Page ${widget.currentPage}]\n$extractedText'
-                            : l10n.pdfRegionCaptureAiPrompt(
-                                widget.bookTitle,
-                                widget.currentPage,
+    final targetPage = regionAnchor?.pageNumber ?? widget.currentPage;
+    final noteController = TextEditingController();
+    String selectedColor = notesColors.contains(Prefs().annotationColor)
+        ? Prefs().annotationColor
+        : notesColors.first;
+
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(16, 12, 16, 16 + bottomInset),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            '${l10n.pdfRegionCapture} · Page $targetPage',
+                            style: Theme.of(ctx).textTheme.titleMedium,
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            icon: const Icon(Icons.close),
+                            onPressed: () => Navigator.of(ctx).pop(),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: MediaQuery.of(ctx).size.height * 0.32,
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            color: Theme.of(ctx)
+                                .colorScheme
+                                .surfaceContainerHighest,
+                            child: InteractiveViewer(
+                              child:
+                                  Image.memory(pngBytes, fit: BoxFit.contain),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (extractedText.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          constraints: const BoxConstraints(maxHeight: 84),
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color:
+                                Theme.of(ctx).colorScheme.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: SingleChildScrollView(
+                            child: SelectableText(
+                              extractedText,
+                              style: Theme.of(ctx).textTheme.bodySmall,
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (widget.onSaveRegionNote != null) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            for (final hex in notesColors)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: GestureDetector(
+                                  onTap: () => setSheetState(
+                                    () => selectedColor = hex,
+                                  ),
+                                  child: Container(
+                                    width: 26,
+                                    height: 26,
+                                    decoration: BoxDecoration(
+                                      color: Color(int.parse('0xFF$hex')),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: selectedColor == hex
+                                            ? Theme.of(ctx)
+                                                .colorScheme
+                                                .onSurface
+                                            : Colors.transparent,
+                                        width: 2.2,
+                                      ),
+                                    ),
+                                    child: selectedColor == hex
+                                        ? const Icon(
+                                            Icons.check,
+                                            size: 14,
+                                            color: Colors.black87,
+                                          )
+                                        : null,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: noteController,
+                          maxLines: 2,
+                          minLines: 1,
+                          decoration: InputDecoration(
+                            isDense: true,
+                            hintText: l10n.contextMenuWriteIdea,
+                            border: const OutlineInputBorder(),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.end,
+                        children: [
+                          OutlinedButton.icon(
+                            icon: const Icon(Icons.save_alt, size: 18),
+                            label: Text(l10n.commonSave),
+                            onPressed: () async {
+                              final safeName = widget.bookTitle
+                                  .replaceAll(
+                                    RegExp(r'[^\w\u4e00-\u9fa5]+'),
+                                    '_',
+                                  )
+                                  .trim();
+                              final stem =
+                                  '${safeName.isEmpty ? 'pdf' : safeName}_p$targetPage';
+                              await SaveImg.downloadImg(pngBytes, 'png', stem);
+                            },
+                          ),
+                          OutlinedButton.icon(
+                            icon: const Icon(Icons.share, size: 18),
+                            label: Text(l10n.contextMenuShare),
+                            onPressed: () async {
+                              final cacheDir = await getAnxCacheDir();
+                              final tempPath = p.join(
+                                cacheDir.path,
+                                'pdf_capture_p${targetPage}_${DateTime.now().millisecondsSinceEpoch}.png',
                               );
-                        widget.onAskAi(prompt);
-                      },
-                    ),
-                ],
+                              final file = File(tempPath);
+                              await file.writeAsBytes(pngBytes, flush: true);
+                              await shareFile(
+                                file: file,
+                                title: '${widget.bookTitle} - Page $targetPage',
+                              );
+                            },
+                          ),
+                          if (extractedText.isNotEmpty && widget.allowCopyText)
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.copy, size: 18),
+                              label: Text(l10n.contextMenuCopy),
+                              onPressed: () async {
+                                await Clipboard.setData(
+                                  ClipboardData(text: extractedText),
+                                );
+                                AnxToast.show(l10n.notesPageCopied);
+                              },
+                            ),
+                          if (widget.onSaveRegionNote != null)
+                            FilledButton.tonalIcon(
+                              icon: const Icon(Icons.note_add_outlined,
+                                  size: 18),
+                              label: Text(l10n.pdfSaveRegionNote),
+                              onPressed: () async {
+                                final comment = noteController.text.trim();
+                                final content = extractedText.isNotEmpty
+                                    ? extractedText
+                                    : l10n.pdfRegionNoteDefaultContent(
+                                        targetPage,
+                                      );
+                                Prefs().annotationColor = selectedColor;
+                                await widget.onSaveRegionNote!(
+                                  content: content,
+                                  readerNote: comment,
+                                  pageNumber: targetPage,
+                                  color: selectedColor,
+                                  regionAnchor: regionAnchor,
+                                );
+                                if (ctx.mounted) {
+                                  AnxToast.show(l10n.pdfRegionNoteSaved);
+                                  Navigator.of(ctx).pop();
+                                  widget.onClose();
+                                }
+                              },
+                            ),
+                          if (EnvVar.enableAIFeature)
+                            FilledButton.icon(
+                              icon: const Icon(Icons.auto_awesome, size: 18),
+                              label: Text(l10n.navBarAI),
+                              onPressed: () {
+                                Navigator.of(ctx).pop();
+                                widget.onClose();
+                                final prompt = extractedText.isNotEmpty
+                                    ? '[Page $targetPage]\n$extractedText'
+                                    : l10n.pdfRegionCaptureAiPrompt(
+                                        widget.bookTitle,
+                                        targetPage,
+                                      );
+                                widget.onAskAi(prompt, imageBytes: pngBytes);
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ],
-          ),
+            );
+          },
         ),
-      ),
-    );
+      );
+    } finally {
+      noteController.dispose();
+    }
   }
 
   @override

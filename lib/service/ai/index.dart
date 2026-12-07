@@ -247,8 +247,8 @@ Stream<String> _executeStream({
 }) async* {
   Stream<String> stream;
   if (useAgent) {
-    final inputMessage = _latestUserMessage(sanitizedMessages);
-    if (inputMessage == null) {
+    final latestHuman = _latestHumanMessage(sanitizedMessages);
+    if (latestHuman == null) {
       yield 'No user input provided';
       return;
     }
@@ -267,7 +267,8 @@ Stream<String> _executeStream({
       model: model,
       tools: tools,
       history: historyMessages,
-      input: inputMessage,
+      input: chatMessageDisplayContent(latestHuman),
+      inputMessage: latestHuman,
       systemMessage: pipeline.systemMessage,
     );
   } else {
@@ -363,11 +364,11 @@ List<ChatMessage> _sanitizeMessagesForPrompt(List<ChatMessage> messages) {
   }).toList(growable: false);
 }
 
-String? _latestUserMessage(List<ChatMessage> messages) {
+HumanChatMessage? _latestHumanMessage(List<ChatMessage> messages) {
   for (var i = messages.length - 1; i >= 0; i--) {
     final message = messages[i];
     if (message is HumanChatMessage) {
-      return message.contentAsString;
+      return message;
     }
   }
   return null;

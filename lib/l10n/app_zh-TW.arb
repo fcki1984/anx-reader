@@ -935,5 +935,20 @@
   "pdfMarginCropAuto": "自動",
   "pdfMarginCropManual": "手動",
   "pdfPrevPage": "上一頁",
-  "pdfNextPage": "下一頁"
+  "pdfNextPage": "下一頁",
+  "pdfRotatePage": "旋轉頁面",
+  "pdfReadingDirection": "閱讀方向",
+  "pdfDirectionLtr": "由左至右",
+  "pdfDirectionRtl": "由右至左",
+  "pdfHorizontalScrollLock": "鎖定水平捲動",
+  "pdfOddEvenCrop": "奇偶頁獨立切白邊",
+  "pdfConfigScopePerBook": "目前書籍專屬設定",
+  "pdfConfigSaveAsGlobal": "設為全域預設",
+  "pdfConfigResetToGlobal": "恢復全域預設",
+  "pdfSaveRegionNote": "存為筆記",
+  "pdfRegionNoteDefaultContent": "區域摘錄（第 {page} 頁）",
+  "pdfRegionNoteSaved": "已儲存至筆記",
+  "pdfReflowExit": "返回原版",
+  "pdfAreaNoteAction": "框選筆記 / 截圖問 AI",
+  "aiAttachedImage": "已附帶截圖圖片"
 }

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
@@ -9,11 +8,15 @@ import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/pdf_config.dart';
 import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_annotation_manager.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_context_menu.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_keyboard_handler.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_progress_guard.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_tts_adapter.dart';
 import 'package:anx_reader/providers/sync.dart';
@@ -25,13 +28,17 @@ import 'package:anx_reader/service/pdf/pdf_metadata_parser.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
+import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:langchain_core/chat_models.dart';
 import 'package:path/path.dart' as p;
+import 'package:pdfrx/pdfrx.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -722,11 +729,266 @@ trailer
         marginCropMode: PdfMarginCropMode.manual,
         manualCropPercent: 0.14,
         reflowFontSize: 22.0,
+        rotationQuarterTurns: 3,
+        readingDirection: PdfReadingDirection.rtl,
+        horizontalScrollLock: true,
+        useOddEvenCrop: false,
       );
       final restored3 = PdfConfig.fromJsonString(phase3.toJsonString());
       expect(restored3.marginCropMode, PdfMarginCropMode.manual);
       expect(restored3.manualCropPercent, closeTo(0.14, 0.0001));
       expect(restored3.reflowFontSize, closeTo(22.0, 0.0001));
+      expect(restored3.rotationQuarterTurns, 3);
+      expect(restored3.readingDirection, PdfReadingDirection.rtl);
+      expect(restored3.horizontalScrollLock, isTrue);
+      expect(restored3.useOddEvenCrop, isFalse);
+      expect(phase3.copyWith(rotationQuarterTurns: -1).rotationQuarterTurns, 3);
+      expect(phase3.copyWith(rotationQuarterTurns: 5).rotationQuarterTurns, 1);
+    });
+
+    test('per-book PdfConfig overrides isolate books and reset cleanly',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      await Prefs().initPrefs();
+
+      const globalDefault = PdfConfig(
+        viewMode: PdfViewMode.verticalScroll,
+        colorMode: PdfColorMode.original,
+      );
+      Prefs().pdfConfig = globalDefault;
+
+      expect(Prefs().hasCustomPdfConfigForBook(101), isFalse);
+      expect(Prefs().pdfConfigForBook(101).viewMode, PdfViewMode.verticalScroll);
+
+      const paperConfig = PdfConfig(
+        viewMode: PdfViewMode.facingPages,
+        readingDirection: PdfReadingDirection.rtl,
+        rotationQuarterTurns: 1,
+        marginCropMode: PdfMarginCropMode.auto,
+      );
+      Prefs().savePdfConfigForBook(101, paperConfig);
+
+      expect(Prefs().hasCustomPdfConfigForBook(101), isTrue);
+      expect(Prefs().hasCustomPdfConfigForBook(202), isFalse);
+      expect(Prefs().pdfConfigForBook(101).viewMode, PdfViewMode.facingPages);
+      expect(
+        Prefs().pdfConfigForBook(101).readingDirection,
+        PdfReadingDirection.rtl,
+      );
+      expect(Prefs().pdfConfigForBook(101).rotationQuarterTurns, 1);
+      // Other book still inherits global default untouched.
+      expect(Prefs().pdfConfigForBook(202).viewMode, PdfViewMode.verticalScroll);
+
+      Prefs().resetPdfConfigForBook(101);
+      expect(Prefs().hasCustomPdfConfigForBook(101), isFalse);
+      expect(Prefs().pdfConfigForBook(101).viewMode, PdfViewMode.verticalScroll);
+    });
+  });
+
+  group('Phase 3+: Odd/even crop, 2-column reflow, nav history, zoom & keys',
+      () {
+    test('PdfOddEvenCropCache tracks asymmetric odd/even gutters separately',
+        () {
+      final cache = PdfOddEvenCropCache();
+      // Odd page has wide left binding gutter -> content shifted right [0.22..0.92]
+      cache.recordPageBounds(1, const Rect.fromLTRB(0.22, 0.10, 0.92, 0.90));
+      // Even page has wide right binding gutter -> content shifted left [0.08..0.78]
+      cache.recordPageBounds(2, const Rect.fromLTRB(0.08, 0.10, 0.78, 0.90));
+      // Blank full-page fallback on page 3 should NOT destroy odd parity union.
+      cache.recordPageBounds(3, const Rect.fromLTRB(0.0, 0.0, 1.0, 1.0));
+
+      final oddPage5 = cache.boundsForPage(5, useOddEven: true);
+      final evenPage4 = cache.boundsForPage(4, useOddEven: true);
+      expect(oddPage5, isNotNull);
+      expect(evenPage4, isNotNull);
+      expect(oddPage5!.center.dx, greaterThan(0.55));
+      expect(evenPage4!.center.dx, lessThan(0.45));
+      expect(cache.boundsForPage(5, useOddEven: false), isNull);
+    });
+
+    test('PdfReflowFormatter reorders two-column academic paper cleanly', () {
+      // 600pt-wide page: spanning title at top (y=780), left col x=[50..270],
+      // right col x=[330..550], spanning footer at bottom (y=40).
+      final frags = <PdfReflowFragment>[
+        const PdfReflowFragment(
+          text: 'Quantum Paper Title',
+          left: 120,
+          right: 480,
+          top: 790,
+          bottom: 770,
+        ),
+        // Interleaved PDF stream order (left line 1, right line 1, left line 2, ...)
+        const PdfReflowFragment(
+            text: 'Left one', left: 50, right: 260, top: 720, bottom: 706),
+        const PdfReflowFragment(
+            text: 'Right one', left: 330, right: 540, top: 720, bottom: 706),
+        const PdfReflowFragment(
+            text: 'Left two', left: 50, right: 260, top: 700, bottom: 686),
+        const PdfReflowFragment(
+            text: 'Right two', left: 330, right: 540, top: 700, bottom: 686),
+        const PdfReflowFragment(
+            text: 'Left three', left: 50, right: 260, top: 680, bottom: 666),
+        const PdfReflowFragment(
+            text: 'Right three', left: 330, right: 540, top: 680, bottom: 666),
+        const PdfReflowFragment(
+            text: 'Left four.', left: 50, right: 260, top: 660, bottom: 646),
+        const PdfReflowFragment(
+            text: 'Right four.', left: 330, right: 540, top: 660, bottom: 646),
+        const PdfReflowFragment(
+          text: 'Footer 2026',
+          left: 200,
+          right: 400,
+          top: 50,
+          bottom: 38,
+        ),
+      ];
+
+      final gutter =
+          PdfReflowFormatter.detectTwoColumnSplit(frags, pageWidth: 600);
+      expect(gutter, isNotNull);
+      expect(gutter!, inInclusiveRange(250, 350));
+
+      final paragraphs =
+          PdfReflowFormatter.formatStructuredFragments(frags, pageWidth: 600);
+      expect(paragraphs, [
+        'Quantum Paper Title',
+        'Left one Left two Left three Left four.',
+        'Right one Right two Right three Right four.',
+        'Footer 2026',
+      ]);
+    });
+
+    test('PdfNavigationHistory & PdfZoomHelper work deterministically', () {
+      final history = PdfNavigationHistory(maxEntries: 3);
+      history.push(1);
+      history.push(1); // dedup consecutive identical page
+      expect(history.backCount, 1);
+      history.push(5);
+      history.push(12);
+      history.push(20); // evicts oldest (1)
+      expect(history.backCount, 3);
+      expect(history.popBack(40), 20);
+      expect(history.canGoForward, isTrue);
+      expect(history.popForward(20), 40);
+      expect(history.canGoForward, isFalse);
+
+      expect(
+        PdfZoomHelper.resolveDoubleTapZoom(
+          currentZoom: 1.0,
+          baselineZoom: 1.0,
+        ),
+        closeTo(2.0, 0.001),
+      );
+      expect(
+        PdfZoomHelper.resolveDoubleTapZoom(
+          currentZoom: 2.0,
+          baselineZoom: 1.2,
+        ),
+        closeTo(1.2, 0.001),
+      );
+      expect(PdfZoomHelper.formatZoomPercent(1.254), '125%');
+    });
+
+    test('PdfKeyboardHandler maps desktop shortcuts, Esc, and RTL arrows', () {
+      expect(
+        PdfKeyboardHandler.resolveKeyDown(
+          logicalKey: LogicalKeyboardKey.keyF,
+          physicalKey: PhysicalKeyboardKey.keyF,
+          isControlOrMetaPressed: true,
+          isAltPressed: false,
+          chromeHidden: false,
+          keyboardShortcutTurnPage: false,
+          volumeKeyTurnPage: false,
+        ),
+        PdfKeyboardAction.openSearch,
+      );
+      expect(
+        PdfKeyboardHandler.resolveKeyDown(
+          logicalKey: LogicalKeyboardKey.keyG,
+          physicalKey: PhysicalKeyboardKey.keyG,
+          isControlOrMetaPressed: true,
+          isAltPressed: false,
+          chromeHidden: true,
+          keyboardShortcutTurnPage: false,
+          volumeKeyTurnPage: false,
+        ),
+        PdfKeyboardAction.openJumpToPage,
+      );
+      expect(
+        PdfKeyboardHandler.resolveKeyDown(
+          logicalKey: LogicalKeyboardKey.equal,
+          physicalKey: PhysicalKeyboardKey.equal,
+          isControlOrMetaPressed: true,
+          isAltPressed: false,
+          chromeHidden: true,
+          keyboardShortcutTurnPage: false,
+          volumeKeyTurnPage: false,
+        ),
+        PdfKeyboardAction.zoomIn,
+      );
+      expect(
+        PdfKeyboardHandler.resolveKeyDown(
+          logicalKey: LogicalKeyboardKey.digit0,
+          physicalKey: PhysicalKeyboardKey.digit0,
+          isControlOrMetaPressed: true,
+          isAltPressed: false,
+          chromeHidden: true,
+          keyboardShortcutTurnPage: false,
+          volumeKeyTurnPage: false,
+        ),
+        PdfKeyboardAction.resetZoom,
+      );
+      expect(
+        PdfKeyboardHandler.resolveKeyDown(
+          logicalKey: LogicalKeyboardKey.escape,
+          physicalKey: PhysicalKeyboardKey.escape,
+          isControlOrMetaPressed: false,
+          isAltPressed: false,
+          chromeHidden: false,
+          keyboardShortcutTurnPage: false,
+          volumeKeyTurnPage: false,
+        ),
+        PdfKeyboardAction.dismissOverlay,
+      );
+      expect(
+        PdfKeyboardHandler.resolveKeyDown(
+          logicalKey: LogicalKeyboardKey.arrowLeft,
+          physicalKey: PhysicalKeyboardKey.arrowLeft,
+          isControlOrMetaPressed: false,
+          isAltPressed: true,
+          chromeHidden: true,
+          keyboardShortcutTurnPage: false,
+          volumeKeyTurnPage: false,
+        ),
+        PdfKeyboardAction.historyBack,
+      );
+      // RTL arrow inversion: ArrowRight goes to previous page, ArrowLeft goes next.
+      expect(
+        PdfKeyboardHandler.resolveKeyDown(
+          logicalKey: LogicalKeyboardKey.arrowRight,
+          physicalKey: PhysicalKeyboardKey.arrowRight,
+          isControlOrMetaPressed: false,
+          isAltPressed: false,
+          chromeHidden: true,
+          keyboardShortcutTurnPage: false,
+          volumeKeyTurnPage: false,
+          isRightToLeft: true,
+        ),
+        PdfKeyboardAction.prevPage,
+      );
+      expect(
+        PdfKeyboardHandler.resolveKeyDown(
+          logicalKey: LogicalKeyboardKey.arrowLeft,
+          physicalKey: PhysicalKeyboardKey.arrowLeft,
+          isControlOrMetaPressed: false,
+          isAltPressed: false,
+          chromeHidden: true,
+          keyboardShortcutTurnPage: false,
+          volumeKeyTurnPage: false,
+          isRightToLeft: true,
+        ),
+        PdfKeyboardAction.nextPage,
+      );
     });
   });
 
@@ -1476,6 +1738,198 @@ trailer
         documentPath = prevDocPath;
         await freshRoot.delete(recursive: true);
       }
+    });
+  });
+
+  group('Scanned PDF region anchors & PdfAnnotationManager region hit-test', () {
+    test('encodes, decodes, validates, and sorts pdf-rect:v1 region anchors', () {
+      final encoded = PdfLocator.encodeRegionAnchor(
+        pageNumber: 7,
+        left: 0.1234,
+        top: 0.25,
+        right: 0.8765,
+        bottom: 0.625,
+      );
+      expect(encoded, 'pdf-rect:v1:p=7&r=0.1234,0.2500,0.8765,0.6250');
+      expect(PdfLocator.isPdfSpecificLocation(encoded), isTrue);
+      expect(PdfLocator.extractPageNumber(encoded), 7);
+
+      final decoded = PdfLocator.decodeRegionAnchor(encoded, maxPage: 20);
+      expect(decoded, isNotNull);
+      expect(decoded!.pageNumber, 7);
+      expect(decoded.left, closeTo(0.1234, 0.0005));
+      expect(decoded.top, closeTo(0.25, 0.0005));
+      expect(decoded.right, closeTo(0.8765, 0.0005));
+      expect(decoded.bottom, closeTo(0.625, 0.0005));
+
+      expect(PdfLocator.decodeRegionAnchor(encoded, maxPage: 5), isNull);
+      expect(
+        PdfLocator.decodeRegionAnchor('pdf-rect:v1:p=7&r=0.8,0.2,0.1,0.5'),
+        isNull,
+      );
+
+      final upper = PdfLocator.encodeRegionAnchor(
+        pageNumber: 7,
+        left: 0.1,
+        top: 0.1,
+        right: 0.5,
+        bottom: 0.2,
+      );
+      final lower = PdfLocator.encodeRegionAnchor(
+        pageNumber: 7,
+        left: 0.1,
+        top: 0.5,
+        right: 0.5,
+        bottom: 0.6,
+      );
+      expect(PdfLocator.compareReadingOrder(upper, lower), lessThan(0));
+    });
+
+    test('hits, updates, and deletes scanned-PDF region notes without text layer',
+        () {
+      final manager = PdfAnnotationManager();
+      addTearDown(manager.dispose);
+
+      final cfi = PdfLocator.encodeRegionAnchor(
+        pageNumber: 3,
+        left: 0.2,
+        top: 0.3,
+        right: 0.8,
+        bottom: 0.5,
+      );
+      final note = BookNote(
+        id: 101,
+        bookId: 1,
+        content: 'Scanned diagram',
+        cfi: cfi,
+        chapter: 'Page 3',
+        type: 'highlight',
+        color: 'FFD700',
+        readerNote: 'Key formula',
+        updateTime: DateTime(2026, 1, 1),
+      );
+      manager.upsertNote(note);
+
+      // Hit inside normalized bounds succeeds with no PdfDocument / no text layer.
+      final hit = manager.hitTest(
+        3,
+        const PdfPoint(0, 0),
+        normalizedPagePoint: const Offset(0.5, 0.4),
+      );
+      expect(hit, isNotNull);
+      expect(hit!.note.id, 101);
+      expect(hit.note.color, 'FFD700');
+
+      // Miss outside bounds returns null.
+      final miss = manager.hitTest(
+        3,
+        const PdfPoint(0, 0),
+        normalizedPagePoint: const Offset(0.05, 0.05),
+      );
+      expect(miss, isNull);
+
+      // Delete removes hit target immediately.
+      manager.removeNoteById(101);
+      expect(
+        manager.hitTest(
+          3,
+          const PdfPoint(0, 0),
+          normalizedPagePoint: const Offset(0.5, 0.4),
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('PdfContextMenuPlacement anchoring beside text selection', () {
+    test('places toolbar directly above mid-screen selection (never top-stuck)',
+        () {
+      final placement = PdfContextMenuPlacement.resolve(
+        selectionTopCenter: const Offset(200, 420),
+        selectionBottomY: 444,
+        viewportSize: const Size(412, 915),
+        topSafeInset: 32,
+        bottomSafeInset: 24,
+      );
+
+      expect(placement.placedAbove, isTrue);
+      expect(placement.top, isNull);
+      expect(placement.bottom, isNotNull);
+      // Bottom offset anchors menu 14px above y=420 (i.e. bottom ≈ 915 - 420 + 14 = 509).
+      expect(placement.bottom!, closeTo(509.0, 1.0));
+      expect(placement.left, closeTo(200 - placement.maxWidth / 2, 1.0));
+    });
+
+    test('flips cleanly below selection when text is near top of viewport', () {
+      final placement = PdfContextMenuPlacement.resolve(
+        selectionTopCenter: const Offset(180, 68),
+        selectionBottomY: 92,
+        viewportSize: const Size(412, 915),
+        topSafeInset: 36,
+        bottomSafeInset: 24,
+      );
+
+      expect(placement.placedAbove, isFalse);
+      expect(placement.bottom, isNull);
+      expect(placement.top, isNotNull);
+      // Placed below y=92 with handle clearance (+28px).
+      expect(placement.top!, closeTo(120.0, 1.0));
+    });
+
+    test('clamps horizontally inside viewport edges and respects keyboard inset',
+        () {
+      final leftEdge = PdfContextMenuPlacement.resolve(
+        selectionTopCenter: const Offset(10, 400),
+        selectionBottomY: 420,
+        viewportSize: const Size(400, 800),
+      );
+      expect(leftEdge.left, greaterThanOrEqualTo(12.0));
+
+      final rightEdge = PdfContextMenuPlacement.resolve(
+        selectionTopCenter: const Offset(395, 400),
+        selectionBottomY: 420,
+        viewportSize: const Size(400, 800),
+      );
+      expect(rightEdge.left + rightEdge.maxWidth, lessThanOrEqualTo(388.0));
+
+      final withKeyboard = PdfContextMenuPlacement.resolve(
+        selectionTopCenter: const Offset(200, 720),
+        selectionBottomY: 744,
+        viewportSize: const Size(400, 800),
+        keyboardInset: 320,
+      );
+      expect(withKeyboard.placedAbove, isTrue);
+      expect(withKeyboard.bottom!, greaterThanOrEqualTo(332.0));
+    });
+  });
+
+  group('Multimodal Vision AI message parsing', () {
+    test('extracts display text without leaking base64 image payloads', () {
+      final pngSample = Uint8List.fromList([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D,
+      ]);
+      final encoded = base64Encode(pngSample);
+      final msg = ChatMessage.human(
+        ChatMessageContent.multiModal([
+          ChatMessageContent.text('Explain this circuit diagram.'),
+          ChatMessageContent.image(data: encoded, mimeType: 'image/png'),
+        ]),
+      );
+
+      final display = chatMessageDisplayContent(msg);
+      expect(display, 'Explain this circuit diagram.');
+      expect(display, isNot(contains(encoded)));
+
+      final decodedImages = extractChatMessageImageBytes(msg);
+      expect(decodedImages.length, 1);
+      expect(decodedImages.first, equals(pngSample));
+
+      final imageOnlyMsg = ChatMessage.human(
+        ChatMessageContent.image(data: encoded, mimeType: 'image/png'),
+      );
+      expect(chatMessageDisplayContent(imageOnlyMsg), isEmpty);
+      expect(extractChatMessageImageBytes(imageOnlyMsg).length, 1);
     });
   });
 }

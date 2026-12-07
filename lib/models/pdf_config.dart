@@ -41,6 +41,18 @@ enum PdfMarginCropMode {
   }
 }
 
+enum PdfReadingDirection {
+  ltr,
+  rtl;
+
+  static PdfReadingDirection fromName(String? name) {
+    for (final v in PdfReadingDirection.values) {
+      if (v.name == name) return v;
+    }
+    return PdfReadingDirection.ltr;
+  }
+}
+
 @immutable
 class PdfConfig {
   const PdfConfig({
@@ -50,6 +62,10 @@ class PdfConfig {
     this.marginCropMode = PdfMarginCropMode.off,
     this.manualCropPercent = 0.08,
     this.reflowFontSize = 18.0,
+    this.rotationQuarterTurns = 0,
+    this.readingDirection = PdfReadingDirection.ltr,
+    this.horizontalScrollLock = false,
+    this.useOddEvenCrop = true,
   });
 
   final PdfViewMode viewMode;
@@ -63,6 +79,20 @@ class PdfConfig {
   /// Text size in logical pixels for optional PDF reflow mode (`12.0..32.0`).
   final double reflowFontSize;
 
+  /// Clockwise quarter turns (`0`, `1`, `2`, `3` -> 0° / 90° / 180° / 270°).
+  final int rotationQuarterTurns;
+
+  /// Reading direction used for facing-page spreads and horizontal arrow keys.
+  final PdfReadingDirection readingDirection;
+
+  /// Locks stray horizontal panning while reading in vertical scroll mode.
+  final bool horizontalScrollLock;
+
+  /// Enables separate odd/even content-bound detection for asymmetric margins.
+  final bool useOddEvenCrop;
+
+  static int normalizeQuarterTurns(int turns) => ((turns % 4) + 4) % 4;
+
   PdfConfig copyWith({
     PdfViewMode? viewMode,
     PdfColorMode? colorMode,
@@ -70,6 +100,10 @@ class PdfConfig {
     PdfMarginCropMode? marginCropMode,
     double? manualCropPercent,
     double? reflowFontSize,
+    int? rotationQuarterTurns,
+    PdfReadingDirection? readingDirection,
+    bool? horizontalScrollLock,
+    bool? useOddEvenCrop,
   }) {
     return PdfConfig(
       viewMode: viewMode ?? this.viewMode,
@@ -79,6 +113,12 @@ class PdfConfig {
       manualCropPercent:
           (manualCropPercent ?? this.manualCropPercent).clamp(0.0, 0.22),
       reflowFontSize: (reflowFontSize ?? this.reflowFontSize).clamp(12.0, 32.0),
+      rotationQuarterTurns: normalizeQuarterTurns(
+        rotationQuarterTurns ?? this.rotationQuarterTurns,
+      ),
+      readingDirection: readingDirection ?? this.readingDirection,
+      horizontalScrollLock: horizontalScrollLock ?? this.horizontalScrollLock,
+      useOddEvenCrop: useOddEvenCrop ?? this.useOddEvenCrop,
     );
   }
 
@@ -89,6 +129,10 @@ class PdfConfig {
         'marginCropMode': marginCropMode.name,
         'manualCropPercent': manualCropPercent,
         'reflowFontSize': reflowFontSize,
+        'rotationQuarterTurns': normalizeQuarterTurns(rotationQuarterTurns),
+        'readingDirection': readingDirection.name,
+        'horizontalScrollLock': horizontalScrollLock,
+        'useOddEvenCrop': useOddEvenCrop,
       };
 
   String toJsonString() => jsonEncode(toJson());
@@ -96,6 +140,7 @@ class PdfConfig {
   factory PdfConfig.fromJson(Map<String, dynamic> json) {
     final rawCrop = (json['manualCropPercent'] as num?)?.toDouble() ?? 0.08;
     final rawReflow = (json['reflowFontSize'] as num?)?.toDouble() ?? 18.0;
+    final rawRotation = (json['rotationQuarterTurns'] as num?)?.toInt() ?? 0;
     return PdfConfig(
       viewMode: PdfViewMode.fromName(json['viewMode'] as String?),
       colorMode: PdfColorMode.fromName(json['colorMode'] as String?),
@@ -104,6 +149,11 @@ class PdfConfig {
           PdfMarginCropMode.fromName(json['marginCropMode'] as String?),
       manualCropPercent: rawCrop.clamp(0.0, 0.22),
       reflowFontSize: rawReflow.clamp(12.0, 32.0),
+      rotationQuarterTurns: normalizeQuarterTurns(rawRotation),
+      readingDirection:
+          PdfReadingDirection.fromName(json['readingDirection'] as String?),
+      horizontalScrollLock: json['horizontalScrollLock'] as bool? ?? false,
+      useOddEvenCrop: json['useOddEvenCrop'] as bool? ?? true,
     );
   }
 

@@ -80,11 +80,53 @@ class PdfSelectionAnchor {
       'PdfSelectionAnchor(p$startPage:$startOffset -> p$endPage:$endOffset)';
 }
 
+/// Normalized rectangular region anchor on a single PDF page (`[0.0, 1.0]`
+/// in top-left page-layout coordinates), enabling persistent area highlights
+/// and notes on scanned / image-only PDFs without a text layer.
+class PdfRegionAnchor {
+  const PdfRegionAnchor({
+    required this.pageNumber,
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
+  });
+
+  final int pageNumber;
+  final double left;
+  final double top;
+  final double right;
+  final double bottom;
+
+  @override
+  bool operator ==(Object other) =>
+      other is PdfRegionAnchor &&
+      other.pageNumber == pageNumber &&
+      (other.left - left).abs() < 0.0005 &&
+      (other.top - top).abs() < 0.0005 &&
+      (other.right - right).abs() < 0.0005 &&
+      (other.bottom - bottom).abs() < 0.0005;
+
+  @override
+  int get hashCode => Object.hash(
+        pageNumber,
+        (left * 1000).round(),
+        (top * 1000).round(),
+        (right * 1000).round(),
+        (bottom * 1000).round(),
+      );
+
+  @override
+  String toString() =>
+      'PdfRegionAnchor(p$pageNumber: $left,$top -> $right,$bottom)';
+}
+
 class PdfLocator {
   const PdfLocator._();
 
   static const String destPrefix = 'pdf-dest:';
   static const String selectionPrefix = 'pdf-sel:v1:';
+  static const String regionPrefix = 'pdf-rect:v1:';
 
   /// Matches `epubcfi(/6/2)`, `epubcfi(/6/24)`, or legacy forms with `!` suffix.
   static final RegExp _legacyPageCfiRegExp =
@@ -206,11 +248,70 @@ class PdfLocator {
     );
   }
 
+  /// Encodes a normalized rectangular area anchor (`pdf-rect:v1:p=<p>&r=l,t,r,b`)
+  /// for scanned / image-only PDF annotations.
+  static String encodeRegionAnchor({
+    required int pageNumber,
+    required double left,
+    required double top,
+    required double right,
+    required double bottom,
+  }) {
+    final safePage = pageNumber < 1 ? 1 : pageNumber;
+    var l = left.clamp(0.0, 1.0);
+    var r = right.clamp(0.0, 1.0);
+    var t = top.clamp(0.0, 1.0);
+    var b = bottom.clamp(0.0, 1.0);
+    if (r < l) {
+      final tmp = l;
+      l = r;
+      r = tmp;
+    }
+    if (b < t) {
+      final tmp = t;
+      t = b;
+      b = tmp;
+    }
+    return '${regionPrefix}p=$safePage&r='
+        '${l.toStringAsFixed(4)},${t.toStringAsFixed(4)},'
+        '${r.toStringAsFixed(4)},${b.toStringAsFixed(4)}';
+  }
+
+  /// Decodes a rectangular area anchor (`pdf-rect:v1:...`).
+  static PdfRegionAnchor? decodeRegionAnchor(String raw, {int? maxPage}) {
+    final trimmed = raw.trim();
+    if (!trimmed.startsWith(regionPrefix)) return null;
+    final params = _parseQuery(trimmed.substring(regionPrefix.length));
+    final page = int.tryParse(params['p'] ?? '');
+    final rectParts = (params['r'] ?? '').split(',');
+    if (page == null || page < 1 || rectParts.length != 4) return null;
+    if (maxPage != null && maxPage > 0 && page > maxPage) return null;
+
+    final l = double.tryParse(rectParts[0]);
+    final t = double.tryParse(rectParts[1]);
+    final r = double.tryParse(rectParts[2]);
+    final b = double.tryParse(rectParts[3]);
+    if (l == null || t == null || r == null || b == null) return null;
+    if (r <= l || b <= t) return null;
+    if (l < 0 || t < 0 || r > 1 || b > 1) return null;
+
+    return PdfRegionAnchor(
+      pageNumber: page,
+      left: l,
+      top: t,
+      right: r,
+      bottom: b,
+    );
+  }
+
   /// Resolves a 1-based page number from any supported PDF location string:
-  /// `pdf-sel:v1:...`, `pdf-dest:...`, or `epubcfi(/6/<N>)`.
+  /// `pdf-sel:v1:...`, `pdf-rect:v1:...`, `pdf-dest:...`, or `epubcfi(/6/<N>)`.
   static int? extractPageNumber(String raw, {int? maxPage}) {
     final sel = decodeSelectionAnchor(raw, maxPage: maxPage);
     if (sel != null) return sel.startPage;
+
+    final region = decodeRegionAnchor(raw, maxPage: maxPage);
+    if (region != null) return region.pageNumber;
 
     final dest = decodeDestHref(raw, maxPage: maxPage);
     if (dest != null) return dest.pageNumber;
@@ -218,10 +319,11 @@ class PdfLocator {
     return decodePageCfi(raw, maxPage: maxPage);
   }
 
-  /// Whether [raw] uses a PDF-specific prefix (`pdf-sel:v1:` or `pdf-dest:`).
+  /// Whether [raw] uses a PDF-specific prefix (`pdf-sel:v1:`, `pdf-rect:v1:`, or `pdf-dest:`).
   static bool isPdfSpecificLocation(String raw) {
     final trimmed = raw.trim();
     return trimmed.startsWith(selectionPrefix) ||
+        trimmed.startsWith(regionPrefix) ||
         trimmed.startsWith(destPrefix);
   }
 
@@ -245,6 +347,12 @@ class PdfLocator {
     final sel = decodeSelectionAnchor(raw);
     if (sel != null) {
       return (sel.startPage, sel.startOffset, sel.endOffset);
+    }
+    final region = decodeRegionAnchor(raw);
+    if (region != null) {
+      final yOrder = (region.top * 10000).round();
+      final xOrder = (region.left * 10000).round();
+      return (region.pageNumber, yOrder, xOrder);
     }
     final dest = decodeDestHref(raw);
     if (dest != null) {

@@ -3,13 +3,14 @@ import 'dart:async';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/pdf_config.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/tts_factory.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/widgets/reading_page/progress_widget.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
+import 'package:pdfrx/pdfrx.dart';
 
 class PdfProgressPanel extends StatefulWidget {
   const PdfProgressPanel({
@@ -18,6 +19,7 @@ class PdfProgressPanel extends StatefulWidget {
     required this.totalPages,
     required this.chapterTitle,
     required this.isDocumentReady,
+    this.document,
     required this.onGoToPage,
     required this.onPrevChapter,
     required this.onNextChapter,
@@ -28,6 +30,7 @@ class PdfProgressPanel extends StatefulWidget {
   final int totalPages;
   final String chapterTitle;
   final bool isDocumentReady;
+  final PdfDocument? document;
   final Future<void> Function(int page) onGoToPage;
   final VoidCallback onPrevChapter;
   final VoidCallback onNextChapter;
@@ -40,6 +43,7 @@ class PdfProgressPanel extends StatefulWidget {
 class _PdfProgressPanelState extends State<PdfProgressPanel> {
   Timer? _debounce;
   late double _sliderPage;
+  bool _isScrubbing = false;
 
   @override
   void initState() {
@@ -51,6 +55,7 @@ class _PdfProgressPanelState extends State<PdfProgressPanel> {
   void didUpdateWidget(covariant PdfProgressPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.currentPage != widget.currentPage &&
+        !_isScrubbing &&
         (_debounce == null || !_debounce!.isActive)) {
       _sliderPage = widget.currentPage.toDouble();
     }
@@ -64,39 +69,12 @@ class _PdfProgressPanelState extends State<PdfProgressPanel> {
 
   Future<void> _showJumpToPageDialog(BuildContext context) async {
     if (!widget.isDocumentReady || widget.totalPages <= 0) return;
-    final controller = TextEditingController(text: '${widget.currentPage}');
-    final result = await showDialog<int>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('${L10n.of(ctx).readingPageCurrentPage} (1-${widget.totalPages})'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          keyboardType: TextInputType.number,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          onSubmitted: (val) {
-            final parsed = int.tryParse(val.trim());
-            Navigator.pop(ctx, parsed);
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(L10n.of(ctx).commonCancel),
-          ),
-          TextButton(
-            onPressed: () {
-              final parsed = int.tryParse(controller.text.trim());
-              Navigator.pop(ctx, parsed);
-            },
-            child: Text(L10n.of(ctx).commonOk),
-          ),
-        ],
-      ),
+    final clamped = await showPdfJumpToPageDialog(
+      context,
+      currentPage: widget.currentPage,
+      totalPages: widget.totalPages,
     );
-    controller.dispose();
-    if (result != null) {
-      final clamped = result.clamp(1, widget.totalPages);
+    if (clamped != null && mounted) {
       setState(() => _sliderPage = clamped.toDouble());
       await widget.onGoToPage(clamped);
     }
@@ -106,14 +84,70 @@ class _PdfProgressPanelState extends State<PdfProgressPanel> {
   Widget build(BuildContext context) {
     final safeTotal = widget.totalPages > 0 ? widget.totalPages : 1;
     final clampedPage = _sliderPage.clamp(1.0, safeTotal.toDouble());
+    final previewPage = clampedPage.round().clamp(1, safeTotal);
     final percentage =
         widget.totalPages > 0 ? (clampedPage / widget.totalPages) * 100.0 : 0.0;
+    final doc = widget.document;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16.0),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (_isScrubbing && doc != null && widget.totalPages > 0) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(10),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.14),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: SizedBox(
+                      width: 66,
+                      height: 88,
+                      child: PdfPageView(
+                        document: doc,
+                        pageNumber: previewPage,
+                        maximumDpi: 72,
+                        alignment: Alignment.center,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '$previewPage / ${widget.totalPages}',
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${percentage.toStringAsFixed(1)}%',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           Text(
             widget.chapterTitle,
@@ -138,15 +172,28 @@ class _PdfProgressPanelState extends State<PdfProgressPanel> {
                   min: 1.0,
                   max: safeTotal > 1 ? safeTotal.toDouble() : 2.0,
                   value: safeTotal > 1 ? clampedPage : 1.0,
+                  onChangeStart: (!widget.isDocumentReady || safeTotal <= 1)
+                      ? null
+                      : (_) => setState(() => _isScrubbing = true),
                   onChanged: (!widget.isDocumentReady || safeTotal <= 1)
                       ? null
                       : (value) {
                           setState(() => _sliderPage = value);
                           _debounce?.cancel();
                           _debounce = Timer(
-                            const Duration(milliseconds: 80),
+                            const Duration(milliseconds: 90),
                             () => widget.onGoToPage(value.round()),
                           );
+                        },
+                  onChangeEnd: (!widget.isDocumentReady || safeTotal <= 1)
+                      ? null
+                      : (value) {
+                          _debounce?.cancel();
+                          setState(() {
+                            _sliderPage = value;
+                            _isScrubbing = false;
+                          });
+                          unawaited(widget.onGoToPage(value.round()));
                         },
                 ),
               ),
@@ -201,7 +248,10 @@ class PdfStylePanel extends StatelessWidget {
     required this.config,
     required this.currentZoom,
     required this.isDocumentReady,
+    required this.hasCustomBookConfig,
     required this.onConfigChanged,
+    required this.onSaveAsGlobalDefault,
+    required this.onResetToGlobalDefault,
     required this.onZoomIn,
     required this.onZoomOut,
     required this.onResetZoom,
@@ -211,7 +261,10 @@ class PdfStylePanel extends StatelessWidget {
   final PdfConfig config;
   final double currentZoom;
   final bool isDocumentReady;
+  final bool hasCustomBookConfig;
   final ValueChanged<PdfConfig> onConfigChanged;
+  final VoidCallback onSaveAsGlobalDefault;
+  final VoidCallback onResetToGlobalDefault;
   final VoidCallback onZoomIn;
   final VoidCallback onZoomOut;
   final VoidCallback onResetZoom;
@@ -220,6 +273,7 @@ class PdfStylePanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
+    final rotationDegrees = config.rotationQuarterTurns * 90;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
@@ -227,7 +281,7 @@ class PdfStylePanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Zoom controls
+          // Zoom & Rotation controls
           Row(
             children: [
               Text(
@@ -241,11 +295,25 @@ class PdfStylePanel extends StatelessWidget {
               ),
               TextButton(
                 onPressed: isDocumentReady ? onResetZoom : null,
-                child: Text('${(currentZoom * 100).round()}%'),
+                child: Text(PdfZoomHelper.formatZoomPercent(currentZoom)),
               ),
               IconButton(
                 icon: const Icon(Icons.add_circle_outline),
                 onPressed: isDocumentReady ? onZoomIn : null,
+              ),
+              const SizedBox(width: 4),
+              ActionChip(
+                avatar: const Icon(Icons.rotate_right, size: 16),
+                label: Text('$rotationDegrees°'),
+                tooltip: l10n.pdfRotatePage,
+                onPressed: isDocumentReady
+                    ? () => onConfigChanged(
+                          config.copyWith(
+                            rotationQuarterTurns:
+                                (config.rotationQuarterTurns + 1) % 4,
+                          ),
+                        )
+                    : null,
               ),
             ],
           ),
@@ -283,7 +351,15 @@ class PdfStylePanel extends StatelessWidget {
               ),
             ],
           ),
-          if (config.viewMode == PdfViewMode.facingPages)
+          if (config.viewMode == PdfViewMode.verticalScroll)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(l10n.pdfHorizontalScrollLock),
+              value: config.horizontalScrollLock,
+              onChanged: (v) =>
+                  onConfigChanged(config.copyWith(horizontalScrollLock: v)),
+            ),
+          if (config.viewMode == PdfViewMode.facingPages) ...[
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(l10n.pdfShowCoverAlone),
@@ -291,6 +367,36 @@ class PdfStylePanel extends StatelessWidget {
               onChanged: (v) =>
                   onConfigChanged(config.copyWith(coverPageSeparate: v)),
             ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Text(
+                  l10n.pdfReadingDirection,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                const Spacer(),
+                ChoiceChip(
+                  label: Text(l10n.pdfDirectionLtr),
+                  selected: config.readingDirection == PdfReadingDirection.ltr,
+                  onSelected: (_) => onConfigChanged(
+                    config.copyWith(
+                      readingDirection: PdfReadingDirection.ltr,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: Text(l10n.pdfDirectionRtl),
+                  selected: config.readingDirection == PdfReadingDirection.rtl,
+                  onSelected: (_) => onConfigChanged(
+                    config.copyWith(
+                      readingDirection: PdfReadingDirection.rtl,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           const Divider(height: 16),
           // Color filter mode (pageImageColorFilter)
           Text(
@@ -342,7 +448,7 @@ class PdfStylePanel extends StatelessWidget {
             ),
           ],
           const Divider(height: 16),
-          // Margin cropping (Auto / Manual)
+          // Margin cropping (Auto / Manual) & Full-screen Reflow entry
           Row(
             children: [
               Text(
@@ -385,6 +491,14 @@ class PdfStylePanel extends StatelessWidget {
               ),
             ],
           ),
+          if (config.marginCropMode == PdfMarginCropMode.auto)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(l10n.pdfOddEvenCrop),
+              value: config.useOddEvenCrop,
+              onChanged: (v) =>
+                  onConfigChanged(config.copyWith(useOddEvenCrop: v)),
+            ),
           if (config.marginCropMode == PdfMarginCropMode.manual) ...[
             const SizedBox(height: 6),
             Row(
@@ -407,6 +521,36 @@ class PdfStylePanel extends StatelessWidget {
               ],
             ),
           ],
+          const Divider(height: 16),
+          // Per-book preference scope controls
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                l10n.pdfConfigScopePerBook,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+              TextButton(
+                onPressed: onSaveAsGlobalDefault,
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: Text(l10n.pdfConfigSaveAsGlobal),
+              ),
+              if (hasCustomBookConfig)
+                TextButton(
+                  onPressed: onResetToGlobalDefault,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: Text(l10n.pdfConfigResetToGlobal),
+                ),
+            ],
+          ),
         ],
       ),
     );

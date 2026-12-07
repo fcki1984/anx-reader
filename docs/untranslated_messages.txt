@@ -83,7 +83,22 @@
     "pdfMarginCropAuto",
     "pdfMarginCropManual",
     "pdfPrevPage",
-    "pdfNextPage"
+    "pdfNextPage",
+    "pdfRotatePage",
+    "pdfReadingDirection",
+    "pdfDirectionLtr",
+    "pdfDirectionRtl",
+    "pdfHorizontalScrollLock",
+    "pdfOddEvenCrop",
+    "pdfConfigScopePerBook",
+    "pdfConfigSaveAsGlobal",
+    "pdfConfigResetToGlobal",
+    "pdfSaveRegionNote",
+    "pdfRegionNoteDefaultContent",
+    "pdfRegionNoteSaved",
+    "pdfReflowExit",
+    "pdfAreaNoteAction",
+    "aiAttachedImage"
   ],
 
   "de": [
@@ -170,7 +185,22 @@
     "pdfMarginCropAuto",
     "pdfMarginCropManual",
     "pdfPrevPage",
-    "pdfNextPage"
+    "pdfNextPage",
+    "pdfRotatePage",
+    "pdfReadingDirection",
+    "pdfDirectionLtr",
+    "pdfDirectionRtl",
+    "pdfHorizontalScrollLock",
+    "pdfOddEvenCrop",
+    "pdfConfigScopePerBook",
+    "pdfConfigSaveAsGlobal",
+    "pdfConfigResetToGlobal",
+    "pdfSaveRegionNote",
+    "pdfRegionNoteDefaultContent",
+    "pdfRegionNoteSaved",
+    "pdfReflowExit",
+    "pdfAreaNoteAction",
+    "aiAttachedImage"
   ],
 
   "es": [
@@ -257,7 +287,22 @@
     "pdfMarginCropAuto",
     "pdfMarginCropManual",
     "pdfPrevPage",
-    "pdfNextPage"
+    "pdfNextPage",
+    "pdfRotatePage",
+    "pdfReadingDirection",
+    "pdfDirectionLtr",
+    "pdfDirectionRtl",
+    "pdfHorizontalScrollLock",
+    "pdfOddEvenCrop",
+    "pdfConfigScopePerBook",
+    "pdfConfigSaveAsGlobal",
+    "pdfConfigResetToGlobal",
+    "pdfSaveRegionNote",
+    "pdfRegionNoteDefaultContent",
+    "pdfRegionNoteSaved",
+    "pdfReflowExit",
+    "pdfAreaNoteAction",
+    "aiAttachedImage"
   ],
 
   "fr": [
@@ -344,7 +389,22 @@
     "pdfMarginCropAuto",
     "pdfMarginCropManual",
     "pdfPrevPage",
-    "pdfNextPage"
+    "pdfNextPage",
+    "pdfRotatePage",
+    "pdfReadingDirection",
+    "pdfDirectionLtr",
+    "pdfDirectionRtl",
+    "pdfHorizontalScrollLock",
+    "pdfOddEvenCrop",
+    "pdfConfigScopePerBook",
+    "pdfConfigSaveAsGlobal",
+    "pdfConfigResetToGlobal",
+    "pdfSaveRegionNote",
+    "pdfRegionNoteDefaultContent",
+    "pdfRegionNoteSaved",
+    "pdfReflowExit",
+    "pdfAreaNoteAction",
+    "aiAttachedImage"
   ],
 
   "it": [
@@ -431,7 +491,22 @@
     "pdfMarginCropAuto",
     "pdfMarginCropManual",
     "pdfPrevPage",
-    "pdfNextPage"
+    "pdfNextPage",
+    "pdfRotatePage",
+    "pdfReadingDirection",
+    "pdfDirectionLtr",
+    "pdfDirectionRtl",
+    "pdfHorizontalScrollLock",
+    "pdfOddEvenCrop",
+    "pdfConfigScopePerBook",
+    "pdfConfigSaveAsGlobal",
+    "pdfConfigResetToGlobal",
+    "pdfSaveRegionNote",
+    "pdfRegionNoteDefaultContent",
+    "pdfRegionNoteSaved",
+    "pdfReflowExit",
+    "pdfAreaNoteAction",
+    "aiAttachedImage"
   ],
 
   "ja": [
@@ -518,7 +593,22 @@
     "pdfMarginCropAuto",
     "pdfMarginCropManual",
     "pdfPrevPage",
-    "pdfNextPage"
+    "pdfNextPage",
+    "pdfRotatePage",
+    "pdfReadingDirection",
+    "pdfDirectionLtr",
+    "pdfDirectionRtl",
+    "pdfHorizontalScrollLock",
+    "pdfOddEvenCrop",
+    "pdfConfigScopePerBook",
+    "pdfConfigSaveAsGlobal",
+    "pdfConfigResetToGlobal",
+    "pdfSaveRegionNote",
+    "pdfRegionNoteDefaultContent",
+    "pdfRegionNoteSaved",
+    "pdfReflowExit",
+    "pdfAreaNoteAction",
+    "aiAttachedImage"
   ],
 
   "ko": [
@@ -605,7 +695,22 @@
     "pdfMarginCropAuto",
     "pdfMarginCropManual",
     "pdfPrevPage",
-    "pdfNextPage"
+    "pdfNextPage",
+    "pdfRotatePage",
+    "pdfReadingDirection",
+    "pdfDirectionLtr",
+    "pdfDirectionRtl",
+    "pdfHorizontalScrollLock",
+    "pdfOddEvenCrop",
+    "pdfConfigScopePerBook",
+    "pdfConfigSaveAsGlobal",
+    "pdfConfigResetToGlobal",
+    "pdfSaveRegionNote",
+    "pdfRegionNoteDefaultContent",
+    "pdfRegionNoteSaved",
+    "pdfReflowExit",
+    "pdfAreaNoteAction",
+    "aiAttachedImage"
   ],
 
   "pt": [
@@ -692,7 +797,22 @@
     "pdfMarginCropAuto",
     "pdfMarginCropManual",
     "pdfPrevPage",
-    "pdfNextPage"
+    "pdfNextPage",
+    "pdfRotatePage",
+    "pdfReadingDirection",
+    "pdfDirectionLtr",
+    "pdfDirectionRtl",
+    "pdfHorizontalScrollLock",
+    "pdfOddEvenCrop",
+    "pdfConfigScopePerBook",
+    "pdfConfigSaveAsGlobal",
+    "pdfConfigResetToGlobal",
+    "pdfSaveRegionNote",
+    "pdfRegionNoteDefaultContent",
+    "pdfRegionNoteSaved",
+    "pdfReflowExit",
+    "pdfAreaNoteAction",
+    "aiAttachedImage"
   ],
 
   "ro": [
@@ -779,7 +899,22 @@
     "pdfMarginCropAuto",
     "pdfMarginCropManual",
     "pdfPrevPage",
-    "pdfNextPage"
+    "pdfNextPage",
+    "pdfRotatePage",
+    "pdfReadingDirection",
+    "pdfDirectionLtr",
+    "pdfDirectionRtl",
+    "pdfHorizontalScrollLock",
+    "pdfOddEvenCrop",
+    "pdfConfigScopePerBook",
+    "pdfConfigSaveAsGlobal",
+    "pdfConfigResetToGlobal",
+    "pdfSaveRegionNote",
+    "pdfRegionNoteDefaultContent",
+    "pdfRegionNoteSaved",
+    "pdfReflowExit",
+    "pdfAreaNoteAction",
+    "aiAttachedImage"
   ],
 
   "ru": [
@@ -866,7 +1001,22 @@
     "pdfMarginCropAuto",
     "pdfMarginCropManual",
     "pdfPrevPage",
-    "pdfNextPage"
+    "pdfNextPage",
+    "pdfRotatePage",
+    "pdfReadingDirection",
+    "pdfDirectionLtr",
+    "pdfDirectionRtl",
+    "pdfHorizontalScrollLock",
+    "pdfOddEvenCrop",
+    "pdfConfigScopePerBook",
+    "pdfConfigSaveAsGlobal",
+    "pdfConfigResetToGlobal",
+    "pdfSaveRegionNote",
+    "pdfRegionNoteDefaultContent",
+    "pdfRegionNoteSaved",
+    "pdfReflowExit",
+    "pdfAreaNoteAction",
+    "aiAttachedImage"
   ],
 
   "tr": [
@@ -953,6 +1103,21 @@
     "pdfMarginCropAuto",
     "pdfMarginCropManual",
     "pdfPrevPage",
-    "pdfNextPage"
+    "pdfNextPage",
+    "pdfRotatePage",
+    "pdfReadingDirection",
+    "pdfDirectionLtr",
+    "pdfDirectionRtl",
+    "pdfHorizontalScrollLock",
+    "pdfOddEvenCrop",
+    "pdfConfigScopePerBook",
+    "pdfConfigSaveAsGlobal",
+    "pdfConfigResetToGlobal",
+    "pdfSaveRegionNote",
+    "pdfRegionNoteDefaultContent",
+    "pdfRegionNoteSaved",
+    "pdfReflowExit",
+    "pdfAreaNoteAction",
+    "aiAttachedImage"
   ]
 }

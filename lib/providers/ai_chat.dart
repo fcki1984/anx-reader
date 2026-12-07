@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
@@ -36,8 +39,9 @@ class AiChat extends _$AiChat {
   Stream<List<ChatMessage>> sendMessageStream(
     String message,
     WidgetRef widgetRef,
-    bool isRegenerate,
-  ) async* {
+    bool isRegenerate, {
+    Uint8List? imageBytes,
+  }) async* {
     final sessionId = _ensureSessionId();
     final serviceId = Prefs().selectedAiService;
     final config = Prefs().getAiConfig(serviceId);
@@ -55,9 +59,22 @@ class AiChat extends _$AiChat {
     }
     final now = DateTime.now().millisecondsSinceEpoch;
 
+    final ChatMessage humanMessage =
+        (imageBytes != null && imageBytes.isNotEmpty)
+            ? ChatMessage.human(
+                ChatMessageContent.multiModal([
+                  if (message.isNotEmpty) ChatMessageContent.text(message),
+                  ChatMessageContent.image(
+                    data: base64Encode(imageBytes),
+                    mimeType: 'image/png',
+                  ),
+                ]),
+              )
+            : ChatMessage.humanText(message);
+
     List<ChatMessage> messages = [
       ...state.whenOrNull(data: (data) => data) ?? [],
-      ChatMessage.humanText(message),
+      humanMessage,
     ];
 
     state = AsyncData(messages);

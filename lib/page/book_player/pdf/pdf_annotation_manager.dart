@@ -99,8 +99,13 @@ class PdfAnnotationManager extends ChangeNotifier {
   PdfDocument? _document;
   int _generation = 0;
 
-  /// All annotation notes (`highlight` / `underline`) indexed by 1-based page.
+  /// All text-selection annotation notes (`highlight` / `underline`) indexed by 1-based page.
   final Map<int, List<BookNote>> _notesByPage = {};
+
+  /// Rectangular area annotations (`pdf-rect:v1:...`) indexed by 1-based page.
+  /// Works on scanned / image-only PDFs with zero text layer.
+  final Map<int, List<({BookNote note, PdfRegionAnchor region})>>
+      _regionNotesByPage = {};
   final Map<String, BookNote> _notesByCfi = {};
   final Map<int, BookNote> _notesById = {};
 
@@ -147,6 +152,7 @@ class PdfAnnotationManager extends ChangeNotifier {
 
   void setNotes(List<BookNote> notes) {
     _notesByPage.clear();
+    _regionNotesByPage.clear();
     _notesByCfi.clear();
     _notesById.clear();
     _crossPageStatusByCfi.clear();
@@ -265,8 +271,10 @@ class PdfAnnotationManager extends ChangeNotifier {
   void paintPage(ui.Canvas canvas, Rect pageRect, PdfPage page) {
     final pageNumber = page.pageNumber;
     final hasNotes = _notesByPage[pageNumber]?.isNotEmpty ?? false;
+    final regionNotes = _regionNotesByPage[pageNumber];
+    final hasRegions = regionNotes != null && regionNotes.isNotEmpty;
     final hasTts = _ttsAnchor != null && _ttsAnchor!.containsPage(pageNumber);
-    if (!hasNotes && !hasTts) return;
+    if (!hasNotes && !hasRegions && !hasTts) return;
 
     if (hasNotes && !_resolvedByPage.containsKey(pageNumber)) {
       final cachedText = _textCache[pageNumber];
@@ -283,6 +291,32 @@ class PdfAnnotationManager extends ChangeNotifier {
         _rebuildTtsForPage(pageNumber, cachedText);
       } else {
         _ensurePageTextLoaded(pageNumber);
+      }
+    }
+
+    // Paint rectangular area annotations directly in page-layout coordinates
+    // (works on 100% scanned / image-only PDFs with no text layer).
+    if (hasRegions) {
+      final borderWidth = (pageRect.height / 420.0).clamp(1.2, 2.5);
+      for (final entry in regionNotes) {
+        final r = entry.region;
+        final rect = Rect.fromLTRB(
+          pageRect.left + r.left * pageRect.width,
+          pageRect.top + r.top * pageRect.height,
+          pageRect.left + r.right * pageRect.width,
+          pageRect.top + r.bottom * pageRect.height,
+        );
+        final baseColor = _parseHexColor(entry.note.color);
+        final fillPaint = Paint()
+          ..color = baseColor.withValues(alpha: 0.24)
+          ..style = PaintingStyle.fill;
+        final borderPaint = Paint()
+          ..color = baseColor.withValues(alpha: 0.85)
+          ..strokeWidth = borderWidth
+          ..style = PaintingStyle.stroke;
+        final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(3));
+        canvas.drawRRect(rrect, fillPaint);
+        canvas.drawRRect(rrect, borderPaint);
       }
     }
 
@@ -336,8 +370,36 @@ class PdfAnnotationManager extends ChangeNotifier {
     }
   }
 
-  /// Hit-tests persistent annotations at [pdfPoint] (in PDF page coordinates).
-  ResolvedPdfAnnotation? hitTest(int pageNumber, PdfPoint pdfPoint) {
+  /// Hit-tests persistent annotations at [pdfPoint] (in PDF page coordinates)
+  /// and optionally [normalizedPagePoint] (`[0..1] x [0..1]`, top-left origin)
+  /// for scanned-PDF region annotations.
+  ResolvedPdfAnnotation? hitTest(
+    int pageNumber,
+    PdfPoint pdfPoint, {
+    Offset? normalizedPagePoint,
+  }) {
+    if (normalizedPagePoint != null) {
+      final regions = _regionNotesByPage[pageNumber];
+      if (regions != null && regions.isNotEmpty) {
+        const margin = 0.008;
+        for (int i = regions.length - 1; i >= 0; i--) {
+          final entry = regions[i];
+          final r = entry.region;
+          if (normalizedPagePoint.dx >= r.left - margin &&
+              normalizedPagePoint.dx <= r.right + margin &&
+              normalizedPagePoint.dy >= r.top - margin &&
+              normalizedPagePoint.dy <= r.bottom + margin) {
+            return ResolvedPdfAnnotation(
+              note: entry.note,
+              rects: const [],
+              reanchored: false,
+              status: PdfAnnotationResolveStatus.exact,
+            );
+          }
+        }
+      }
+    }
+
     final resolvedList = _resolvedByPage[pageNumber];
     if (resolvedList == null || resolvedList.isEmpty) return null;
     for (int i = resolvedList.length - 1; i >= 0; i--) {
@@ -382,14 +444,44 @@ class PdfAnnotationManager extends ChangeNotifier {
     BookNote? note,
   }) async {
     final maxPage = _document?.pages.length;
+    final matchedNote = note ?? _notesByCfi[location];
+
+    // Rectangular area annotation (scanned / image-only PDFs) needs no text layer.
+    final region = PdfLocator.decodeRegionAnchor(location, maxPage: maxPage);
+    if (region != null) {
+      final doc = _document;
+      if (doc == null || region.pageNumber > doc.pages.length) {
+        return PdfAnnotationResolution(
+          status: PdfAnnotationResolveStatus.exact,
+          note: matchedNote,
+          pageNumber: region.pageNumber,
+        );
+      }
+      final page = doc.pages[region.pageNumber - 1];
+      final localRect = Rect.fromLTRB(
+        region.left * page.width,
+        region.top * page.height,
+        region.right * page.width,
+        region.bottom * page.height,
+      );
+      final pdfRect = localRect.toPdfRect(
+        page: page,
+        scaledPageSize: Size(page.width, page.height),
+      );
+      return PdfAnnotationResolution(
+        status: PdfAnnotationResolveStatus.exact,
+        note: matchedNote,
+        pageNumber: region.pageNumber,
+        rects: [pdfRect],
+      );
+    }
+
     final anchor = PdfLocator.decodeSelectionAnchor(location, maxPage: maxPage);
     if (anchor == null) {
       return const PdfAnnotationResolution(
         status: PdfAnnotationResolveStatus.invalidAnchor,
       );
     }
-
-    final matchedNote = note ?? _notesByCfi[location];
     if (!anchor.isSinglePage) {
       if (anchor.endPage - anchor.startPage + 1 > maxCrossPageSpan) {
         return PdfAnnotationResolution(
@@ -824,6 +916,17 @@ class PdfAnnotationManager extends ChangeNotifier {
 
   Set<int> _indexNote(BookNote note) {
     final pages = <int>{};
+    final region = PdfLocator.decodeRegionAnchor(note.cfi);
+    if (region != null) {
+      _notesByCfi[note.cfi] = note;
+      if (note.id != null) _notesById[note.id!] = note;
+      _regionNotesByPage
+          .putIfAbsent(region.pageNumber, () => [])
+          .add((note: note, region: region));
+      pages.add(region.pageNumber);
+      return pages;
+    }
+
     final anchor = PdfLocator.decodeSelectionAnchor(note.cfi);
     if (anchor == null) return pages;
 
@@ -840,7 +943,24 @@ class PdfAnnotationManager extends ChangeNotifier {
   Set<int> _unindexNote(BookNote note) {
     final pages = <int>{};
     _notesByCfi.remove(note.cfi);
-    if (note.id != null) _notesById.remove(note.id);
+    if (note.id != null) _notesById[note.id!] == note
+        ? _notesById.remove(note.id)
+        : null;
+
+    final region = PdfLocator.decodeRegionAnchor(note.cfi);
+    if (region != null) {
+      final list = _regionNotesByPage[region.pageNumber];
+      if (list != null) {
+        list.removeWhere(
+          (e) =>
+              (note.id != null && e.note.id == note.id) ||
+              e.note.cfi == note.cfi,
+        );
+        if (list.isEmpty) _regionNotesByPage.remove(region.pageNumber);
+      }
+      pages.add(region.pageNumber);
+      return pages;
+    }
 
     final anchor = PdfLocator.decodeSelectionAnchor(note.cfi);
     if (anchor == null) return pages;

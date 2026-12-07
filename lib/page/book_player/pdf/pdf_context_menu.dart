@@ -18,6 +18,100 @@ import 'package:flutter/services.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+/// Resolved viewport placement for [PdfContextMenuOverlay] so the floating
+/// toolbar always hugs right above or below the active selection / annotation
+/// (matching EPUB's `showContextMenu` behavior).
+class PdfContextMenuPlacement {
+  const PdfContextMenuPlacement({
+    required this.left,
+    this.top,
+    this.bottom,
+    required this.maxWidth,
+    required this.maxHeight,
+    required this.placedAbove,
+  });
+
+  final double left;
+  final double? top;
+  final double? bottom;
+  final double maxWidth;
+  final double maxHeight;
+  final bool placedAbove;
+
+  static PdfContextMenuPlacement resolve({
+    required Offset selectionTopCenter,
+    required double selectionBottomY,
+    required Size viewportSize,
+    double topSafeInset = 0,
+    double bottomSafeInset = 0,
+    double keyboardInset = 0,
+    double preferredPanelHeight = 140,
+  }) {
+    final double maxWidth =
+        math.min(360.0, math.max(200.0, viewportSize.width - 24));
+    final double safeTop = topSafeInset + 12.0;
+    final double safeBottom = math.max(bottomSafeInset, keyboardInset) + 12.0;
+    final double usableHeight =
+        math.max(120.0, viewportSize.height - safeTop - safeBottom);
+
+    final double left = (selectionTopCenter.dx - maxWidth / 2)
+        .clamp(12.0, math.max(12.0, viewportSize.width - maxWidth - 12));
+
+    final double selTop = selectionTopCenter.dy.clamp(
+      safeTop,
+      viewportSize.height - safeBottom,
+    );
+    final double selBottom = math
+        .max(selTop, selectionBottomY)
+        .clamp(selTop, viewportSize.height - safeBottom);
+
+    const double gapAbove = 14.0;
+    // Extra clearance below selection to avoid covering Android touch handles.
+    const double gapBelow = 28.0;
+
+    final double spaceAbove = math.max(0.0, selTop - safeTop - gapAbove);
+    final double spaceBelow = math.max(
+      0.0,
+      (viewportSize.height - safeBottom) - (selBottom + gapBelow),
+    );
+
+    // Prefer placing above the selection (like EPUB / native toolbars) if there
+    // is enough room for the action bar, or if above has more space than below.
+    final bool placeAbove =
+        spaceAbove >= preferredPanelHeight || spaceAbove >= spaceBelow;
+
+    if (placeAbove && spaceAbove >= 64.0) {
+      final double bottom = (viewportSize.height - selTop + gapAbove)
+          .clamp(safeBottom, math.max(safeBottom, viewportSize.height - safeTop - 64.0));
+      final double maxHeight =
+          math.min(460.0, math.max(64.0, viewportSize.height - bottom - safeTop));
+      return PdfContextMenuPlacement(
+        left: left,
+        bottom: bottom,
+        maxWidth: maxWidth,
+        maxHeight: maxHeight,
+        placedAbove: true,
+      );
+    }
+
+    final double top = (selBottom + gapBelow).clamp(
+      safeTop,
+      math.max(safeTop, viewportSize.height - safeBottom - 64.0),
+    );
+    final double maxHeight = math.min(
+      460.0,
+      math.max(64.0, (viewportSize.height - safeBottom) - top),
+    );
+    return PdfContextMenuPlacement(
+      left: left,
+      top: top,
+      maxWidth: maxWidth,
+      maxHeight: math.min(maxHeight, usableHeight),
+      placedAbove: false,
+    );
+  }
+}
+
 /// Floating selection & annotation menu tailored for native PDF reading.
 ///
 /// Reuses Anx Reader's existing `TranslationMenu`, `SearchMenu`,
@@ -31,7 +125,9 @@ class PdfContextMenuOverlay extends StatefulWidget {
     required this.selectedText,
     required this.anchorCfi,
     required this.anchorPoint,
+    this.selectionBottomY,
     required this.viewportSize,
+    this.dismissOnBackgroundTap = true,
     this.existingNoteId,
     this.contextText,
     this.allowCopy = true,
@@ -48,7 +144,9 @@ class PdfContextMenuOverlay extends StatefulWidget {
   final String selectedText;
   final String anchorCfi;
   final Offset anchorPoint;
+  final double? selectionBottomY;
   final Size viewportSize;
+  final bool dismissOnBackgroundTap;
   final int? existingNoteId;
   final String? contextText;
   final bool allowCopy;
@@ -185,7 +283,8 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final theme = Theme.of(context);
-    final keyboardInset = MediaQuery.of(context).viewInsets.bottom;
+    final mediaQuery = MediaQuery.of(context);
+    final keyboardInset = mediaQuery.viewInsets.bottom;
     final decoration = BoxDecoration(
       color: Prefs().eInkMode
           ? Colors.white
@@ -203,41 +302,40 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
       ],
     );
 
-    final double maxWidth =
-        math.min(360.0, math.max(200.0, widget.viewportSize.width - 24));
-    final double availHeight =
-        math.max(180.0, widget.viewportSize.height - keyboardInset - 32);
-    final double left = (widget.anchorPoint.dx - maxWidth / 2)
-        .clamp(12.0, math.max(12.0, widget.viewportSize.width - maxWidth - 12));
-
-    // Prefer placing above the selection unless near the top edge.
-    final bool placeBelow = widget.anchorPoint.dy < 220;
-    final double top = placeBelow
-        ? (widget.anchorPoint.dy + 16)
-            .clamp(16.0, math.max(16.0, availHeight - 160))
-        : (widget.anchorPoint.dy - 140)
-            .clamp(16.0, math.max(16.0, availHeight - 160));
+    final bool hasExpandedPanel =
+        _showNoteEditor || _showTranslation || _showSearch;
+    final placement = PdfContextMenuPlacement.resolve(
+      selectionTopCenter: widget.anchorPoint,
+      selectionBottomY: widget.selectionBottomY ?? widget.anchorPoint.dy,
+      viewportSize: widget.viewportSize,
+      topSafeInset: mediaQuery.padding.top,
+      bottomSafeInset: mediaQuery.padding.bottom,
+      keyboardInset: keyboardInset,
+      preferredPanelHeight: hasExpandedPanel ? 260.0 : 120.0,
+    );
 
     final bool canAnnotate =
         widget.anchorCfi.isNotEmpty && !widget.isCrossPageSelection;
 
     return Stack(
       children: [
-        Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onTap: widget.onDismiss,
+        if (widget.dismissOnBackgroundTap)
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: widget.onDismiss,
+            ),
           ),
-        ),
         Positioned(
-          left: left,
-          top: top,
+          left: placement.left,
+          top: placement.top,
+          bottom: placement.bottom,
           child: Material(
             color: Colors.transparent,
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: maxWidth,
-                maxHeight: math.min(480.0, availHeight),
+                maxWidth: placement.maxWidth,
+                maxHeight: placement.maxHeight,
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,

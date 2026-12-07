@@ -17,10 +17,60 @@ class PdfCropTransform {
   final double centerXRatio;
 }
 
+/// Caches auto-crop content bounds per page AND tracks stable odd/even page
+/// unions for scanned books with asymmetric left/right binding gutters.
+class PdfOddEvenCropCache {
+  PdfOddEvenCropCache({this.maxPerPageEntries = 64});
+
+  final int maxPerPageEntries;
+  final Map<int, Rect> _perPage = {};
+  Rect? _oddUnion;
+  Rect? _evenUnion;
+
+  Rect? boundsForPage(int pageNumber, {required bool useOddEven}) {
+    final exact = _perPage[pageNumber];
+    if (!useOddEven) return exact;
+    final parityBounds = pageNumber.isOdd ? _oddUnion : _evenUnion;
+    if (exact != null && parityBounds != null) {
+      return PdfMarginCropper.unionBounds(exact, parityBounds);
+    }
+    return exact ?? parityBounds;
+  }
+
+  void recordPageBounds(int pageNumber, Rect bounds) {
+    if (_perPage.length >= maxPerPageEntries) {
+      _perPage.remove(_perPage.keys.first);
+    }
+    _perPage[pageNumber] = bounds;
+
+    // Ignore near-full-page fallback rects when refining odd/even unions so a
+    // blank cover or full-bleed illustration does not erase real gutter crops.
+    final isMeaningfulCrop = (bounds.right - bounds.left) < 0.96;
+    if (!isMeaningfulCrop) return;
+
+    if (pageNumber.isOdd) {
+      _oddUnion = _oddUnion == null
+          ? bounds
+          : PdfMarginCropper.unionBounds(_oddUnion!, bounds);
+    } else {
+      _evenUnion = _evenUnion == null
+          ? bounds
+          : PdfMarginCropper.unionBounds(_evenUnion!, bounds);
+    }
+  }
+
+  void clear() {
+    _perPage.clear();
+    _oddUnion = null;
+    _evenUnion = null;
+  }
+}
+
 /// KOReader-inspired automatic and manual PDF white-margin cropping utilities.
 ///
 /// Auto-crop renders a tiny probe thumbnail (240px wide, <10ms on PDFium),
 /// locates the non-white ink bounding box with single-pixel noise immunity,
+/// supports asymmetric odd/even binding gutters via [PdfOddEvenCropCache],
 /// and derives a zoom multiplier + horizontal center ratio that keeps all
 /// `pdfrx` text-selection, annotation, and link coordinates 1:1 intact.
 class PdfMarginCropper {
@@ -28,6 +78,17 @@ class PdfMarginCropper {
 
   static const int _probeWidth = 240;
   static const int _probeMaxHeight = 480;
+
+  /// Returns the minimal bounding rect covering both [a] and [b], clamped to
+  /// normalized `[0.0, 1.0]` coordinates.
+  static Rect unionBounds(Rect a, Rect b) {
+    return Rect.fromLTRB(
+      math.min(a.left, b.left).clamp(0.0, 1.0),
+      math.min(a.top, b.top).clamp(0.0, 1.0),
+      math.max(a.right, b.right).clamp(0.0, 1.0),
+      math.max(a.bottom, b.bottom).clamp(0.0, 1.0),
+    );
+  }
 
   /// Renders a lightweight probe bitmap of [page] and returns the normalized
   /// ink bounding rectangle in `[0.0, 1.0] x [0.0, 1.0]`.

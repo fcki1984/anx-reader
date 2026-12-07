@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:langchain_core/chat_models.dart';
@@ -146,7 +147,41 @@ String chatMessageDisplayContent(ChatMessage message) {
       reasoningContent: message.reasoningContent,
     );
   }
+  if (message is HumanChatMessage) {
+    return switch (message.content) {
+      final ChatMessageContentText t => t.text,
+      ChatMessageContentImage() => '',
+      final ChatMessageContentMultiModal mm => mm.parts
+          .whereType<ChatMessageContentText>()
+          .map((part) => part.text)
+          .where((text) => text.isNotEmpty)
+          .join('\n'),
+    };
+  }
   return message.contentAsString;
+}
+
+/// Extracts decoded raw image bytes from any [ChatMessageContentImage] parts
+/// inside a [HumanChatMessage] without throwing on malformed or URL payloads.
+List<Uint8List> extractChatMessageImageBytes(ChatMessage message) {
+  if (message is! HumanChatMessage) return const [];
+  final imageParts = switch (message.content) {
+    final ChatMessageContentImage img => [img],
+    final ChatMessageContentMultiModal mm =>
+      mm.parts.whereType<ChatMessageContentImage>().toList(growable: false),
+    ChatMessageContentText() => const <ChatMessageContentImage>[],
+  };
+  final result = <Uint8List>[];
+  for (final img in imageParts) {
+    final raw = img.data.trim();
+    if (raw.isEmpty || raw.startsWith('http')) continue;
+    try {
+      final normalized =
+          raw.contains(',') && raw.startsWith('data:') ? raw.split(',').last : raw;
+      result.add(base64Decode(normalized));
+    } catch (_) {}
+  }
+  return result;
 }
 
 AIChatMessage assistantMessageFromDisplayContent(

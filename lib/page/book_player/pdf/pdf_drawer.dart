@@ -41,6 +41,9 @@ class PdfDrawer extends ConsumerStatefulWidget {
     required this.onCancelSearch,
     required this.onClearSearch,
     required this.onCloseDrawer,
+    this.initialTabIndex = 0,
+    this.tabSwitchToken = 0,
+    this.focusSearchToken = 0,
   });
 
   final int bookId;
@@ -58,6 +61,9 @@ class PdfDrawer extends ConsumerStatefulWidget {
   final VoidCallback onCancelSearch;
   final VoidCallback onClearSearch;
   final VoidCallback onCloseDrawer;
+  final int initialTabIndex;
+  final int tabSwitchToken;
+  final int focusSearchToken;
 
   @override
   ConsumerState<PdfDrawer> createState() => _PdfDrawerState();
@@ -67,12 +73,17 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   late final TextEditingController _searchController;
+  final FocusNode _searchFocusNode = FocusNode(debugLabel: 'pdf_search_focus');
   final Set<String> _expandedKeys = {};
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(
+      length: 2,
+      initialIndex: widget.initialTabIndex.clamp(0, 1),
+      vsync: this,
+    );
     _searchController = TextEditingController(
       text: ref.read(tocSearchProvider).query ?? '',
     );
@@ -80,10 +91,32 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
   }
 
   @override
+  void didUpdateWidget(covariant PdfDrawer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tabSwitchToken != widget.tabSwitchToken) {
+      final target = widget.initialTabIndex.clamp(0, 1);
+      if (_tabController.index != target) {
+        _tabController.animateTo(target);
+      }
+    }
+    if (oldWidget.focusSearchToken != widget.focusSearchToken) {
+      if (_tabController.index != 0) {
+        _tabController.animateTo(0);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _searchFocusNode.requestFocus();
+        }
+      });
+    }
+  }
+
+  @override
   void dispose() {
     widget.searchSession.removeListener(_onSearchChanged);
     _tabController.dispose();
     _searchController.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
   }
 
@@ -136,6 +169,7 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
           height: 40,
           child: SearchBar(
             controller: _searchController,
+            focusNode: _searchFocusNode,
             enabled: widget.isDocumentReady,
             shadowColor:
                 const WidgetStatePropertyAll<Color>(Colors.transparent),

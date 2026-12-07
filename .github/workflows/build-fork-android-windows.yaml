@@ -98,13 +98,15 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
             echo "Using repository release keystore secrets."
-            echo "$KEYSTORE_BASE64" | base64 --decode > android/app/keystore.jks
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > android/app/keystore.jks
+            keytool -list -keystore android/app/keystore.jks -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
             {
-              echo "storePassword=$KEYSTORE_PASSWORD"
-              echo "keyPassword=$KEY_PASSWORD"
-              echo "keyAlias=$KEY_ALIAS"
-              echo "storeFile=keystore.jks"
+              printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
+              printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+              printf 'keyAlias=%s\n' "$KEY_ALIAS"
+              printf 'storeFile=keystore.jks\n'
             } > android/key.properties
+            echo "Verified release keystore alias '$KEY_ALIAS' successfully."
           else
             echo "::notice::Android keystore secrets not configured; falling back to debug signing so APKs can still be built and installed."
           fi
@@ -133,13 +135,21 @@ jobs:
           cp build/app/outputs/flutter-apk/app-x86_64-release.apk "dist-android/Anx-Reader-android-${VERSION}-x86_64.apk"
           ls -lh dist-android/*.apk
 
-      - name: Verify PDFium native library packaged in APKs
+      - name: Verify PDFium native library & signing certificate
         shell: bash
         run: |
           VERSION="${{ needs.meta.outputs.version }}"
           unzip -l "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk" | grep -E "lib/arm64-v8a/libpdfium\.so"
           unzip -l "dist-android/Anx-Reader-android-${VERSION}-armeabi-v7a.apk" | grep -E "lib/armeabi-v7a/libpdfium\.so"
           unzip -l "dist-android/Anx-Reader-android-${VERSION}-universal.apk" | grep -E "lib/arm64-v8a/libpdfium\.so"
+          echo "=== APK Signing Certificate ==="
+          CERT_INFO="$(keytool -printcert -jarfile "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk" || true)"
+          echo "$CERT_INFO" | grep -E "Owner:|Issuer:|SHA256:" || echo "$CERT_INFO"
+          if echo "$CERT_INFO" | grep -q "CN=Android Debug"; then
+            echo "::warning::APK is signed with ephemeral Android Debug key. Configure KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_PASSWORD, and KEY_ALIAS secrets to keep a permanent signing key for in-place upgrades."
+          else
+            echo "Verified: APK is signed with a custom release keystore."
+          fi
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
@@ -149,15 +159,35 @@ jobs:
           if-no-files-found: error
 
   android-smoke-test:
-    name: Android Emulator Smoke Test
+    name: Android Emulator Smoke & PDF E2E Test
     needs: [meta, build-android]
     if: ${{ inputs.build_android && inputs.run_android_smoke_test }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ needs.meta.outputs.flutter_version }}
+          cache: true
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'zulu'
+          java-version: '21'
+          cache: 'gradle'
+
+      - name: Prepare dependencies & codegen for PDF E2E test
+        run: |
+          flutter pub get
+          flutter gen-l10n
+          dart run build_runner build --delete-conflicting-outputs
 
       - name: Download built Android APKs
         uses: actions/download-artifact@v4
@@ -171,7 +201,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Install and launch APK on Android API 34 emulator
+      - name: Run Release APK smoke test & native PDF E2E tests on Android API 34 emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -180,7 +210,7 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
           disable-animations: true
-          script: bash scripts/android_smoke_test.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk"
+          script: bash scripts/android_smoke_test.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk" --run-pdf-e2e
 
       - name: Upload Android smoke test diagnostics
         if: always()

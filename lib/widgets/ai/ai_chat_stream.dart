@@ -35,12 +35,14 @@ class AiChatStream extends ConsumerStatefulWidget {
   const AiChatStream({
     super.key,
     this.initialMessage,
+    this.initialImageBytes,
     this.sendImmediate = false,
     this.quickPromptChips = const [],
     this.trailing,
   });
 
   final String? initialMessage;
+  final Uint8List? initialImageBytes;
   final bool sendImmediate;
   final List<AiQuickPromptChip> quickPromptChips;
   final List<Widget>? trailing;
@@ -60,6 +62,14 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   late List<String> _suggestedPrompts;
   late List<String> _starterPrompts;
   double _fontSize = 14.0;
+  Uint8List? _pendingImageBytes;
+
+  void setPendingImage(Uint8List? bytes) {
+    if (!mounted) return;
+    setState(() {
+      _pendingImageBytes = (bytes != null && bytes.isNotEmpty) ? bytes : null;
+    });
+  }
 
   List<Map<String, String>> _getQuickPrompts(BuildContext context) {
     return [
@@ -105,6 +115,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     ];
     _fontSize = Prefs().aiChatFontSize;
     inputController.text = widget.initialMessage ?? '';
+    _pendingImageBytes = widget.initialImageBytes;
     _suggestedPrompts = _pickSuggestedPrompts();
     if (widget.sendImmediate) {
       _sendMessage();
@@ -290,10 +301,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   String _deriveTitle(AiChatHistoryEntry entry) {
     for (final message in entry.messages) {
       if (message is HumanChatMessage) {
-        final content = message.contentAsString.trim();
+        final content = chatMessageDisplayContent(message).trim();
         if (content.isNotEmpty) {
           final firstLine = content.split('\n').first.trim();
           return firstLine;
+        }
+        if (extractChatMessageImageBytes(message).isNotEmpty) {
+          return '[Image]';
         }
       }
     }
@@ -367,8 +381,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       return;
     }
 
-    if (inputController.text.trim().isEmpty) return;
-    final message = inputController.text.trim();
+    final trimmed = inputController.text.trim();
+    final pendingImage = _pendingImageBytes;
+    if (trimmed.isEmpty && (pendingImage == null || pendingImage.isEmpty)) {
+      return;
+    }
+    final message =
+        trimmed.isNotEmpty ? trimmed : L10n.of(context).aiAttachedImage;
     inputController.clear();
 
     _messageSubscription?.cancel();
@@ -379,9 +398,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           message,
           ref,
           isRegenerate,
+          imageBytes: pendingImage,
         );
 
     setState(() {
+      _pendingImageBytes = null;
       _messageController = controller;
       _messageStream = controller.stream;
       _isStreaming = true;
@@ -457,9 +478,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       final message = messages[i];
       if (message is HumanChatMessage) {
         final history = messages.take(i).toList(growable: false);
+        final images = extractChatMessageImageBytes(message);
         ref.read(aiChatProvider.notifier).restore(history);
         setState(() {
-          inputController.text = message.contentAsString;
+          inputController.text = chatMessageDisplayContent(message);
+          _pendingImageBytes = images.isNotEmpty ? images.first : null;
           _sendMessage(isRegenerate: true);
         });
         break;
@@ -650,6 +673,43 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               ],
             ),
             SizedBox(height: 4),
+            if (_pendingImageBytes != null) ...[
+              Container(
+                margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: Image.memory(
+                        _pendingImageBytes!,
+                        width: 48,
+                        height: 48,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        L10n.of(context).aiAttachedImage,
+                        style: Theme.of(context).textTheme.bodySmall,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 16),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () =>
+                          setState(() => _pendingImageBytes = null),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             TextField(
               controller: inputController,
               decoration: InputDecoration(
@@ -931,6 +991,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   ) {
     final isUser = message is HumanChatMessage;
     final content = chatMessageDisplayContent(message);
+    final userImages =
+        isUser ? extractChatMessageImageBytes(message) : const <Uint8List>[];
     final parsed = parseReasoningContent(content);
     final isLongMessage = content.length > 300;
     final lastAssistantMessage = _getLastAssistantMessage();
@@ -964,8 +1026,29 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (isUser && userImages.isNotEmpty) ...[
+                    for (final imgBytes in userImages)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              maxHeight: 180,
+                              maxWidth: 260,
+                            ),
+                            child: Image.memory(
+                              imgBytes,
+                              fit: BoxFit.contain,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                   isUser
-                      ? _buildCollapsibleText(content, isLongMessage)
+                      ? (content.isNotEmpty
+                          ? _buildCollapsibleText(content, isLongMessage)
+                          : const SizedBox.shrink())
                       : _buildAssistantTimeline(parsed, isStreaming),
                   if (!isUser)
                     Row(

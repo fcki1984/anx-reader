@@ -1033,5 +1033,27 @@
   "pdfMarginCropAuto": "Auto",
   "pdfMarginCropManual": "Manual",
   "pdfPrevPage": "Previous Page",
-  "pdfNextPage": "Next Page"
+  "pdfNextPage": "Next Page",
+  "pdfRotatePage": "Rotate Page",
+  "pdfReadingDirection": "Reading Direction",
+  "pdfDirectionLtr": "Left to Right",
+  "pdfDirectionRtl": "Right to Left",
+  "pdfHorizontalScrollLock": "Lock Horizontal Scroll",
+  "pdfOddEvenCrop": "Separate Odd/Even Margins",
+  "pdfConfigScopePerBook": "Saved for this book",
+  "pdfConfigSaveAsGlobal": "Set as Default",
+  "pdfConfigResetToGlobal": "Reset Default",
+  "pdfSaveRegionNote": "Save Note",
+  "pdfRegionNoteDefaultContent": "Region snapshot (Page {page})",
+  "@pdfRegionNoteDefaultContent": {
+    "placeholders": {
+      "page": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfRegionNoteSaved": "Saved to notes",
+  "pdfReflowExit": "Original PDF",
+  "pdfAreaNoteAction": "Area Note / Capture to AI",
+  "aiAttachedImage": "Attached screenshot"
 }

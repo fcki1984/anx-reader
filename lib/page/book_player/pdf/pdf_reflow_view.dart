@@ -1,23 +1,220 @@
+import 'dart:math' as math;
+
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/pdf_config.dart';
 import 'package:flutter/material.dart';
+import 'package:pdfrx/pdfrx.dart';
 
-/// Pure-Dart formatter that transforms fixed-layout PDF line-broken structured
-/// text into comfortable reflowable paragraphs.
-///
-/// Heuristics:
-/// - Preserves blank-line paragraph breaks.
-/// - Joins hyphenated English line breaks (`exam-\nple` -> `example`).
-/// - Joins CJK line wraps without inserting spurious ASCII spaces.
-/// - Joins Latin/numeric line wraps with a single space.
-/// - Starts a new paragraph after strong terminal punctuation followed by an
-///   indented/short line break or heading-like line.
+/// Lightweight geometry-bearing text fragment used for multi-column reading
+/// order reconstruction before reflow paragraph joining.
+class PdfReflowFragment {
+  const PdfReflowFragment({
+    required this.text,
+    required this.left,
+    required this.right,
+    required this.top,
+    required this.bottom,
+  });
+
+  final String text;
+  final double left;
+  final double right;
+
+  /// PDF coordinate Y of top edge (`top >= bottom` in PDF space).
+  final double top;
+
+  /// PDF coordinate Y of bottom edge.
+  final double bottom;
+
+  double get centerX => (left + right) / 2;
+  double get height => (top - bottom).abs();
+}
+
+/// Pure-Dart formatter that transforms fixed-layout PDF structured text into
+/// comfortable reflowable paragraphs, including X-axis two-column detection
+/// for academic papers so left and right columns are never interleaved.
 class PdfReflowFormatter {
   const PdfReflowFormatter._();
 
-  static final RegExp _cjkChar =
-      RegExp(r'[\u3000-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]');
+  static final RegExp _cjkChar = RegExp(
+    r'[\u3000-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]',
+  );
   static final RegExp _sentenceEnd = RegExp(r'[.!?。！？；;:：]$');
+
+  /// Extracts paragraphs from [PdfPageText], automatically detecting two-column
+  /// layouts when geometry is available and falling back to [formatPageParagraphs].
+  static List<String> formatPdfPageText(
+    PdfPageText? pageText, {
+    required double pageWidth,
+  }) {
+    if (pageText == null) return const [];
+    if (pageText.fragments.isEmpty || pageWidth <= 0) {
+      return formatPageParagraphs(pageText.fullText);
+    }
+    final frags = <PdfReflowFragment>[];
+    for (final f in pageText.fragments) {
+      final t = f.text;
+      if (t.trim().isEmpty) continue;
+      frags.add(
+        PdfReflowFragment(
+          text: t,
+          left: f.bounds.left,
+          right: f.bounds.right,
+          top: f.bounds.top,
+          bottom: f.bounds.bottom,
+        ),
+      );
+    }
+    if (frags.isEmpty) {
+      return formatPageParagraphs(pageText.fullText);
+    }
+    return formatStructuredFragments(frags, pageWidth: pageWidth);
+  }
+
+  /// Detects a consistent vertical column gutter near page center and reorders
+  /// two-column fragments into natural reading order:
+  /// Top spanning header/title -> Left column -> Right column -> Bottom footer.
+  static double? detectTwoColumnSplit(
+    List<PdfReflowFragment> fragments, {
+    required double pageWidth,
+  }) {
+    if (fragments.length < 8 || pageWidth <= 0) return null;
+
+    double? bestGutter;
+    int bestCrossCount = 1 << 30;
+    int bestMinSide = 0;
+
+    for (double ratio = 0.42; ratio <= 0.58; ratio += 0.02) {
+      final gutterX = pageWidth * ratio;
+      int leftCount = 0;
+      int rightCount = 0;
+      int crossCount = 0;
+
+      for (final f in fragments) {
+        if (f.text.trim().isEmpty) continue;
+        if (f.right <= gutterX + pageWidth * 0.01) {
+          leftCount++;
+        } else if (f.left >= gutterX - pageWidth * 0.01) {
+          rightCount++;
+        } else {
+          crossCount++;
+        }
+      }
+
+      final minSide = math.min(leftCount, rightCount);
+      final total = leftCount + rightCount + crossCount;
+      if (minSide >= 4 && total > 0 && crossCount <= total * 0.25) {
+        if (crossCount < bestCrossCount ||
+            (crossCount == bestCrossCount && minSide > bestMinSide)) {
+          bestCrossCount = crossCount;
+          bestMinSide = minSide;
+          bestGutter = gutterX;
+        }
+      }
+    }
+    return bestGutter;
+  }
+
+  /// Reconstructs clean reading-order paragraphs from positioned [fragments].
+  static List<String> formatStructuredFragments(
+    List<PdfReflowFragment> fragments, {
+    required double pageWidth,
+  }) {
+    final nonEmpty =
+        fragments.where((f) => f.text.trim().isNotEmpty).toList(growable: false);
+    if (nonEmpty.isEmpty) return const [];
+
+    final gutterX = detectTwoColumnSplit(nonEmpty, pageWidth: pageWidth);
+    if (gutterX == null) {
+      return formatPageParagraphs(_fragmentsToLogicalLines(nonEmpty));
+    }
+
+    final leftCol = <PdfReflowFragment>[];
+    final rightCol = <PdfReflowFragment>[];
+    final spanning = <PdfReflowFragment>[];
+
+    for (final f in nonEmpty) {
+      if (f.right <= gutterX + pageWidth * 0.01) {
+        leftCol.add(f);
+      } else if (f.left >= gutterX - pageWidth * 0.01) {
+        rightCol.add(f);
+      } else {
+        spanning.add(f);
+      }
+    }
+
+    // In PDF coordinates, larger Y is higher on the page.
+    final columnTopY = [...leftCol, ...rightCol]
+        .map((f) => f.top)
+        .reduce(math.max);
+    final columnBottomY = [...leftCol, ...rightCol]
+        .map((f) => f.bottom)
+        .reduce(math.min);
+
+    final topHeader = <PdfReflowFragment>[];
+    final bottomFooter = <PdfReflowFragment>[];
+    final middleSpanning = <PdfReflowFragment>[];
+    for (final s in spanning) {
+      if (s.bottom >= columnTopY - 2.0) {
+        topHeader.add(s);
+      } else if (s.top <= columnBottomY + 2.0) {
+        bottomFooter.add(s);
+      } else {
+        middleSpanning.add(s);
+      }
+    }
+
+    final sections = <String>[
+      if (topHeader.isNotEmpty) _fragmentsToLogicalLines(topHeader),
+      if (leftCol.isNotEmpty) _fragmentsToLogicalLines(leftCol),
+      if (middleSpanning.isNotEmpty) _fragmentsToLogicalLines(middleSpanning),
+      if (rightCol.isNotEmpty) _fragmentsToLogicalLines(rightCol),
+      if (bottomFooter.isNotEmpty) _fragmentsToLogicalLines(bottomFooter),
+    ];
+
+    return formatPageParagraphs(sections.join('\n\n'));
+  }
+
+  static String _fragmentsToLogicalLines(List<PdfReflowFragment> group) {
+    final sorted = List<PdfReflowFragment>.from(group)
+      ..sort((a, b) {
+        final yTolerance = math.max(2.0, math.min(a.height, b.height) * 0.45);
+        if ((a.top - b.top).abs() > yTolerance) {
+          return b.top.compareTo(a.top); // Higher PDF Y comes first.
+        }
+        return a.left.compareTo(b.left);
+      });
+
+    final buf = StringBuffer();
+    PdfReflowFragment? prev;
+    for (final cur in sorted) {
+      final text = cur.text.trim();
+      if (text.isEmpty) continue;
+      if (prev == null) {
+        buf.write(text);
+        prev = cur;
+        continue;
+      }
+
+      final lineHeight = math.max(8.0, math.max(prev.height, cur.height));
+      final verticalDrop = prev.top - cur.top;
+      if (verticalDrop > lineHeight * 1.65) {
+        buf.write('\n\n');
+      } else if (verticalDrop > lineHeight * 0.45) {
+        buf.write('\n');
+      } else {
+        final prevStr = prev.text.trimRight();
+        if (prevStr.isNotEmpty &&
+            !(_cjkChar.hasMatch(prevStr[prevStr.length - 1]) &&
+                _cjkChar.hasMatch(text[0]))) {
+          buf.write(' ');
+        }
+      }
+      buf.write(text);
+      prev = cur;
+    }
+    return buf.toString();
+  }
 
   static List<String> formatPageParagraphs(String rawText) {
     if (rawText.trim().isEmpty) return const [];
@@ -92,7 +289,9 @@ class PdfReflowFormatter {
   }
 }
 
-/// Optional distraction-free pure-text reflow sheet for text-layer PDFs.
+/// Full-screen distraction-free pure-text reflow reader view for text-layer
+/// PDFs with two-column awareness, page sync, font-size controls, and 1-tap
+/// switching back to original fixed-layout PDF rendering.
 class PdfReflowSheet extends StatefulWidget {
   const PdfReflowSheet({
     super.key,
@@ -100,18 +299,22 @@ class PdfReflowSheet extends StatefulWidget {
     required this.totalPages,
     required this.colorMode,
     required this.initialFontSize,
-    required this.loadPageRawText,
+    required this.loadPageParagraphs,
     required this.onFontSizeChanged,
     required this.onPageChanged,
+    this.onClose,
+    this.onAskAi,
   });
 
   final int initialPage;
   final int totalPages;
   final PdfColorMode colorMode;
   final double initialFontSize;
-  final Future<String> Function(int pageNumber) loadPageRawText;
+  final Future<List<String>> Function(int pageNumber) loadPageParagraphs;
   final ValueChanged<double> onFontSizeChanged;
   final Future<void> Function(int pageNumber) onPageChanged;
+  final VoidCallback? onClose;
+  final ValueChanged<String>? onAskAi;
 
   @override
   State<PdfReflowSheet> createState() => _PdfReflowSheetState();
@@ -133,6 +336,16 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
   }
 
   @override
+  void didUpdateWidget(covariant PdfReflowSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialPage != widget.initialPage &&
+        widget.initialPage != _page) {
+      _page = widget.initialPage;
+      _loadCurrentPage();
+    }
+  }
+
+  @override
   void dispose() {
     _scrollController.dispose();
     super.dispose();
@@ -140,10 +353,10 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
 
   Future<void> _loadCurrentPage() async {
     setState(() => _loading = true);
-    final raw = await widget.loadPageRawText(_page);
+    final paragraphs = await widget.loadPageParagraphs(_page);
     if (!mounted) return;
     setState(() {
-      _paragraphs = PdfReflowFormatter.formatPageParagraphs(raw);
+      _paragraphs = paragraphs;
       _loading = false;
     });
     if (_scrollController.hasClients) {
@@ -157,6 +370,14 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
     setState(() => _page = clamped);
     await widget.onPageChanged(clamped);
     await _loadCurrentPage();
+  }
+
+  void _handleExit() {
+    if (widget.onClose != null) {
+      widget.onClose!();
+    } else {
+      Navigator.of(context).pop();
+    }
   }
 
   @override
@@ -185,14 +406,16 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+              padding: const EdgeInsets.fromLTRB(12, 6, 8, 4),
               child: Row(
                 children: [
-                  Text(
-                    '${l10n.pdfReflowMode} · $_page / ${widget.totalPages}',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: fg,
-                      fontWeight: FontWeight.w600,
+                  TextButton.icon(
+                    onPressed: _handleExit,
+                    icon: Icon(Icons.picture_as_pdf_outlined,
+                        color: fg, size: 18),
+                    label: Text(
+                      l10n.pdfReflowExit,
+                      style: TextStyle(color: fg),
                     ),
                   ),
                   const Spacer(),
@@ -220,10 +443,17 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
                             widget.onFontSizeChanged(next);
                           },
                   ),
-                  IconButton(
-                    icon: Icon(Icons.close, color: fg),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
+                  if (widget.onAskAi != null && _paragraphs.isNotEmpty)
+                    IconButton(
+                      tooltip: l10n.aiChat,
+                      icon: Icon(Icons.auto_awesome, color: fg, size: 20),
+                      onPressed: () {
+                        final joined = _paragraphs.join('\n\n');
+                        widget.onAskAi!(
+                          '[Page $_page]\n${joined.length > 3000 ? joined.substring(0, 3000) : joined}',
+                        );
+                      },
+                    ),
                 ],
               ),
             ),
@@ -256,21 +486,26 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
                           ),
                         )
                       : SelectionArea(
-                          child: ListView.separated(
-                            controller: _scrollController,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 16,
-                            ),
-                            itemCount: _paragraphs.length,
-                            separatorBuilder: (_, __) =>
-                                const SizedBox(height: 14),
-                            itemBuilder: (_, idx) => Text(
-                              _paragraphs[idx],
-                              style: TextStyle(
-                                color: fg,
-                                fontSize: _fontSize,
-                                height: 1.65,
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 720),
+                              child: ListView.separated(
+                                controller: _scrollController,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 20,
+                                  vertical: 16,
+                                ),
+                                itemCount: _paragraphs.length,
+                                separatorBuilder: (_, __) =>
+                                    const SizedBox(height: 14),
+                                itemBuilder: (_, idx) => Text(
+                                  _paragraphs[idx],
+                                  style: TextStyle(
+                                    color: fg,
+                                    fontSize: _fontSize,
+                                    height: 1.65,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
