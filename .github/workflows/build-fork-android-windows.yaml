@@ -111,32 +111,36 @@ jobs:
           flutter gen-l10n
           dart run build_runner build --delete-conflicting-outputs
 
-      - name: Build Android APKs
+      - name: Build and stage Android APKs
+        shell: bash
         run: |
+          mkdir -p dist-android
+          VERSION="${{ needs.meta.outputs.version }}"
+
+          # Copy universal APK before running --split-per-abi so Gradle's stale
+          # output cleanup for copyFlutterApksRelease cannot remove it.
           flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk "dist-android/Anx-Reader-android-${VERSION}-universal.apk"
+
           flutter build apk --split-per-abi
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "dist-android/Anx-Reader-android-${VERSION}-armeabi-v7a.apk"
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk"
+          cp build/app/outputs/flutter-apk/app-x86_64-release.apk "dist-android/Anx-Reader-android-${VERSION}-x86_64.apk"
+          ls -lh dist-android/*.apk
 
       - name: Verify PDFium native library packaged in APKs
         shell: bash
         run: |
-          unzip -l build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -E "lib/arm64-v8a/libpdfium\.so"
-          unzip -l build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk | grep -E "lib/armeabi-v7a/libpdfium\.so"
-
-      - name: Rename builds
-        shell: bash
-        run: |
-          cd build/app/outputs/flutter-apk
-          mv app-armeabi-v7a-release.apk "Anx-Reader-android-${{ needs.meta.outputs.version }}-armeabi-v7a.apk"
-          mv app-arm64-v8a-release.apk "Anx-Reader-android-${{ needs.meta.outputs.version }}-arm64-v8a.apk"
-          mv app-x86_64-release.apk "Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk"
-          mv app-release.apk "Anx-Reader-android-${{ needs.meta.outputs.version }}-universal.apk"
-          ls -lh *.apk
+          VERSION="${{ needs.meta.outputs.version }}"
+          unzip -l "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk" | grep -E "lib/arm64-v8a/libpdfium\.so"
+          unzip -l "dist-android/Anx-Reader-android-${VERSION}-armeabi-v7a.apk" | grep -E "lib/armeabi-v7a/libpdfium\.so"
+          unzip -l "dist-android/Anx-Reader-android-${VERSION}-universal.apk" | grep -E "lib/arm64-v8a/libpdfium\.so"
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
         with:
           name: android-artifacts
-          path: build/app/outputs/flutter-apk/*.apk
+          path: dist-android/*.apk
           if-no-files-found: error
 
   build-windows:
@@ -219,12 +223,13 @@ jobs:
 
       - name: List artifacts to publish
         shell: bash
-        run: find artifacts -type f -maxdepth 3 -ls
+        run: find artifacts -maxdepth 3 -type f -ls
 
       - name: Create GitHub Pre-release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.meta.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
           name: "Anx Reader ${{ needs.meta.outputs.version }} (Fork Build)"
           body: |
             Automated fork build from `${{ github.ref_name }}` (`${{ github.sha }}`).
