@@ -25,6 +25,7 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/service/notes/notes_json.dart';
+import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -43,6 +44,129 @@ class Sync extends _$Sync {
 
   // Flag to prevent multiple sync direction dialogs
   bool _isShowingDirectionDialog = false;
+
+  // Direction-preserving queue for sync requests arriving while a sync or
+  // standalone file transfer is active (never rewrites manual direction).
+  final SyncRequestQueue _syncQueue = SyncRequestQueue();
+  WidgetRef? _pendingFollowUpRef;
+  bool _syncInFlight = false;
+  int _activeStandaloneFileTransfers = 0;
+  Completer<void>? _idleCompleter;
+  DbWritePrecondition? _lastDeterminedDbPrecondition;
+
+  @visibleForTesting
+  Future<SyncDirection?> Function(io.File localDb, RemoteFile remoteDb)?
+      testDirectionConflictHandler;
+
+  @visibleForTesting
+  Future<void> Function()? testSyncAbortedHandler;
+
+  @visibleForTesting
+  void resetSyncCoordinationForTesting() {
+    _syncQueue.clear();
+    _pendingFollowUpRef = null;
+    _syncInFlight = false;
+    _activeStandaloneFileTransfers = 0;
+    _lastDeterminedDbPrecondition = null;
+    testDirectionConflictHandler = null;
+    testSyncAbortedHandler = null;
+    if (_idleCompleter != null && !_idleCompleter!.isCompleted) {
+      _idleCompleter!.complete();
+    }
+    _idleCompleter = null;
+  }
+
+  static String? _normalizeEtag(String? raw) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    return trimmed;
+  }
+
+  /// Returns `true` ONLY when [remoteDb] is affirmatively verified via WebDAV
+  /// ETag (and consistent timestamp) to be the exact remote snapshot we last
+  /// synced. If ETag differs or is missing/unverifiable, returns `false` so we
+  /// preserve conflict confirmation rather than blindly overwriting remote.
+  bool _isConfirmedSameRemoteVersion(RemoteFile remoteDb) {
+    final savedEtag = _normalizeEtag(Prefs().lastUploadBookEtag);
+    final remoteEtag = _normalizeEtag(remoteDb.eTag);
+    if (savedEtag == null || remoteEtag == null) {
+      return false;
+    }
+    if (savedEtag != remoteEtag) {
+      return false;
+    }
+    final savedDate = Prefs().lastUploadBookDate;
+    final remoteDate = remoteDb.mTime;
+    if (savedDate != null &&
+        remoteDate != null &&
+        savedDate.difference(remoteDate).inSeconds.abs() > 5) {
+      return false;
+    }
+    return true;
+  }
+
+  /// Returns `true` when [remoteDb] has a confirmed different ETag or falls
+  /// outside the 5-second window from our last synced remote timestamp.
+  bool _isRemoteChangedOrUnknown(RemoteFile remoteDb) {
+    final savedEtag = _normalizeEtag(Prefs().lastUploadBookEtag);
+    final remoteEtag = _normalizeEtag(remoteDb.eTag);
+    if (savedEtag != null && remoteEtag != null) {
+      return savedEtag != remoteEtag;
+    }
+    final savedDate = Prefs().lastUploadBookDate;
+    final remoteDate = remoteDb.mTime;
+    if (savedDate == null || remoteDate == null) {
+      return true;
+    }
+    return savedDate.difference(remoteDate).inSeconds.abs() > 5;
+  }
+
+  @visibleForTesting
+  Future<void> waitUntilSyncQueueIdleForTesting() async {
+    while (_syncInFlight ||
+        _activeStandaloneFileTransfers > 0 ||
+        _syncQueue.isNotEmpty) {
+      _idleCompleter ??= Completer<void>();
+      await _idleCompleter!.future;
+    }
+  }
+
+  void _notifyIdleIfDone() {
+    if (!_syncInFlight &&
+        _activeStandaloneFileTransfers == 0 &&
+        _syncQueue.isEmpty &&
+        _idleCompleter != null &&
+        !_idleCompleter!.isCompleted) {
+      final c = _idleCompleter!;
+      _idleCompleter = null;
+      c.complete();
+    }
+  }
+
+  void _drainNextQueuedSyncIfIdle() {
+    if (_syncInFlight || _activeStandaloneFileTransfers > 0) {
+      return;
+    }
+    final next = _syncQueue.takeNext();
+    if (next == null) {
+      _notifyIdleIfDone();
+      return;
+    }
+    final followUpRef = _pendingFollowUpRef;
+    if (_syncQueue.isEmpty) {
+      _pendingFollowUpRef = null;
+    }
+    AnxLog.info(
+      'Sync: running queued sync (${next.direction}, ${next.trigger})',
+    );
+    unawaited(
+      syncData(
+        next.direction,
+        followUpRef,
+        trigger: next.trigger,
+      ),
+    );
+  }
 
   @override
   SyncStateModel build() {
@@ -127,7 +251,10 @@ class Sync extends _$Sync {
   }
 
   Future<SyncDirection?> determineSyncDirection(
-      SyncDirection requestedDirection) async {
+    SyncDirection requestedDirection, {
+    bool hasKnownLocalChanges = false,
+    SyncTrigger trigger = SyncTrigger.auto,
+  }) async {
     final client = _syncClient;
     if (client == null) return null;
 
@@ -156,41 +283,81 @@ class Sync extends _$Sync {
       }
     }
 
-    RemoteFile? remoteDb = await client.readProps('anx/$remoteDbFileName');
+    _lastDeterminedDbPrecondition = null;
+    final RemoteFile? remoteDb;
+    try {
+      remoteDb = await client.readProps('anx/$remoteDbFileName');
+    } catch (e, s) {
+      AnxLog.severe(
+        'Sync aborted: failed to read remote DB props (not 404); preserving local pending progress: $e\n$s',
+      );
+      return null;
+    }
     final databasePath = await getAnxDataBasesPath();
     final localDbPath = join(databasePath, 'app_database.db');
     io.File localDb = io.File(localDbPath);
 
     // Use getLatestModTime to include WAL file modification time
     final localDbTime = DBHelper.getLatestModTime(localDbPath);
-    AnxLog.info('localDbTime: $localDbTime, remoteDbTime: ${remoteDb?.mTime}');
-
-    // Less than 5s difference, no sync needed
-    if (remoteDb != null &&
-        localDbTime.difference(remoteDb.mTime!).inSeconds.abs() < 5) {
-      return null;
-    }
+    AnxLog.info(
+      'localDbTime: $localDbTime, remoteDbTime: ${remoteDb?.mTime}, remoteEtag: ${remoteDb?.eTag}',
+    );
 
     if (remoteDb == null) {
+      // Preserve explicit download requests instead of silently flipping to upload.
+      if (requestedDirection == SyncDirection.download) {
+        _lastDeterminedDbPrecondition =
+            const DbWritePrecondition(expectAbsent: true);
+        return SyncDirection.download;
+      }
       if (await _rejectEmptyLibraryUploadIfNeeded()) {
         return null;
       }
+      _lastDeterminedDbPrecondition =
+          const DbWritePrecondition(expectAbsent: true);
       return SyncDirection.upload;
     }
 
+    _lastDeterminedDbPrecondition = DbWritePrecondition(
+      expectedEtag: _normalizeEtag(remoteDb.eTag),
+      expectAbsent: false,
+      remoteFile: remoteDb,
+    );
+
+    final remoteChangedOrUnknown = _isRemoteChangedOrUnknown(remoteDb);
+    final confirmedSameRemote = _isConfirmedSameRemoteVersion(remoteDb);
+
+    // Less than 5s difference: skip ONLY when there are no known unuploaded
+    // local PDF commits, remote ETag/version has not changed, and the user did
+    // not explicitly request download.
+    if (remoteDb.mTime != null &&
+        localDbTime.difference(remoteDb.mTime!).inSeconds.abs() < 5 &&
+        !hasKnownLocalChanges &&
+        !remoteChangedOrUnknown &&
+        requestedDirection != SyncDirection.download) {
+      return null;
+    }
+
     if (requestedDirection == SyncDirection.both) {
-      if (Prefs().lastUploadBookDate == null ||
-          Prefs()
-                  .lastUploadBookDate!
-                  .difference(remoteDb.mTime!)
-                  .inSeconds
-                  .abs() >
-              5) {
+      // When local PDF progress is pending, require confirmed identical remote
+      // ETag before auto-proceeding; if remote changed (even within 5s) or is
+      // unverifiable, fall back to the conflict confirmation dialog.
+      if (hasKnownLocalChanges
+          ? !confirmedSameRemote
+          : remoteChangedOrUnknown) {
         return await _showSyncDirectionDialog(localDb, remoteDb);
       }
     }
 
     if (requestedDirection == SyncDirection.upload) {
+      // For automatic uploads with pending local PDF progress, never overwrite
+      // a remote snapshot whose ETag changed (e.g. another device uploaded
+      // within 5s) or cannot be confirmed; prompt conflict resolution instead.
+      if (trigger == SyncTrigger.auto &&
+          hasKnownLocalChanges &&
+          !confirmedSameRemote) {
+        return await _showSyncDirectionDialog(localDb, remoteDb);
+      }
       if (await _rejectEmptyLibraryUploadIfNeeded()) {
         return null;
       }
@@ -200,6 +367,9 @@ class Sync extends _$Sync {
 
   Future<SyncDirection?> _showSyncDirectionDialog(
       io.File localDb, RemoteFile remoteDb) async {
+    if (testDirectionConflictHandler != null) {
+      return await testDirectionConflictHandler!(localDb, remoteDb);
+    }
     // Prevent multiple dialogs from showing simultaneously
     if (_isShowingDirectionDialog) {
       AnxLog.info('Sync direction dialog already showing, skipping');
@@ -283,80 +453,139 @@ class Sync extends _$Sync {
       return;
     }
 
-    if (!(await shouldSync())) {
+    // If a database sync OR standalone single-file transfer is running, queue
+    // this request without mutating manual sync directions. The active sync or
+    // standalone transfer will drain the queue on completion.
+    if (_syncInFlight || _activeStandaloneFileTransfers > 0) {
+      _syncQueue.enqueue(
+        direction,
+        trigger,
+        enqueuedAtRevision:
+            PdfPersistenceCoordinator.instance.committedLocalRevision,
+      );
+      if (ref != null) {
+        _pendingFollowUpRef = ref;
+      }
+      AnxLog.info(
+        'Sync busy (sync=$_syncInFlight, fileTransfers=$_activeStandaloneFileTransfers), queued ($direction, $trigger)',
+      );
       return;
     }
 
-    // Check if already syncing - MOVED BEFORE determineSyncDirection
-    if (state.isSyncing) {
-      AnxLog.info('Sync already in progress, skipping');
-      return;
-    }
-
-    // Test ping and initialize
+    _syncInFlight = true;
     try {
-      await client.ping();
-      await _createAnxDir();
-    } catch (e) {
-      AnxLog.severe('Sync connection failed, ping failed2\n${e.toString()}');
-      return;
-    }
+      // Flush active/pending PDF local SQLite commits BEFORE reading DB state
+      // (skip blocking explicit manual downloads so user can always pull remote).
+      if (direction != SyncDirection.download) {
+        final pdfFlushed =
+            await PdfPersistenceCoordinator.instance.flushBeforeSync();
+        if (!pdfFlushed) {
+          AnxLog.warning(
+            'Sync paused: pending PDF local DB write failed; retained for retry',
+          );
+          return;
+        }
+      }
 
-    AnxLog.info('Sync ping success');
-
-    // Determine sync direction
-    SyncDirection? finalDirection = await determineSyncDirection(direction);
-    if (finalDirection == null) {
-      return; // User cancelled or no sync needed
-    }
-
-    changeState(state.copyWith(isSyncing: true));
-
-    if (Prefs().syncCompletedToast) {
-      AnxToast.show(L10n.of(navigatorKey.currentContext!).webdavSyncing);
-    }
-
-    try {
-      await syncDatabase(finalDirection);
-
-      if (await isCurrentEmpty()) {
-        await _showSyncAbortedDialog();
-        changeState(state.copyWith(isSyncing: false));
+      if (!(await shouldSync())) {
         return;
       }
 
-      if (Prefs().syncCompletedToast) {
-        AnxToast.show(L10n.of(navigatorKey.currentContext!).webdavSyncingFiles);
+      // Test ping and initialize
+      try {
+        await client.ping();
+        await _createAnxDir();
+      } catch (e) {
+        AnxLog.severe('Sync connection failed, ping failed2\n${e.toString()}');
+        return;
       }
 
-      await syncFiles();
+      AnxLog.info('Sync ping success');
 
-      imageCache.clear();
-      imageCache.clearLiveImages();
+      // Determine sync direction (preserving known unuploaded local PDF commits
+      // across the 5-second timestamp dedup while enforcing ETag conflict checks).
+      SyncDirection? finalDirection = await determineSyncDirection(
+        direction,
+        hasKnownLocalChanges:
+            PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit,
+        trigger: trigger,
+      );
+      if (finalDirection == null) {
+        return; // User cancelled, error reading props, or no sync needed
+      }
+      final verifiedPrecondition = _lastDeterminedDbPrecondition;
+      _lastDeterminedDbPrecondition = null;
+
+      // Re-flush right before snapshotting SQLite in case active PDF advanced
+      // during network ping / direction check.
+      if (finalDirection != SyncDirection.download) {
+        final flushedBeforeDb =
+            await PdfPersistenceCoordinator.instance.flushBeforeSync();
+        if (!flushedBeforeDb) {
+          AnxLog.warning(
+            'Sync paused before DB snapshot: pending PDF write failed; retained for retry',
+          );
+          return;
+        }
+      }
+
+      changeState(state.copyWith(isSyncing: true));
+
+      if (Prefs().syncCompletedToast) {
+        AnxToast.show(L10n.of(navigatorKey.currentContext!).webdavSyncing);
+      }
 
       try {
-        ref?.read(bookListProvider.notifier).refresh();
-        ref?.read(groupDaoProvider.notifier).refresh();
-      } catch (e) {
-        AnxLog.info('Failed to refresh book list: $e');
-      }
+        final dbSynced = await syncDatabase(
+          finalDirection,
+          verifiedPrecondition: verifiedPrecondition,
+        );
+        if (!dbSynced) {
+          return;
+        }
 
-      // Backup cleanup is now handled by DatabaseSyncManager
+        if (await isCurrentEmpty()) {
+          await _showSyncAbortedDialog();
+          return;
+        }
 
-      if (Prefs().syncCompletedToast) {
-        AnxToast.show(L10n.of(navigatorKey.currentContext!).webdavSyncComplete);
-      }
-    } catch (e, s) {
-      if (e is DioException && e.type == DioExceptionType.connectionError) {
-        AnxToast.show('Sync connection failed, check your network');
-        AnxLog.severe('Sync connection failed, connection error\n$e, $s');
-      } else {
-        AnxToast.show('Sync failed\n$e');
-        AnxLog.severe('Sync failed\n$e, $s');
+        if (Prefs().syncCompletedToast) {
+          AnxToast.show(
+              L10n.of(navigatorKey.currentContext!).webdavSyncingFiles);
+        }
+
+        await syncFiles();
+
+        imageCache.clear();
+        imageCache.clearLiveImages();
+
+        try {
+          ref?.read(bookListProvider.notifier).refresh();
+          ref?.read(groupDaoProvider.notifier).refresh();
+        } catch (e) {
+          AnxLog.info('Failed to refresh book list: $e');
+        }
+
+        // Backup cleanup is now handled by DatabaseSyncManager
+
+        if (Prefs().syncCompletedToast) {
+          AnxToast.show(
+              L10n.of(navigatorKey.currentContext!).webdavSyncComplete);
+        }
+      } catch (e, s) {
+        if (e is DioException && e.type == DioExceptionType.connectionError) {
+          AnxToast.show('Sync connection failed, check your network');
+          AnxLog.severe('Sync connection failed, connection error\n$e, $s');
+        } else {
+          AnxToast.show('Sync failed\n$e');
+          AnxLog.severe('Sync failed\n$e, $s');
+        }
+      } finally {
+        changeState(state.copyWith(isSyncing: false));
       }
     } finally {
-      changeState(state.copyWith(isSyncing: false));
-      // _deleteBackUpDb();
+      _syncInFlight = false;
+      _drainNextQueuedSyncIfIdle();
     }
   }
 
@@ -432,113 +661,199 @@ class Sync extends _$Sync {
     ref.read(syncStatusProvider.notifier).refresh();
   }
 
-  Future<void> syncDatabase(SyncDirection direction) async {
+  Future<bool> syncDatabase(
+    SyncDirection direction, {
+    DbWritePrecondition? verifiedPrecondition,
+  }) async {
     final client = _syncClient;
-    if (client == null) return;
+    if (client == null) return false;
 
     String remoteDbFileName = 'database$currentDbVersion.db';
-    RemoteFile? remoteDb = await client.readProps('anx/$remoteDbFileName');
+    final RemoteFile? remoteDb;
+    final DbWritePrecondition precondition;
+    if (verifiedPrecondition != null) {
+      precondition = verifiedPrecondition;
+      remoteDb = verifiedPrecondition.remoteFile;
+    } else {
+      try {
+        remoteDb = await client.readProps('anx/$remoteDbFileName');
+      } catch (e, s) {
+        AnxLog.severe(
+          'syncDatabase aborted: failed to read remote DB props: $e\n$s',
+        );
+        return false;
+      }
+      precondition = DbWritePrecondition(
+        expectedEtag: _normalizeEtag(remoteDb?.eTag),
+        expectAbsent: remoteDb == null,
+        remoteFile: remoteDb,
+      );
+    }
 
     final databasePath = await getAnxDataBasesPath();
     final localDbPath = join(databasePath, 'app_database.db');
-    io.File localDb = io.File(localDbPath);
+
+    Future<bool> downloadRemoteSnapshot() async {
+      final revBeforeDownload =
+          PdfPersistenceCoordinator.instance.committedLocalRevision;
+      final result = await DatabaseSyncManager.safeDownloadDatabase(
+        client: client,
+        remoteDbFileName: remoteDbFileName,
+        onProgress: (received, total) {
+          changeState(state.copyWith(
+            direction: SyncDirection.download,
+            fileName: remoteDbFileName,
+            isSyncing: received < total,
+            count: received,
+            total: total,
+          ));
+        },
+      );
+
+      if (!result.isSuccess) {
+        await DatabaseSyncManager.showSyncErrorDialog(result);
+        AnxLog.severe('Database sync failed: ${result.message}');
+        return false;
+      }
+
+      // Remote DB replaced local DB -> supersede pre-download local commits and
+      // drop obsolete pre-download auto upload requests so we don't immediately
+      // re-upload over the freshly downloaded database.
+      PdfPersistenceCoordinator.instance
+          .markRemoteDatabaseApplied(revBeforeDownload);
+      _syncQueue.discardSupersededAutoRequests(revBeforeDownload);
+      return true;
+    }
+
+    Future<bool> uploadCurrentSnapshot({
+      required DbWritePrecondition writePrecondition,
+      bool allowConflictRecovery = true,
+    }) async {
+      if (await _rejectEmptyLibraryUploadIfNeeded()) {
+        return false;
+      }
+      final snapshotRevision =
+          PdfPersistenceCoordinator.instance.committedLocalRevision;
+      // Use VACUUM INTO to create a snapshot, avoiding database locking/closing
+      final snapshotPath = await DBHelper.prepareUploadSnapshot();
+      try {
+        // Always skip pre-delete (replace: false) and enforce conditional PUT
+        // (`If-Match` / `If-None-Match: *`) so a concurrent remote write by
+        // another device is rejected with 412 instead of silently deleted.
+        await uploadFile(
+          snapshotPath,
+          'anx/$remoteDbFileName',
+          false,
+          writePrecondition.expectedEtag,
+          writePrecondition.expectAbsent,
+        );
+        PdfPersistenceCoordinator.instance
+            .markLocalCommitUploaded(snapshotRevision);
+        return true;
+      } on SyncPreconditionFailedException catch (e) {
+        AnxLog.warning(
+          'syncDatabase: remote DB changed before PUT (412); preserving local pending progress: $e',
+        );
+        if (!allowConflictRecovery) {
+          return false;
+        }
+        final RemoteFile? latestRemote;
+        try {
+          latestRemote = await client.readProps('anx/$remoteDbFileName');
+        } catch (readErr) {
+          AnxLog.severe(
+            'syncDatabase: failed to re-read remote DB props after 412: $readErr',
+          );
+          return false;
+        }
+        if (latestRemote == null) {
+          return false;
+        }
+        final chosen = await _showSyncDirectionDialog(
+          io.File(localDbPath),
+          latestRemote,
+        );
+        if (chosen == null) {
+          return false;
+        }
+        if (chosen == SyncDirection.download) {
+          return await downloadRemoteSnapshot();
+        }
+        return await uploadCurrentSnapshot(
+          writePrecondition: DbWritePrecondition(
+            expectedEtag: _normalizeEtag(latestRemote.eTag),
+            expectAbsent: false,
+            remoteFile: latestRemote,
+          ),
+          allowConflictRecovery: false,
+        );
+      } finally {
+        // Clean up snapshot file
+        final snapshotFile = io.File(snapshotPath);
+        if (snapshotFile.existsSync()) {
+          await snapshotFile.delete();
+        }
+      }
+    }
 
     try {
       switch (direction) {
         case SyncDirection.upload:
-          if (await _rejectEmptyLibraryUploadIfNeeded()) {
-            return;
-          }
-          // Use VACUUM INTO to create a snapshot, avoiding database locking/closing
-          final snapshotPath = await DBHelper.prepareUploadSnapshot();
-          try {
-            await uploadFile(snapshotPath, 'anx/$remoteDbFileName');
-          } finally {
-            // Clean up snapshot file
-            final snapshotFile = io.File(snapshotPath);
-            if (snapshotFile.existsSync()) {
-              await snapshotFile.delete();
-            }
-          }
+          final ok = await uploadCurrentSnapshot(
+            writePrecondition: precondition,
+          );
+          if (!ok) return false;
           break;
 
         case SyncDirection.download:
           if (remoteDb != null) {
-            // Use safe database download method
-            final result = await DatabaseSyncManager.safeDownloadDatabase(
-              client: client,
-              remoteDbFileName: remoteDbFileName,
-              onProgress: (received, total) {
-                changeState(state.copyWith(
-                  direction: SyncDirection.download,
-                  fileName: remoteDbFileName,
-                  isSyncing: received < total,
-                  count: received,
-                  total: total,
-                ));
-              },
-            );
-
-            if (!result.isSuccess) {
-              await DatabaseSyncManager.showSyncErrorDialog(result);
-              AnxLog.severe('Database sync failed: ${result.message}');
-              // Don't throw exception, let sync continue with file sync
-              return;
-            }
+            final ok = await downloadRemoteSnapshot();
+            if (!ok) return false;
           } else {
             await _showSyncAbortedDialog();
-            return;
+            return false;
           }
           break;
 
         case SyncDirection.both:
-          if (remoteDb == null ||
-              remoteDb.mTime!.isBefore(localDb.lastModifiedSync())) {
-            if (await _rejectEmptyLibraryUploadIfNeeded()) {
-              return;
-            }
-            // Use VACUUM INTO to create a snapshot, avoiding database locking/closing
-            final snapshotPath = await DBHelper.prepareUploadSnapshot();
-            try {
-              await uploadFile(snapshotPath, 'anx/$remoteDbFileName');
-            } finally {
-              // Clean up snapshot file
-              final snapshotFile = io.File(snapshotPath);
-              if (snapshotFile.existsSync()) {
-                await snapshotFile.delete();
-              }
-            }
-          } else if (remoteDb.mTime!.isAfter(localDb.lastModifiedSync())) {
-            // Use safe database download method
-            final result = await DatabaseSyncManager.safeDownloadDatabase(
-              client: client,
-              remoteDbFileName: remoteDbFileName,
-              onProgress: (received, total) {
-                changeState(state.copyWith(
-                  direction: SyncDirection.download,
-                  fileName: remoteDbFileName,
-                  isSyncing: received < total,
-                  count: received,
-                  total: total,
-                ));
-              },
-            );
+          final localModTime = DBHelper.getLatestModTime(localDbPath);
+          final hasKnownLocalChanges =
+              PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit;
+          final confirmedSameRemote =
+              remoteDb != null && _isConfirmedSameRemoteVersion(remoteDb);
 
-            if (!result.isSuccess) {
-              await DatabaseSyncManager.showSyncErrorDialog(result);
-              AnxLog.severe('Database sync failed: ${result.message}');
-              // Don't throw exception, let sync continue with file sync
-              return;
-            }
+          if (remoteDb == null ||
+              (hasKnownLocalChanges && confirmedSameRemote) ||
+              (!hasKnownLocalChanges &&
+                  remoteDb.mTime != null &&
+                  remoteDb.mTime!.isBefore(localModTime))) {
+            final ok = await uploadCurrentSnapshot(
+              writePrecondition: precondition,
+            );
+            if (!ok) return false;
+          } else if (remoteDb.mTime != null &&
+              remoteDb.mTime!.isAfter(localModTime)) {
+            final ok = await downloadRemoteSnapshot();
+            if (!ok) return false;
+          } else {
+            // Unconfirmed/conflicting remote version within close timestamp:
+            // never auto-overwrite remote.
+            return false;
           }
           break;
       }
 
-      // Update last sync time
-      RemoteFile? newRemoteDb = await client.readProps('anx/$remoteDbFileName');
-      if (newRemoteDb != null) {
-        Prefs().lastUploadBookDate = newRemoteDb.mTime;
+      // Update confirmed remote sync timestamp AND ETag.
+      try {
+        RemoteFile? newRemoteDb = await client.readProps('anx/$remoteDbFileName');
+        if (newRemoteDb != null) {
+          Prefs().lastUploadBookDate = newRemoteDb.mTime;
+          Prefs().lastUploadBookEtag = _normalizeEtag(newRemoteDb.eTag);
+        }
+      } catch (e) {
+        AnxLog.warning('syncDatabase: post-sync readProps failed: $e');
       }
+      return true;
     } catch (e) {
       AnxLog.severe('Failed to sync database\n$e');
       rethrow;
@@ -549,57 +864,89 @@ class Sync extends _$Sync {
     String localPath,
     String remotePath, [
     bool replace = true,
+    String? ifMatchEtag,
+    bool ifNoneMatchAny = false,
   ]) async {
-    changeState(state.copyWith(
-      direction: SyncDirection.upload,
-      fileName: localPath.split('/').last,
-    ));
-
-    final client = _syncClient;
-    if (client != null) {
-      ref.read(syncStatusProvider.notifier).addUploading(remotePath);
-      await client.uploadFile(
-        localPath,
-        remotePath,
-        replace: replace,
-        onProgress: (sent, total) {
-          changeState(state.copyWith(
-            isSyncing: true,
-            count: sent,
-            total: total,
-          ));
-        },
-      );
-      ref.read(syncStatusProvider.notifier).removeUploading(remotePath);
+    final isStandalone = !_syncInFlight;
+    if (isStandalone) {
+      _activeStandaloneFileTransfers++;
     }
+    try {
+      changeState(state.copyWith(
+        direction: SyncDirection.upload,
+        fileName: localPath.split('/').last,
+      ));
 
-    changeState(state.copyWith(isSyncing: false));
+      final client = _syncClient;
+      if (client != null) {
+        ref.read(syncStatusProvider.notifier).addUploading(remotePath);
+        try {
+          await client.uploadFile(
+            localPath,
+            remotePath,
+            replace: replace,
+            ifMatchEtag: ifMatchEtag,
+            ifNoneMatchAny: ifNoneMatchAny,
+            onProgress: (sent, total) {
+              changeState(state.copyWith(
+                isSyncing: true,
+                count: sent,
+                total: total,
+              ));
+            },
+          );
+        } finally {
+          ref.read(syncStatusProvider.notifier).removeUploading(remotePath);
+        }
+      }
+    } finally {
+      changeState(state.copyWith(isSyncing: false));
+      if (isStandalone) {
+        _activeStandaloneFileTransfers =
+            (_activeStandaloneFileTransfers - 1).clamp(0, 1 << 30);
+        _drainNextQueuedSyncIfIdle();
+      }
+    }
   }
 
   Future<void> downloadFile(String remotePath, String localPath) async {
-    changeState(state.copyWith(
-      direction: SyncDirection.download,
-      fileName: remotePath.split('/').last,
-    ));
-
-    final client = _syncClient;
-    if (client != null) {
-      ref.read(syncStatusProvider.notifier).addDownloading(remotePath);
-      await client.downloadFile(
-        remotePath,
-        localPath,
-        onProgress: (received, total) {
-          changeState(state.copyWith(
-            isSyncing: true,
-            count: received,
-            total: total,
-          ));
-        },
-      );
-      ref.read(syncStatusProvider.notifier).removeDownloading(remotePath);
+    final isStandalone = !_syncInFlight;
+    if (isStandalone) {
+      _activeStandaloneFileTransfers++;
     }
+    try {
+      changeState(state.copyWith(
+        direction: SyncDirection.download,
+        fileName: remotePath.split('/').last,
+      ));
 
-    changeState(state.copyWith(isSyncing: false));
+      final client = _syncClient;
+      if (client != null) {
+        ref.read(syncStatusProvider.notifier).addDownloading(remotePath);
+        try {
+          await client.downloadFile(
+            remotePath,
+            localPath,
+            onProgress: (received, total) {
+              changeState(state.copyWith(
+                isSyncing: true,
+                count: received,
+                total: total,
+              ));
+            },
+          );
+        } finally {
+          ref.read(syncStatusProvider.notifier).removeDownloading(remotePath);
+        }
+      }
+    } finally {
+      changeState(state.copyWith(isSyncing: false));
+      if (isStandalone) {
+        _activeStandaloneFileTransfers =
+            (_activeStandaloneFileTransfers - 1).clamp(0, 1 << 30);
+        _drainNextQueuedSyncIfIdle();
+      }
+    }
   }
 
   Future<List<String>> listRemoteBookFiles() async {
@@ -839,6 +1186,10 @@ class Sync extends _$Sync {
   }
 
   Future<void> _showSyncAbortedDialog() async {
+    if (testSyncAbortedHandler != null) {
+      await testSyncAbortedHandler!();
+      return;
+    }
     await SmartDialog.show(
       builder: (context) => AlertDialog(
         title: Text(L10n.of(context).webdavSyncAborted),
@@ -854,4 +1205,16 @@ class Sync extends _$Sync {
       ),
     );
   }
+}
+
+class DbWritePrecondition {
+  const DbWritePrecondition({
+    this.expectedEtag,
+    required this.expectAbsent,
+    this.remoteFile,
+  });
+
+  final String? expectedEtag;
+  final bool expectAbsent;
+  final RemoteFile? remoteFile;
 }

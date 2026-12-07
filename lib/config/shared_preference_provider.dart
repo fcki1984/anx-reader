@@ -31,6 +31,7 @@ import 'package:anx_reader/models/book_style.dart';
 import 'package:anx_reader/models/chapter_split_presets.dart';
 import 'package:anx_reader/models/chapter_split_rule.dart';
 import 'package:anx_reader/models/font_model.dart';
+import 'package:anx_reader/models/pdf_config.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
 import 'package:anx_reader/models/read_theme.dart';
 import 'package:anx_reader/models/reading_info.dart';
@@ -73,6 +74,7 @@ class Prefs extends ChangeNotifier {
   static const String _statisticsDashboardTilesKey = 'statisticsDashboardTiles';
   static const String _enabledAiToolsKey = 'enabledAiTools';
   static const String _userPromptsKey = 'userPrompts';
+  static const String _pdfConfigKey = 'pdfConfig';
 
   Future<void> initPrefs() async {
     prefs = await SharedPreferences.getInstance();
@@ -1301,6 +1303,22 @@ class Prefs extends ChangeNotifier {
     notifyListeners();
   }
 
+  String? get lastUploadBookEtag {
+    final etag = prefs.getString('lastUploadBookEtag')?.trim();
+    if (etag == null || etag.isEmpty) return null;
+    return etag;
+  }
+
+  set lastUploadBookEtag(String? etag) {
+    final normalized = etag?.trim();
+    if (normalized == null || normalized.isEmpty) {
+      prefs.remove('lastUploadBookEtag');
+    } else {
+      prefs.setString('lastUploadBookEtag', normalized);
+    }
+    notifyListeners();
+  }
+
   int get lastServerPort {
     return prefs.getInt('lastServerPort') ?? 0;
   }
@@ -1774,6 +1792,15 @@ class Prefs extends ChangeNotifier {
     if (selectedSearchEngineId == id) {
       selectedSearchEngineId = SearchEngine.builtinEngines.first.id;
     }
+  }
+
+  PdfConfig get pdfConfig {
+    return PdfConfig.fromJsonString(prefs.getString(_pdfConfigKey));
+  }
+
+  set pdfConfig(PdfConfig config) {
+    prefs.setString(_pdfConfigKey, config.toJsonString());
+    notifyListeners();
   }
 }
 

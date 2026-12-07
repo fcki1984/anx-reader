@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/theme.dart';
@@ -19,10 +20,12 @@ import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/convert_to_epub/txt/convert_from_txt.dart';
 import 'package:anx_reader/service/md5_service.dart';
+import 'package:anx_reader/service/pdf/pdf_import_service.dart';
 import 'package:anx_reader/utils/webView/anx_headless_webview.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_reading_page.dart';
 import 'package:anx_reader/utils/import_book.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/toast/common.dart';
@@ -407,10 +410,26 @@ void _showImportDialog(
 Future<void> importBook(File file, WidgetRef ref) async {
   String? md5 = await MD5Service.calculateFileMd5(file.path);
 
-  if (file.path.split('.').last == 'txt') {
+  final ext = path.extension(file.path).toLowerCase();
+  if (ext == '.txt') {
     final tempFile = await convertFromTxt(file);
     file.deleteSync();
     file = tempFile;
+  }
+
+  if (ext == '.pdf') {
+    final importData = await PdfImportService.extractImportData(file);
+    await saveBook(
+      file,
+      importData.title,
+      importData.author,
+      '',
+      md5,
+      '',
+      coverBytes: importData.coverBytes,
+    );
+    ref.read(bookListProvider.notifier).refresh();
+    return;
   }
 
   await getBookMetadata(file, md5: md5, ref: ref);
@@ -466,13 +485,20 @@ Future<void> pushToReadingPage(
   await Navigator.push(
     navigatorKey.currentContext!,
     CupertinoPageRoute(
-      builder: (c) => ReadingPage(
-        key: readingPageKey,
-        book: book,
-        cfi: cfi,
-        initialThemes: initialThemes,
-        heroTag: heroTag,
-      ),
+      builder: (c) => book.isPdf
+          ? PdfReadingPage(
+              book: book,
+              cfi: cfi,
+              initialThemes: initialThemes,
+              heroTag: heroTag,
+            )
+          : ReadingPage(
+              key: readingPageKey,
+              book: book,
+              cfi: cfi,
+              initialThemes: initialThemes,
+              heroTag: heroTag,
+            ),
     ),
   ).then((_) {
     AnxLog.info('ReadingPage: poped: ${book.title}');
@@ -489,6 +515,10 @@ void updateBookRating(Book book, double rating) {
 }
 
 Future<void> resetBookCover(Book book) async {
+  if (book.isPdf) {
+    await PdfImportService.resetPdfBookCover(book);
+    return;
+  }
   File file = File(book.fileFullPath);
   getBookMetadata(file);
 }
@@ -501,6 +531,7 @@ Future<void> saveBook(
   String? md5,
   String cover, {
   Book? provideBook,
+  Uint8List? coverBytes,
 }) async {
   // Extract original filename (without extension)
   final fileNameWithoutExt = path.basenameWithoutExtension(file.path);
@@ -527,7 +558,11 @@ Future<void> saveBook(
   // remove cached file
   file.delete();
 
-  dbCoverPath = await saveImageToLocal(cover, dbCoverPath);
+  if (coverBytes != null && coverBytes.isNotEmpty) {
+    dbCoverPath = await saveCoverBytesToLocal(coverBytes, dbCoverPath);
+  } else {
+    dbCoverPath = await saveImageToLocal(cover, dbCoverPath);
+  }
   if (md5 != null) {
     provideBook ??= await bookDao.getBookByMd5(md5);
   }

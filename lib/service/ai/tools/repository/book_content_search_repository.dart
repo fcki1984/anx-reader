@@ -11,6 +11,7 @@ import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/ai/tools/input/book_content_search_input.dart';
 import 'package:anx_reader/service/ai/tools/repository/books_repository.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
+import 'package:anx_reader/service/pdf/pdf_background_search_service.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/webView/gererate_url.dart';
 import 'package:anx_reader/utils/webView/anx_headless_webview.dart';
@@ -36,7 +37,10 @@ class BookContentSearchRepository {
 
   final Map<int, _HeadlessSearchSession> _sessions = {};
 
-  Future<Map<String, dynamic>> search(BookContentSearchInput input) async {
+  Future<Map<String, dynamic>> search(
+    BookContentSearchInput input, {
+    PdfSearchCancelToken? cancelToken,
+  }) async {
     final keyword = input.keyword.trim();
     if (keyword.isEmpty) {
       throw ArgumentError('keyword must not be empty');
@@ -45,6 +49,18 @@ class BookContentSearchRepository {
     final book = await _resolveBook(input.bookId);
     AnxLog.info(
         'BookContentSearchRepository: Starting search for book=${book.id}, keyword="$keyword"');
+
+    if (book.isPdf) {
+      return PdfBackgroundSearchService.search(
+        book: book,
+        keyword: keyword,
+        maxResults: input.resolvedMaxResults(),
+        maxSnippets: input.resolvedMaxSnippets(),
+        maxCharacters: input.resolvedMaxCharacters(),
+        timeout: _searchTimeout,
+        cancelToken: cancelToken,
+      );
+    }
 
     if (Platform.isWindows) {
       final playerState = epubPlayerKey.currentState;

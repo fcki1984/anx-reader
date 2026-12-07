@@ -1,6 +1,20 @@
 import 'package:anx_reader/models/remote_file.dart';
 import 'package:dio/dio.dart';
 
+/// Thrown when a conditional remote write (`If-Match` / `If-None-Match: *`)
+/// is rejected by the server with HTTP 412 Precondition Failed because another
+/// client modified or created the remote resource concurrently.
+class SyncPreconditionFailedException implements Exception {
+  const SyncPreconditionFailedException(this.remotePath, [this.cause]);
+
+  final String remotePath;
+  final Object? cause;
+
+  @override
+  String toString() =>
+      'SyncPreconditionFailedException(412) for $remotePath${cause != null ? ': $cause' : ''}';
+}
+
 abstract class SyncClientBase {
   /// Test connection to the remote server
   Future<void> ping();
@@ -25,11 +39,18 @@ abstract class SyncClientBase {
   /// Check if a file or directory exists at the given path
   Future<bool> isExist(String path);
 
-  /// Upload a file from local path to remote path
+  /// Upload a file from local path to remote path.
+  ///
+  /// When [ifMatchEtag] is provided, sends `If-Match: <etag>` and skips any
+  /// pre-delete so the server atomically rejects concurrent overwrites (412).
+  /// When [ifNoneMatchAny] is true, sends `If-None-Match: *` and skips any
+  /// pre-delete so creation fails (412) if another client already created it.
   Future<void> uploadFile(
     String localPath,
     String remotePath, {
     bool replace = true,
+    String? ifMatchEtag,
+    bool ifNoneMatchAny = false,
     void Function(int sent, int total)? onProgress,
     CancelToken? cancelToken,
   });
@@ -44,7 +65,12 @@ abstract class SyncClientBase {
   /// Safely read directory, create if not exists
   Future<List<RemoteFile>> safeReadDir(String path);
 
-  /// Read file properties, return null if not exists
+  /// Read file properties.
+  ///
+  /// Returns `null` ONLY when the remote server confirms the resource does not
+  /// exist (HTTP 404). Transient server errors (503, 500), authentication /
+  /// permission errors (401, 403), and network failures MUST be rethrown so
+  /// callers never mistake an error for an empty remote library.
   Future<RemoteFile?> readProps(String path);
 
   /// Get the protocol name for this client

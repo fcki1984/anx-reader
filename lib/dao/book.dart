@@ -26,6 +26,41 @@ class BookDao extends BaseDao {
     );
   }
 
+  /// Updates ONLY reading-progress columns (`last_read_position`,
+  /// `reading_percentage`, `update_time`) for [bookId], preserving all other
+  /// metadata (`title`, `cover_path`, `group_id`, `rating`, `description`, etc.)
+  /// and verifying that the row still matches the expected non-deleted book.
+  ///
+  /// Returns `true` when the matching row was updated, or `false` if the book
+  /// was deleted or replaced in the database.
+  Future<bool> updateReadingProgress({
+    required int bookId,
+    required String lastReadPosition,
+    required double readingPercentage,
+    required DateTime updateTime,
+    required String expectedFilePath,
+    String? expectedMd5,
+  }) async {
+    final whereParts = <String>['id = ?', 'is_deleted = 0', 'file_path = ?'];
+    final whereArgs = <Object?>[bookId, expectedFilePath];
+    if (expectedMd5 != null && expectedMd5.isNotEmpty) {
+      whereParts.add('(file_md5 = ? OR file_md5 IS NULL OR file_md5 = "")');
+      whereArgs.add(expectedMd5);
+    }
+
+    final updatedRows = await update(
+      table,
+      {
+        'last_read_position': lastReadPosition,
+        'reading_percentage': readingPercentage,
+        'update_time': updateTime.toIso8601String(),
+      },
+      where: whereParts.join(' AND '),
+      whereArgs: whereArgs,
+    );
+    return updatedRows > 0;
+  }
+
   Future<List<Book>> selectBooks({bool includeDeleted = true}) {
     return queryList(
       table,

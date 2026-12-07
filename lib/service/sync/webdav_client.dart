@@ -198,13 +198,14 @@ class WebdavClient extends SyncClientBase {
 
   @override
   Future<RemoteFile?> readProps(String path) async {
-    RemoteFile? file;
     try {
-      file = (await _client.readProps(path)).toRemoteFile();
-    } catch (e) {
-      return null;
+      return (await _client.readProps(path)).toRemoteFile();
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        return null;
+      }
+      rethrow;
     }
-    return file;
   }
 
   @override
@@ -217,23 +218,47 @@ class WebdavClient extends SyncClientBase {
     String localPath,
     String remotePath, {
     bool replace = true,
+    String? ifMatchEtag,
+    bool ifNoneMatchAny = false,
     void Function(int sent, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
-    if (replace) {
+    final encodedPath = _safeEncodePath(remotePath);
+    final normalizedEtag = ifMatchEtag?.trim();
+    final isConditionalWrite =
+        ifNoneMatchAny || (normalizedEtag != null && normalizedEtag.isNotEmpty);
+
+    // Never pre-delete on conditional writes (e.g. database snapshots): let
+    // the WebDAV server enforce If-Match / If-None-Match atomically on PUT.
+    if (replace && !isConditionalWrite) {
       try {
-        await remove(_safeEncodePath(remotePath));
+        await remove(encodedPath);
       } catch (e) {
         AnxLog.severe('Failed to remove file\n$e');
       }
     }
 
-    await _client.writeFromFile(
-      localPath,
-      _safeEncodePath(remotePath),
-      onProgress: onProgress,
-      cancelToken: cancelToken,
-    );
+    Map<String, String>? headers;
+    if (ifNoneMatchAny) {
+      headers = const {'If-None-Match': '*'};
+    } else if (normalizedEtag != null && normalizedEtag.isNotEmpty) {
+      headers = {'If-Match': normalizedEtag};
+    }
+
+    try {
+      await _client.writeFromFile(
+        localPath,
+        encodedPath,
+        headers: headers,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 412) {
+        throw SyncPreconditionFailedException(remotePath, e);
+      }
+      rethrow;
+    }
   }
 
   @override

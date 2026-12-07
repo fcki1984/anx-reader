@@ -1,9 +1,15 @@
 import 'dart:io';
 import 'package:anx_reader/utils/platform_utils.dart';
-
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+@visibleForTesting
+Directory? testCacheDirOverride;
+
 Future<Directory> getAnxCacheDir() async {
+  if (testCacheDirOverride != null) {
+    return testCacheDirOverride!;
+  }
   switch (AnxPlatform.type) {
     case AnxPlatformEnum.android:
     case AnxPlatformEnum.ohos:

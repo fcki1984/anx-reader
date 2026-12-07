@@ -490,6 +490,7 @@ class WdDio with DioMixin implements Dio {
     String path,
     Stream<List<int>> data,
     int length, {
+    Map<String, String>? headers,
     void Function(int count, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
@@ -507,7 +508,12 @@ class WdDio with DioMixin implements Dio {
       'PUT',
       path,
       data: data,
-      optionsHandler: (options) => options.headers?['content-length'] = length,
+      optionsHandler: (options) {
+        options.headers?['content-length'] = length;
+        if (headers != null && headers.isNotEmpty) {
+          options.headers?.addAll(headers);
+        }
+      },
       onSendProgress: onProgress,
       cancelToken: cancelToken,
     );

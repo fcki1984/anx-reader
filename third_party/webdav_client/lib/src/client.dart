@@ -202,6 +202,7 @@ class Client {
   Future<void> writeFromFile(
     String localFilePath,
     String path, {
+    Map<String, String>? headers,
     void Function(int count, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
@@ -211,6 +212,7 @@ class Client {
           path,
           file.openRead(),
           file.lengthSync(),
+          headers: headers,
           onProgress: onProgress,
           cancelToken: cancelToken,
         );

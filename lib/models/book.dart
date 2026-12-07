@@ -56,6 +56,8 @@ class Book {
     return getBasePath(filePath);
   }
 
+  bool get isPdf => filePath.toLowerCase().endsWith('.pdf');
+
   Map<String, Object?> toMap() {
     return {
       'title': title,

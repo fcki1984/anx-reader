@@ -8,6 +8,9 @@ import 'package:path_provider/path_provider.dart';
 
 String documentPath = '';
 
+@visibleForTesting
+String? testDocumentsPathOverride;
+
 /// Check if a path is accessible (can read and write)
 Future<bool> _isPathAccessible(String path) async {
   try {
@@ -26,6 +29,9 @@ Future<bool> _isPathAccessible(String path) async {
 }
 
 Future<String> getAnxDocumentsPath() async {
+  if (testDocumentsPathOverride != null) {
+    return testDocumentsPathOverride!;
+  }
   // Windows only: Check for custom storage path first
   if (AnxPlatform.isWindows) {
     final customPath = Prefs().customStoragePath;
