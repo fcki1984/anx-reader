@@ -68,9 +68,11 @@ android {
 
     buildTypes {
         release {
-            // signingConfig signingConfigs.debug
-            signingConfig signingConfigs.release
-
+            // Use release signing when key.properties is present; fall back to
+            // debug signing on forks / local builds without a release keystore.
+            signingConfig keystorePropertiesFile.exists()
+                    ? signingConfigs.release
+                    : signingConfigs.debug
         }
     }
 

@@ -1,0 +1,236 @@
+name: Build Fork (Android & Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_android:
+        description: "Build Android APKs (arm64-v8a, armeabi-v7a, x86_64, universal)"
+        required: false
+        type: boolean
+        default: true
+      build_windows:
+        description: "Build Windows packages (.zip portable + .exe installer)"
+        required: false
+        type: boolean
+        default: true
+      version_suffix:
+        description: "Optional version suffix (e.g. pdf-pdfrx -> 1.15.0-pdf-pdfrx; leave empty to use pubspec version)"
+        required: false
+        type: string
+        default: ""
+      publish_release:
+        description: "Also create a GitHub Pre-release in this repo with the built installers"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    name: Resolve Version & Flutter SDK
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      flutter_version: ${{ steps.resolve.outputs.flutter_version }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and Flutter SDK
+        id: resolve
+        shell: bash
+        run: |
+          FLUTTER_VERSION="$(tr -d '[:space:]' < .github/flutter-version)"
+          PUBSPEC_VERSION="$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d '+' -f 1)"
+          SUFFIX="$(echo "${{ inputs.version_suffix }}" | tr -cd 'A-Za-z0-9._-')"
+          if [ -n "$SUFFIX" ]; then
+            VERSION="${PUBSPEC_VERSION}-${SUFFIX}"
+          else
+            VERSION="${PUBSPEC_VERSION}"
+          fi
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          RELEASE_TAG="fork-${VERSION}-${SHORT_SHA}"
+          echo "flutter_version=${FLUTTER_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=${VERSION}, flutter=${FLUTTER_VERSION}, tag=${RELEASE_TAG}"
+
+  build-android:
+    name: Build Android APKs
+    needs: meta
+    if: ${{ inputs.build_android }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ needs.meta.outputs.flutter_version }}
+          cache: true
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Setup Android signing (optional on fork)
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "Using repository release keystore secrets."
+            echo "$KEYSTORE_BASE64" | base64 --decode > android/app/keystore.jks
+            {
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyPassword=$KEY_PASSWORD"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "storeFile=keystore.jks"
+            } > android/key.properties
+          else
+            echo "::notice::Android keystore secrets not configured; falling back to debug signing so APKs can still be built and installed."
+          fi
+
+      - name: Get Dependencies & Codegen
+        run: |
+          flutter --version
+          flutter pub get
+          flutter gen-l10n
+          dart run build_runner build --delete-conflicting-outputs
+
+      - name: Build Android APKs
+        run: |
+          flutter build apk --release
+          flutter build apk --split-per-abi
+
+      - name: Verify PDFium native library packaged in APKs
+        shell: bash
+        run: |
+          unzip -l build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -E "lib/arm64-v8a/libpdfium\.so"
+          unzip -l build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk | grep -E "lib/armeabi-v7a/libpdfium\.so"
+
+      - name: Rename builds
+        shell: bash
+        run: |
+          cd build/app/outputs/flutter-apk
+          mv app-armeabi-v7a-release.apk "Anx-Reader-android-${{ needs.meta.outputs.version }}-armeabi-v7a.apk"
+          mv app-arm64-v8a-release.apk "Anx-Reader-android-${{ needs.meta.outputs.version }}-arm64-v8a.apk"
+          mv app-x86_64-release.apk "Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk"
+          mv app-release.apk "Anx-Reader-android-${{ needs.meta.outputs.version }}-universal.apk"
+          ls -lh *.apk
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-artifacts
+          path: build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (ZIP + EXE)
+    needs: meta
+    if: ${{ inputs.build_windows }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ needs.meta.outputs.flutter_version }}
+          cache: true
+
+      - name: Prepare Windows Inno Setup version
+        shell: bash
+        run: |
+          flutter config --enable-windows-desktop
+          sed -i "1i #define MyAppVersion \"${{ needs.meta.outputs.version }}\"" scripts/compile_windows_setup-inno.iss
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Build Windows app & portable zip
+        shell: pwsh
+        run: ./scripts/build_windows.ps1
+
+      - name: Verify PDFium native library packaged in Windows build
+        shell: pwsh
+        run: |
+          $releaseDir = "build\windows\x64\runner\Release"
+          if (!(Test-Path "$releaseDir\pdfium.dll")) {
+            Write-Error "pdfium.dll not found in $releaseDir"
+            exit 1
+          }
+          Get-ChildItem "$releaseDir\*pdfium*.dll"
+
+      - name: Prepare unsigned zip and build Windows exe installer
+        shell: pwsh
+        run: |
+          Copy-Item "build\windows\unsigned\app.zip" "build\windows\app.zip" -Force
+          ./scripts/build_windows_exe.ps1
+          Copy-Item "build\windows\unsigned\app.exe" "build\windows\app.exe" -Force
+
+      - name: Rename builds
+        shell: bash
+        run: |
+          cd build/windows
+          mv app.zip "Anx-Reader-windows-${{ needs.meta.outputs.version }}.zip"
+          mv app.exe "Anx-Reader-windows-${{ needs.meta.outputs.version }}.exe"
+          ls -lh *.zip *.exe
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: |
+            build/windows/*.zip
+            build/windows/*.exe
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Fork Pre-release
+    needs: [meta, build-android, build-windows]
+    if: ${{ always() && inputs.publish_release && !failure() && !cancelled() && (needs.build-android.result == 'success' || needs.build-windows.result == 'success') }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: List artifacts to publish
+        shell: bash
+        run: find artifacts -type f -maxdepth 3 -ls
+
+      - name: Create GitHub Pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.release_tag }}
+          name: "Anx Reader ${{ needs.meta.outputs.version }} (Fork Build)"
+          body: |
+            Automated fork build from `${{ github.ref_name }}` (`${{ github.sha }}`).
+
+            - Android: arm64-v8a / armeabi-v7a / x86_64 / universal APK
+            - Windows: Portable `.zip` & Inno Setup `.exe` installer
+          prerelease: true
+          files: |
+            artifacts/*/*

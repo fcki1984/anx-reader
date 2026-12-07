@@ -48,6 +48,12 @@ jobs:
         with:
           ref: refs/pull/${{ inputs.pr_number }}/merge
 
+      - name: Install native build toolchain for PDFium hook
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+          clang --version
+
       - name: Get dependencies
         run: |
           flutter --version
