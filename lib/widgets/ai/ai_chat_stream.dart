@@ -306,7 +306,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           final firstLine = content.split('\n').first.trim();
           return firstLine;
         }
-        if (extractChatMessageImageBytes(message).isNotEmpty) {
+        if (hasChatMessageImages(message)) {
           return '[Image]';
         }
       }
@@ -341,14 +341,18 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }
     _messageController = null;
 
-    ref.read(aiChatProvider.notifier).loadHistoryEntry(entry);
+    final hydratedEntry = await AiHistoryStore.hydrateEntry(entry);
+    if (!mounted) return;
+    ref.read(aiChatProvider.notifier).loadHistoryEntry(hydratedEntry);
 
     setState(() {
       _messageStream = null;
       // reset state when switching service
     });
 
-    Navigator.of(context).pop();
+    if (context.mounted) {
+      Navigator.of(context).pop();
+    }
     _scrollToBottom();
   }
 

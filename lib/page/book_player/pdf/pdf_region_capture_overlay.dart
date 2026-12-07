@@ -46,6 +46,7 @@ class PdfRegionCaptureOverlay extends StatefulWidget {
     required int pageNumber,
     required String color,
     PdfRegionAnchor? regionAnchor,
+    Uint8List? imageBytes,
   })? onSaveRegionNote;
   final VoidCallback onClose;
 
@@ -339,6 +340,7 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
                                   pageNumber: targetPage,
                                   color: selectedColor,
                                   regionAnchor: regionAnchor,
+                                  imageBytes: pngBytes,
                                 );
                                 if (ctx.mounted) {
                                   AnxToast.show(l10n.pdfRegionNoteSaved);

@@ -20,12 +20,14 @@ import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_tts_adapter.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/md5_service.dart';
 import 'package:anx_reader/service/pdf/pdf_background_search_service.dart';
 import 'package:anx_reader/service/pdf/pdf_import_service.dart';
 import 'package:anx_reader/service/pdf/pdf_margin_cropper.dart';
 import 'package:anx_reader/service/pdf/pdf_metadata_parser.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
+import 'package:anx_reader/service/pdf/pdf_region_thumbnail_service.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
@@ -36,6 +38,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:langchain_core/chat_models.dart';
 import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart';
@@ -2010,6 +2013,142 @@ trailer
         PdfReflowFormatter.detectTwoColumnSplit(singleColToc, pageWidth: 600),
         isNull,
       );
+    });
+  });
+
+  group('AiHistoryStore externalized images & PdfRegionThumbnailService cache',
+      () {
+    test(
+        'externalizes PNG screenshots to JPEG cache, hydrates cleanly, and prunes orphans',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      await Prefs().initPrefs();
+
+      final tempCache =
+          await Directory.systemTemp.createTemp('anx_ai_hist_img_');
+      final prevCache = testCacheDirOverride;
+      testCacheDirOverride = tempCache;
+      try {
+        final rawImg = img.Image(width: 240, height: 140);
+        img.fill(rawImg, color: img.ColorRgb8(40, 120, 210));
+        final pngBytes = Uint8List.fromList(img.encodePng(rawImg));
+        final pngB64 = base64Encode(pngBytes);
+
+        final entry = AiChatHistoryEntry(
+          id: 'session-vision-1',
+          serviceId: 'openai',
+          model: 'gpt-4o',
+          createdAt: 1000,
+          updatedAt: 2000,
+          completed: true,
+          messages: [
+            ChatMessage.human(
+              ChatMessageContent.multiModal([
+                ChatMessageContent.text('Analyze chart'),
+                ChatMessageContent.image(data: pngB64, mimeType: 'image/png'),
+              ]),
+            ),
+            ChatMessage.ai('This is a blue rectangle.'),
+          ],
+        );
+
+        await AiHistoryStore.upsertEntry(entry);
+
+        // ai_history.json stores compact anx-img-cache:// reference, NOT base64.
+        final jsonFile =
+            File(p.join(tempCache.path, AiHistoryStore.historyFileName));
+        final jsonText = await jsonFile.readAsString();
+        expect(jsonText, contains(AiHistoryStore.imageCacheScheme));
+        expect(jsonText, isNot(contains(pngB64)));
+
+        final imgDir =
+            Directory(p.join(tempCache.path, AiHistoryStore.imageCacheDirName));
+        final cachedFiles = imgDir.listSync().whereType<File>().toList();
+        expect(cachedFiles.length, 1);
+        expect(cachedFiles.first.path, endsWith('.jpg'));
+
+        // Reading history stays lightweight while recognizing image presence.
+        final stored = await AiHistoryStore.readHistory();
+        expect(stored.length, 1);
+        expect(hasChatMessageImages(stored.first.messages.first), isTrue);
+        expect(
+          chatMessageDisplayContent(stored.first.messages.first),
+          'Analyze chart',
+        );
+
+        // Hydrating restores valid JPEG bytes into base64 for rendering / AI turns.
+        final hydrated = await AiHistoryStore.hydrateEntry(stored.first);
+        final hydratedImages =
+            extractChatMessageImageBytes(hydrated.messages.first);
+        expect(hydratedImages.length, 1);
+        expect(hydratedImages.first[0], 0xFF);
+        expect(hydratedImages.first[1], 0xD8);
+
+        // Removing the history entry prunes the orphaned cached image file.
+        await AiHistoryStore.removeEntry('session-vision-1');
+        expect(imgDir.listSync().whereType<File>().toList(), isEmpty);
+      } finally {
+        testCacheDirOverride = prevCache;
+        await tempCache.delete(recursive: true);
+      }
+    });
+
+    test('PdfRegionThumbnailService caches deterministic JPEG thumbnails',
+        () async {
+      final tempCache =
+          await Directory.systemTemp.createTemp('anx_region_thumb_');
+      final prevCache = testCacheDirOverride;
+      testCacheDirOverride = tempCache;
+      try {
+        const region = PdfRegionAnchor(
+          pageNumber: 3,
+          left: 0.15,
+          top: 0.2,
+          right: 0.85,
+          bottom: 0.6,
+        );
+        expect(
+          PdfRegionThumbnailService.cacheFileNameFor(42, region),
+          'b42_p3_1500_2000_8500_6000.jpg',
+        );
+        expect(
+          await PdfRegionThumbnailService.getCachedThumbnail(
+            bookId: 42,
+            region: region,
+          ),
+          isNull,
+        );
+
+        final sample = img.Image(width: 900, height: 500);
+        img.fill(sample, color: img.ColorRgb8(200, 80, 60));
+        final png = Uint8List.fromList(img.encodePng(sample));
+
+        final cached =
+            await PdfRegionThumbnailService.cacheThumbnailFromImageBytes(
+          bookId: 42,
+          region: region,
+          imageBytes: png,
+        );
+        expect(cached, isNotNull);
+        expect(cached!.existsSync(), isTrue);
+
+        final bytes = await cached.readAsBytes();
+        expect(bytes[0], 0xFF);
+        expect(bytes[1], 0xD8);
+        final decoded = img.decodeImage(bytes);
+        expect(decoded, isNotNull);
+        expect(decoded!.width, lessThanOrEqualTo(640));
+
+        final hit = await PdfRegionThumbnailService.getCachedThumbnail(
+          bookId: 42,
+          region: region,
+        );
+        expect(hit?.path, cached.path);
+      } finally {
+        testCacheDirOverride = prevCache;
+        await tempCache.delete(recursive: true);
+      }
     });
   });
 }

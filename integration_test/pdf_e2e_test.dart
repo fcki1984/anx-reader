@@ -18,6 +18,7 @@ import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart'
 import 'package:anx_reader/service/pdf/pdf_import_service.dart';
 import 'package:anx_reader/service/pdf/pdf_margin_cropper.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
+import 'package:anx_reader/service/pdf/pdf_region_thumbnail_service.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/toast/common.dart';
@@ -248,6 +249,20 @@ void main() {
         expect(jumpResolution.isResolved, isTrue);
         expect(jumpResolution.pageNumber, 3);
         expect(jumpResolution.rects, isNotEmpty);
+
+        // Verify lazy PDFium region thumbnail rendering & disk caching on scanned page 3.
+        final regionAnchor = PdfLocator.decodeRegionAnchor(regionCfi)!;
+        final thumbFile = await PdfRegionThumbnailService.getOrRenderThumbnail(
+          book: testBook,
+          region: regionAnchor,
+          openDocument: doc,
+        );
+        expect(thumbFile, isNotNull);
+        expect(await thumbFile!.exists(), isTrue);
+        final thumbBytes = await thumbFile.readAsBytes();
+        expect(thumbBytes.length, greaterThan(200));
+        expect(thumbBytes[0], 0xFF);
+        expect(thumbBytes[1], 0xD8);
       } finally {
         await doc.dispose();
       }

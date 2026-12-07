@@ -46,6 +46,7 @@ import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:anx_reader/service/pdf/pdf_margin_cropper.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
+import 'package:anx_reader/service/pdf/pdf_region_thumbnail_service.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/utils/coordinates_to_part.dart';
@@ -613,14 +614,23 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   void _registerChapterContentBridge() {
     ref.read(chapterContentBridgeProvider.notifier).state =
         ChapterContentHandlers(
-      fetchCurrentChapter: ({int? maxCharacters}) =>
-          _extractCurrentChapterText(maxCharacters: maxCharacters),
+      fetchCurrentChapter: ({int? maxCharacters}) => _extractCurrentChapterText(
+        maxCharacters: maxCharacters,
+        includeScannedHintForAi: true,
+      ),
       fetchChapterByHref: (href, {int? maxCharacters}) =>
-          _extractChapterTextByHref(href, maxCharacters: maxCharacters),
+          _extractChapterTextByHref(
+        href,
+        maxCharacters: maxCharacters,
+        includeScannedHintForAi: true,
+      ),
     );
   }
 
-  Future<String> _extractCurrentChapterText({int? maxCharacters}) async {
+  Future<String> _extractCurrentChapterText({
+    int? maxCharacters,
+    bool includeScannedHintForAi = false,
+  }) async {
     final doc = _document;
     if (doc == null || _totalPages <= 0) return '';
 
@@ -659,12 +669,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       startPage,
       endPage,
       maxCharacters: maxCharacters ?? 12000,
+      includeScannedHintForAi: includeScannedHintForAi,
     );
   }
 
   Future<String> _extractChapterTextByHref(
     String href, {
     int? maxCharacters,
+    bool includeScannedHintForAi = false,
   }) async {
     if (_document == null || _totalPages <= 0) return '';
     final page = PdfLocator.extractPageNumber(href, maxPage: _totalPages);
@@ -681,6 +693,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       page,
       endPage,
       maxCharacters: maxCharacters ?? 12000,
+      includeScannedHintForAi: includeScannedHintForAi,
     );
   }
 
@@ -688,6 +701,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     int startPage,
     int endPage, {
     int? maxCharacters,
+    bool includeScannedHintForAi = false,
   }) async {
     final buf = StringBuffer();
     for (int p = startPage; p <= endPage; p++) {
@@ -700,6 +714,11 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       if (maxCharacters != null && buf.length >= maxCharacters) {
         return buf.toString().substring(0, maxCharacters);
       }
+    }
+    if (buf.isEmpty && includeScannedHintForAi) {
+      return '[Scanned PDF: pages $startPage-$endPage contain no extractable text layer. '
+          'Inform the user that this section is image-only and invite them to use '
+          'Area Note / Capture to attach a screenshot for visual analysis.]';
     }
     return buf.toString();
   }
@@ -1687,6 +1706,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     required int pageNumber,
     required String color,
     PdfRegionAnchor? regionAnchor,
+    Uint8List? imageBytes,
   }) async {
     final now = DateTime.now();
     final cfi = regionAnchor != null
@@ -1711,6 +1731,15 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     );
     final insertedId = await bookNoteDao.save(note);
     note.id = insertedId;
+    if (regionAnchor != null && imageBytes != null && imageBytes.isNotEmpty) {
+      unawaited(
+        PdfRegionThumbnailService.cacheThumbnailFromImageBytes(
+          bookId: _book.id,
+          region: regionAnchor,
+          imageBytes: imageBytes,
+        ),
+      );
+    }
     _annotationManager.upsertNote(note);
     ref.invalidate(bookNotesControllerProvider(_book));
   }

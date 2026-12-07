@@ -38,6 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
+      build_number: ${{ steps.resolve.outputs.build_number }}
       flutter_version: ${{ steps.resolve.outputs.flutter_version }}
       release_tag: ${{ steps.resolve.outputs.release_tag }}
     steps:
@@ -49,7 +50,10 @@ jobs:
         shell: bash
         run: |
           FLUTTER_VERSION="$(tr -d '[:space:]' < .github/flutter-version)"
-          PUBSPEC_VERSION="$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d '+' -f 1)"
+          PUBSPEC_RAW="$(grep '^version:' pubspec.yaml | awk '{print $2}')"
+          PUBSPEC_VERSION="$(echo "$PUBSPEC_RAW" | cut -d '+' -f 1)"
+          PUBSPEC_BUILD="$(echo "$PUBSPEC_RAW" | awk -F'+' '{print ($2 != "" ? $2 : 1)}')"
+          BUILD_NUMBER="$((PUBSPEC_BUILD + GITHUB_RUN_NUMBER))"
           SUFFIX="$(echo "${{ inputs.version_suffix }}" | tr -cd 'A-Za-z0-9._-')"
           if [ -n "$SUFFIX" ]; then
             VERSION="${PUBSPEC_VERSION}-${SUFFIX}"
@@ -60,8 +64,9 @@ jobs:
           RELEASE_TAG="fork-${VERSION}-${SHORT_SHA}"
           echo "flutter_version=${FLUTTER_VERSION}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-          echo "Resolved version=${VERSION}, flutter=${FLUTTER_VERSION}, tag=${RELEASE_TAG}"
+          echo "Resolved version=${VERSION}, build_number=${BUILD_NUMBER}, flutter=${FLUTTER_VERSION}, tag=${RELEASE_TAG}"
 
   build-android:
     name: Build Android APKs
@@ -123,13 +128,15 @@ jobs:
         run: |
           mkdir -p dist-android
           VERSION="${{ needs.meta.outputs.version }}"
+          BUILD_NUMBER="${{ needs.meta.outputs.build_number }}"
+          echo "Building Android APKs with versionName=${VERSION}, versionCode=${BUILD_NUMBER}"
 
           # Copy universal APK before running --split-per-abi so Gradle's stale
           # output cleanup for copyFlutterApksRelease cannot remove it.
-          flutter build apk --release
+          flutter build apk --release --build-name="${VERSION}" --build-number="${BUILD_NUMBER}"
           cp build/app/outputs/flutter-apk/app-release.apk "dist-android/Anx-Reader-android-${VERSION}-universal.apk"
 
-          flutter build apk --split-per-abi
+          flutter build apk --split-per-abi --build-name="${VERSION}" --build-number="${BUILD_NUMBER}"
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "dist-android/Anx-Reader-android-${VERSION}-armeabi-v7a.apk"
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk"
           cp build/app/outputs/flutter-apk/app-x86_64-release.apk "dist-android/Anx-Reader-android-${VERSION}-x86_64.apk"

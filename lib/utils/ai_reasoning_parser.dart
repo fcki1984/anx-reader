@@ -161,8 +161,21 @@ String chatMessageDisplayContent(ChatMessage message) {
   return message.contentAsString;
 }
 
-/// Extracts decoded raw image bytes from any [ChatMessageContentImage] parts
-/// inside a [HumanChatMessage] without throwing on malformed or URL payloads.
+/// Returns true if [message] contains at least one image part (inline base64,
+/// URL, or external `anx-img-cache://` reference).
+bool hasChatMessageImages(ChatMessage message) {
+  if (message is! HumanChatMessage) return false;
+  return switch (message.content) {
+    ChatMessageContentImage() => true,
+    final ChatMessageContentMultiModal mm =>
+      mm.parts.any((part) => part is ChatMessageContentImage),
+    ChatMessageContentText() => false,
+  };
+}
+
+/// Extracts decoded raw image bytes from any inline base64
+/// [ChatMessageContentImage] parts inside a [HumanChatMessage] without throwing
+/// on URL or external cache-reference payloads.
 List<Uint8List> extractChatMessageImageBytes(ChatMessage message) {
   if (message is! HumanChatMessage) return const [];
   final imageParts = switch (message.content) {
@@ -174,7 +187,11 @@ List<Uint8List> extractChatMessageImageBytes(ChatMessage message) {
   final result = <Uint8List>[];
   for (final img in imageParts) {
     final raw = img.data.trim();
-    if (raw.isEmpty || raw.startsWith('http')) continue;
+    if (raw.isEmpty ||
+        raw.startsWith('http') ||
+        raw.startsWith('anx-img-cache://')) {
+      continue;
+    }
     try {
       final normalized =
           raw.contains(',') && raw.startsWith('data:') ? raw.split(',').last : raw;

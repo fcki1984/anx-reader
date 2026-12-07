@@ -11,6 +11,7 @@ class BookNoteTile extends StatelessWidget {
     this.onTap,
     this.onLongPress,
     this.trailing,
+    this.preview,
     this.backgroundColor,
     this.margin = const EdgeInsets.only(bottom: 8),
   });
@@ -19,6 +20,7 @@ class BookNoteTile extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final Widget? trailing;
+  final Widget? preview;
   final Color? backgroundColor;
   final EdgeInsetsGeometry margin;
 
@@ -64,6 +66,7 @@ class BookNoteTile extends StatelessWidget {
                       fontSize: 16,
                     ),
                   ),
+                  if (preview != null) preview!,
                   if (note.readerNote != null && note.readerNote!.isNotEmpty)
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,

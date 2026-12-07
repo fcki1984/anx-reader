@@ -5,10 +5,12 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/providers/book_notes.dart';
 import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/widgets/book_notes/book_note_tile.dart';
+import 'package:anx_reader/widgets/book_notes/pdf_region_note_thumbnail.dart';
 import 'package:anx_reader/widgets/book_share/excerpt_share_service.dart';
 import 'package:anx_reader/widgets/delete_confirm.dart';
 import 'package:anx_reader/widgets/hint/hint_banner.dart';
@@ -327,8 +329,19 @@ class BookNotesList extends ConsumerWidget {
     BookNote bookNote,
   ) {
     final notifier = ref.read(bookNotesControllerProvider(book).notifier);
+    final regionAnchor =
+        book.isPdf ? PdfLocator.decodeRegionAnchor(bookNote.cfi) : null;
+    final accentColor =
+        Color(int.tryParse('0xFF${bookNote.color}') ?? 0xFF66CCFF);
     return BookNoteTile(
       note: bookNote,
+      preview: regionAnchor != null
+          ? PdfRegionNoteThumbnail(
+              book: book,
+              region: regionAnchor,
+              accentColor: accentColor,
+            )
+          : null,
       onTap: () {
         if (state.isSelecting) {
           notifier.toggleSelection(bookNote);
