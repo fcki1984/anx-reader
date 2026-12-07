@@ -1441,6 +1441,42 @@ trailer
       expect(fakeClient.uploadedAllPaths, isEmpty);
       expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
     });
+
+    test(
+        'fresh install DBHelper.initDB succeeds even before file/cover dirs or documentPath exist',
+        () async {
+      await DBHelper.close();
+      final freshRoot = await Directory.systemTemp.createTemp('anx_fresh_db_');
+      final prevDocs = testDocumentsPathOverride;
+      final prevCache = testCacheDirOverride;
+      final prevDocPath = documentPath;
+      try {
+        testDocumentsPathOverride = freshRoot.path;
+        testCacheDirOverride = Directory(p.join(freshRoot.path, 'cache'));
+        // Deliberately simulate fresh install before file/ and cover/ exist
+        // and with uninitialized documentPath.
+        documentPath = '';
+
+        final db = await DBHelper().initDB();
+        final tables = await db.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type = 'table'",
+        );
+        final names = tables.map((row) => row['name']).toSet();
+        expect(names, containsAll(['tb_books', 'tb_notes', 'tb_groups']));
+
+        // Also verify awaitable initBasePath creates required subdirectories.
+        await initBasePath();
+        expect(documentPath, freshRoot.path);
+        expect(getFileDir().existsSync(), isTrue);
+        expect(getCoverDir().existsSync(), isTrue);
+      } finally {
+        await DBHelper.close();
+        testDocumentsPathOverride = prevDocs;
+        testCacheDirOverride = prevCache;
+        documentPath = prevDocPath;
+        await freshRoot.delete(recursive: true);
+      }
+    });
   });
 }
 

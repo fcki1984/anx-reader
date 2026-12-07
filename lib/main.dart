@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:anx_reader/utils/platform_utils.dart';
@@ -40,11 +41,14 @@ MigrationCheckResult? _migrationCheckResult;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  try {
-    await pdfrxFlutterInitialize();
-  } catch (e, s) {
-    debugPrint('pdfrxFlutterInitialize failed: $e\n$s');
-  }
+  // Warm up pdfrx/PDFium asynchronously so system font scanning never blocks
+  // the splash screen before runApp(); PDF entry points await initialization
+  // lazily if opened before warmup finishes.
+  unawaited(
+    pdfrxFlutterInitialize().catchError((Object e, StackTrace s) {
+      debugPrint('pdfrxFlutterInitialize failed: $e\n$s');
+    }),
+  );
   await Prefs().initPrefs();
   HttpOverrides.global = AnxHttpProxyOverrides();
 
@@ -65,8 +69,8 @@ Future<void> main() async {
 
   // If no migration needed, initialize paths normally
   if (!_needsMigration) {
-    initBasePath();
-    AnxLog.init();
+    await initBasePath();
+    await AnxLog.init();
     AnxError.init();
     await DBHelper().initDB();
   }
@@ -318,8 +322,8 @@ class _MigrationWrapperState extends State<_MigrationWrapper> {
 
   Future<void> _onMigrationComplete() async {
     // Initialize paths and DB after migration
-    initBasePath();
-    AnxLog.init();
+    await initBasePath();
+    await AnxLog.init();
     AnxError.init();
     await DBHelper().initDB();
 

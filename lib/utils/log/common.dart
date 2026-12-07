@@ -9,7 +9,7 @@ import 'package:logging/logging.dart';
 
 class AnxLog {
   static final log = Logger('AnxReader');
-  static late File? logFile;
+  static File? logFile;
 
   /// 文件日志连续写入失败的次数。
   ///
@@ -44,7 +44,7 @@ class AnxLog {
     }
   }
 
-  static init() async {
+  static Future<void> init() async {
     try {
       logFile = await getLogFile();
     } catch (e) {

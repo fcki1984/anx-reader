@@ -122,7 +122,7 @@ class DBHelper {
       case AnxPlatformEnum.ohos:
         final databasePath = await getAnxDataBasesPath();
         final path = join(databasePath, 'app_database.db');
-        return await openDatabase(
+        final db = await openDatabase(
           path,
           version: dbVersion,
           onCreate: (db, version) async {
@@ -130,6 +130,8 @@ class DBHelper {
           },
           onUpgrade: onUpgradeDatabase,
         );
+        _database = db;
+        return db;
       case AnxPlatformEnum.ios:
       case AnxPlatformEnum.windows:
       case AnxPlatformEnum.linux:
@@ -140,7 +142,7 @@ class DBHelper {
         AnxLog.info('Database: database path: $databasePath');
         final path = join(databasePath, 'app_database.db');
 
-        return await databaseFactory.openDatabase(
+        final db = await databaseFactory.openDatabase(
           path,
           options: OpenDatabaseOptions(
             version: dbVersion,
@@ -150,6 +152,8 @@ class DBHelper {
             onUpgrade: onUpgradeDatabase,
           ),
         );
+        _database = db;
+        return db;
     }
   }
 
@@ -353,41 +357,53 @@ class DBHelper {
         await db
             .execute("UPDATE tb_books SET cover_path = cover_path || '.png'");
 
-        final basePath = getBasePath('');
-        final fileDir = Directory('$basePath/file');
-        final coverDir = Directory('$basePath/cover');
-        fileDir.listSync().forEach((element) {
-          if (element is File) {
-            final path = element.path;
-            String pathAfterReplace = path.replaceAll(' ', '_');
-            int endIndex =
-                (pathAfterReplace.length < 72) ? pathAfterReplace.length : 72;
-            final newPath = '${pathAfterReplace.substring(0, endIndex)}.epub';
-            element.rename(newPath);
+        if (oldVersion != 0) {
+          final basePath = getBasePath('');
+          final fileDir = Directory('$basePath/file');
+          final coverDir = Directory('$basePath/cover');
+          if (fileDir.existsSync()) {
+            fileDir.listSync().forEach((element) {
+              if (element is File) {
+                final path = element.path;
+                String pathAfterReplace = path.replaceAll(' ', '_');
+                int endIndex = (pathAfterReplace.length < 72)
+                    ? pathAfterReplace.length
+                    : 72;
+                final newPath =
+                    '${pathAfterReplace.substring(0, endIndex)}.epub';
+                element.rename(newPath);
+              }
+            });
           }
-        });
-        coverDir.listSync().forEach((element) {
-          if (element is File) {
-            final path = element.path;
-            String pathAfterReplace = path.replaceAll(' ', '_');
-            int endIndex =
-                (pathAfterReplace.length < 72) ? pathAfterReplace.length : 72;
-            final newPath = '${pathAfterReplace.substring(0, endIndex)}.png';
-            element.rename(newPath);
+          if (coverDir.existsSync()) {
+            coverDir.listSync().forEach((element) {
+              if (element is File) {
+                final path = element.path;
+                String pathAfterReplace = path.replaceAll(' ', '_');
+                int endIndex = (pathAfterReplace.length < 72)
+                    ? pathAfterReplace.length
+                    : 72;
+                final newPath =
+                    '${pathAfterReplace.substring(0, endIndex)}.png';
+                element.rename(newPath);
+              }
+            });
           }
-        });
+        }
         continue case3;
       case3:
       case 3:
-        // remove former book style
-        Prefs().removeBookStyle();
-        bookDao.selectBooks().then((books) {
-          for (var book in books) {
-            if (!File(book.coverFullPath).existsSync()) {
-              resetBookCover(book);
+        if (oldVersion != 0) {
+          // remove former book style
+          Prefs().removeBookStyle();
+          bookDao.selectBooks().then((books) {
+            for (var book in books) {
+              if (!File(book.coverFullPath).existsSync()) {
+                resetBookCover(book);
+              }
             }
-          }
-        });
+          });
+        }
         continue case4;
       case4:
       case 4:
