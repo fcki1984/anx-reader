@@ -2,9 +2,7 @@ const path = require('path');
 
 module.exports = {
   entry: {
-    bundle: ['core-js/stable', './src/book.js'],
-    'pdf-legacy': './src/vendor/pdfjs/pdf.js',
-    'pdf-legacy.worker': './src/vendor/pdfjs/pdf.worker.js'
+    bundle: ['core-js/stable', './src/book.js']
   },
   output: {
     filename: '[name].js',
@@ -31,10 +29,6 @@ module.exports = {
     outputModule: false
   },
   resolve: {
-    alias: {
-      // Use legacy PDF.js build
-      'pdfjs-dist': path.resolve(__dirname, 'src/vendor/pdfjs/pdf-legacy.js')
-    },
     fallback: {
       // Disable Node.js polyfills for browser build
       "fs": false,
@@ -61,9 +55,7 @@ module.exports = {
       {
         test: /\.js$/,
         exclude: [
-          /node_modules/,
-          /src\/vendor\/pdfjs\/pdf\.js$/, // Exclude large PDF.js file from Babel processing
-          /src\/vendor\/pdfjs\/pdf\.worker\.js$/
+          /node_modules/
         ],
         use: {
           loader: 'babel-loader',

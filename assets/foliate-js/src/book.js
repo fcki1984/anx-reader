@@ -9,8 +9,6 @@ const { configure, ZipReader, BlobReader, TextWriter, BlobWriter } =
   await import('./vendor/zip.js')
 const { EPUB } = await import('./epub.js')
 
-var isPdf = false;
-
 const getPosition = (target) => {
   const clamp01 = value => Math.min(Math.max(value, 0), 1);
 
@@ -821,9 +819,7 @@ const getView = async file => {
     }
   }
   else if (await isPDF(file)) {
-    isPdf = true;
-    const { makePDF } = await import('./pdf.js')
-    book = await makePDF(file)
+    throw new Error('PDF files are handled natively by Anx Reader')
   }
   else {
     const { isMOBI, MOBI } = await import('./mobi.js')
@@ -2035,7 +2031,7 @@ window.setNoAnimation = () => {
 }
 
 const onSelectionEnd = (selection) => {
-  if (window.isFootNoteOpen() || isPdf) {
+  if (window.isFootNoteOpen()) {
     callFlutter('onSelectionEnd', { ...selection, footnote: true })
   } else {
     callFlutter('onSelectionEnd', { ...selection, footnote: false })
