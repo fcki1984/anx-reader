@@ -88,6 +88,45 @@ PromptTemplatePayload generatePromptMindmap() {
   );
 }
 
+PromptTemplatePayload generatePromptOcr() {
+  final prompt = Prefs().getAiPrompt(AiPrompts.ocr);
+  final normalized = _normalizePrompt(prompt);
+  final template = ChatPromptTemplate.fromPromptMessages([
+    HumanChatMessagePromptTemplate.fromTemplate(normalized),
+  ]);
+  return PromptTemplatePayload(
+    template: template,
+    variables: {},
+    identifier: AiPrompts.ocr,
+  );
+}
+
+PromptTemplatePayload generatePromptStudyCards() {
+  final prompt = Prefs().getAiPrompt(AiPrompts.studyCards);
+  final normalized = _normalizePrompt(prompt);
+  final template = ChatPromptTemplate.fromPromptMessages([
+    HumanChatMessagePromptTemplate.fromTemplate(normalized),
+  ]);
+  return PromptTemplatePayload(
+    template: template,
+    variables: {},
+    identifier: AiPrompts.studyCards,
+  );
+}
+
+PromptTemplatePayload generatePromptNotesDigest() {
+  final prompt = Prefs().getAiPrompt(AiPrompts.notesDigest);
+  final normalized = _normalizePrompt(prompt);
+  final template = ChatPromptTemplate.fromPromptMessages([
+    HumanChatMessagePromptTemplate.fromTemplate(normalized),
+  ]);
+  return PromptTemplatePayload(
+    template: template,
+    variables: {},
+    identifier: AiPrompts.notesDigest,
+  );
+}
+
 PromptTemplatePayload generatePromptSummaryThePreviousContent(
     String previousContent) {
   final prompt = Prefs().getAiPrompt(AiPrompts.summaryThePreviousContent);

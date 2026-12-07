@@ -142,13 +142,36 @@ jobs:
           cp build/app/outputs/flutter-apk/app-x86_64-release.apk "dist-android/Anx-Reader-android-${VERSION}-x86_64.apk"
           ls -lh dist-android/*.apk
 
-      - name: Verify PDFium native library & signing certificate
+      - name: Verify PDFium native library, versionCode parity & signing certificate
         shell: bash
         run: |
           VERSION="${{ needs.meta.outputs.version }}"
+          BUILD_NUMBER="${{ needs.meta.outputs.build_number }}"
           unzip -l "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk" | grep -E "lib/arm64-v8a/libpdfium\.so"
           unzip -l "dist-android/Anx-Reader-android-${VERSION}-armeabi-v7a.apk" | grep -E "lib/armeabi-v7a/libpdfium\.so"
           unzip -l "dist-android/Anx-Reader-android-${VERSION}-universal.apk" | grep -E "lib/arm64-v8a/libpdfium\.so"
+
+          echo "=== APK versionCode Parity Check (expected=${BUILD_NUMBER}) ==="
+          AAPT2="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$AAPT2" ]; then
+            echo "::error::aapt2 not found; cannot verify APK versionCode parity."
+            exit 1
+          fi
+          for apk in \
+            "dist-android/Anx-Reader-android-${VERSION}-universal.apk" \
+            "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk" \
+            "dist-android/Anx-Reader-android-${VERSION}-armeabi-v7a.apk" \
+            "dist-android/Anx-Reader-android-${VERSION}-x86_64.apk"; do
+            BADGING="$("$AAPT2" dump badging "$apk" | head -n 1)"
+            echo "$(basename "$apk"): $BADGING"
+            ACTUAL_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")"
+            if [ "$ACTUAL_CODE" != "$BUILD_NUMBER" ]; then
+              echo "::error::APK $(basename "$apk") has versionCode='${ACTUAL_CODE}', expected '${BUILD_NUMBER}'. Split-ABI offsets would break switching to universal APK!"
+              exit 1
+            fi
+          done
+          echo "Verified: all 4 APK variants share identical versionCode=${BUILD_NUMBER}."
+
           echo "=== APK Signing Certificate ==="
           APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -n "$APKSIGNER" ]; then

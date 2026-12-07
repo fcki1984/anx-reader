@@ -594,32 +594,56 @@ class Sync extends _$Sync {
     if (client == null) return;
 
     AnxLog.info('Sync: syncFiles');
-    List<String> currentBooks = await bookDao.getCurrentBooks();
-    List<String> currentCover = await bookDao.getCurrentCover();
 
-    List<String> remoteBooksName = [];
-    List<String> remoteCoversName = [];
+    final List<RemoteFile> remoteBooks =
+        await client.safeReadDir('/anx/data/file');
+    final Set<String> remoteBooksName = remoteBooks
+        .where((e) => e.name != null && e.name!.isNotEmpty)
+        .map((e) => 'file/${e.name!}')
+        .toSet();
 
-    List<RemoteFile> remoteBooks = await client.safeReadDir('/anx/data/file');
-    remoteBooksName = List.generate(
-        remoteBooks.length, (index) => 'file/${remoteBooks[index].name!}');
+    final List<RemoteFile> remoteCovers =
+        await client.safeReadDir('/anx/data/cover');
+    final Set<String> remoteCoversName = remoteCovers
+        .where((e) => e.name != null && e.name!.isNotEmpty)
+        .map((e) => 'cover/${e.name!}')
+        .toSet();
 
-    List<RemoteFile> remoteCovers = await client.safeReadDir('/anx/data/cover');
-    remoteCoversName = List.generate(
-        remoteCovers.length, (index) => 'cover/${remoteCovers[index].name!}');
+    // Query SQLite AFTER remote directory listing completes so books imported,
+    // replaced, or re-covered during the network round-trip are always visible.
+    final allBooks = await bookDao.selectBooks(includeDeleted: true);
+    final activeBooks =
+        allBooks.where((b) => !b.isDeleted).toList(growable: false);
+    final deletedBooks =
+        allBooks.where((b) => b.isDeleted).toList(growable: false);
 
-    List<String> totalCurrentFiles = [...currentCover, ...currentBooks];
-    List<String> totalRemoteFiles = [...remoteBooksName, ...remoteCoversName];
+    final Set<String> currentBooks = activeBooks
+        .map((b) => b.filePath)
+        .where((p) => p.isNotEmpty)
+        .toSet();
+    final Set<String> currentCover = activeBooks
+        .map((b) => b.coverPath)
+        .where((p) => p.isNotEmpty)
+        .toSet();
 
-    List<String> localBooks =
-        io.Directory(getBasePath('file')).listSync().map((e) {
-      return 'file/${basename(e.path)}';
-    }).toList();
-    List<String> localCovers =
-        io.Directory(getBasePath('cover')).listSync().map((e) {
-      return 'cover/${basename(e.path)}';
-    }).toList();
-    List<String> totalLocalFiles = [...localBooks, ...localCovers];
+    final Set<String> totalCurrentFiles = {...currentCover, ...currentBooks};
+
+    final fileDir = io.Directory(getBasePath('file'));
+    final coverDir = io.Directory(getBasePath('cover'));
+    final Set<String> localBooks = fileDir.existsSync()
+        ? fileDir
+            .listSync()
+            .whereType<io.File>()
+            .map((e) => 'file/${basename(e.path)}')
+            .toSet()
+        : <String>{};
+    final Set<String> localCovers = coverDir.existsSync()
+        ? coverDir
+            .listSync()
+            .whereType<io.File>()
+            .map((e) => 'cover/${basename(e.path)}')
+            .toSet()
+        : <String>{};
 
     // Abort if totalCurrentFiles is empty
     if (totalCurrentFiles.isEmpty) {
@@ -645,19 +669,52 @@ class Sync extends _$Sync {
       }
     }
 
-    // Remove remote files not in database
-    for (var file in totalRemoteFiles) {
-      if (!totalCurrentFiles.contains(file)) {
-        await client.remove('anx/data/$file');
+    // Never permanently delete arbitrary local or remote files via set-difference.
+    // Unknown remote files may have been freshly uploaded by another device, and
+    // untracked local files may belong to an in-flight import/replacement.
+    // Only move explicitly soft-deleted local copies (`is_deleted = 1` AND not
+    // referenced by any active book) into a recoverable local trash folder.
+    final Set<String> explicitlyDeletedPaths = <String>{
+      for (final book in deletedBooks) ...[
+        if (book.filePath.isNotEmpty && !totalCurrentFiles.contains(book.filePath))
+          book.filePath,
+        if (book.coverPath.isNotEmpty &&
+            !totalCurrentFiles.contains(book.coverPath))
+          book.coverPath,
+      ],
+    };
+
+    if (explicitlyDeletedPaths.isNotEmpty) {
+      // Re-verify active paths once more right before moving any local file.
+      final freshActivePaths = <String>{
+        ...(await bookDao.getCurrentBooks()),
+        ...(await bookDao.getCurrentCover()),
+      };
+      for (final relPath in explicitlyDeletedPaths) {
+        if (freshActivePaths.contains(relPath)) continue;
+        final localFile = io.File(getBasePath(relPath));
+        if (!localFile.existsSync()) continue;
+        try {
+          final trashPath = getBasePath('.trash/sync/$relPath');
+          final trashFile = io.File(trashPath);
+          if (!trashFile.parent.existsSync()) {
+            trashFile.parent.createSync(recursive: true);
+          }
+          if (trashFile.existsSync()) {
+            await trashFile.delete();
+          }
+          await localFile.rename(trashPath);
+          AnxLog.info(
+            'Sync: moved explicitly deleted local file to recoverable trash: $relPath',
+          );
+        } catch (e) {
+          AnxLog.warning(
+            'Sync: failed to quarantine deleted local file $relPath: $e',
+          );
+        }
       }
     }
 
-    // Remove local files not in database
-    for (var file in totalLocalFiles) {
-      if (!totalCurrentFiles.contains(file)) {
-        await io.File(getBasePath(file)).delete();
-      }
-    }
     ref.read(syncStatusProvider.notifier).refresh();
   }
 
@@ -693,6 +750,9 @@ class Sync extends _$Sync {
     final databasePath = await getAnxDataBasesPath();
     final localDbPath = join(databasePath, 'app_database.db');
 
+    RemoteTransferMetadata? completedTransferMeta;
+    bool? completedWasUpload;
+
     Future<bool> downloadRemoteSnapshot() async {
       final revBeforeDownload =
           PdfPersistenceCoordinator.instance.committedLocalRevision;
@@ -715,6 +775,9 @@ class Sync extends _$Sync {
         AnxLog.severe('Database sync failed: ${result.message}');
         return false;
       }
+
+      completedTransferMeta = result.transferMetadata;
+      completedWasUpload = false;
 
       // Remote DB replaced local DB -> supersede pre-download local commits and
       // drop obsolete pre-download auto upload requests so we don't immediately
@@ -740,13 +803,14 @@ class Sync extends _$Sync {
         // Always skip pre-delete (replace: false) and enforce conditional PUT
         // (`If-Match` / `If-None-Match: *`) so a concurrent remote write by
         // another device is rejected with 412 instead of silently deleted.
-        await uploadFile(
+        completedTransferMeta = await uploadFile(
           snapshotPath,
           'anx/$remoteDbFileName',
           false,
           writePrecondition.expectedEtag,
           writePrecondition.expectAbsent,
         );
+        completedWasUpload = true;
         PdfPersistenceCoordinator.instance
             .markLocalCommitUploaded(snapshotRevision);
         return true;
@@ -843,15 +907,22 @@ class Sync extends _$Sync {
           break;
       }
 
-      // Update confirmed remote sync timestamp AND ETag.
-      try {
-        RemoteFile? newRemoteDb = await client.readProps('anx/$remoteDbFileName');
-        if (newRemoteDb != null) {
-          Prefs().lastUploadBookDate = newRemoteDb.mTime;
-          Prefs().lastUploadBookEtag = _normalizeEtag(newRemoteDb.eTag);
-        }
-      } catch (e) {
-        AnxLog.warning('syncDatabase: post-sync readProps failed: $e');
+      // Record ONLY the version metadata returned directly by the actual
+      // GET/PUT transfer response. Never issue a post-hoc `readProps` here:
+      // another device could have uploaded E2 between our GET/PUT and the
+      // follow-up PROPFIND, which would falsely mark E2 as synced on this device.
+      final confirmedEtag = _normalizeEtag(completedTransferMeta?.eTag);
+      Prefs().lastUploadBookEtag = confirmedEtag;
+      if (completedTransferMeta?.mTime != null) {
+        Prefs().lastUploadBookDate = completedTransferMeta!.mTime;
+      } else if (confirmedEtag != null) {
+        Prefs().lastUploadBookDate = completedWasUpload == true
+            ? DateTime.now()
+            : remoteDb?.mTime;
+      } else {
+        // Transfer response carried neither ETag nor Last-Modified: keep
+        // synced version unconfirmed so future auto-uploads prompt on conflict.
+        Prefs().lastUploadBookDate = null;
       }
       return true;
     } catch (e) {
@@ -860,7 +931,7 @@ class Sync extends _$Sync {
     }
   }
 
-  Future<void> uploadFile(
+  Future<RemoteTransferMetadata?> uploadFile(
     String localPath,
     String remotePath, [
     bool replace = true,
@@ -871,6 +942,7 @@ class Sync extends _$Sync {
     if (isStandalone) {
       _activeStandaloneFileTransfers++;
     }
+    RemoteTransferMetadata? transferMeta;
     try {
       changeState(state.copyWith(
         direction: SyncDirection.upload,
@@ -881,7 +953,7 @@ class Sync extends _$Sync {
       if (client != null) {
         ref.read(syncStatusProvider.notifier).addUploading(remotePath);
         try {
-          await client.uploadFile(
+          transferMeta = await client.uploadFile(
             localPath,
             remotePath,
             replace: replace,
@@ -907,6 +979,7 @@ class Sync extends _$Sync {
         _drainNextQueuedSyncIfIdle();
       }
     }
+    return transferMeta;
   }
 
   Future<void> downloadFile(String remotePath, String localPath) async {
@@ -1164,10 +1237,15 @@ class Sync extends _$Sync {
 
       if (confirmed != true) return;
 
-      // Execute restore
-      await DBHelper.close();
-      await io.File(backupPath).copy(localDbPath);
-      await DBHelper().initDB();
+      // Execute validated atomic restore with automatic rollback on failure
+      final restoreResult = await DatabaseSyncManager.replaceDatabaseSafely(
+        sourceDbPath: backupPath,
+        localDbPath: localDbPath,
+        requireNonEmptyBooks: false,
+      );
+      if (!restoreResult.isSuccess) {
+        throw StateError(restoreResult.message);
+      }
 
       // Refresh related providers
       try {

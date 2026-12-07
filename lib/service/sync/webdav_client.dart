@@ -214,7 +214,7 @@ class WebdavClient extends SyncClientBase {
   }
 
   @override
-  Future<void> uploadFile(
+  Future<RemoteTransferMetadata?> uploadFile(
     String localPath,
     String remotePath, {
     bool replace = true,
@@ -246,13 +246,14 @@ class WebdavClient extends SyncClientBase {
     }
 
     try {
-      await _client.writeFromFile(
+      final meta = await _client.writeFromFile(
         localPath,
         encodedPath,
         headers: headers,
         onProgress: onProgress,
         cancelToken: cancelToken,
       );
+      return RemoteTransferMetadata(eTag: meta.eTag, mTime: meta.mTime);
     } on DioException catch (e) {
       if (e.response?.statusCode == 412) {
         throw SyncPreconditionFailedException(remotePath, e);
@@ -262,16 +263,17 @@ class WebdavClient extends SyncClientBase {
   }
 
   @override
-  Future<void> downloadFile(
+  Future<RemoteTransferMetadata?> downloadFile(
     String remotePath,
     String localPath, {
     void Function(int received, int total)? onProgress,
   }) async {
-    await _client.read2File(
+    final meta = await _client.read2File(
       _safeEncodePath(remotePath),
       localPath,
       onProgress: onProgress,
     );
+    return RemoteTransferMetadata(eTag: meta.eTag, mTime: meta.mTime);
   }
 
   @override

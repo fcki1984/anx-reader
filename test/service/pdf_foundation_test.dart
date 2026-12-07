@@ -2170,6 +2170,9 @@ class _InMemorySyncClient implements SyncClientBase {
   bool? lastDbPutIfNoneMatchAny;
   bool? lastDbPutReplace;
   void Function()? onBeforeDbPut;
+  Future<void> Function(String path)? onSafeReadDir;
+  void Function()? onAfterDbDownload;
+  bool omitEtagInTransferResponse = false;
   Object? readPropsError;
 
   Completer<void>? _pauseDbUploadStarted;
@@ -2276,7 +2279,12 @@ class _InMemorySyncClient implements SyncClientBase {
   }
 
   @override
-  Future<List<RemoteFile>> safeReadDir(String path) => readDir(path);
+  Future<List<RemoteFile>> safeReadDir(String path) async {
+    if (onSafeReadDir != null) {
+      await onSafeReadDir!(path);
+    }
+    return readDir(path);
+  }
 
   @override
   Future<RemoteFile?> readProps(String path) async {
@@ -2306,7 +2314,7 @@ class _InMemorySyncClient implements SyncClientBase {
   }
 
   @override
-  Future<void> uploadFile(
+  Future<RemoteTransferMetadata?> uploadFile(
     String localPath,
     String remotePath, {
     bool replace = true,
@@ -2386,10 +2394,14 @@ class _InMemorySyncClient implements SyncClientBase {
     }
 
     onProgress?.call(bytes.length, bytes.length);
+    return RemoteTransferMetadata(
+      eTag: omitEtagInTransferResponse ? null : _eTags[key],
+      mTime: _mTimes[key],
+    );
   }
 
   @override
-  Future<void> downloadFile(
+  Future<RemoteTransferMetadata?> downloadFile(
     String remotePath,
     String localPath, {
     void Function(int received, int total)? onProgress,
@@ -2399,6 +2411,8 @@ class _InMemorySyncClient implements SyncClientBase {
     if (bytes == null) {
       throw StateError('Remote file not found: $key');
     }
+    final transferredEtag = _eTags[key];
+    final transferredMTime = _mTimes[key];
 
     onProgress?.call(0, bytes.length);
 
@@ -2417,8 +2431,17 @@ class _InMemorySyncClient implements SyncClientBase {
 
     if (key.endsWith('.db')) {
       dbDownloadCount++;
+      final afterHook = onAfterDbDownload;
+      if (afterHook != null) {
+        onAfterDbDownload = null;
+        afterHook();
+      }
     }
     onProgress?.call(bytes.length, bytes.length);
+    return RemoteTransferMetadata(
+      eTag: omitEtagInTransferResponse ? null : transferredEtag,
+      mTime: transferredMTime,
+    );
   }
 
   @override

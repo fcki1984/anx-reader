@@ -2,7 +2,9 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_prompts.dart';
 import 'package:anx_reader/enums/ai_chat_display_mode.dart';
 import 'package:anx_reader/enums/ai_panel_position.dart';
+import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/page/settings_page/ai_provider_list_page.dart';
 import 'package:anx_reader/providers/ai_cache_count.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
@@ -84,7 +86,22 @@ class _AISettingsState extends ConsumerState<AISettings> {
         "identifier": AiPrompts.mindmap,
         "title": l10n.settingsAiPromptMindmap,
         "variables": [],
-      }
+      },
+      {
+        "identifier": AiPrompts.ocr,
+        "title": l10n.settingsAiPromptOcr,
+        "variables": [],
+      },
+      {
+        "identifier": AiPrompts.studyCards,
+        "title": l10n.settingsAiPromptStudyCards,
+        "variables": [],
+      },
+      {
+        "identifier": AiPrompts.notesDigest,
+        "title": l10n.settingsAiPromptNotesDigest,
+        "variables": [],
+      },
     ];
 
     var promptTile = CustomSettingsTile(
@@ -93,18 +110,17 @@ class _AISettingsState extends ConsumerState<AISettings> {
         shrinkWrap: true,
         itemCount: prompts.length,
         itemBuilder: (context, index) {
+          final promptIdentifier = prompts[index]["identifier"] as AiPrompts;
           return SettingsTile.navigation(
             title: Text(prompts[index]["title"]),
             onPressed: (context) {
               SmartDialog.show(builder: (context) {
                 final controller = TextEditingController(
-                  text: Prefs().getAiPrompt(
-                    AiPrompts.values[index],
-                  ),
+                  text: Prefs().getAiPrompt(promptIdentifier),
                 );
 
                 return AlertDialog(
-                  title: Text(L10n.of(context).commonEdit),
+                  title: Text(prompts[index]["title"]),
                   content: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -126,12 +142,6 @@ class _AISettingsState extends ConsumerState<AISettings> {
                                   return;
                                 }
 
-                                TextSelection.fromPosition(
-                                  TextPosition(
-                                    offset: controller.selection.start,
-                                  ),
-                                );
-
                                 controller.text = controller.text.replaceRange(
                                   controller.selection.start,
                                   controller.selection.end,
@@ -149,19 +159,19 @@ class _AISettingsState extends ConsumerState<AISettings> {
                   actions: [
                     TextButton(
                       onPressed: () {
-                        Prefs().deleteAiPrompt(AiPrompts.values[index]);
-                        controller.text = Prefs().getAiPrompt(
-                          AiPrompts.values[index],
-                        );
+                        Prefs().deleteAiPrompt(promptIdentifier);
+                        controller.text = Prefs().getAiPrompt(promptIdentifier);
                       },
                       child: Text(L10n.of(context).commonReset),
                     ),
                     TextButton(
                       onPressed: () {
                         Prefs().saveAiPrompt(
-                          AiPrompts.values[index],
+                          promptIdentifier,
                           controller.text,
                         );
+                        SmartDialog.dismiss();
+                        AnxToast.show(L10n.of(context).commonSaveSuccess);
                       },
                       child: Text(L10n.of(context).commonSave),
                     ),
@@ -240,6 +250,33 @@ class _AISettingsState extends ConsumerState<AISettings> {
           //     );
           //   },
           // ),
+        ],
+      ),
+      SettingsSection(
+        title: Text(l10n.aiPersonaSectionTitle),
+        tiles: [
+          _personaTile(l10n),
+          SettingsTile.navigation(
+            title: Text(l10n.aiCustomSystemPrompt),
+            description: Text(
+              Prefs().aiCustomSystemPrompt.trim().isNotEmpty
+                  ? Prefs().aiCustomSystemPrompt.trim()
+                  : l10n.aiCustomSystemPromptHint,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onPressed: (context) => _showCustomSystemPromptDialog(context),
+          ),
+          SettingsTile.switchTile(
+            initialValue: Prefs().aiShowFollowUpSuggestions,
+            onToggle: (value) {
+              Prefs().aiShowFollowUpSuggestions = value;
+              setState(() {});
+            },
+            title: Text(l10n.aiFollowUpSuggestionsToggle),
+            description: Text(l10n.aiFollowUpSuggestionsDesc),
+          ),
+          _sceneRoutingTile(l10n),
         ],
       ),
       SettingsSection(
@@ -344,6 +381,158 @@ class _AISettingsState extends ConsumerState<AISettings> {
       return null;
     }
     return Text(provider.title);
+  }
+
+  AbstractSettingsTile _personaTile(L10n l10n) {
+    final current = Prefs().aiReadingPersona;
+    return CustomSettingsTile(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              l10n.aiPersonaLabel,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final persona in AiReadingPersona.values)
+                  ChoiceChip(
+                    avatar: Icon(persona.icon, size: 16),
+                    label: Text(persona.label(l10n)),
+                    selected: persona == current,
+                    onSelected: (_) {
+                      Prefs().aiReadingPersona = persona;
+                      setState(() {});
+                    },
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showCustomSystemPromptDialog(BuildContext context) {
+    final l10n = L10n.of(context);
+    final controller = TextEditingController(text: Prefs().aiCustomSystemPrompt);
+    SmartDialog.show(
+      builder: (ctx) => AlertDialog(
+        title: Text(l10n.aiCustomSystemPrompt),
+        content: TextField(
+          controller: controller,
+          maxLines: 7,
+          minLines: 3,
+          decoration: InputDecoration(
+            hintText: l10n.aiCustomSystemPromptHint,
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Prefs().aiCustomSystemPrompt = '';
+              setState(() {});
+              SmartDialog.dismiss();
+            },
+            child: Text(l10n.commonReset),
+          ),
+          TextButton(
+            onPressed: () {
+              Prefs().aiCustomSystemPrompt = controller.text.trim();
+              setState(() {});
+              SmartDialog.dismiss();
+              AnxToast.show(l10n.commonSaveSuccess);
+            },
+            child: Text(l10n.commonSave),
+          ),
+        ],
+      ),
+      onDismiss: () => controller.dispose(),
+    );
+  }
+
+  AbstractSettingsTile _sceneRoutingTile(L10n l10n) {
+    final enabledProviders =
+        ref.watch(aiProvidersProvider).where((p) => p.enabled).toList();
+    String? sanitize(String? id) {
+      if (id == null) return null;
+      return enabledProviders.any((p) => p.id == id) ? id : null;
+    }
+
+    final translateId = sanitize(Prefs().aiTranslateProviderId);
+    final visionId = sanitize(Prefs().aiVisionProviderId);
+
+    Widget buildDropdown({
+      required String label,
+      required String? value,
+      required ValueChanged<String?> onChanged,
+    }) {
+      return Row(
+        children: [
+          Expanded(child: Text(label)),
+          const SizedBox(width: 12),
+          DropdownButton<String?>(
+            value: value,
+            underline: const SizedBox.shrink(),
+            items: [
+              DropdownMenuItem<String?>(
+                value: null,
+                child: Text(l10n.aiSceneFollowPrimary),
+              ),
+              for (final AiProvider p in enabledProviders)
+                DropdownMenuItem<String?>(
+                  value: p.id,
+                  child: Text(
+                    p.model.trim().isNotEmpty
+                        ? '${p.title} · ${p.model}'
+                        : p.title,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
+            onChanged: onChanged,
+          ),
+        ],
+      );
+    }
+
+    return CustomSettingsTile(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              l10n.aiSceneRoutingTitle,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 6),
+            buildDropdown(
+              label: l10n.aiSceneTranslateProvider,
+              value: translateId,
+              onChanged: (v) {
+                Prefs().aiTranslateProviderId = v;
+                setState(() {});
+              },
+            ),
+            buildDropdown(
+              label: l10n.aiSceneVisionProvider,
+              value: visionId,
+              onChanged: (v) {
+                Prefs().aiVisionProviderId = v;
+                setState(() {});
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   // AI chat display mode configuration

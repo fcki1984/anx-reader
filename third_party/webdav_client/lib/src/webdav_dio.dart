@@ -12,6 +12,31 @@ import 'auth.dart';
 import 'client.dart';
 import 'utils.dart';
 
+class WebdavTransferMetadata {
+  const WebdavTransferMetadata({
+    this.eTag,
+    this.mTime,
+  });
+
+  final String? eTag;
+  final DateTime? mTime;
+}
+
+WebdavTransferMetadata _extractTransferMetadata(Headers headers) {
+  final rawEtag = headers.value('etag')?.trim();
+  final eTag = (rawEtag == null || rawEtag.isEmpty) ? null : rawEtag;
+  DateTime? mTime;
+  final rawLastModified = headers.value('last-modified')?.trim();
+  if (rawLastModified != null && rawLastModified.isNotEmpty) {
+    try {
+      mTime = HttpDate.parse(rawLastModified);
+    } catch (_) {
+      mTime = DateTime.tryParse(rawLastModified);
+    }
+  }
+  return WebdavTransferMetadata(eTag: eTag, mTime: mTime);
+}
+
 /// Wrapped http client
 class WdDio with DioMixin implements Dio {
   // // Request config
@@ -285,7 +310,7 @@ class WdDio with DioMixin implements Dio {
   }
 
   /// read a file with stream
-  Future<void> wdReadWithStream(
+  Future<WebdavTransferMetadata> wdReadWithStream(
     Client self,
     String path,
     String savePath, {
@@ -447,7 +472,9 @@ class WdDio with DioMixin implements Dio {
         }
       });
     }
-    await DioMixin.listenCancelForAsyncTask(cancelToken, future);
+    final completedResp =
+        await DioMixin.listenCancelForAsyncTask(cancelToken, future);
+    return _extractTransferMetadata(completedResp.headers);
   }
 
   /// write a file with bytes
@@ -485,7 +512,7 @@ class WdDio with DioMixin implements Dio {
   }
 
   /// write a file with stream
-  Future<void> wdWriteWithStream(
+  Future<WebdavTransferMetadata> wdWriteWithStream(
     Client self,
     String path,
     Stream<List<int>> data,
@@ -519,7 +546,7 @@ class WdDio with DioMixin implements Dio {
     );
     var status = resp.statusCode;
     if (status == 200 || status == 201 || status == 204) {
-      return;
+      return _extractTransferMetadata(resp.headers);
     }
     throw newResponseError(resp);
   }

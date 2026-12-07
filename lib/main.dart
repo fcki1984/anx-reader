@@ -320,8 +320,12 @@ class _MigrationWrapper extends StatefulWidget {
 class _MigrationWrapperState extends State<_MigrationWrapper> {
   bool _migrationComplete = false;
 
-  Future<void> _onMigrationComplete() async {
-    // Initialize paths and DB after migration
+  Future<void> _onMigrationComplete(bool migrationSucceeded) async {
+    // When migration fails, keep all document/database/log paths anchored to
+    // the original intact Documents root instead of opening a partial target.
+    macosUseLegacyDocumentsPath = !migrationSucceeded;
+
+    // Initialize paths and DB after migration decision
     await initBasePath();
     await AnxLog.init();
     AnxError.init();
@@ -339,6 +343,9 @@ class _MigrationWrapperState extends State<_MigrationWrapper> {
     if (_migrationComplete) {
       return const HomePage();
     }
-    return MigrationPage(onMigrationComplete: _onMigrationComplete);
+    return MigrationPage(
+      initialCheckResult: widget.migrationCheckResult,
+      onMigrationComplete: _onMigrationComplete,
+    );
   }
 }

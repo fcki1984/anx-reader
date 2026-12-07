@@ -26,20 +26,16 @@ abstract class BgimgModel with _$BgimgModel {
 
   String get url => switch (type) {
         BgimgType.none => 'none',
-        BgimgType.assets =>
-          'http://127.0.0.1:${Server().port}/bgimg/assets/$path',
-        BgimgType.localFile =>
-          'http://127.0.0.1:${Server().port}/bgimg/local/$path',
+        BgimgType.assets => Server().bgimgAssetUrl(path),
+        BgimgType.localFile => Server().bgimgLocalUrl(path),
       };
 
   String? get nightUrl => switch (type) {
         BgimgType.none => null,
-        BgimgType.assets => nightPath != null
-            ? 'http://127.0.0.1:${Server().port}/bgimg/assets/$nightPath'
-            : null,
-        BgimgType.localFile => nightPath != null
-            ? 'http://127.0.0.1:${Server().port}/bgimg/local/$nightPath'
-            : null,
+        BgimgType.assets =>
+          nightPath != null ? Server().bgimgAssetUrl(nightPath!) : null,
+        BgimgType.localFile =>
+          nightPath != null ? Server().bgimgLocalUrl(nightPath!) : null,
       };
 
   /// Get the effective URL based on user selection and auto-adjust settings

@@ -167,13 +167,13 @@ class Client {
   }
 
   /// Read the bytes of a file with stream and write to a local file
-  Future<void> read2File(
+  Future<WebdavTransferMetadata> read2File(
     String path,
     String savePath, {
     void Function(int count, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
-    await this.c.wdReadWithStream(
+    return this.c.wdReadWithStream(
           this,
           path,
           savePath,
@@ -199,7 +199,7 @@ class Client {
   }
 
   /// Read local file stream and write to remote file
-  Future<void> writeFromFile(
+  Future<WebdavTransferMetadata> writeFromFile(
     String localFilePath,
     String path, {
     Map<String, String>? headers,

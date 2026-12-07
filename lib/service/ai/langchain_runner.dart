@@ -182,6 +182,7 @@ class CancelableLangchainRunner {
       }
 
       var streamFailed = false;
+      var consecutiveToolErrors = 0;
 
       try {
         while (iterations < maxIterations && !controller.isClosed) {
@@ -284,6 +285,7 @@ class CancelableLangchainRunner {
                   ? await tool.invoke(toolInput)
                   : 'Error: $message';
               final observationText = observation.toString();
+              consecutiveToolErrors = 0;
               toolStep.status = ToolStepStatus.success;
               toolStep.output = observationText;
               toolStep.observation = observationText;
@@ -298,13 +300,26 @@ class CancelableLangchainRunner {
               AnxLog.severe(
                   'Tool ${agentAction.tool} execution failed: $error');
               final message = error.toString();
+              consecutiveToolErrors += 1;
               toolStep.status = ToolStepStatus.failed;
               toolStep.error = message;
-              toolStep.observation = message;
-              appendReplyChunk('Tool ${agentAction.tool} failed: $message');
+              final recoveryObservation =
+                  'Tool ${agentAction.tool} failed with error: $message. '
+                  'Either correct the input, use another available tool, or answer with the context already available.';
+              toolStep.observation = recoveryObservation;
               emit();
-              shouldStop = true;
-              break;
+              steps.add(
+                AgentStep(
+                  action: agentAction,
+                  observation: recoveryObservation,
+                ),
+              );
+              if (consecutiveToolErrors >= 3) {
+                appendReplyChunk('Tool ${agentAction.tool} failed: $message');
+                emit();
+                shouldStop = true;
+                break;
+              }
             }
 
             if (tool.returnDirect) {

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:core';
 
 import 'package:anx_reader/enums/ai_prompts.dart';
+import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/enums/bgimg_alignment.dart';
 import 'package:anx_reader/enums/bgimg_type.dart';
 import 'package:anx_reader/enums/bookshelf_folder_style.dart';
@@ -1036,6 +1037,61 @@ class Prefs extends ChangeNotifier {
 
   double get aiChatFontSize {
     return prefs.getDouble('aiChatFontSize') ?? 14.0;
+  }
+
+  AiReadingPersona get aiReadingPersona {
+    return AiReadingPersona.fromCode(prefs.getString('aiReadingPersona'));
+  }
+
+  set aiReadingPersona(AiReadingPersona persona) {
+    prefs.setString('aiReadingPersona', persona.code);
+    notifyListeners();
+  }
+
+  String get aiCustomSystemPrompt {
+    return prefs.getString('aiCustomSystemPrompt') ?? '';
+  }
+
+  set aiCustomSystemPrompt(String value) {
+    prefs.setString('aiCustomSystemPrompt', value);
+    notifyListeners();
+  }
+
+  bool get aiShowFollowUpSuggestions {
+    return prefs.getBool('aiShowFollowUpSuggestions') ?? true;
+  }
+
+  set aiShowFollowUpSuggestions(bool value) {
+    prefs.setBool('aiShowFollowUpSuggestions', value);
+    notifyListeners();
+  }
+
+  String? get aiTranslateProviderId {
+    final value = prefs.getString('aiTranslateProviderId')?.trim();
+    return (value == null || value.isEmpty) ? null : value;
+  }
+
+  set aiTranslateProviderId(String? providerId) {
+    if (providerId == null || providerId.trim().isEmpty) {
+      prefs.remove('aiTranslateProviderId');
+    } else {
+      prefs.setString('aiTranslateProviderId', providerId.trim());
+    }
+    notifyListeners();
+  }
+
+  String? get aiVisionProviderId {
+    final value = prefs.getString('aiVisionProviderId')?.trim();
+    return (value == null || value.isEmpty) ? null : value;
+  }
+
+  set aiVisionProviderId(String? providerId) {
+    if (providerId == null || providerId.trim().isEmpty) {
+      prefs.remove('aiVisionProviderId');
+    } else {
+      prefs.setString('aiVisionProviderId', providerId.trim());
+    }
+    notifyListeners();
   }
 
   set volumeKeyTurnPage(bool status) {

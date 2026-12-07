@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/providers/ai_history.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
@@ -15,6 +17,17 @@ part 'ai_chat.g.dart';
 @Riverpod(keepAlive: true)
 class AiChat extends _$AiChat {
   String? _currentSessionId;
+  final Set<String> _deletedSessionIds = <String>{};
+
+  void markSessionDeleted(String sessionId) {
+    _deletedSessionIds.add(sessionId);
+  }
+
+  void markAllSessionsDeleted() {
+    if (_currentSessionId != null) {
+      _deletedSessionIds.add(_currentSessionId!);
+    }
+  }
 
   @override
   FutureOr<List<ChatMessage>> build() async {
@@ -41,11 +54,25 @@ class AiChat extends _$AiChat {
     WidgetRef widgetRef,
     bool isRegenerate, {
     Uint8List? imageBytes,
+    int? bookId,
+    String? bookTitle,
   }) async* {
     final sessionId = _ensureSessionId();
-    final serviceId = Prefs().selectedAiService;
-    final config = Prefs().getAiConfig(serviceId);
-    final model = (config['model'])?.trim() ?? '';
+    _deletedSessionIds.remove(sessionId);
+    final selectedProvider =
+        widgetRef.read(aiProvidersProvider.notifier).getSelectedProvider();
+    final serviceId = selectedProvider?.id ?? Prefs().selectedAiService;
+    final legacyConfig = Prefs().getAiConfig(serviceId);
+    final model = (selectedProvider?.model.trim().isNotEmpty == true
+            ? selectedProvider!.model.trim()
+            : (legacyConfig['model']?.trim() ?? ''));
+    final readingState = widgetRef.read(currentReadingProvider);
+    final activeBook = readingState.isReading ? readingState.book : null;
+    final resolvedBookId = bookId ?? activeBook?.id;
+    final resolvedBookTitle =
+        (bookTitle != null && bookTitle.trim().isNotEmpty)
+            ? bookTitle.trim()
+            : activeBook?.title;
     final historyNotifier = widgetRef.read(aiHistoryProvider.notifier);
     final initialHistoryState = widgetRef
         .read(aiHistoryProvider)
@@ -93,15 +120,21 @@ class AiChat extends _$AiChat {
               updatedAt: now,
               messages: List<ChatMessage>.from(updatedMessages),
               completed: false,
+              bookId: resolvedBookId,
+              bookTitle: resolvedBookTitle,
             ))
         .copyWith(
       messages: List<ChatMessage>.from(updatedMessages),
       updatedAt: now,
       completed: false,
       model: model,
+      bookId: entry?.bookId ?? resolvedBookId,
+      bookTitle: entry?.bookTitle ?? resolvedBookTitle,
     );
 
-    await historyNotifier.upsert(draftEntry);
+    if (!_deletedSessionIds.contains(sessionId)) {
+      await historyNotifier.upsert(draftEntry);
+    }
 
     yield updatedMessages;
 
@@ -113,6 +146,9 @@ class AiChat extends _$AiChat {
         useAgent: true,
         ref: widgetRef,
       )) {
+        if (_deletedSessionIds.contains(sessionId)) {
+          return;
+        }
         assistantResponse = chunk;
 
         final updatedMessagesWithResponse =
@@ -124,21 +160,25 @@ class AiChat extends _$AiChat {
 
         state = AsyncData(updatedMessagesWithResponse);
       }
-      final completedEntry = draftEntry.copyWith(
-        messages: List<ChatMessage>.from(state.value ?? updatedMessages),
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
-        completed: true,
-        model: model,
-      );
-      await historyNotifier.upsert(completedEntry);
+      if (!_deletedSessionIds.contains(sessionId)) {
+        final completedEntry = draftEntry.copyWith(
+          messages: List<ChatMessage>.from(state.value ?? updatedMessages),
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+          completed: true,
+          model: model,
+        );
+        await historyNotifier.upsert(completedEntry);
+      }
     } catch (_) {
-      final failedEntry = draftEntry.copyWith(
-        messages: List<ChatMessage>.from(state.value ?? updatedMessages),
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
-        completed: false,
-        model: model,
-      );
-      await historyNotifier.upsert(failedEntry);
+      if (!_deletedSessionIds.contains(sessionId)) {
+        final failedEntry = draftEntry.copyWith(
+          messages: List<ChatMessage>.from(state.value ?? updatedMessages),
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+          completed: false,
+          model: model,
+        );
+        await historyNotifier.upsert(failedEntry);
+      }
       rethrow;
     }
   }

@@ -26,7 +26,26 @@ class BookNoteDao extends BaseDao {
     final duplicates =
         await selectBookNoteByCfiAndBookId(bookNote.cfi, bookNote.bookId);
     if (duplicates.isNotEmpty) {
-      bookNote.id = duplicates.last.id;
+      final existing = duplicates.last;
+      bookNote.id = existing.id;
+      // Preserve existing handwritten idea and original createTime when
+      // re-highlighting or changing color/style on the same CFI range.
+      // Explicit clearing of readerNote goes through updateBookNoteById(id != null).
+      final incomingReaderNote = bookNote.readerNote;
+      if ((incomingReaderNote == null || incomingReaderNote.trim().isEmpty) &&
+          existing.readerNote != null &&
+          existing.readerNote!.isNotEmpty) {
+        bookNote.readerNote = existing.readerNote;
+      }
+      if (existing.createTime != null) {
+        bookNote.createTime = existing.createTime;
+      }
+      if (bookNote.content.trim().isEmpty && existing.content.isNotEmpty) {
+        bookNote.content = existing.content;
+      }
+      if (bookNote.chapter.trim().isEmpty && existing.chapter.isNotEmpty) {
+        bookNote.chapter = existing.chapter;
+      }
       await updateBookNoteById(bookNote);
       return bookNote.id!;
     }

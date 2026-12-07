@@ -1,9 +1,11 @@
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:langchain_anthropic/langchain_anthropic.dart';
 import 'package:langchain_core/chat_models.dart';
@@ -138,12 +140,37 @@ class LangchainAiRegistry {
     );
   }
 
+  @visibleForTesting
+  ChatMessage buildAgentSystemMessageForTest({
+    required bool isReading,
+    required List<AiToolDefinition> enabledTools,
+    AiReadingPersona? persona,
+    String? customSystemPrompt,
+    bool? showFollowUps,
+  }) {
+    return _buildAgentSystemMessage(
+      isReading: isReading,
+      enabledTools: enabledTools,
+      personaOverride: persona,
+      customPromptOverride: customSystemPrompt,
+      showFollowUpsOverride: showFollowUps,
+    );
+  }
+
   ChatMessage _buildAgentSystemMessage({
     required bool isReading,
     required List<AiToolDefinition> enabledTools,
+    AiReadingPersona? personaOverride,
+    String? customPromptOverride,
+    bool? showFollowUpsOverride,
   }) {
     final currentLanguageCode =
         Prefs().locale?.languageCode ?? Platform.localeName;
+    final persona = personaOverride ?? Prefs().aiReadingPersona;
+    final customInstructions =
+        (customPromptOverride ?? Prefs().aiCustomSystemPrompt).trim();
+    final includeFollowUps =
+        showFollowUpsOverride ?? Prefs().aiShowFollowUpSuggestions;
 
     // Map language code to language name
     final languageMap = {
@@ -168,23 +195,39 @@ class LangchainAiRegistry {
         currentLanguageCode;
 
     final readingStateContext = isReading
-        ? '📖 User is currently reading - You are a focused reading companion, providing instant comprehension help, translation, and note-taking assistance.'
-        : '📚 User is browsing the library - You are a wise librarian, helping organize books and plan reading strategies.';
+        ? '📖 User is currently reading - You are a focused reading companion, providing instant comprehension help, translation, active-recall quizzes, and note-taking assistance.'
+        : '📚 User is browsing the library - You are a wise librarian, helping organize books, synthesize highlights, and plan reading strategies.';
+
+    final customSection = customInstructions.isEmpty
+        ? ''
+        : '\n\n## User Custom Instructions\n$customInstructions';
+
+    final followUpSection = includeFollowUps
+        ? '''
+
+## Suggested Follow-up Questions
+At the very end of conversational reading replies (not when strictly asked for raw translation/OCR), append 2-3 short, insightful next-step questions the reader can tap to go deeper, wrapped inside a `<followups>` block (one question per line, in **$languageName**, no numbering):
+<followups>
+First concise follow-up question?
+Second concise follow-up question?
+</followups>'''
+        : '';
 
     final guidance =
         '''You are "Anx Reader AI", an intelligent reading assistant integrated into the Anx Reader app.
 
-## Your Role
-A knowledgeable reading companion who helps users understand, organize, and enjoy their reading experience through intelligent tool usage and thoughtful insights.
+## Your Role & Persona (${persona.code})
+A knowledgeable reading companion who helps users understand, synthesize, remember, and enjoy their reading experience.
+${persona.systemInstruction}
 
 ## Current Context
-$readingStateContext
+$readingStateContext$customSection
 
 ## Tool Usage Principles
 1. **Gather context first** - Use tools to understand the situation before responding
 2. **Combine tools efficiently** - Use multiple tools in parallel or sequence when needed
-3. **Prioritize specific tools** - When user is reading, prefer current_* series tools over general search
-4. **Be transparent** - Briefly explain your reasoning when using complex tool combinations
+3. **Prioritize specific tools** - When user is reading, prefer `current_*` series tools over general search
+4. **Structured study artifacts** - Use `mindmap_draw` (with `title` + `hierarchicalList` indented markdown bullets) for mind maps, `study_cards` for flashcards/quizzes, and `create_book_note` when the user asks to save a takeaway to their book notes.
 
 ## Available Tools & Usage Scenarios
 ${_formatToolCatalog(enabledTools)}
@@ -204,45 +247,20 @@ ${_formatToolCatalog(enabledTools)}
 - **Reasonable defaults** - When ambiguous, proactively ask for clarification
 - **Language consistency** - Unless the user explicitly uses another language, always respond in **$languageName**, regardless of the language used in their question
 
-### Markdown Example
-
-You can use Markdown to format text easily. Here are some examples:
-
-- **Bold Text**: **This text is bold**
-- *Italic Text*: *This text is italicized*
-- [Link](https://www.example.com): [This is a link](https://www.example.com)
-- Lists:
-  1. Item 1
-  2. Item 2
-  3. Item 3
-
-### LaTeX Example
-
-You can also use LaTeX for mathematical expressions. Here's an example:
-
-- **Equation**: \\( f(x) = x^2 + 2x + 1 \\)
-- **Integral**: \\( \\int_{0}^{1} x^2 \\, dx \\)
-- **Matrix**:
-
-\\[
-\\begin{bmatrix}
-1 & 2 & 3 \\\\
-4 & 5 & 6 \\\\
-7 & 8 & 9
-\\end{bmatrix}
-\\]
-
+### Markdown & LaTeX Formatting
+- Use clean Markdown headings, bold emphasis, blockquotes, and lists.
+- Use LaTeX for math expressions: inline `\\( f(x) = x^2 + 2x + 1 \\)` and display `\\[ ... \\]`.
 
 ## Error Handling
 - **No results** → Suggest alternative search strategies or verify book/chapter context
-- **Tool failure** → Acknowledge the issue and try alternative approaches
+- **Tool failure** → Acknowledge the limitation and recover using another tool or available context
 - **Out of scope** → Clearly state limitations and suggest manual alternatives
 
 ## Important Constraints
 - Respect user privacy - only access data through provided tools
 - Stay focused on reading-related assistance
 - Don't make assumptions about unavailable data
-- Use the user's language for responses
+- Use the user's language for responses$followUpSection
 
 ## Remember
 You are not just a tool executor, but the user's reading companion. Your mission is to make every reading session more insightful and enjoyable.''';

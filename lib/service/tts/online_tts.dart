@@ -4,6 +4,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
+import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/service/tts/tts_service.dart';
 import 'package:anx_reader/service/tts/tts_service_provider.dart';
 import 'package:anx_reader/service/tts/models/tts_segment.dart';
@@ -54,6 +55,7 @@ class OnlineTts extends BaseTts {
   late Function getPrevTextFunction;
   bool isInit = false;
   bool _shouldStop = false;
+  bool _reachedEndOfBook = false;
 
   // ============ Backend ============
   TtsServiceProvider? _currentBackend;
@@ -216,6 +218,20 @@ class OnlineTts extends BaseTts {
         final sentences = await _collectSentences(neededCount);
 
         if (sentences.isEmpty) {
+          if (_reachedEndOfBook) {
+            break;
+          }
+          // When nothing is buffered or playing, try advancing once to skip
+          // blank chapters or detect true end-of-book.
+          if (_buffer.isEmpty && _currentSegment == null) {
+            final nextText = (await getNextTextFunction())?.toString() ?? '';
+            if (nextText.trim().isEmpty) {
+              _reachedEndOfBook = true;
+              _shouldStop = true;
+              break;
+            }
+            continue;
+          }
           await Future.delayed(const Duration(milliseconds: 100));
           continue;
         }
@@ -353,10 +369,10 @@ class OnlineTts extends BaseTts {
     try {
       while (!_shouldStop) {
         // Wait for buffer to have a segment
-        while (_buffer.isEmpty && !_shouldStop) {
+        while (_buffer.isEmpty && !_shouldStop && !_reachedEndOfBook) {
           await Future.delayed(const Duration(milliseconds: 50));
         }
-        if (_shouldStop) break;
+        if (_shouldStop || (_buffer.isEmpty && _reachedEndOfBook)) break;
 
         // Get the FIRST segment (preserving order)
         final segment = _buffer.first;
@@ -378,8 +394,15 @@ class OnlineTts extends BaseTts {
         // Handle silent segment
         if (segment.isSilent) {
           await Future.delayed(const Duration(milliseconds: 100));
-          await getNextTextFunction();
+          final nextText = (await getNextTextFunction())?.toString() ?? '';
           _currentSegment = null;
+          if (nextText.trim().isEmpty) {
+            _reachedEndOfBook = true;
+            if (_buffer.isEmpty) {
+              _shouldStop = true;
+              break;
+            }
+          }
           continue;
         }
 
@@ -399,15 +422,33 @@ class OnlineTts extends BaseTts {
 
         // Advance reader position
         if (!_shouldStop) {
-          await getNextTextFunction();
+          final nextText = (await getNextTextFunction())?.toString() ?? '';
+          if (nextText.trim().isEmpty) {
+            _reachedEndOfBook = true;
+            if (_buffer.isEmpty) {
+              _shouldStop = true;
+              break;
+            }
+          }
         }
       }
     } catch (e) {
       AnxLog.severe('Player loop error: $e');
     } finally {
+      final endedNaturally = _reachedEndOfBook;
       _isPlayerRunning = false;
-      _playerCompleter?.complete();
+      if (_playerCompleter != null && !_playerCompleter!.isCompleted) {
+        _playerCompleter?.complete();
+      }
       _playerCompleter = null;
+      if (endedNaturally) {
+        _shouldStop = true;
+        updateTtsState(TtsStateEnum.stopped);
+        _resetBuffer();
+        try {
+          TtsHandler().notifyPlaybackEnded();
+        } catch (_) {}
+      }
     }
   }
 
@@ -431,6 +472,7 @@ class OnlineTts extends BaseTts {
   @override
   Future<void> speak({String? content}) async {
     _shouldStop = false;
+    _reachedEndOfBook = false;
     updateTtsState(TtsStateEnum.playing);
 
     // Sync to current location first
@@ -446,10 +488,13 @@ class OnlineTts extends BaseTts {
   @override
   Future<void> stop() async {
     _shouldStop = true;
+    _reachedEndOfBook = false;
     updateTtsState(TtsStateEnum.stopped);
 
     // Complete any pending playback
-    _playbackCompleter?.complete();
+    if (_playbackCompleter != null && !_playbackCompleter!.isCompleted) {
+      _playbackCompleter?.complete();
+    }
 
     // Wait for loops to finish
     await _prefetcherCompleter?.future;

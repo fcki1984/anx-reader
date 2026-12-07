@@ -17,9 +17,11 @@ class ReasoningEnvelope {
 class ParsedReasoning {
   const ParsedReasoning({
     required this.timeline,
+    this.followUpSuggestions = const [],
   });
 
   final List<ParsedReasoningEntry> timeline;
+  final List<String> followUpSuggestions;
 
   List<ParsedReasoningEntry> get reasoningTimeline => timeline
       .where((entry) => entry.section == ParsedReasoningSection.reasoning)
@@ -104,7 +106,97 @@ ParsedReasoning parseReasoningContent(String content) {
     );
   }
 
-  return ParsedReasoning(timeline: timeline);
+  // Extract optional trailing `<followups>...</followups>` suggestions from
+  // answer reply entries while stripping incomplete trailing tags mid-stream.
+  final followUps = <String>[];
+  final cleanedTimeline = <ParsedReasoningEntry>[];
+  for (final entry in timeline) {
+    if (entry.type == ParsedReasoningEntryType.reply &&
+        entry.section == ParsedReasoningSection.answer &&
+        entry.text != null) {
+      final extracted = extractFollowUpSuggestions(entry.text!);
+      if (extracted.suggestions.isNotEmpty) {
+        followUps.addAll(extracted.suggestions);
+      }
+      if (extracted.cleanedContent.isNotEmpty) {
+        cleanedTimeline.add(
+          ParsedReasoningEntry.reply(
+            extracted.cleanedContent,
+            section: entry.section,
+          ),
+        );
+      }
+    } else {
+      cleanedTimeline.add(entry);
+    }
+  }
+
+  return ParsedReasoning(
+    timeline: cleanedTimeline,
+    followUpSuggestions: followUps.take(4).toList(growable: false),
+  );
+}
+
+/// Parses optional `<followups>...</followups>` blocks from an AI reply,
+/// returning clean prose without raw XML tags plus up to 4 deduplicated
+/// follow-up reading questions. Also strips incomplete opening `<followups`
+/// fragments so users never see raw tags flicker during token streaming.
+({String cleanedContent, List<String> suggestions}) extractFollowUpSuggestions(
+  String rawText,
+) {
+  if (!rawText.contains('<followup')) {
+    return (cleanedContent: rawText, suggestions: const []);
+  }
+
+  final suggestions = <String>[];
+  final seen = <String>{};
+
+  void addCandidate(String raw) {
+    var cleaned = raw.trim();
+    cleaned = cleaned.replaceFirst(RegExp(r'^[-*•\d.)\s]+'), '').trim();
+    if (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length > 2) {
+      cleaned = cleaned.substring(1, cleaned.length - 1).trim();
+    }
+    if (cleaned.length >= 2 && cleaned.length <= 120 && seen.add(cleaned)) {
+      suggestions.add(cleaned);
+    }
+  }
+
+  final completeRegex = RegExp(
+    r'<followups?>([\s\S]*?)<\/followups?>',
+    caseSensitive: false,
+  );
+  var working = rawText.replaceAllMapped(completeRegex, (match) {
+    final inner = (match.group(1) ?? '').trim();
+    if (inner.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(inner);
+        if (decoded is List) {
+          for (final item in decoded) {
+            addCandidate(item.toString());
+          }
+          return '';
+        }
+      } catch (_) {}
+    }
+    for (final line in inner.split(RegExp(r'\r?\n'))) {
+      if (line.trim().isNotEmpty) {
+        addCandidate(line);
+      }
+    }
+    return '';
+  });
+
+  // Hide partial trailing `<followups...` while streaming.
+  final partialIndex = working.toLowerCase().lastIndexOf('<followup');
+  if (partialIndex >= 0) {
+    working = working.substring(0, partialIndex);
+  }
+
+  return (
+    cleanedContent: working.trimRight(),
+    suggestions: suggestions.take(4).toList(growable: false),
+  );
 }
 
 ReasoningEnvelope splitReasoningEnvelope(String content) {

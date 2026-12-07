@@ -27,13 +27,18 @@ class AiHistoryNotifier
   }
 
   Future<void> upsert(AiChatHistoryEntry entry) async {
-    await AiHistoryStore.upsertEntry(entry);
-    await _load();
+    final updated = await AiHistoryStore.upsertEntry(entry);
+    state = AsyncValue.data(updated);
   }
 
   Future<void> remove(String id) async {
-    await AiHistoryStore.removeEntry(id);
-    await _load();
+    final updated = await AiHistoryStore.removeEntry(id);
+    state = AsyncValue.data(updated);
+  }
+
+  Future<void> rename(String id, String? customTitle) async {
+    final updated = await AiHistoryStore.renameEntry(id, customTitle);
+    state = AsyncValue.data(updated);
   }
 
   Future<void> clear() async {

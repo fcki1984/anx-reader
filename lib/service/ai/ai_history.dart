@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:anx_reader/utils/log/common.dart';
 import 'package:crypto/crypto.dart';
 import 'package:image/image.dart' as img;
 import 'package:langchain_core/chat_models.dart';
@@ -18,6 +20,9 @@ class AiChatHistoryEntry {
     required this.updatedAt,
     required this.messages,
     required this.completed,
+    this.bookId,
+    this.bookTitle,
+    this.customTitle,
   });
 
   final String id;
@@ -27,12 +32,19 @@ class AiChatHistoryEntry {
   final int updatedAt;
   final List<ChatMessage> messages;
   final bool completed;
+  final int? bookId;
+  final String? bookTitle;
+  final String? customTitle;
 
   AiChatHistoryEntry copyWith({
     List<ChatMessage>? messages,
     int? updatedAt,
     bool? completed,
     String? model,
+    int? bookId,
+    String? bookTitle,
+    String? customTitle,
+    bool clearCustomTitle = false,
   }) {
     return AiChatHistoryEntry(
       id: id,
@@ -42,6 +54,9 @@ class AiChatHistoryEntry {
       updatedAt: updatedAt ?? this.updatedAt,
       messages: messages ?? this.messages,
       completed: completed ?? this.completed,
+      bookId: bookId ?? this.bookId,
+      bookTitle: bookTitle ?? this.bookTitle,
+      customTitle: clearCustomTitle ? null : (customTitle ?? this.customTitle),
     );
   }
 
@@ -53,6 +68,10 @@ class AiChatHistoryEntry {
       'createdAt': createdAt,
       'updatedAt': updatedAt,
       'completed': completed,
+      if (bookId != null) 'bookId': bookId,
+      if (bookTitle != null && bookTitle!.isNotEmpty) 'bookTitle': bookTitle,
+      if (customTitle != null && customTitle!.isNotEmpty)
+        'customTitle': customTitle,
       'messages': messages.map((m) => m.toMap()).toList(growable: false),
     };
   }
@@ -72,6 +91,16 @@ class AiChatHistoryEntry {
       }
     }
 
+    final rawBookId = json['bookId'];
+    final int? parsedBookId = rawBookId is int
+        ? rawBookId
+        : (rawBookId is num
+            ? rawBookId.toInt()
+            : int.tryParse(rawBookId?.toString() ?? ''));
+
+    final rawBookTitle = json['bookTitle']?.toString().trim();
+    final rawCustomTitle = json['customTitle']?.toString().trim();
+
     return AiChatHistoryEntry(
       id: json['id']?.toString() ?? '',
       serviceId: json['serviceId']?.toString() ?? '',
@@ -83,6 +112,13 @@ class AiChatHistoryEntry {
           ? json['updatedAt'] as int
           : DateTime.now().millisecondsSinceEpoch,
       completed: json['completed'] == true,
+      bookId: parsedBookId,
+      bookTitle: (rawBookTitle == null || rawBookTitle.isEmpty)
+          ? null
+          : rawBookTitle,
+      customTitle: (rawCustomTitle == null || rawCustomTitle.isEmpty)
+          ? null
+          : rawCustomTitle,
       messages: messages,
     );
   }
@@ -94,6 +130,24 @@ class AiHistoryStore {
   static const String imageCacheScheme = 'anx-img-cache://';
   static const int maxHistoryImageDimension = 1280;
   static const int historyImageJpegQuality = 80;
+
+  /// Serializes all disk mutations (`upsertEntry`, `removeEntry`, `renameEntry`,
+  /// `clear`) and orphan-image pruning so concurrent chat completion and drawer
+  /// deletion can never lose conversations or resurrect deleted entries.
+  static Future<void> _serialTail = Future<void>.value();
+
+  static Future<T> _serialized<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    final prev = _serialTail;
+    _serialTail = prev.catchError((_) {}).then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, s) {
+        completer.completeError(e, s);
+      }
+    });
+    return completer.future;
+  }
 
   /// Compresses raw image bytes into a bounded-size JPEG suitable for disk
   /// persistence in AI chat history. Falls back to [rawBytes] if decoding fails.
@@ -132,7 +186,13 @@ class AiHistoryStore {
     }
   }
 
-  static Future<List<AiChatHistoryEntry>> readHistory() async {
+  static Future<List<AiChatHistoryEntry>> readHistory() {
+    return _serialized(() => _readHistoryUnlocked(backupOnCorrupt: false));
+  }
+
+  static Future<List<AiChatHistoryEntry>> _readHistoryUnlocked({
+    required bool backupOnCorrupt,
+  }) async {
     final file = await _resolveFile();
     if (!await file.exists()) {
       return <AiChatHistoryEntry>[];
@@ -140,6 +200,9 @@ class AiHistoryStore {
 
     try {
       final content = await file.readAsString();
+      if (content.trim().isEmpty) {
+        return <AiChatHistoryEntry>[];
+      }
       final decoded = json.decode(content);
       if (decoded is List) {
         return decoded
@@ -152,10 +215,25 @@ class AiHistoryStore {
             .map(AiChatHistoryEntry.fromJson)
             .toList(growable: false);
       }
-    } catch (_) {
-      await file.delete();
+      throw const FormatException('AI history root is not a JSON list');
+    } catch (e) {
+      AnxLog.warning('AiHistoryStore: failed to parse history file: $e');
+      // Never delete the user's history file on read failure. On write
+      // operations we preserve a timestamped `.corrupt` backup before writing
+      // a fresh file so nothing is silently lost.
+      if (backupOnCorrupt) {
+        try {
+          final backup = File(
+            '${file.path}.corrupt.${DateTime.now().millisecondsSinceEpoch}',
+          );
+          await file.copy(backup.path);
+          AnxLog.warning(
+            'AiHistoryStore: preserved corrupt history backup at ${backup.path}',
+          );
+        } catch (_) {}
+      }
+      return <AiChatHistoryEntry>[];
     }
-    return <AiChatHistoryEntry>[];
   }
 
   /// Hydrates any external `anx-img-cache://` image references in [entry] back
@@ -182,51 +260,113 @@ class AiHistoryStore {
     return entry.copyWith(messages: hydratedMessages);
   }
 
-  static Future<void> upsertEntry(AiChatHistoryEntry entry) async {
-    final file = await _resolveFile();
-    final imageDir = await _resolveImageDir(create: true);
-    final compactEntry = await _externalizeEntryImages(entry, imageDir);
-    final history = List<AiChatHistoryEntry>.from(await readHistory());
-    final existingIndex =
-        history.indexWhere((element) => element.id == compactEntry.id);
+  static Future<List<AiChatHistoryEntry>> upsertEntry(
+    AiChatHistoryEntry entry,
+  ) {
+    return _serialized(() async {
+      final file = await _resolveFile();
+      final imageDir = await _resolveImageDir(create: true);
+      final compactEntry = await _externalizeEntryImages(entry, imageDir);
+      final history = List<AiChatHistoryEntry>.from(
+        await _readHistoryUnlocked(backupOnCorrupt: true),
+      );
+      final existingIndex =
+          history.indexWhere((element) => element.id == compactEntry.id);
 
-    if (existingIndex >= 0) {
-      history[existingIndex] = compactEntry;
-    } else {
-      history.add(compactEntry);
-    }
+      if (existingIndex >= 0) {
+        final existing = history[existingIndex];
+        history[existingIndex] = compactEntry.copyWith(
+          bookId: compactEntry.bookId ?? existing.bookId,
+          bookTitle: compactEntry.bookTitle ?? existing.bookTitle,
+          customTitle: compactEntry.customTitle ?? existing.customTitle,
+        );
+      } else {
+        history.add(compactEntry);
+      }
 
-    history.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    final maxCount = Prefs().maxAiCacheCount;
-    final limit = maxCount <= 0 ? history.length : maxCount;
-    final limited = history.take(limit).toList(growable: false);
+      history.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final maxCount = Prefs().maxAiCacheCount;
+      final limit = maxCount <= 0 ? history.length : maxCount;
+      final limited = history.take(limit).toList(growable: false);
 
-    await file.writeAsString(
-      json.encode(limited.map((e) => e.toJson()).toList(growable: false)),
-    );
-    await _pruneOrphanImages(limited, imageDir);
+      await _writeHistoryAtomically(file, limited);
+      await _pruneOrphanImages(limited, imageDir);
+      return limited;
+    });
   }
 
-  static Future<void> removeEntry(String id) async {
-    final file = await _resolveFile();
-    final imageDir = await _resolveImageDir(create: false);
-    final history = List<AiChatHistoryEntry>.from(await readHistory());
-    final filtered =
-        history.where((element) => element.id != id).toList(growable: false);
-    await file.writeAsString(
-      json.encode(filtered.map((e) => e.toJson()).toList(growable: false)),
-    );
-    await _pruneOrphanImages(filtered, imageDir);
+  static Future<List<AiChatHistoryEntry>> removeEntry(String id) {
+    return _serialized(() async {
+      final file = await _resolveFile();
+      final imageDir = await _resolveImageDir(create: false);
+      final history = List<AiChatHistoryEntry>.from(
+        await _readHistoryUnlocked(backupOnCorrupt: true),
+      );
+      final filtered =
+          history.where((element) => element.id != id).toList(growable: false);
+      await _writeHistoryAtomically(file, filtered);
+      await _pruneOrphanImages(filtered, imageDir);
+      return filtered;
+    });
   }
 
-  static Future<void> clear() async {
-    final file = await _resolveFile();
-    if (await file.exists()) {
-      await file.delete();
+  static Future<List<AiChatHistoryEntry>> renameEntry(
+    String id,
+    String? customTitle,
+  ) {
+    return _serialized(() async {
+      final file = await _resolveFile();
+      final history = List<AiChatHistoryEntry>.from(
+        await _readHistoryUnlocked(backupOnCorrupt: true),
+      );
+      final idx = history.indexWhere((e) => e.id == id);
+      if (idx < 0) return history;
+      final trimmed = customTitle?.trim();
+      history[idx] = history[idx].copyWith(
+        customTitle: trimmed,
+        clearCustomTitle: trimmed == null || trimmed.isEmpty,
+      );
+      await _writeHistoryAtomically(file, history);
+      return history;
+    });
+  }
+
+  static Future<void> clear() {
+    return _serialized(() async {
+      final file = await _resolveFile();
+      if (await file.exists()) {
+        await file.delete();
+      }
+      final imageDir = await _resolveImageDir(create: false);
+      if (await imageDir.exists()) {
+        await imageDir.delete(recursive: true);
+      }
+    });
+  }
+
+  static Future<void> _writeHistoryAtomically(
+    File targetFile,
+    List<AiChatHistoryEntry> entries,
+  ) async {
+    if (!await targetFile.parent.exists()) {
+      await targetFile.parent.create(recursive: true);
     }
-    final imageDir = await _resolveImageDir(create: false);
-    if (await imageDir.exists()) {
-      await imageDir.delete(recursive: true);
+    final payload = json.encode(
+      entries.map((e) => e.toJson()).toList(growable: false),
+    );
+    final tmpFile = File(
+      '${targetFile.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
+    );
+    try {
+      await tmpFile.writeAsString(payload, flush: true);
+      await tmpFile.rename(targetFile.path);
+    } catch (_) {
+      try {
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
+        }
+      } catch (_) {}
+      rethrow;
     }
   }
 
@@ -303,12 +443,14 @@ class AiHistoryStore {
       return imagePart;
     }
     try {
-      final normalized =
-          raw.contains(',') && raw.startsWith('data:') ? raw.split(',').last : raw;
+      final normalized = raw.contains(',') && raw.startsWith('data:')
+          ? raw.split(',').last
+          : raw;
       final decodedBytes = base64Decode(normalized);
       final compressed = compressImageForHistory(decodedBytes);
       final ext = compressed.mimeType == 'image/jpeg' ? 'jpg' : 'png';
-      final digest = sha256.convert(compressed.bytes).toString().substring(0, 16);
+      final digest =
+          sha256.convert(compressed.bytes).toString().substring(0, 16);
       final fileName = 'img_$digest.$ext';
       final targetFile = File(p.join(imageDir.path, fileName));
       if (!await targetFile.exists()) {
@@ -412,6 +554,7 @@ class AiHistoryStore {
             }
           }
         }
+
         collect(message.content);
       }
     }

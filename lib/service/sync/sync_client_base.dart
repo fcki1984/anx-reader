@@ -15,6 +15,18 @@ class SyncPreconditionFailedException implements Exception {
       'SyncPreconditionFailedException(412) for $remotePath${cause != null ? ': $cause' : ''}';
 }
 
+/// Version metadata returned directly by an upload (PUT) or download (GET)
+/// HTTP response so callers never adopt a raced post-hoc `PROPFIND` ETag.
+class RemoteTransferMetadata {
+  const RemoteTransferMetadata({
+    this.eTag,
+    this.mTime,
+  });
+
+  final String? eTag;
+  final DateTime? mTime;
+}
+
 abstract class SyncClientBase {
   /// Test connection to the remote server
   Future<void> ping();
@@ -45,7 +57,7 @@ abstract class SyncClientBase {
   /// pre-delete so the server atomically rejects concurrent overwrites (412).
   /// When [ifNoneMatchAny] is true, sends `If-None-Match: *` and skips any
   /// pre-delete so creation fails (412) if another client already created it.
-  Future<void> uploadFile(
+  Future<RemoteTransferMetadata?> uploadFile(
     String localPath,
     String remotePath, {
     bool replace = true,
@@ -56,7 +68,7 @@ abstract class SyncClientBase {
   });
 
   /// Download a file from remote path to local path
-  Future<void> downloadFile(
+  Future<RemoteTransferMetadata?> downloadFile(
     String remotePath,
     String localPath, {
     void Function(int received, int total)? onProgress,

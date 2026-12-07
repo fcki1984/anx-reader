@@ -1,3 +1,4 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/main.dart';
@@ -43,6 +44,7 @@ class AiTranslateProvider extends TranslateServiceProvider {
 
     return AiStream(
       prompt: prompt,
+      identifier: Prefs().aiTranslateProviderId,
       regenerate: true,
     );
   }
@@ -71,8 +73,11 @@ class AiTranslateProvider extends TranslateServiceProvider {
 
       final messages = payload.buildMessages();
 
-      await for (final result
-          in aiGenerateStream(messages, regenerate: false)) {
+      await for (final result in aiGenerateStream(
+        messages,
+        identifier: Prefs().aiTranslateProviderId,
+        regenerate: false,
+      )) {
         yield result;
       }
     } catch (e) {

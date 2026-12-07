@@ -12,6 +12,7 @@ import 'package:anx_reader/service/ai/langchain_registry.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:langchain_core/prompts.dart';
@@ -238,6 +239,23 @@ Stream<String> _generateStream({
   );
 }
 
+/// Exposed for unit tests to verify agent vs zero-tool fallback streaming
+/// (both text and multimodal image inputs) without requiring live network calls.
+@visibleForTesting
+Stream<String> executeAiPipelineForTest({
+  required BaseChatModel model,
+  required LangchainPipeline pipeline,
+  required List<ChatMessage> messages,
+  required bool useAgent,
+}) {
+  return _executeStream(
+    model: model,
+    pipeline: pipeline,
+    sanitizedMessages: _sanitizeMessagesForPrompt(messages),
+    useAgent: useAgent,
+  );
+}
+
 /// Execute the AI stream with the given model and pipeline
 Stream<String> _executeStream({
   required BaseChatModel model,
@@ -246,16 +264,10 @@ Stream<String> _executeStream({
   required bool useAgent,
 }) async* {
   Stream<String> stream;
-  if (useAgent) {
+  if (useAgent && pipeline.tools.isNotEmpty) {
     final latestHuman = _latestHumanMessage(sanitizedMessages);
     if (latestHuman == null) {
       yield 'No user input provided';
-      return;
-    }
-
-    final tools = pipeline.tools;
-    if (tools.isEmpty) {
-      yield 'Agent mode not supported for this provider.';
       return;
     }
 
@@ -265,14 +277,21 @@ Stream<String> _executeStream({
 
     stream = _runner.streamAgent(
       model: model,
-      tools: tools,
+      tools: pipeline.tools,
       history: historyMessages,
       input: chatMessageDisplayContent(latestHuman),
       inputMessage: latestHuman,
       systemMessage: pipeline.systemMessage,
     );
   } else {
-    final prompt = PromptValue.chat(sanitizedMessages);
+    // When Agent mode is requested with 0 enabled tools, seamlessly fall back
+    // to normal chat streaming while keeping system guidance and all text +
+    // multimodal image parts intact.
+    final promptMessages = <ChatMessage>[
+      if (pipeline.systemMessage != null) pipeline.systemMessage!,
+      ...sanitizedMessages,
+    ];
+    final prompt = PromptValue.chat(promptMessages);
     stream = _runner.stream(model: model, prompt: prompt);
   }
 

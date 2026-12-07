@@ -3,9 +3,14 @@ import 'package:anx_reader/utils/get_path/macos_migration.dart';
 import 'package:flutter/material.dart';
 
 class MigrationPage extends StatefulWidget {
-  final VoidCallback onMigrationComplete;
+  final Future<void> Function(bool migrationSucceeded) onMigrationComplete;
+  final MigrationCheckResult? initialCheckResult;
 
-  const MigrationPage({super.key, required this.onMigrationComplete});
+  const MigrationPage({
+    super.key,
+    required this.onMigrationComplete,
+    this.initialCheckResult,
+  });
 
   @override
   State<MigrationPage> createState() => _MigrationPageState();
@@ -27,11 +32,12 @@ class _MigrationPageState extends State<MigrationPage> {
 
   Future<void> _startMigration() async {
     try {
-      final checkResult = await checkMigrationNeeded();
+      final checkResult =
+          widget.initialCheckResult ?? await checkMigrationNeeded();
 
       if (!checkResult.needsMigration) {
-        // No migration needed, proceed immediately
-        widget.onMigrationComplete();
+        // No migration needed, proceed immediately on normal target path
+        await widget.onMigrationComplete(true);
         return;
       }
 
@@ -56,15 +62,15 @@ class _MigrationPageState extends State<MigrationPage> {
           });
           // Small delay to show completion status
           await Future.delayed(const Duration(milliseconds: 500));
-          widget.onMigrationComplete();
+          await widget.onMigrationComplete(true);
         } else {
           setState(() {
             _hasFailed = true;
             _errorMessage = 'Migration failed. Using original data location.';
           });
-          // Continue with old path on failure
+          // Stay on original Documents path on failure
           await Future.delayed(const Duration(seconds: 2));
-          widget.onMigrationComplete();
+          await widget.onMigrationComplete(false);
         }
       }
     } catch (e) {
@@ -74,7 +80,7 @@ class _MigrationPageState extends State<MigrationPage> {
           _errorMessage = e.toString();
         });
         await Future.delayed(const Duration(seconds: 2));
-        widget.onMigrationComplete();
+        await widget.onMigrationComplete(false);
       }
     }
   }

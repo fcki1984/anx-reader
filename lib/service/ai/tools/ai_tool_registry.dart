@@ -7,6 +7,7 @@ import 'package:anx_reader/service/ai/tools/bookshelf_lookup_tool.dart';
 import 'package:anx_reader/service/ai/tools/bookshelf_organize_tool.dart';
 import 'package:anx_reader/service/ai/tools/calculator_tool.dart';
 import 'package:anx_reader/service/ai/tools/chapter_content_by_href_tool.dart';
+import 'package:anx_reader/service/ai/tools/create_book_note_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_book_toc_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_chapter_content_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_reading_metadata_tool.dart';
@@ -14,6 +15,7 @@ import 'package:anx_reader/service/ai/tools/current_time_tool.dart';
 import 'package:anx_reader/service/ai/tools/mindmap_tool.dart';
 import 'package:anx_reader/service/ai/tools/notes_search_tool.dart';
 import 'package:anx_reader/service/ai/tools/reading_history_tool.dart';
+import 'package:anx_reader/service/ai/tools/study_cards_tool.dart';
 import 'package:anx_reader/service/ai/tools/tags_list_tool.dart';
 import 'package:anx_reader/service/ai/tools/repository/book_content_search_repository.dart';
 import 'package:anx_reader/service/ai/tools/repository/books_repository.dart';
@@ -48,12 +50,14 @@ class AiToolDefinition {
     required this.displayNameBuilder,
     required this.descriptionBuilder,
     required this.build,
+    this.agentDescription,
   });
 
   final String id;
   final String Function(L10n l10n) displayNameBuilder;
   final String Function(L10n l10n) descriptionBuilder;
   final Tool Function(AiToolContext context) build;
+  final String? agentDescription;
 
   String displayName(L10n l10n) => displayNameBuilder(l10n);
 
@@ -62,15 +66,56 @@ class AiToolDefinition {
   String displayNameOrDefault([L10n? l10n]) =>
       l10n == null ? id : displayName(l10n);
 
-  String descriptionOrDefault([L10n? l10n]) =>
-      l10n == null ? '' : description(l10n);
+  String descriptionOrDefault([L10n? l10n]) {
+    if (l10n != null) {
+      return description(l10n);
+    }
+    return agentDescription ?? AiToolRegistry.defaultAgentDescriptionForId(id);
+  }
 }
 
 class AiToolRegistry {
+  static const Map<String, String> _defaultAgentDescriptions = {
+    'calculator': 'Evaluate arithmetic expressions accurately.',
+    'current_time': 'Get the current local date and time.',
+    'mindmap_draw':
+        'Render an interactive mind map from a title and indented markdown bullet hierarchicalList.',
+    'study_cards':
+        'Render interactive active-recall flashcards and multiple-choice self-test quizzes.',
+    'create_book_note':
+        'Draft a reading note card for user confirmation before saving to SQLite book notes.',
+    'book_content_search':
+        'Search inside a book by bookId and keyword to find matching chapters and snippets.',
+    'bookshelf_lookup':
+        'Search or list books and groups in the user\'s library.',
+    'bookshelf_organize':
+        'Propose a bookshelf grouping plan for user confirmation.',
+    'notes_search':
+        'Search the user\'s saved highlights and handwritten notes by keyword, book_id, or date range.',
+    'reading_history': 'Query reading time statistics and recent sessions.',
+    'current_reading_metadata':
+        'Get the currently open book\'s title, author, bookId, chapter, and progress.',
+    'current_book_toc':
+        'Fetch the table of contents for the currently open book.',
+    'current_chapter_content':
+        'Read the plain-text content of the currently active chapter or PDF page.',
+    'chapter_content_by_href':
+        'Read a specific chapter\'s content by href from the current book\'s TOC.',
+    'tags_list': 'List all tags defined in the library.',
+    'books_tags_list': 'List books with their assigned tags.',
+    'apply_book_tags':
+        'Propose tag edits for books requiring user confirmation.',
+  };
+
+  static String defaultAgentDescriptionForId(String id) =>
+      _defaultAgentDescriptions[id] ?? 'Assist with $id operations.';
+
   static final List<AiToolDefinition> _definitions = [
     calculatorToolDefinition,
     currentTimeToolDefinition,
     mindmapToolDefinition,
+    studyCardsToolDefinition,
+    createBookNoteToolDefinition,
     bookContentSearchToolDefinition,
     bookshelfLookupToolDefinition,
     bookshelfOrganizeToolDefinition,

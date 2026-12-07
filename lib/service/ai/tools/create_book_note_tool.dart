@@ -1,0 +1,120 @@
+import 'dart:async';
+
+import 'package:anx_reader/constants/note_annotations.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/providers/current_reading.dart';
+import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'base_tool.dart';
+
+class CreateBookNoteTool
+    extends RepositoryTool<Map<String, dynamic>, Map<String, dynamic>> {
+  CreateBookNoteTool(this._ref)
+      : super(
+          name: 'create_book_note',
+          description:
+              'Draft a reading note or study takeaway for the user to review and save into their book notes. Always call this when the user explicitly asks to save an explanation, summary, or insight as a book note. Returns a confirmation draft card without mutating the database until the user taps Save.',
+          inputJsonSchema: const {
+            'type': 'object',
+            'required': ['note'],
+            'properties': {
+              'bookId': {
+                'type': 'integer',
+                'description':
+                    'Optional. Target book ID. Omit to automatically attach to the book currently open in the reader.',
+              },
+              'excerpt': {
+                'type': 'string',
+                'description':
+                    'Optional short excerpt or title summarizing the passage being annotated.',
+              },
+              'note': {
+                'type': 'string',
+                'description':
+                    'Required. The synthesized reading note, insight, or explanation to store.',
+              },
+              'chapter': {
+                'type': 'string',
+                'description':
+                    'Optional chapter label. Omit to inherit the active chapter.',
+              },
+              'color': {
+                'type': 'string',
+                'description':
+                    'Optional 6-char hex color without # (e.g. 66ccff, ff0000, 00ff00, eb3bff, ffd700).',
+              },
+            },
+          },
+          timeout: const Duration(seconds: 4),
+        );
+
+  final WidgetRef _ref;
+
+  @override
+  Map<String, dynamic> parseInput(Map<String, dynamic> json) => json;
+
+  @override
+  Future<Map<String, dynamic>> run(Map<String, dynamic> input) async {
+    final readingState = _ref.read(currentReadingProvider);
+    final activeBook = readingState.isReading ? readingState.book : null;
+
+    final rawBookId = input['bookId'];
+    final int? parsedBookId = rawBookId is int
+        ? rawBookId
+        : (rawBookId is num
+            ? rawBookId.toInt()
+            : int.tryParse(rawBookId?.toString() ?? ''));
+    final targetBookId = parsedBookId ?? activeBook?.id;
+    if (targetBookId == null || targetBookId <= 0) {
+      throw StateError(
+        'No active book found. Specify bookId or open a book in the reader first.',
+      );
+    }
+
+    final noteText = (input['note']?.toString() ?? '').trim();
+    if (noteText.isEmpty) {
+      throw ArgumentError('note must not be empty');
+    }
+
+    final rawExcerpt = (input['excerpt']?.toString() ?? '').trim();
+    final excerpt = rawExcerpt.isNotEmpty
+        ? rawExcerpt
+        : (readingState.chapterTitle?.trim().isNotEmpty == true
+            ? readingState.chapterTitle!.trim()
+            : 'AI Study Note');
+    final chapter = (input['chapter']?.toString().trim().isNotEmpty == true)
+        ? input['chapter'].toString().trim()
+        : (readingState.chapterTitle ?? '');
+    final rawColor =
+        (input['color']?.toString() ?? '').replaceAll('#', '').trim();
+    final color = notesColors.contains(rawColor) ? rawColor : notesColors.first;
+
+    final baseCfi = readingState.cfi?.trim() ?? '';
+    final uniqueAnchor = baseCfi.isNotEmpty
+        ? baseCfi
+        : 'ai-note:${DateTime.now().millisecondsSinceEpoch}';
+
+    return {
+      'requiresConfirmation': true,
+      'draft': {
+        'bookId': targetBookId,
+        'bookTitle': activeBook?.id == targetBookId ? activeBook?.title : null,
+        'chapter': chapter,
+        'cfi': uniqueAnchor,
+        'excerpt': excerpt,
+        'readerNote': noteText,
+        'color': color,
+      },
+    };
+  }
+}
+
+final AiToolDefinition createBookNoteToolDefinition = AiToolDefinition(
+  id: 'create_book_note',
+  agentDescription:
+      'Draft a structured reading note card for user confirmation before saving to SQLite book notes.',
+  displayNameBuilder: (L10n l10n) => l10n.aiToolCreateBookNoteName,
+  descriptionBuilder: (L10n l10n) => l10n.aiToolCreateBookNoteDescription,
+  build: (context) => CreateBookNoteTool(context.ref).tool,
+);

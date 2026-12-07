@@ -230,6 +230,7 @@ class _HeadlessSearchSession {
 
   AnxHeadlessWebView? _webView;
   EpubWebViewController? _controller;
+  RegisteredBookHandle? _registeredBookHandle;
   final _AsyncLock _lock = _AsyncLock();
   Completer<void>? _readyCompleter;
   _ActiveSearch? _activeSearch;
@@ -423,6 +424,8 @@ class _HeadlessSearchSession {
 
   Future<void> dispose() async {
     cancelDisposalTimer();
+    Server().unregisterBookHandle(_registeredBookHandle?.handle);
+    _registeredBookHandle = null;
     final webView = _webView;
     _webView = null;
     _controller = null;
@@ -494,8 +497,8 @@ class _HeadlessSearchSession {
   }
 
   String _buildBookUrl() {
-    final encodedPath = Uri.encodeComponent(book.fileFullPath);
-    final url = 'http://127.0.0.1:${Server().port}/book/$encodedPath';
+    _registeredBookHandle ??= Server().registerBookFile(book.fileFullPath);
+    final url = _registeredBookHandle!.url;
     final initialCfi = book.lastReadPosition;
     return generateUrl(
       url,

@@ -132,8 +132,8 @@ class StyleWidgetState extends State<StyleWidget> {
       fontList.add(FontModel(
         label: getFontNameFromFile(element),
         name: 'customFont$i',
-        path:
-            'http://127.0.0.1:${Server().port}/fonts/${element.path.split(Platform.pathSeparator).last}',
+        path: Server()
+            .fontUrl(element.path.split(Platform.pathSeparator).last),
       ));
     }
 

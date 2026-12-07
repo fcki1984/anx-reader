@@ -11,7 +11,7 @@ import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
-import 'package:anx_reader/models/ai_quick_prompt_chip.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/bookmark.dart';
@@ -42,8 +42,8 @@ import 'package:anx_reader/providers/bookmark.dart';
 import 'package:anx_reader/providers/chapter_content_bridge.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
 import 'package:anx_reader/providers/toc_search.dart';
-import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:anx_reader/service/pdf/pdf_margin_cropper.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/service/pdf/pdf_region_thumbnail_service.dart';
@@ -1450,19 +1450,87 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     });
   }
 
-  void _showAiChat({String? content, Uint8List? imageBytes}) {
-    final quickPrompts = <AiQuickPromptChip>[
-      AiQuickPromptChip(
-        icon: Icons.summarize_outlined,
-        label: L10n.of(context).settingsAiPromptSummaryTheChapter,
-        prompt: generatePromptSummaryTheChapter().buildString(),
+  Future<Uint8List?> _captureCurrentPagePng() async {
+    final doc = _document;
+    if (doc == null || _currentPage < 1 || _currentPage > doc.pages.length) {
+      return null;
+    }
+    try {
+      final page = doc.pages[_currentPage - 1];
+      const maxDim = 1280.0;
+      final scale = math.min(
+        2.0,
+        maxDim / math.max(page.width, page.height),
+      );
+      final outW = math.max(1, (page.width * scale).round());
+      final outH = math.max(1, (page.height * scale).round());
+      final rendered = await page.render(
+        width: outW,
+        height: outH,
+        fullWidth: outW.toDouble(),
+        fullHeight: outH.toDouble(),
+      );
+      if (rendered == null) return null;
+      try {
+        final image = img.Image.fromBytes(
+          width: rendered.width,
+          height: rendered.height,
+          bytes: rendered.pixels.buffer,
+          numChannels: 4,
+          order: img.ChannelOrder.bgra,
+        );
+        return Uint8List.fromList(img.encodePng(image));
+      } finally {
+        rendered.dispose();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  List<Widget> _buildPdfAiChatTrailing(BuildContext context) {
+    final isRight = Prefs().aiPanelPosition == AiPanelPositionEnum.right;
+    return [
+      IconButton(
+        onPressed: () {
+          setState(() {
+            Prefs().aiPanelPosition = isRight
+                ? AiPanelPositionEnum.bottom
+                : AiPanelPositionEnum.right;
+            _showAiChat();
+          });
+        },
+        icon: Icon(isRight ? Icons.arrow_downward : Icons.arrow_forward),
+        tooltip: isRight
+            ? L10n.of(context).aiShowAtBottom
+            : L10n.of(context).aiShowAtRight,
       ),
-      AiQuickPromptChip(
-        icon: Icons.menu_book_outlined,
-        label: L10n.of(context).settingsAiPromptSummaryTheBook,
-        prompt: generatePromptSummaryTheBook().buildString(),
+      IconButton(
+        icon: const Icon(Icons.close),
+        onPressed: () => setState(() => _aiChat = null),
       ),
     ];
+  }
+
+  void _showAiChat({
+    String? content,
+    Uint8List? imageBytes,
+    AiReadingQuoteContext? quoteContext,
+  }) {
+    final quickPrompts = buildDefaultAiQuickPromptChips(context);
+    final effectiveQuote = quoteContext ??
+        (((content != null && content.trim().isNotEmpty) ||
+                (imageBytes != null && imageBytes.isNotEmpty))
+            ? AiReadingQuoteContext(
+                selectedText: content,
+                imageBytes: imageBytes,
+                bookId: _book.id,
+                bookTitle: _book.title,
+                chapterTitle: chapterTitle,
+                pageNumber: _currentPage,
+                cfi: PdfLocator.encodePageCfi(_currentPage),
+              )
+            : null);
 
     final displayMode = Prefs().aiChatDisplayMode;
     final screenWidth = MediaQuery.of(context).size.width;
@@ -1478,17 +1546,18 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         isScrollControlled: true,
         backgroundColor: Colors.transparent,
         builder: (ctx) => Container(
-          height: MediaQuery.of(ctx).size.height * 0.72,
+          height: MediaQuery.of(ctx).size.height * 0.82,
           decoration: BoxDecoration(
             color: Theme.of(ctx).colorScheme.surface,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
           ),
           child: AiChatStream(
             key: _aiChatKey,
-            initialMessage: content,
-            initialImageBytes: imageBytes,
+            initialQuoteContext: effectiveQuote,
+            initialImageBytes: effectiveQuote == null ? imageBytes : null,
             sendImmediate: false,
             quickPromptChips: quickPrompts,
+            onCaptureCurrentPage: _captureCurrentPagePng,
           ),
         ),
       );
@@ -1498,27 +1567,17 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     setState(() {
       _aiChat = AiChatStream(
         key: _aiChatKey,
-        initialMessage: content,
-        initialImageBytes: imageBytes,
+        initialQuoteContext: effectiveQuote,
+        initialImageBytes: effectiveQuote == null ? imageBytes : null,
         sendImmediate: false,
         quickPromptChips: quickPrompts,
-        trailing: [
-          IconButton(
-            icon: const Icon(Icons.close),
-            onPressed: () => setState(() => _aiChat = null),
-          ),
-        ],
+        onCaptureCurrentPage: _captureCurrentPagePng,
+        trailing: _buildPdfAiChatTrailing(context),
       );
     });
-    if ((content != null && content.isNotEmpty) ||
-        (imageBytes != null && imageBytes.isNotEmpty)) {
+    if (effectiveQuote != null && !effectiveQuote.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (content != null && content.isNotEmpty) {
-          _aiChatKey.currentState?.inputController.text = content;
-        }
-        if (imageBytes != null && imageBytes.isNotEmpty) {
-          _aiChatKey.currentState?.setPendingImage(imageBytes);
-        }
+        _aiChatKey.currentState?.setQuoteContext(effectiveQuote);
       });
     }
   }
@@ -2280,7 +2339,20 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                         regionPng = await _renderRegionAnchorPng(region);
                       }
                       if (!mounted) return;
-                      _showAiChat(content: text, imageBytes: regionPng);
+                      _showAiChat(
+                        quoteContext: AiReadingQuoteContext(
+                          selectedText: text,
+                          imageBytes: regionPng,
+                          bookId: _book.id,
+                          bookTitle: _book.title,
+                          chapterTitle: tappedNote.chapter.isNotEmpty
+                              ? tappedNote.chapter
+                              : chapterTitle,
+                          pageNumber: region?.pageNumber ?? _currentPage,
+                          cfi: tappedNote.cfi,
+                          existingNoteId: tappedNote.id,
+                        ),
+                      );
                     },
                     onNarrateFromHere: (cfi) => _startTts(fromLocation: cfi),
                     onDismiss: () {

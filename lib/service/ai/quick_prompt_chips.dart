@@ -6,24 +6,38 @@ import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:flutter/material.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
 
+/// Unified quick prompt chips shared across Home AI Page, EPUB Reader, and PDF
+/// Reader so all surfaces enjoy the exact same AI reading capabilities.
 List<AiQuickPromptChip> buildDefaultAiQuickPromptChips(BuildContext context) {
+  final l10n = L10n.of(context);
   final List<UserPrompt> userPrompts = Prefs().userPrompts;
 
   return [
     AiQuickPromptChip(
       icon: EvaIcons.book,
-      label: L10n.of(context).settingsAiPromptSummaryTheChapter,
+      label: l10n.settingsAiPromptSummaryTheChapter,
       prompt: generatePromptSummaryTheChapter().buildString(),
     ),
     AiQuickPromptChip(
       icon: Icons.menu_book_rounded,
-      label: L10n.of(context).settingsAiPromptSummaryTheBook,
+      label: l10n.settingsAiPromptSummaryTheBook,
       prompt: generatePromptSummaryTheBook().buildString(),
     ),
     AiQuickPromptChip(
       icon: Icons.account_tree_outlined,
-      label: L10n.of(context).settingsAiPromptMindmap,
+      label: l10n.settingsAiPromptMindmap,
       prompt: generatePromptMindmap().buildString(),
+    ),
+    AiQuickPromptChip(
+      icon: Icons.style_outlined,
+      label: l10n.aiActionGenerateCards,
+      prompt: generatePromptStudyCards().buildString(),
+    ),
+    AiQuickPromptChip(
+      icon: Icons.summarize_outlined,
+      label: l10n.aiNotesDigestSummary,
+      prompt:
+          '${generatePromptNotesDigest().buildString()}\n\n(Use `notes_search` with the current book first.)',
     ),
     ...userPrompts.where((prompt) => prompt.enabled).map(
           (prompt) => AiQuickPromptChip(

@@ -8,6 +8,7 @@ import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/backup/backup_restore_service.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/utils/save_file_to_download.dart';
@@ -233,11 +234,11 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
     }
     _showDataDialog(L10n.of(navigatorKey.currentContext!).importing);
 
-    String pathSeparator = Platform.pathSeparator;
-
     Directory cacheDir = await getAnxTempDir();
-    String cachePath = cacheDir.path;
-    String extractPath = '$cachePath${pathSeparator}anx_reader_import';
+    String extractPath = path.join(
+      cacheDir.path,
+      'anx_reader_import_${DateTime.now().millisecondsSinceEpoch}',
+    );
 
     try {
       await Directory(extractPath).create(recursive: true);
@@ -247,54 +248,37 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
         'destinationPath': extractPath,
       });
 
-      String docPath = await getAnxDocumentsPath();
-      _copyDirectorySync(Directory('$extractPath${pathSeparator}file'),
-          getFileDir(path: docPath));
-      _copyDirectorySync(Directory('$extractPath${pathSeparator}cover'),
-          getCoverDir(path: docPath));
-      _copyDirectorySync(Directory('$extractPath${pathSeparator}font'),
-          getFontDir(path: docPath));
-      _copyDirectorySync(Directory('$extractPath${pathSeparator}bgimg'),
-          getBgimgDir(path: docPath));
+      final String docPath = await getAnxDocumentsPath();
+      final Directory dbDir = await getAnxDataBasesDir();
 
-      DBHelper.close();
-      _copyDirectorySync(Directory('$extractPath${pathSeparator}databases'),
-          await getAnxDataBasesDir());
-      DBHelper().initDB();
-
-      await _restorePrefsFromBackup(extractPath);
+      await BackupRestoreService.restoreFromExtractedDir(
+        extractedDir: Directory(extractPath),
+        documentsDir: Directory(docPath),
+        databasesDir: dbDir,
+        closeDatabase: () => DBHelper.close(),
+        openAndVerifyDatabase: () async {
+          final db = await DBHelper().initDB();
+          await db.rawQuery('SELECT COUNT(*) FROM tb_books');
+        },
+        restorePrefs: (dirPath) async {
+          await _restorePrefsFromBackup(dirPath);
+        },
+      );
 
       AnxLog.info('importData: import success');
       AnxToast.show(
           L10n.of(navigatorKey.currentContext!).importSuccessRestartApp);
     } catch (e) {
-      AnxLog.info('importData: error while unzipping or copying files: $e');
+      AnxLog.severe('importData: error while unzipping or restoring files: $e');
       AnxToast.show(
           L10n.of(navigatorKey.currentContext!).importFailed(e.toString()));
     } finally {
       SmartDialog.dismiss();
-      await Directory(extractPath).delete(recursive: true);
-    }
-  }
-
-  void _copyDirectorySync(Directory source, Directory destination) {
-    if (!source.existsSync()) {
-      return;
-    }
-    if (destination.existsSync()) {
-      destination.deleteSync(recursive: true);
-    }
-    destination.createSync(recursive: true);
-    source.listSync(recursive: false).forEach((entity) {
-      final newPath = destination.path +
-          Platform.pathSeparator +
-          path.basename(entity.path);
-      if (entity is File) {
-        entity.copySync(newPath);
-      } else if (entity is Directory) {
-        _copyDirectorySync(entity, Directory(newPath));
+      final extractDir = Directory(extractPath);
+      if (await extractDir.exists()) {
+        await extractDir.delete(recursive: true);
       }
-    });
+    }
   }
 }
 
@@ -312,9 +296,7 @@ Future<String> createZipFile(Map<String, dynamic> params) async {
     getCoverDir(path: docPath),
     getFontDir(path: docPath),
     getBgimgDir(path: docPath),
-    if (!AnxPlatform.isOhos) await getAnxDataBasesDir(),
-    // await getAnxSharedPrefsDir(),
-    // await getAnxShredPrefsFile(),
+    // databases is added explicitly below to avoid duplicating it in the zip.
     prefsBackupFile,
   ];
 
@@ -352,14 +334,10 @@ Future<void> extractZipFile(Map<String, String> params) async {
   final zipFilePath = params['zipFilePath']!;
   final destinationPath = params['destinationPath']!;
 
-  final input = InputFileStream(zipFilePath);
-  try {
-    final archive = ZipDecoder().decodeStream(input);
-    extractArchiveToDiskSync(archive, destinationPath);
-    archive.clearSync();
-  } finally {
-    await input.close();
-  }
+  await extractZipSafely(
+    zipFilePath: zipFilePath,
+    destinationPath: destinationPath,
+  );
 }
 
 Future<File> _createPrefsBackupFile() async {

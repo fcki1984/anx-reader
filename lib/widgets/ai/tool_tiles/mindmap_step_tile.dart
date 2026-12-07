@@ -2,10 +2,12 @@ import 'dart:convert';
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
+import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/tool_tile_base.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:graphview/GraphView.dart';
 
 class MindmapStepTile extends StatefulWidget {
@@ -25,15 +27,20 @@ class _MindmapStepTileState extends State<MindmapStepTile> {
   static const double _maxScale = 3.5;
 
   MindmapGraphBundle? _bundle;
+  MindmapPayload? _payload;
   String? _error;
+  bool _initialized = false;
   final GlobalKey _viewportKey = GlobalKey(debugLabel: 'mindmapViewport');
   final TransformationController _transformController =
       TransformationController();
 
   @override
-  void initState() {
-    super.initState();
-    _refreshBundle();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_initialized) {
+      _initialized = true;
+      _refreshBundle();
+    }
   }
 
   @override
@@ -86,16 +93,97 @@ class _MindmapStepTileState extends State<MindmapStepTile> {
 
       final payload = MindmapPayload.fromJson(data, context);
       setState(() {
+        _payload = payload;
         _bundle = MindmapGraphBundle.fromPayload(payload);
         _error = null;
         _transformController.value = Matrix4.identity();
       });
     } catch (error) {
       setState(() {
+        _payload = null;
         _bundle = null;
         _error = L10n.of(context).mindmapParseFailed(error.toString());
       });
     }
+  }
+
+  String _exportMarkdownOutline() {
+    final payload = _payload;
+    if (payload == null) return '';
+    if (payload.outline.trim().isNotEmpty) {
+      return '# ${payload.title}\n\n${payload.outline.trim()}';
+    }
+    final buf = StringBuffer('# ${payload.title}\n\n');
+    void writeNode(MindmapNodeData node, int depth) {
+      buf.writeln('${'  ' * depth}- ${node.label}');
+      for (final child in node.children) {
+        writeNode(child, depth + 1);
+      }
+    }
+
+    writeNode(payload.root, 0);
+    return buf.toString().trimRight();
+  }
+
+  void _openFullscreen(BuildContext context, MindmapGraphBundle bundle) {
+    final theme = Theme.of(context);
+    final controller = TransformationController();
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog.fullscreen(
+        child: Scaffold(
+          appBar: AppBar(
+            title: Text(_payload?.title ?? L10n.of(ctx).mindmapDefaultTitle),
+            actions: [
+              IconButton(
+                tooltip: L10n.of(ctx).aiMindmapCopyOutline,
+                icon: const Icon(Icons.copy_outlined),
+                onPressed: () {
+                  final md = _exportMarkdownOutline();
+                  if (md.isNotEmpty) {
+                    Clipboard.setData(ClipboardData(text: md));
+                    AnxToast.show(L10n.of(ctx).notesPageCopied);
+                  }
+                },
+              ),
+              IconButton(
+                icon: const Icon(Icons.center_focus_strong_outlined),
+                onPressed: () => controller.value = Matrix4.identity(),
+              ),
+            ],
+          ),
+          body: InteractiveViewer(
+            transformationController: controller,
+            minScale: 0.25,
+            maxScale: 4.5,
+            boundaryMargin: const EdgeInsets.all(240),
+            constrained: false,
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: GraphView.builder(
+                graph: bundle.graph,
+                algorithm: bundle.algorithm,
+                paint: Paint()
+                  ..color = theme.colorScheme.onSurface
+                  ..strokeWidth = 2
+                  ..style = PaintingStyle.stroke,
+                builder: (node) {
+                  final id = node.key?.value?.toString() ?? '';
+                  final data = bundle.lookup[id];
+                  final level = bundle.levels[id] ?? 0;
+                  final style = _resolveLevelStyle(theme, level);
+                  return _MindmapNodeCard(
+                    label: data?.label ?? id,
+                    backgroundColor: style.background,
+                    foregroundColor: style.foreground,
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    ).whenComplete(controller.dispose);
   }
 
   @override
@@ -182,17 +270,41 @@ class _MindmapStepTileState extends State<MindmapStepTile> {
             },
           ),
         ),
-        if (bundle.stats != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 8.0),
-            child: Text(
-              L10n.of(context).mindmapStats(
-                bundle.stats!.depth,
-                bundle.stats!.nodeCount,
+        Padding(
+          padding: const EdgeInsets.only(top: 8.0),
+          child: Row(
+            children: [
+              if (bundle.stats != null)
+                Expanded(
+                  child: Text(
+                    L10n.of(context).mindmapStats(
+                      bundle.stats!.depth,
+                      bundle.stats!.nodeCount,
+                    ),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                )
+              else
+                const Spacer(),
+              TextButton.icon(
+                onPressed: () {
+                  final md = _exportMarkdownOutline();
+                  if (md.isNotEmpty) {
+                    Clipboard.setData(ClipboardData(text: md));
+                    AnxToast.show(L10n.of(context).notesPageCopied);
+                  }
+                },
+                icon: const Icon(Icons.copy_outlined, size: 16),
+                label: Text(L10n.of(context).aiMindmapCopyOutline),
               ),
-              style: theme.textTheme.bodySmall,
-            ),
+              TextButton.icon(
+                onPressed: () => _openFullscreen(context, bundle),
+                icon: const Icon(Icons.fullscreen, size: 18),
+                label: Text(L10n.of(context).aiMindmapFullscreen),
+              ),
+            ],
           ),
+        ),
       ],
     );
   }

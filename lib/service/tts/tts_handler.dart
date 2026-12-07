@@ -160,6 +160,21 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     epubPlayerKey.currentState?.ttsStop();
   }
 
+  /// Called by TTS engines when playback naturally reaches the end of the book.
+  /// Updates system media playback state and clears reader highlight without
+  /// re-entering `tts.stop()`.
+  void notifyPlaybackEnded() {
+    playbackState.add(playbackState.value.copyWith(
+      controls: [],
+      queueIndex: null,
+      processingState: AudioProcessingState.idle,
+      playing: false,
+    ));
+    tts.updateTtsState(TtsStateEnum.stopped);
+    ActiveReaderRegistry.current?.ttsStop();
+    epubPlayerKey.currentState?.ttsStop();
+  }
+
   @override
   Future<void> skipToNext() async {
     await playNext();

@@ -2118,31 +2118,72 @@ window.ttsHighlightByCfi = cfi => {
   return reader.view.tts.highlightCfi(cfi)
 }
 
+const _ttsSectionSnapshot = () => {
+  const contents = reader.view?.renderer?.getContents?.()
+  const first = Array.isArray(contents) && contents.length > 0 ? contents[0] : null
+  return {
+    index: first?.index ?? reader.index ?? null,
+    doc: first?.doc ?? null,
+  }
+}
+
+const _ttsMaxSectionHops = () => {
+  const count = reader.view?.book?.sections?.length
+  return Math.max((typeof count === 'number' && count > 0 ? count : 0) + 2, 64)
+}
+
+const _ttsSameSection = (before, after) => {
+  if (before.index != null && after.index != null) {
+    return before.index === after.index
+  }
+  return before.doc === after.doc
+}
+
 window.ttsNextSection = async () => {
-  await nextSection()
-  initTts()
-  return ttsNext()
+  const maxHops = _ttsMaxSectionHops()
+  for (let hop = 0; hop < maxHops; hop++) {
+    const before = _ttsSectionSnapshot()
+    await nextSection()
+    const after = _ttsSectionSnapshot()
+    if (_ttsSameSection(before, after)) {
+      return ''
+    }
+    initTts()
+    const result = reader.view.tts?.next(true)
+    if (result) return result
+  }
+  return ''
 }
 
 window.ttsPrevSection = async (last) => {
-  await prevSection()
-  initTts()
-  return last ? reader.view.tts.end() : ttsNext()
+  const maxHops = _ttsMaxSectionHops()
+  for (let hop = 0; hop < maxHops; hop++) {
+    const before = _ttsSectionSnapshot()
+    await prevSection()
+    const after = _ttsSectionSnapshot()
+    if (_ttsSameSection(before, after)) {
+      return ''
+    }
+    initTts()
+    const result = last ? reader.view.tts?.end() : reader.view.tts?.next(true)
+    if (result) return result
+  }
+  return ''
 }
 
 window.ttsNext = async () => {
-  const result = reader.view.tts.next(true)
+  const result = reader.view.tts?.next(true)
   if (result) return result
   return await ttsNextSection()
 }
 
-window.ttsPrev = () => {
-  const result = reader.view.tts.prev(true)
+window.ttsPrev = async () => {
+  const result = reader.view.tts?.prev(true)
   if (result) return result
-  return ttsPrevSection(true)
+  return await ttsPrevSection(true)
 }
 
-window.ttsPrepare = () => reader.view.tts.prepare()
+window.ttsPrepare = () => reader.view.tts?.prepare() ?? ''
 
 window.clearSearch = () => reader.view.clearSearch()
 

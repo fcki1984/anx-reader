@@ -11,6 +11,11 @@ String documentPath = '';
 @visibleForTesting
 String? testDocumentsPathOverride;
 
+/// Runtime fallback set when macOS Documents -> Application Support migration
+/// fails, keeping documents, database, and log paths anchored to the original
+/// intact Documents directory instead of a partially copied target directory.
+bool macosUseLegacyDocumentsPath = false;
+
 /// Check if a path is accessible (can read and write)
 Future<bool> _isPathAccessible(String path) async {
   try {
@@ -57,6 +62,9 @@ Future<String> getAnxDocumentsPath() async {
     case AnxPlatformEnum.linux:
       return (await getApplicationSupportDirectory()).path;
     case AnxPlatformEnum.macos:
+      if (macosUseLegacyDocumentsPath) {
+        return directory.path;
+      }
       return (await getApplicationSupportDirectory()).path;
     case AnxPlatformEnum.ios:
       return (await getApplicationSupportDirectory()).path;

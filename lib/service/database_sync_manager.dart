@@ -49,8 +49,8 @@ class DatabaseSyncManager {
       AnxLog.info('DatabaseSync: Remote file: $remoteDbFileName');
       AnxLog.info('DatabaseSync: Temp file: $tempDbPath');
 
-      // Step 1: Download to temp file
-      await client.downloadFile(
+      // Step 1: Download to temp file and capture the exact GET response metadata
+      final transferMetadata = await client.downloadFile(
         'anx/$remoteDbFileName',
         tempDbPath,
         onProgress: onProgress,
@@ -59,7 +59,7 @@ class DatabaseSyncManager {
       AnxLog.info('DatabaseSync: Download completed, starting validation');
 
       // Step 2: Validate downloaded database
-      final validationResult = await _validateDatabase(tempDbPath);
+      final validationResult = await validateDatabaseFile(tempDbPath);
       if (!validationResult.isValid) {
         await _cleanupTempFile(tempDbPath);
         return DatabaseSyncResult.failure(
@@ -69,25 +69,26 @@ class DatabaseSyncManager {
       }
 
       AnxLog.info(
-          'DatabaseSync: Validation passed, proceeding with replacement');
+          'DatabaseSync: Validation passed, proceeding with atomic replacement');
 
-      // Step 3: Backup current database
+      // Step 3: Backup current database to cache (if present)
       final backupPath = await _createBackup(localDbPath);
-      AnxLog.info('DatabaseSync: Created backup at: $backupPath');
+      if (backupPath != null) {
+        AnxLog.info('DatabaseSync: Created backup at: $backupPath');
+      }
 
-      // Step 4: Atomic replace database
-      await _atomicReplaceDatabase(tempDbPath, localDbPath);
-
-      // Step 5: Validate replaced database
-      final finalValidation = await _validateDatabase(localDbPath);
-      if (!finalValidation.isValid) {
-        AnxLog.severe(
-            'DatabaseSync: Final validation failed, recovering from backup');
-        await _recoverFromBackup(backupPath, localDbPath);
-        return DatabaseSyncResult.failure(
-          'Database replacement validation failed, recovered from backup',
-          DatabaseSyncFailureType.replacementFailed,
-        );
+      // Step 4 & 5: Stage on same volume, atomically swap, reopen & verify,
+      // automatically rolling back on ANY copy/rename/reopen/validation failure.
+      final replaceResult = await replaceDatabaseSafely(
+        sourceDbPath: tempDbPath,
+        localDbPath: localDbPath,
+        backupPath: backupPath,
+        requireNonEmptyBooks: true,
+        transferMetadata: transferMetadata,
+      );
+      if (!replaceResult.isSuccess) {
+        await _cleanupTempFile(tempDbPath);
+        return replaceResult;
       }
 
       // Step 6: Cleanup and maintain backups
@@ -96,7 +97,10 @@ class DatabaseSyncManager {
 
       AnxLog.info(
           'DatabaseSync: Safe database download completed successfully');
-      return DatabaseSyncResult.success('Database synchronized successfully');
+      return DatabaseSyncResult.success(
+        'Database synchronized successfully',
+        transferMetadata: transferMetadata,
+      );
     } catch (e) {
       AnxLog.severe('DatabaseSync: Error during safe download: $e');
       await _cleanupTempFile(tempDbPath);
@@ -108,9 +112,11 @@ class DatabaseSyncManager {
     }
   }
 
-  /// Validate database integrity
-  static Future<DatabaseValidationResult> _validateDatabase(
-      String dbPath) async {
+  /// Validate database integrity.
+  static Future<DatabaseValidationResult> validateDatabaseFile(
+    String dbPath, {
+    bool requireNonEmptyBooks = true,
+  }) async {
     try {
       // Check if file exists and is not empty
       final dbFile = io.File(dbPath);
@@ -132,11 +138,12 @@ class DatabaseSyncManager {
         await DBHelper.fixDatabaseHeader(dbPath);
       }
 
-      // Initialize FFI for desktop platforms
+      // Initialize FFI for desktop / iOS platforms matching DBHelper.initDB()
       Database? db;
       try {
-        // Platform-specific database opening
-        if (AnxPlatform.isWindows) {
+        if (AnxPlatform.isWindows ||
+            AnxPlatform.isLinux ||
+            AnxPlatform.isIOS) {
           sqfliteFfiInit();
           db = await databaseFactoryFfi.openDatabase(
             dbPath,
@@ -146,7 +153,7 @@ class DatabaseSyncManager {
             ),
           );
         } else {
-          // Android/iOS
+          // Android / macOS / OHOS
           db = await openDatabase(
             dbPath,
             readOnly: false,
@@ -175,7 +182,7 @@ class DatabaseSyncManager {
             await db.rawQuery('SELECT COUNT(*) as count FROM tb_books');
         final count = bookCount.first['count'] as int;
 
-        if (count == 0) {
+        if (requireNonEmptyBooks && count == 0) {
           return DatabaseValidationResult.invalid('Books table is empty');
         }
 
@@ -199,57 +206,148 @@ class DatabaseSyncManager {
     }
   }
 
+  /// Stage [sourceDbPath] onto the same volume as [localDbPath], validate it,
+  /// atomically swap via rename, reopen DB, and automatically roll back to the
+  /// previous DB if ANY step (staging copy, rename, reopen, validation) fails.
+  static Future<DatabaseSyncResult> replaceDatabaseSafely({
+    required String sourceDbPath,
+    required String localDbPath,
+    String? backupPath,
+    bool requireNonEmptyBooks = true,
+    RemoteTransferMetadata? transferMetadata,
+    Future<void> Function()? closeDatabase,
+    Future<void> Function()? openDatabaseFn,
+    Future<void> Function(String from, String to)? copyToStaging,
+    Future<DatabaseValidationResult> Function(String path)? validateFn,
+  }) async {
+    final closeDb = closeDatabase ?? () => DBHelper.close();
+    final openDb = openDatabaseFn ??
+        () async {
+          await DBHelper().initDB();
+        };
+    final validator = validateFn ??
+        (String p) => validateDatabaseFile(
+              p,
+              requireNonEmptyBooks: requireNonEmptyBooks,
+            );
+    final stageCopy = copyToStaging ??
+        (String from, String to) async {
+          await io.File(from).copy(to);
+        };
+
+    final token = DateTime.now().microsecondsSinceEpoch;
+    final stagingPath = '$localDbPath.staging.$token';
+    final prevPath = '$localDbPath.prev.$token';
+
+    // Stage on the same filesystem BEFORE closing or touching localDbPath.
+    try {
+      final parentDir = io.File(localDbPath).parent;
+      if (!parentDir.existsSync()) {
+        parentDir.createSync(recursive: true);
+      }
+      await stageCopy(sourceDbPath, stagingPath);
+      final stagedValidation = await validator(stagingPath);
+      if (!stagedValidation.isValid) {
+        await _cleanupTempFile(stagingPath);
+        return DatabaseSyncResult.failure(
+          'Staged database validation failed: ${stagedValidation.error}',
+          DatabaseSyncFailureType.validationFailed,
+        );
+      }
+    } catch (e) {
+      await _cleanupTempFile(stagingPath);
+      return DatabaseSyncResult.failure(
+        'Failed to stage database snapshot: $e',
+        DatabaseSyncFailureType.replacementFailed,
+      );
+    }
+
+    bool movedLiveToPrev = false;
+    bool dbClosed = false;
+    try {
+      await closeDb();
+      dbClosed = true;
+      await DBHelper.cleanupWalFiles(localDbPath);
+
+      final liveFile = io.File(localDbPath);
+      if (liveFile.existsSync()) {
+        await liveFile.rename(prevPath);
+        movedLiveToPrev = true;
+      }
+
+      await io.File(stagingPath).rename(localDbPath);
+      await openDb();
+
+      final finalValidation = await validator(localDbPath);
+      if (!finalValidation.isValid) {
+        throw StateError(
+          'Final validation failed: ${finalValidation.error}',
+        );
+      }
+
+      await _cleanupTempFile(prevPath);
+      return DatabaseSyncResult.success(
+        'Database replaced successfully',
+        transferMetadata: transferMetadata,
+      );
+    } catch (e, s) {
+      AnxLog.severe(
+        'DatabaseSync: Replacement/reopen failed ($e), rolling back...\n$s',
+      );
+      try {
+        await closeDb();
+      } catch (_) {}
+      await DBHelper.cleanupWalFiles(localDbPath);
+
+      try {
+        final liveFile = io.File(localDbPath);
+        if (liveFile.existsSync()) {
+          await liveFile.delete();
+        }
+        final prevFile = io.File(prevPath);
+        if (movedLiveToPrev && prevFile.existsSync()) {
+          await prevFile.rename(localDbPath);
+        } else if (backupPath != null && io.File(backupPath).existsSync()) {
+          await io.File(backupPath).copy(localDbPath);
+        }
+      } catch (rollbackErr) {
+        AnxLog.severe('DatabaseSync: Rollback file restore failed: $rollbackErr');
+      } finally {
+        await _cleanupTempFile(stagingPath);
+      }
+
+      if (dbClosed) {
+        try {
+          await openDb();
+        } catch (reopenErr) {
+          AnxLog.severe(
+            'DatabaseSync: Failed to reopen rolled-back DB: $reopenErr',
+          );
+        }
+      }
+
+      return DatabaseSyncResult.failure(
+        'Database replacement failed ($e), recovered previous database',
+        DatabaseSyncFailureType.replacementFailed,
+      );
+    }
+  }
+
   /// Create database backup
-  static Future<String> _createBackup(String localDbPath) async {
+  static Future<String?> _createBackup(String localDbPath) async {
+    final localFile = io.File(localDbPath);
+    if (!localFile.existsSync()) {
+      return null;
+    }
     final cacheDir = await getAnxCacheDir();
     final timestamp = DateTime.now().toIso8601String().replaceAll(':', '-');
     final backupName = '$_backupDbPrefix$timestamp.db';
     final backupPath = join(cacheDir.path, backupName);
 
-    // Ensure database is closed
+    // Ensure database is closed so the backup file is consistent
     await DBHelper.close();
-
-    // Copy file
-    await io.File(localDbPath).copy(backupPath);
-
+    await localFile.copy(backupPath);
     return backupPath;
-  }
-
-  /// Atomic replace database
-  static Future<void> _atomicReplaceDatabase(
-      String tempDbPath, String localDbPath) async {
-    // Ensure database is closed
-    await DBHelper.close();
-
-    // Clean up local WAL files before replacement
-    // This is critical on ALL platforms to avoid stale WAL/SHM files conflicting with the new DB
-    await DBHelper.cleanupWalFiles(localDbPath);
-
-    // Use file move operation for atomic replacement
-    final tempFile = io.File(tempDbPath);
-    await tempFile.copy(localDbPath);
-
-    // Re-initialize database
-    await DBHelper().initDB();
-  }
-
-  /// Recover database from backup
-  static Future<void> _recoverFromBackup(
-      String backupPath, String localDbPath) async {
-    try {
-      await DBHelper.close();
-      // Ensure clean state before recovery
-      await DBHelper.cleanupWalFiles(localDbPath);
-
-      await io.File(backupPath).copy(localDbPath);
-      await DBHelper().initDB();
-
-      AnxLog.info(
-          'DatabaseSync: Successfully recovered from backup: $backupPath');
-    } catch (e) {
-      AnxLog.severe('DatabaseSync: Failed to recover from backup: $e');
-      rethrow;
-    }
   }
 
   /// Cleanup temp file
@@ -293,9 +391,10 @@ class DatabaseSyncManager {
 
   /// Show sync error dialog
   static Future<void> showSyncErrorDialog(DatabaseSyncResult result) async {
+    final context = navigatorKey.currentContext;
+    if (context == null) return;
     String title;
     String content;
-    final context = navigatorKey.currentContext!;
 
     switch (result.failureType) {
       case DatabaseSyncFailureType.downloadFailed:
@@ -384,11 +483,25 @@ class DatabaseSyncResult {
   final bool isSuccess;
   final String message;
   final DatabaseSyncFailureType? failureType;
+  final RemoteTransferMetadata? transferMetadata;
 
-  const DatabaseSyncResult._(this.isSuccess, this.message, this.failureType);
+  const DatabaseSyncResult._(
+    this.isSuccess,
+    this.message,
+    this.failureType, {
+    this.transferMetadata,
+  });
 
-  factory DatabaseSyncResult.success(String message) =>
-      DatabaseSyncResult._(true, message, null);
+  factory DatabaseSyncResult.success(
+    String message, {
+    RemoteTransferMetadata? transferMetadata,
+  }) =>
+      DatabaseSyncResult._(
+        true,
+        message,
+        null,
+        transferMetadata: transferMetadata,
+      );
 
   factory DatabaseSyncResult.failure(
           String message, DatabaseSyncFailureType type) =>

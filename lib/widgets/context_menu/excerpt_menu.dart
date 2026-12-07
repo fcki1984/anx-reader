@@ -4,6 +4,7 @@ import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/enums/search_display_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
@@ -364,13 +365,20 @@ class ExcerptMenuState extends State<ExcerptMenu> {
               onTap: () {
                 widget.onClose();
                 final key = readingPageKey.currentState;
+                final player = epubPlayerKey.currentState;
                 if (key != null) {
+                  final quote = AiReadingQuoteContext(
+                    selectedText: widget.annoContent,
+                    bookId: player?.book.id,
+                    bookTitle: player?.book.title,
+                    chapterTitle: player?.chapterTitle,
+                    cfi: widget.annoCfi,
+                    existingNoteId: noteId ?? widget.id,
+                  );
                   key.showAiChat(
-                    content: widget.annoContent,
+                    quoteContext: quote,
                     sendImmediate: false,
                   );
-                  key.aiChatKey.currentState?.inputController.text =
-                      widget.annoContent;
                 }
               },
               icon: const Icon(EvaIcons.message_circle_outline),

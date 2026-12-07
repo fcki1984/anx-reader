@@ -6,6 +6,7 @@ import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
+import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/service/tts/tts_service.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -118,14 +119,33 @@ class SystemTts extends BaseTts {
       if (!isAndroid) {
         return;
       }
-      updateTtsState(TtsStateEnum.playing);
-      if (_currentVoiceText?.isEmpty ?? true) {
-        _currentVoiceText = await getNextText();
+      if (ttsStateNotifier.value != TtsStateEnum.playing) {
+        return;
+      }
+      if (_currentVoiceText?.trim().isEmpty ?? true) {
+        final next = (await getNextText())?.toString() ?? '';
+        if (next.trim().isEmpty) {
+          await _finishAtEndOfBook();
+          return;
+        }
+        _currentVoiceText = next;
         await speak();
       } else {
-        await getNextText();
+        final advanced = (await getNextText())?.toString() ?? '';
+        if (advanced.trim().isEmpty) {
+          await _finishAtEndOfBook();
+        }
       }
     });
+  }
+
+  Future<void> _finishAtEndOfBook() async {
+    _currentVoiceText = null;
+    updateTtsState(TtsStateEnum.stopped);
+    await _ignoreMissingPlugin(() => flutterTts.stop());
+    try {
+      TtsHandler().notifyPlaybackEnded();
+    } catch (_) {}
   }
 
   Future<void> setAwaitOptions() async {
@@ -206,8 +226,9 @@ class SystemTts extends BaseTts {
       _currentVoiceText = await getNextTextFunction();
     }
 
-    // Guard: if still null or empty (e.g. WebView not ready), abort.
-    if (_currentVoiceText == null || _currentVoiceText!.isEmpty) {
+    // Guard: if still null or empty (e.g. end of book or blank chapter), stop cleanly.
+    if (_currentVoiceText == null || _currentVoiceText!.trim().isEmpty) {
+      await _finishAtEndOfBook();
       return;
     }
 
@@ -222,8 +243,13 @@ class SystemTts extends BaseTts {
     await flutterTts.speak(_currentVoiceText!);
 
     if (!isAndroid && ttsStateNotifier.value == TtsStateEnum.playing) {
-      _currentVoiceText = await getNextTextFunction();
-      speak();
+      final next = (await getNextTextFunction())?.toString() ?? '';
+      if (next.trim().isEmpty) {
+        await _finishAtEndOfBook();
+        return;
+      }
+      _currentVoiceText = next;
+      await speak();
     }
   }
 

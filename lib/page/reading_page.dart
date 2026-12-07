@@ -12,6 +12,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/models/ai_quick_prompt_chip.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/read_theme.dart';
 import 'package:anx_reader/page/book_detail.dart';
@@ -19,6 +20,7 @@ import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/prompt_generate.dart';
+import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
@@ -596,36 +598,12 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   List<AiQuickPromptChip> _getAiQuickPromptChips() {
-    return [
-      AiQuickPromptChip(
-        icon: EvaIcons.book,
-        label: L10n.of(context).settingsAiPromptSummaryTheChapter,
-        prompt: generatePromptSummaryTheChapter().buildString(),
-      ),
-      AiQuickPromptChip(
-        icon: Icons.menu_book_rounded,
-        label: L10n.of(context).settingsAiPromptSummaryTheBook,
-        prompt: generatePromptSummaryTheBook().buildString(),
-      ),
-      AiQuickPromptChip(
-        icon: Icons.account_tree_outlined,
-        label: L10n.of(context).settingsAiPromptMindmap,
-        prompt: generatePromptMindmap().buildString(),
-      ),
-      // User custom prompts (enabled only)
-      ...Prefs()
-          .userPrompts
-          .where((p) => p.enabled)
-          .map((userPrompt) => AiQuickPromptChip(
-                icon: Icons.person_outline,
-                label: userPrompt.name,
-                prompt: userPrompt.content,
-              )),
-    ];
+    return buildDefaultAiQuickPromptChips(context);
   }
 
   Future<void> showAiChat({
     String? content,
+    AiReadingQuoteContext? quoteContext,
     bool sendImmediate = false,
   }) async {
     List<AiQuickPromptChip> quickPrompts = _getAiQuickPromptChips();
@@ -660,13 +638,14 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           builder: (context) => PointerInterceptor(
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
-                    maxHeight: MediaQuery.of(context).size.height * 0.8,
+                    maxHeight: MediaQuery.of(context).size.height * 0.85,
                   ),
                   child: Padding(
                     padding: const EdgeInsets.only(top: 8.0),
                     child: AiChatStream(
                       key: aiChatKey,
                       initialMessage: content,
+                      initialQuoteContext: quoteContext,
                       sendImmediate: sendImmediate,
                       quickPromptChips: quickPrompts,
                     ),
@@ -686,6 +665,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
               child: AiChatStream(
                 key: aiChatKey,
                 initialMessage: content,
+                initialQuoteContext: quoteContext,
                 sendImmediate: sendImmediate,
                 quickPromptChips: quickPrompts,
                 trailing: _buildAiChatTrailing(navigatorKey.currentContext!),
@@ -694,6 +674,11 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           ],
         );
       });
+      if (quoteContext != null && !quoteContext.isEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          aiChatKey.currentState?.setQuoteContext(quoteContext);
+        });
+      }
     }
   }
 

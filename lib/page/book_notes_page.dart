@@ -1,9 +1,15 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
+import 'package:anx_reader/service/ai/prompt_generate.dart';
+import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
 import 'package:anx_reader/service/notes/export_notes.dart';
 import 'package:anx_reader/service/notes/import_notes.dart';
+import 'package:anx_reader/utils/env_var.dart';
+import 'package:anx_reader/utils/toast/common.dart';
+import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/book_notes/book_notes_list.dart';
 import 'package:anx_reader/models/book.dart';
@@ -372,6 +378,121 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
     );
   }
 
+  Future<void> _openAiNotesDigestSheet(BuildContext context, Book book) async {
+    final l10n = L10n.of(context);
+    final controller = ref.read(bookNotesControllerProvider(book).notifier);
+    final notes = controller.notesForExport(selectedOnly: false);
+    if (notes.isEmpty) {
+      AnxToast.show(l10n.aiNotesDigestEmpty);
+      return;
+    }
+
+    String buildFormattedNotesBlock() {
+      final buf = StringBuffer();
+      buf.writeln('Book: ${book.title}');
+      if (book.author.trim().isNotEmpty) {
+        buf.writeln('Author: ${book.author}');
+      }
+      buf.writeln('Total highlights/notes: ${notes.length}');
+      buf.writeln();
+      int charBudget = 12000;
+      for (var i = 0; i < notes.length && i < 60 && charBudget > 0; i++) {
+        final n = notes[i];
+        final entryBuf = StringBuffer();
+        if (n.chapter.trim().isNotEmpty) {
+          entryBuf.writeln('[${n.chapter.trim()}]');
+        }
+        if (n.content.trim().isNotEmpty) {
+          entryBuf.writeln('Highlight: ${n.content.trim()}');
+        }
+        if (n.readerNote != null && n.readerNote!.trim().isNotEmpty) {
+          entryBuf.writeln('My Thought: ${n.readerNote!.trim()}');
+        }
+        entryBuf.writeln();
+        final entryText = entryBuf.toString();
+        if (entryText.length > charBudget) break;
+        buf.write(entryText);
+        charBudget -= entryText.length;
+      }
+      return buf.toString().trim();
+    }
+
+    void launchDigestChat(String promptText) {
+      Navigator.of(context).pop();
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => Container(
+          height: MediaQuery.of(ctx).size.height * 0.86,
+          decoration: BoxDecoration(
+            color: Theme.of(ctx).colorScheme.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+          ),
+          child: AiChatStream(
+            initialMessage: promptText,
+            initialQuoteContext: AiReadingQuoteContext(
+              bookId: book.id,
+              bookTitle: book.title,
+            ),
+            sendImmediate: true,
+            quickPromptChips: buildDefaultAiQuickPromptChips(ctx),
+          ),
+        ),
+      );
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                l10n.aiNotesDigestTitle,
+                style: Theme.of(ctx).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                leading: const Icon(Icons.summarize_outlined),
+                title: Text(l10n.aiNotesDigestSummary),
+                onTap: () {
+                  final block = buildFormattedNotesBlock();
+                  final prompt =
+                      '${generatePromptNotesDigest().buildString()}\n\n$block';
+                  launchDigestChat(prompt);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.account_tree_outlined),
+                title: Text(l10n.aiNotesDigestMindmap),
+                onTap: () {
+                  final block = buildFormattedNotesBlock();
+                  final prompt =
+                      '${generatePromptMindmap().buildString()}\n\nBuild the mind map based on my book notes below:\n\n$block';
+                  launchDigestChat(prompt);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.style_outlined),
+                title: Text(l10n.aiNotesDigestFlashcards),
+                onTap: () {
+                  final block = buildFormattedNotesBlock();
+                  final prompt =
+                      '${generatePromptStudyCards().buildString()}\n\nCreate the flashcards based on my book notes below:\n\n$block';
+                  launchDigestChat(prompt);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Row operators(BuildContext context, Book book) {
     return Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
       IconAndText(
@@ -385,6 +506,12 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
               ),
             );
           }),
+      if (EnvVar.enableAIFeature)
+        IconAndText(
+          icon: const Icon(Icons.auto_awesome),
+          text: L10n.of(context).aiNotesDigestAction,
+          onTap: () => _openAiNotesDigestSheet(context, book),
+        ),
       IconAndText(
           icon: const Icon(Icons.ios_share),
           text: L10n.of(context).notesPageExport,

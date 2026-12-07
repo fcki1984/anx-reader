@@ -105,6 +105,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   String? _lastSelectionContextText;
   bool _selectionClearLocked = false;
   bool _selectionClearPending = false;
+  RegisteredBookHandle? _registeredBookHandle;
 
   // Scroll wheel debounce
   Timer? _scrollDebounceTimer;
@@ -381,7 +382,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       );
 
   Future<String> ttsPrepare() async =>
-      (await webViewController.evaluate("ttsPrepare()"));
+      _jsString(await webViewController.evaluate("ttsPrepare()"));
 
   TtsSentence? _parseTtsSentence(dynamic value) {
     if (value is Map<dynamic, dynamic>) {
@@ -961,6 +962,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   @override
   void initState() {
     book = widget.book;
+    _registeredBookHandle = Server().registerBookFile(widget.book.fileFullPath);
     getThemeColor();
 
     contextMenu = ContextMenu(
@@ -1004,6 +1006,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
 
   @override
   void dispose() {
+    Server().unregisterBookHandle(_registeredBookHandle?.handle);
+    _registeredBookHandle = null;
     _scrollDebounceTimer?.cancel();
     _animationController?.dispose();
     saveReadingProgress();
@@ -1281,8 +1285,9 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
 
   @override
   Widget build(BuildContext context) {
-    String uri = Uri.encodeComponent(widget.book.fileFullPath);
-    String url = 'http://127.0.0.1:${Server().port}/book/$uri';
+    _registeredBookHandle ??=
+        Server().registerBookFile(widget.book.fileFullPath);
+    String url = _registeredBookHandle!.url;
     String initialCfi = widget.cfi ?? widget.book.lastReadPosition;
 
     return Listener(
