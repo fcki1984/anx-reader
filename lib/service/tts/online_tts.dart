@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/tts_service.dart';
@@ -251,14 +252,20 @@ class OnlineTts extends BaseTts {
   }
 
   Future<List<TtsSentence>> _collectSentences(int count) async {
+    final activeReader = ActiveReaderRegistry.current;
     final state = epubPlayerKey.currentState;
-    if (state == null) return [];
+    if (activeReader == null && state == null) return [];
 
     try {
-      final sentences = await state.ttsCollectDetails(
-        count: count,
-        includeCurrent: _buffer.isEmpty && _currentSegment == null,
-      );
+      final sentences = activeReader != null
+          ? await activeReader.ttsCollectDetails(
+              count: count,
+              includeCurrent: _buffer.isEmpty && _currentSegment == null,
+            )
+          : await state!.ttsCollectDetails(
+              count: count,
+              includeCurrent: _buffer.isEmpty && _currentSegment == null,
+            );
 
       // Filter out already buffered sentences
       final newSentences = <TtsSentence>[];
@@ -405,11 +412,18 @@ class OnlineTts extends BaseTts {
   }
 
   Future<void> _highlightSegment(TtsSegment segment) async {
+    final activeReader = ActiveReaderRegistry.current;
     final state = epubPlayerKey.currentState;
     final cfi = segment.sentence.cfi;
-    if (state == null || cfi == null || cfi.isEmpty) return;
+    if ((activeReader == null && state == null) || cfi == null || cfi.isEmpty) {
+      return;
+    }
     try {
-      await state.ttsHighlightByCfi(cfi);
+      if (activeReader != null) {
+        await activeReader.ttsHighlightByLocation(cfi);
+      } else {
+        await state!.ttsHighlightByCfi(cfi);
+      }
     } catch (_) {}
   }
 

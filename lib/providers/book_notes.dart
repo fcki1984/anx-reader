@@ -2,6 +2,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/constants/note_annotations.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
 import 'package:anx_reader/providers/bookmark.dart';
@@ -368,6 +369,12 @@ int _compareDate(DateTime? a, DateTime? b) {
 }
 
 int _compareCfi(String a, String b) {
+  if (PdfLocator.isPdfSpecificLocation(a) ||
+      PdfLocator.isPdfSpecificLocation(b)) {
+    final pdfCmp = PdfLocator.compareReadingOrder(a, b);
+    if (pdfCmp != null) return pdfCmp;
+  }
+
   List<String> replace(String str) {
     return str
         .replaceAll('epubcfi(/', '')

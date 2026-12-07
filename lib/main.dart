@@ -25,6 +25,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:heroine/heroine.dart';
+import 'package:pdfrx/pdfrx.dart';
 import 'package:provider/provider.dart' as provider;
 import 'package:window_manager/window_manager.dart';
 import 'package:webview_cef/webview_cef.dart' as cef;
@@ -39,6 +40,11 @@ MigrationCheckResult? _migrationCheckResult;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await pdfrxFlutterInitialize();
+  } catch (e, s) {
+    debugPrint('pdfrxFlutterInitialize failed: $e\n$s');
+  }
   await Prefs().initPrefs();
   HttpOverrides.global = AnxHttpProxyOverrides();
 

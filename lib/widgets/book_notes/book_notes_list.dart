@@ -4,6 +4,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
+import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/providers/book_notes.dart';
 import 'package:anx_reader/service/book.dart';
@@ -111,11 +112,14 @@ class BookNotesList extends ConsumerWidget {
               final notesToDelete = List<BookNote>.from(state.selectedNotes);
               await notifier.deleteNotes(notesToDelete);
               if (reading) {
+                final activeReader = ActiveReaderRegistry.current;
                 final player = epubPlayerKey.currentState;
-                if (player != null) {
-                  for (final note in notesToDelete) {
-                    if (note.cfi.isNotEmpty) {
-                      player.removeAnnotation(note.cfi);
+                for (final note in notesToDelete) {
+                  if (note.cfi.isNotEmpty) {
+                    if (activeReader != null) {
+                      activeReader.removeAnnotation(note.cfi);
+                    } else {
+                      player?.removeAnnotation(note.cfi);
                     }
                   }
                 }
@@ -330,7 +334,12 @@ class BookNotesList extends ConsumerWidget {
           notifier.toggleSelection(bookNote);
         } else {
           if (reading) {
-            epubPlayerKey.currentState?.goToCfi(bookNote.cfi);
+            final activeReader = ActiveReaderRegistry.current;
+            if (activeReader != null) {
+              activeReader.goToLocation(bookNote.cfi);
+            } else {
+              epubPlayerKey.currentState?.goToCfi(bookNote.cfi);
+            }
           } else {
             pushToReadingPage(ref, context, book, cfi: bookNote.cfi);
           }

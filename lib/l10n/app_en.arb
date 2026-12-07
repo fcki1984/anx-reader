@@ -953,5 +953,85 @@
   "notesJsonImportInvalid": "Invalid notes JSON format",
   "settingsSyncWebdavUrlHint": "Enter a writable directory URL. The app creates an anx/ folder under it for sync data.",
   "settingsAdvancedTrustUserCertificates": "Trust user / custom CA certificates",
-  "settingsAdvancedTrustUserCertificatesDesc": "Allow HTTPS with user-installed or self-signed certificates (e.g. private Nextcloud). Off by default; keep off on untrusted networks."
+  "settingsAdvancedTrustUserCertificatesDesc": "Allow HTTPS with user-installed or self-signed certificates (e.g. private Nextcloud). Off by default; keep off on untrusted networks.",
+  "pdfZoom": "Zoom",
+  "pdfShowCoverAlone": "Show cover page alone",
+  "pdfColorSepia": "Sepia",
+  "pdfDarkInvertNotice": "Dark invert mode also inverts color images; you can switch back to Original anytime.",
+  "pdfEnterPasswordTitle": "Enter PDF password",
+  "pdfPasswordHint": "Password",
+  "pdfNoToc": "No table of contents",
+  "pdfSearchSearching": "{count} found ({percent}%)",
+  "@pdfSearchSearching": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfSearchCompletedCount": "{count} matches found",
+  "@pdfSearchCompletedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfSearchLimitReached": "Result limit reached ({count}+), some matches omitted",
+  "@pdfSearchLimitReached": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfSearchCancelledSummary": "Search cancelled ({percent}% scanned, {count} found)",
+  "@pdfSearchCancelledSummary": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfSearchNoTextLayerShort": "No searchable text layer",
+  "pdfSearchNoTextLayerTitle": "No searchable text layer",
+  "pdfSearchNoTextLayerSubtitle": "This PDF appears to be scanned or image-only.",
+  "pdfSearchZeroMatches": "0 matches",
+  "pdfSearchNoMatches": "No matches found",
+  "pdfSearchCancelled": "Search cancelled",
+  "pdfSearchFailed": "Search failed",
+  "pdfCrossPageHighlightUnsupported": "Persistent highlights currently support single-page selections only",
+  "pdfAnnotationAmbiguous": "Multiple matching excerpts found on this page; jumped to page instead",
+  "pdfAnnotationCrossPageUnsupported": "Cross-page annotation grounding not yet supported; jumped to start page",
+  "pdfAnnotationNoTextLayer": "No text layer on this page; jumped to page instead",
+  "pdfAnnotationNotFound": "Could not locate exact annotation text; jumped to page",
+  "pdfTtsNoTextLayer": "No readable text layer found on this PDF page",
+  "pdfThumbnails": "Thumbnails",
+  "pdfRegionCapture": "Region Capture",
+  "pdfRegionCaptureHint": "Drag to select a region on the page",
+  "pdfRegionCaptureAiPrompt": "Please help explain or analyze the captured region from \"{bookTitle}\" (Page {page}).",
+  "@pdfRegionCaptureAiPrompt": {
+    "placeholders": {
+      "bookTitle": {
+        "type": "String"
+      },
+      "page": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfReflowMode": "Text Reflow",
+  "pdfReflowNoTextLayer": "This page has no extractable text layer (may be scanned).",
+  "pdfMarginCrop": "Margin Crop",
+  "pdfMarginCropOff": "Off",
+  "pdfMarginCropAuto": "Auto",
+  "pdfMarginCropManual": "Manual",
+  "pdfPrevPage": "Previous Page",
+  "pdfNextPage": "Next Page"
 }

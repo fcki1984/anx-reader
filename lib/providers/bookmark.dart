@@ -1,5 +1,6 @@
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/models/bookmark.dart';
+import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -85,8 +86,13 @@ class Bookmark extends _$Bookmark {
 
       var newState = state.valueOrNull?.where((b) => b.id != id).toList() ?? [];
       state = AsyncData(newState);
-      final key = epubPlayerKey.currentState;
-      key?.removeAnnotation(cfi!);
+      final activeReader = ActiveReaderRegistry.current;
+      if (activeReader != null && cfi != null) {
+        activeReader.removeAnnotation(cfi);
+      } else {
+        final key = epubPlayerKey.currentState;
+        key?.removeAnnotation(cfi!);
+      }
     } catch (e) {
       AnxLog.info('Bookmark already removed: $e');
     }

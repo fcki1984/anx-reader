@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:anx_reader/utils/platform_utils.dart';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
@@ -103,7 +104,10 @@ class SystemTts extends BaseTts {
         return;
       }
       _prevVoiceText = _currentVoiceText;
-      _currentVoiceText = await epubPlayerKey.currentState!.ttsPrepare();
+      final activeReader = ActiveReaderRegistry.current;
+      _currentVoiceText = activeReader != null
+          ? await activeReader.ttsPrepare()
+          : await epubPlayerKey.currentState!.ttsPrepare();
 
       if (_currentVoiceText?.isNotEmpty ?? false) {
         flutterTts.speak(_currentVoiceText!);

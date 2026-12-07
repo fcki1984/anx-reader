@@ -1,4 +1,5 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/tts_factory.dart';
@@ -88,20 +89,27 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       ));
     }
 
-    final item = MediaItem(
-      id: epubPlayerKey.currentState!.chapterTitle,
-      title: epubPlayerKey.currentState!.chapterTitle,
-      album: epubPlayerKey.currentState!.book.title,
-      artist: epubPlayerKey.currentState!.book.author,
-      // Use -1 to tell system not to render a progress bar.
-      duration: const Duration(milliseconds: -1),
-      artUri: Uri.tryParse(
-          'file://${epubPlayerKey.currentState!.book.coverFullPath}'),
-    );
+    final activeReader = ActiveReaderRegistry.current;
+    final epubState = epubPlayerKey.currentState;
+    final currentBook = activeReader?.book ?? epubState?.book;
+    final currentChapterTitle =
+        activeReader?.chapterTitle ?? epubState?.chapterTitle ?? '';
 
-    // Ensure system receives queue + active index for control center metadata.
-    queue.add([item]);
-    mediaItem.add(item);
+    if (currentBook != null) {
+      final item = MediaItem(
+        id: currentChapterTitle,
+        title: currentChapterTitle,
+        album: currentBook.title,
+        artist: currentBook.author,
+        // Use -1 to tell system not to render a progress bar.
+        duration: const Duration(milliseconds: -1),
+        artUri: Uri.tryParse('file://${currentBook.coverFullPath}'),
+      );
+
+      // Ensure system receives queue + active index for control center metadata.
+      queue.add([item]);
+      mediaItem.add(item);
+    }
     playbackState.add(playbackState.value.copyWith(
       controls: [
         MediaControl.skipToPrevious,
@@ -148,6 +156,7 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
     tts.updateTtsState(TtsStateEnum.stopped);
     await tts.stop();
+    ActiveReaderRegistry.current?.ttsStop();
     epubPlayerKey.currentState?.ttsStop();
   }
 

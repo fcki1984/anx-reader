@@ -1,0 +1,1726 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/enums/sync_direction.dart';
+import 'package:anx_reader/enums/sync_trigger.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/pdf_config.dart';
+import 'package:anx_reader/models/remote_file.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_annotation_manager.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_progress_guard.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_tts_adapter.dart';
+import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/md5_service.dart';
+import 'package:anx_reader/service/pdf/pdf_background_search_service.dart';
+import 'package:anx_reader/service/pdf/pdf_import_service.dart';
+import 'package:anx_reader/service/pdf/pdf_margin_cropper.dart';
+import 'package:anx_reader/service/pdf/pdf_metadata_parser.dart';
+import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
+import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/sync_client_factory.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// Builds a minimal valid PDF byte payload containing a trailer `/Info`
+/// dictionary AND an Outline item whose `/Title` appears later in the file.
+Uint8List _buildPdfWithInfoAndOutline({
+  required String docTitle,
+  required String docAuthor,
+  required String outlineTitle,
+}) {
+  final buf = StringBuffer();
+  final offsets = <int>[];
+
+  void addObj(int num, String body) {
+    offsets.add(buf.length);
+    buf.write('$num 0 obj\n$body\nendobj\n');
+  }
+
+  buf.write('%PDF-1.4\n');
+  addObj(1, '<< /Type /Catalog /Pages 3 0 R /Outlines 4 0 R >>');
+  addObj(2, '<< /Title ($docTitle) /Author ($docAuthor) >>');
+  addObj(3, '<< /Type /Pages /Kids [] /Count 0 >>');
+  addObj(4, '<< /Type /Outlines /First 5 0 R /Last 5 0 R /Count 1 >>');
+  addObj(5, '<< /Title ($outlineTitle) /Parent 4 0 R >>');
+
+  final xrefOffset = buf.length;
+  buf.write('xref\n0 ${offsets.length + 1}\n');
+  buf.write('0000000000 65535 f \n');
+  for (final off in offsets) {
+    buf.write('${off.toString().padLeft(10, '0')} 00000 n \n');
+  }
+  buf.write(
+    'trailer\n<< /Size ${offsets.length + 1} /Root 1 0 R /Info 2 0 R >>\n'
+    'startxref\n$xrefOffset\n%%EOF\n',
+  );
+  return Uint8List.fromList(latin1.encode(buf.toString()));
+}
+
+void main() {
+  group('PdfLocator legacy epubcfi round-trip', () {
+    test('encodes 1-based pages to exact foliate-js fake.fromIndex format', () {
+      expect(PdfLocator.encodePageCfi(1), 'epubcfi(/6/2)');
+      expect(PdfLocator.encodePageCfi(2), 'epubcfi(/6/4)');
+      expect(PdfLocator.encodePageCfi(12), 'epubcfi(/6/24)');
+      expect(PdfLocator.encodePageCfi(300), 'epubcfi(/6/600)');
+    });
+
+    test('decodes valid even-step page CFIs and optional legacy bang suffix',
+        () {
+      expect(PdfLocator.decodePageCfi('epubcfi(/6/2)'), 1);
+      expect(PdfLocator.decodePageCfi('epubcfi(/6/4)'), 2);
+      expect(PdfLocator.decodePageCfi('epubcfi(/6/24)'), 12);
+      expect(PdfLocator.decodePageCfi('epubcfi(/6/600)'), 300);
+      expect(PdfLocator.decodePageCfi('epubcfi(/6/24!)'), 12);
+      expect(PdfLocator.decodePageCfi('epubcfi(/6/24!/4/2)'), 12);
+    });
+
+    test('clamps page when maxPage is specified', () {
+      expect(PdfLocator.decodePageCfi('epubcfi(/6/600)', maxPage: 50), 50);
+    });
+
+    test('rejects invalid or odd-step CFIs', () {
+      expect(PdfLocator.decodePageCfi(''), isNull);
+      expect(PdfLocator.decodePageCfi('epubcfi(/6/0)'), isNull);
+      expect(PdfLocator.decodePageCfi('epubcfi(/6/1)'), isNull);
+      expect(PdfLocator.decodePageCfi('epubcfi(/6/3)'), isNull);
+      expect(PdfLocator.decodePageCfi('invalid'), isNull);
+    });
+  });
+
+  group('PdfLocator dest and selection anchors', () {
+    test('encodes and decodes dest hrefs', () {
+      final href = PdfLocator.encodeDestHref(15, normalizedY: 0.25);
+      expect(href, 'pdf-dest:p=15&y=0.2500');
+      final decoded = PdfLocator.decodeDestHref(href);
+      expect(decoded, const PdfDestLocation(pageNumber: 15, normalizedY: 0.25));
+      expect(PdfLocator.extractPageNumber(href), 15);
+    });
+
+    test('encodes and decodes single-page and cross-page selection anchors',
+        () {
+      final single = PdfLocator.encodeSelectionAnchor(
+        startPage: 4,
+        startOffset: 10,
+        endOffset: 42,
+      );
+      expect(single, 'pdf-sel:v1:p=4&s=10&e=42');
+      expect(
+        PdfLocator.decodeSelectionAnchor(single),
+        const PdfSelectionAnchor(
+          startPage: 4,
+          startOffset: 10,
+          endPage: 4,
+          endOffset: 42,
+        ),
+      );
+
+      final cross = PdfLocator.encodeSelectionAnchor(
+        startPage: 10,
+        startOffset: 300,
+        endPage: 11,
+        endOffset: 25,
+      );
+      expect(cross, 'pdf-sel:v1:p=10&s=300&ep=11&e=25');
+      final decodedCross = PdfLocator.decodeSelectionAnchor(cross)!;
+      expect(decodedCross.isSinglePage, isFalse);
+      expect(decodedCross.containsPage(10), isTrue);
+      expect(decodedCross.containsPage(11), isTrue);
+      expect(decodedCross.containsPage(12), isFalse);
+    });
+
+    test('normalizes reversed cross-page endpoints', () {
+      final normalized = PdfLocator.encodeSelectionAnchor(
+        startPage: 8,
+        startOffset: 12,
+        endPage: 7,
+        endOffset: 90,
+      );
+      expect(normalized, 'pdf-sel:v1:p=7&s=90&ep=8&e=12');
+    });
+
+    test('sorts PDF locations strictly in numeric page & offset order', () {
+      final locs = [
+        PdfLocator.encodeSelectionAnchor(
+          startPage: 10,
+          startOffset: 5,
+          endOffset: 20,
+        ),
+        PdfLocator.encodeSelectionAnchor(
+          startPage: 2,
+          startOffset: 100,
+          endOffset: 150,
+        ),
+        PdfLocator.encodeSelectionAnchor(
+          startPage: 2,
+          startOffset: 9,
+          endOffset: 30,
+        ),
+        PdfLocator.encodePageCfi(1),
+      ];
+      locs.sort((a, b) => PdfLocator.compareReadingOrder(a, b) ?? 0);
+      expect(locs, [
+        'epubcfi(/6/2)',
+        'pdf-sel:v1:p=2&s=9&e=30',
+        'pdf-sel:v1:p=2&s=100&e=150',
+        'pdf-sel:v1:p=10&s=5&e=20',
+      ]);
+    });
+  });
+
+  group('PdfMetadataParser ownership verification', () {
+    test('extracts UTF-8 XMP title and multiple creators', () {
+      const xmp = '''
+%PDF-1.7
+<x:xmpmeta>
+  <rdf:RDF>
+    <rdf:Description>
+      <dc:title><rdf:Alt><rdf:li xml:lang="x-default">深入理解计算机系统 &amp; 实践</rdf:li></rdf:Alt></dc:title>
+      <dc:creator><rdf:Seq><rdf:li>Randal Bryant</rdf:li><rdf:li>David O&apos;Hallaron</rdf:li></rdf:Seq></dc:creator>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>
+''';
+      final meta =
+          PdfMetadataParser.parseBytes(Uint8List.fromList(utf8.encode(xmp)));
+      expect(meta.title, '深入理解计算机系统 & 实践');
+      expect(meta.author, "Randal Bryant, David O'Hallaron");
+    });
+
+    test(
+        'regression: returns trailer /Info title instead of later Outline /Title',
+        () {
+      final pdfBytes = _buildPdfWithInfoAndOutline(
+        docTitle: 'Actual document title',
+        docAuthor: 'Document Author',
+        outlineTitle: 'Chapter one',
+      );
+      final meta = PdfMetadataParser.parseBytes(pdfBytes);
+      expect(meta.title, 'Actual document title');
+      expect(meta.author, 'Document Author');
+    });
+
+    test('does not read Outline /Title when trailer has no /Info reference',
+        () {
+      const raw = '''
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Outlines 2 0 R >>
+endobj
+2 0 obj
+<< /Title (Chapter one) >>
+endobj
+trailer
+<< /Size 3 /Root 1 0 R >>
+%%EOF
+''';
+      final meta =
+          PdfMetadataParser.parseBytes(Uint8List.fromList(latin1.encode(raw)));
+      expect(meta.title, isNull);
+      expect(meta.author, isNull);
+    });
+
+    test('extracts /Info UTF-16BE hex string and escaped literal via trailer',
+        () {
+      const raw = '''
+%PDF-1.4
+2 0 obj
+<< /Title <FEFF6D4B8BD5> /Author (Alice \\(Ed.\\)) >>
+endobj
+trailer
+<< /Size 3 /Info 2 0 R >>
+%%EOF
+''';
+      final meta =
+          PdfMetadataParser.parseBytes(Uint8List.fromList(latin1.encode(raw)));
+      expect(meta.title, '测试');
+      expect(meta.author, 'Alice (Ed.)');
+    });
+
+    test('supports XRef stream dictionary /Info reference', () {
+      const raw = '''
+%PDF-1.5
+4 0 obj
+<< /Title (XRef Stream Title) /Author (Bob) >>
+endobj
+5 0 obj
+<< /Type /XRef /Size 6 /Info 4 0 R /Length 0 >>
+stream
+endstream
+endobj
+%%EOF
+''';
+      final meta =
+          PdfMetadataParser.parseBytes(Uint8List.fromList(latin1.encode(raw)));
+      expect(meta.title, 'XRef Stream Title');
+      expect(meta.author, 'Bob');
+    });
+
+    test('skips /Info parsing when trailer contains /Encrypt', () {
+      const raw = '''
+%PDF-1.5
+2 0 obj
+<< /Title (EncryptedGarbage) /Author (XYZ) >>
+endobj
+trailer
+<< /Size 3 /Encrypt 5 0 R /Info 2 0 R >>
+%%EOF
+''';
+      final meta =
+          PdfMetadataParser.parseBytes(Uint8List.fromList(latin1.encode(raw)));
+      expect(meta.title, isNull);
+      expect(meta.author, isNull);
+    });
+  });
+
+  group('PdfProgressSaveGuard fallback & targeted open semantics', () {
+    test('preserves unparseable non-empty legacy position until user navigates',
+        () {
+      final guard = PdfProgressSaveGuard(
+        rawLastReadPosition: 'epubcfi(/6/3)', // odd step -> invalid
+      );
+      final displayPage = guard.onDocumentReady(100);
+      expect(displayPage, 1);
+      expect(guard.initialPositionWasFallback, isTrue);
+      // Automatic viewer settle callback on fallback page must NOT unlock saving.
+      guard.onPageChanged(1);
+      expect(guard.shouldPersistProgress, isFalse);
+
+      // Once user navigates to another valid page, persistence unlocks.
+      guard.onPageChanged(2);
+      expect(guard.shouldPersistProgress, isTrue);
+      expect(guard.currentPage, 2);
+    });
+
+    test('preserves out-of-range legacy position until user actively navigates',
+        () {
+      // Saved page 250 in a 100-page PDF
+      final guard = PdfProgressSaveGuard(
+        rawLastReadPosition: PdfLocator.encodePageCfi(250),
+      );
+      final displayPage = guard.onDocumentReady(100);
+      expect(displayPage, 100);
+      expect(guard.initialPositionWasFallback, isTrue);
+      guard.onPageChanged(100); // auto clamp settle
+      expect(guard.shouldPersistProgress, isFalse);
+
+      guard.onPageChanged(99);
+      expect(guard.shouldPersistProgress, isTrue);
+      expect(guard.currentPage, 99);
+    });
+
+    test('never overwrites saved progress during targeted open from note', () {
+      // Existing saved progress is page 20; note opens page 80.
+      final guard = PdfProgressSaveGuard(
+        rawLastReadPosition: PdfLocator.encodePageCfi(20),
+        targetedCfi: PdfLocator.encodeSelectionAnchor(
+          startPage: 80,
+          startOffset: 10,
+          endOffset: 25,
+        ),
+      );
+      expect(guard.isTargetedOpen, isTrue);
+      expect(guard.onDocumentReady(120), 80);
+      guard.onPageChanged(85, explicitUserAction: true);
+      expect(guard.shouldPersistProgress, isFalse);
+    });
+
+    test('never overwrites progress after password cancel and tracks retries',
+        () {
+      final guard = PdfProgressSaveGuard(
+        rawLastReadPosition: PdfLocator.encodePageCfi(12),
+      );
+      expect(guard.onDocumentReady(80), 12);
+      expect(guard.shouldPersistProgress, isTrue);
+      guard.onPageChanged(15);
+      guard.markSaveFailed();
+      expect(guard.hasPendingRetry, isTrue);
+      expect(guard.needsPersistence, isTrue);
+
+      guard.markSaveSucceeded(15);
+      expect(guard.hasPendingRetry, isFalse);
+      expect(guard.needsPersistence, isFalse);
+
+      guard.onPasswordCancelled();
+      expect(guard.shouldPersistProgress, isFalse);
+    });
+  });
+
+  group('PdfImportService error differentiation & atomic cover reset', () {
+    Book makeTestBook(String filePath, String coverPath) => Book(
+          id: 1,
+          title: 'Test PDF',
+          coverPath: coverPath,
+          filePath: filePath,
+          lastReadPosition: '',
+          readingPercentage: 0,
+          author: 'Author',
+          isDeleted: false,
+          rating: 0,
+          createTime: DateTime(2026, 1, 1),
+          updateTime: DateTime(2026, 1, 1),
+        );
+
+    test('separates password PDF, corrupt PDF, and cover render failure',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('anx_pdf_imp_test_');
+      try {
+        final pdfFile = File('${dir.path}/sample.pdf');
+        await pdfFile.writeAsBytes(
+          _buildPdfWithInfoAndOutline(
+            docTitle: 'Valid Title',
+            docAuthor: 'Valid Author',
+            outlineTitle: 'Chapter 1',
+          ),
+        );
+
+        // 1. Password-protected PDF imports with placeholder cover.
+        final encrypted = await PdfImportService.extractImportData(
+          pdfFile,
+          probeAndRenderCover: (_) async => const PdfCoverProbeResult(
+            status: PdfCoverRenderStatus.passwordRequired,
+          ),
+        );
+        expect(encrypted.isEncrypted, isTrue);
+        expect(encrypted.coverBytes, isNull);
+        expect(encrypted.title, 'Valid Title');
+
+        // 2. Corrupt/unopenable PDF throws PdfImportException.
+        await expectLater(
+          () => PdfImportService.extractImportData(
+            pdfFile,
+            probeAndRenderCover: (_) async => throw const PdfImportException(
+              PdfImportFailureKind.corruptOrUnreadable,
+              'corrupt file',
+            ),
+          ),
+          throwsA(
+            isA<PdfImportException>().having(
+              (e) => e.kind,
+              'kind',
+              PdfImportFailureKind.corruptOrUnreadable,
+            ),
+          ),
+        );
+
+        // 3. Valid PDF with cover render failure succeeds with flag.
+        final renderFailed = await PdfImportService.extractImportData(
+          pdfFile,
+          probeAndRenderCover: (_) async => const PdfCoverProbeResult(
+            status: PdfCoverRenderStatus.renderFailed,
+            error: 'codec error',
+          ),
+        );
+        expect(renderFailed.isEncrypted, isFalse);
+        expect(renderFailed.coverRenderFailed, isTrue);
+        expect(renderFailed.coverBytes, isNull);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('resetPdfBookCover preserves old cover when disk write or DB fails',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('anx_pdf_cov_test_');
+      try {
+        final pdfFile = File('${dir.path}/book.pdf');
+        await pdfFile.writeAsBytes([0x25, 0x50, 0x44, 0x46]);
+        final oldCoverFile = File('${dir.path}/cover/old.jpg');
+        await oldCoverFile.parent.create(recursive: true);
+        await oldCoverFile.writeAsBytes([1, 2, 3]);
+
+        // Case A: cover disk write fails -> DB untouched, old cover preserved.
+        final bookA = makeTestBook('file/book.pdf', 'cover/old.jpg');
+        bool dbCalledA = false;
+        final deletedA = <String>[];
+        final okA = await PdfImportService.resetPdfBookCover(
+          bookA,
+          sourceFilePathOverride: pdfFile.path,
+          resolveBasePath: (rel) => '${dir.path}/$rel',
+          renderCover: (_) async => Uint8List.fromList([9, 8, 7]),
+          saveCoverFile: (_, __) async => null,
+          updateBook: (_) async => dbCalledA = true,
+          deleteFile: (p) async => deletedA.add(p),
+        );
+        expect(okA, isFalse);
+        expect(dbCalledA, isFalse);
+        expect(bookA.coverPath, 'cover/old.jpg');
+        expect(deletedA, isEmpty);
+        expect(await oldCoverFile.exists(), isTrue);
+
+        // Case B: DB update fails -> rolls back coverPath, cleans new file,
+        // preserves old cover.
+        final bookB = makeTestBook('file/book.pdf', 'cover/old.jpg');
+        final deletedB = <String>[];
+        final okB = await PdfImportService.resetPdfBookCover(
+          bookB,
+          sourceFilePathOverride: pdfFile.path,
+          resolveBasePath: (rel) => '${dir.path}/$rel',
+          renderCover: (_) async => Uint8List.fromList([9, 8, 7]),
+          saveCoverFile: (_, base) async => '$base.jpg',
+          updateBook: (_) async => throw Exception('sqlite busy'),
+          deleteFile: (p) async => deletedB.add(p),
+        );
+        expect(okB, isFalse);
+        expect(bookB.coverPath, 'cover/old.jpg');
+        expect(deletedB.length, 1);
+        expect(deletedB.single, isNot(oldCoverFile.path));
+        expect(await oldCoverFile.exists(), isTrue);
+
+        // Case C: both disk write & DB update succeed -> old cover deleted last.
+        final bookC = makeTestBook('file/book.pdf', 'cover/old.jpg');
+        final events = <String>[];
+        final okC = await PdfImportService.resetPdfBookCover(
+          bookC,
+          sourceFilePathOverride: pdfFile.path,
+          resolveBasePath: (rel) => '${dir.path}/$rel',
+          renderCover: (_) async => Uint8List.fromList([9, 8, 7]),
+          saveCoverFile: (_, base) async {
+            events.add('write');
+            return '$base.jpg';
+          },
+          updateBook: (_) async => events.add('db'),
+          deleteFile: (p) async {
+            events.add('delete:$p');
+          },
+        );
+        expect(okC, isTrue);
+        expect(events, ['write', 'db', 'delete:${oldCoverFile.path}']);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+  });
+
+  group('PdfAnnotationManager single-page grounding', () {
+    test('verifies exact UTF-16 range and re-anchors unique drift safely', () {
+      const pageText = 'Alpha beta gamma. Unique phrase here. End.';
+      final exact = PdfAnnotationManager.resolveSinglePageTextSpan(
+        fullText: pageText,
+        startOffset: 18,
+        endOffset: 36,
+        expectedContent: 'Unique phrase here',
+      );
+      expect(exact.status, PdfAnnotationResolveStatus.exact);
+      expect(exact.startOffset, 18);
+      expect(exact.endOffset, 36);
+
+      // Stale offset -> unique re-anchor succeeds.
+      final reanchored = PdfAnnotationManager.resolveSinglePageTextSpan(
+        fullText: pageText,
+        startOffset: 0,
+        endOffset: 10,
+        expectedContent: 'Unique phrase here',
+      );
+      expect(reanchored.status, PdfAnnotationResolveStatus.reanchored);
+      expect(
+        pageText.substring(reanchored.startOffset!, reanchored.endOffset!),
+        'Unique phrase here',
+      );
+    });
+
+    test('refuses ambiguous repeated phrases and detects missing/empty text',
+        () {
+      const repeated = 'Hello world. Something else. Hello world.';
+      final ambiguous = PdfAnnotationManager.resolveSinglePageTextSpan(
+        fullText: repeated,
+        startOffset: 10,
+        endOffset: 20,
+        expectedContent: 'Hello world',
+      );
+      expect(ambiguous.status, PdfAnnotationResolveStatus.ambiguous);
+      expect(ambiguous.isResolved, isFalse);
+
+      final notFound = PdfAnnotationManager.resolveSinglePageTextSpan(
+        fullText: repeated,
+        startOffset: 0,
+        endOffset: 5,
+        expectedContent: 'Nonexistent excerpt',
+      );
+      expect(notFound.status, PdfAnnotationResolveStatus.notFound);
+
+      final noText = PdfAnnotationManager.resolveSinglePageTextSpan(
+        fullText: '   \n\t ',
+        startOffset: 0,
+        endOffset: 3,
+        expectedContent: 'abc',
+      );
+      expect(noText.status, PdfAnnotationResolveStatus.noTextLayer);
+    });
+  });
+
+  group('PdfBackgroundSearchService explicit states', () {
+    test('marks completed=false and status=result_limit_reached on maxResults',
+        () async {
+      final pages = [
+        'Page 1 contains target keyword',
+        'Page 2 contains target keyword',
+        'Page 3 contains target keyword',
+      ];
+      final res = await PdfBackgroundSearchService.searchPageTexts(
+        bookId: 1,
+        bookTitle: 'Sample',
+        keyword: 'target',
+        totalPages: pages.length,
+        loadPageText: (i) async => pages[i],
+        maxResults: 2,
+        maxSnippets: 3,
+        maxCharacters: 200,
+        timeout: const Duration(seconds: 5),
+      );
+      expect(res['completed'], isFalse);
+      expect(res['status'], 'result_limit_reached');
+      expect((res['results'] as List).length, 2);
+      expect(res['firstMatchDurationMs'], isNotNull);
+    });
+
+    test('distinguishes no_text_layer, no_matches, cancelled, and timeout',
+        () async {
+      final scanned = await PdfBackgroundSearchService.searchPageTexts(
+        bookId: 1,
+        bookTitle: 'Scanned',
+        keyword: 'hello',
+        totalPages: 3,
+        loadPageText: (_) async => '   ',
+        maxResults: 10,
+        maxSnippets: 3,
+        maxCharacters: 200,
+        timeout: const Duration(seconds: 5),
+      );
+      expect(scanned['completed'], isTrue);
+      expect(scanned['status'], 'no_text_layer');
+
+      final noMatch = await PdfBackgroundSearchService.searchPageTexts(
+        bookId: 1,
+        bookTitle: 'TextBook',
+        keyword: 'absent',
+        totalPages: 2,
+        loadPageText: (i) async => 'Page $i text content',
+        maxResults: 10,
+        maxSnippets: 3,
+        maxCharacters: 200,
+        timeout: const Duration(seconds: 5),
+      );
+      expect(noMatch['completed'], isTrue);
+      expect(noMatch['status'], 'no_matches');
+
+      final token = PdfSearchCancelToken();
+      final cancelled = await PdfBackgroundSearchService.searchPageTexts(
+        bookId: 1,
+        bookTitle: 'LongBook',
+        keyword: 'alpha',
+        totalPages: 5,
+        loadPageText: (i) async {
+          if (i == 1) token.cancel();
+          return 'Page $i alpha';
+        },
+        maxResults: 10,
+        maxSnippets: 3,
+        maxCharacters: 200,
+        timeout: const Duration(seconds: 5),
+        cancelToken: token,
+      );
+      expect(cancelled['completed'], isFalse);
+      expect(cancelled['status'], 'cancelled');
+
+      final timedOut = await PdfBackgroundSearchService.searchPageTexts(
+        bookId: 1,
+        bookTitle: 'SlowBook',
+        keyword: 'alpha',
+        totalPages: 5,
+        loadPageText: (i) async {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          return 'Page $i alpha';
+        },
+        maxResults: 10,
+        maxSnippets: 3,
+        maxCharacters: 200,
+        timeout: const Duration(milliseconds: 10),
+      );
+      expect(timedOut['completed'], isFalse);
+      expect(timedOut['status'], 'timeout');
+    });
+  });
+
+  group('MD5Service streaming hash', () {
+    test('matches digest of full bytes without loading entire file', () async {
+      final dir = await Directory.systemTemp.createTemp('anx_md5_test_');
+      try {
+        final file = File('${dir.path}/sample.bin');
+        final data =
+            Uint8List.fromList(List<int>.generate(200000, (i) => i % 251));
+        await file.writeAsBytes(data);
+
+        final expected = md5.convert(data).toString();
+        final actual = await MD5Service.calculateFileMd5(file.path);
+        expect(actual, expected);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+  });
+
+  group('PdfTtsAdapter sentence splitting', () {
+    test('splits Chinese and English text while preserving exact offsets', () {
+      const text = '第一句话。第二句话！Hello world. Next line?\n最后一句';
+      final spans = PdfTtsAdapter.splitStructuredTextIntoSentences(3, text);
+      expect(spans.length, 5);
+      expect(spans[0].text, '第一句话。');
+      expect(text.substring(spans[0].start, spans[0].end), '第一句话。');
+      expect(spans[1].text, '第二句话！');
+      expect(spans[2].text, 'Hello world.');
+      expect(spans[3].text, 'Next line?');
+      expect(spans[4].text, '最后一句');
+      expect(spans[0].cfi, 'pdf-sel:v1:p=3&s=0&e=5');
+    });
+
+    test('returns empty list for scanned/blank pages', () {
+      expect(
+        PdfTtsAdapter.splitStructuredTextIntoSentences(1, '   \n\t  '),
+        isEmpty,
+      );
+    });
+  });
+
+  group('PdfConfig persistence', () {
+    test('round-trips JSON and handles malformed input safely', () {
+      const config = PdfConfig(
+        viewMode: PdfViewMode.facingPages,
+        colorMode: PdfColorMode.darkInvert,
+        coverPageSeparate: false,
+      );
+      final restored = PdfConfig.fromJsonString(config.toJsonString());
+      expect(restored.viewMode, PdfViewMode.facingPages);
+      expect(restored.colorMode, PdfColorMode.darkInvert);
+      expect(restored.coverPageSeparate, isFalse);
+
+      final fallback = PdfConfig.fromJsonString('{broken');
+      expect(fallback.viewMode, PdfViewMode.verticalScroll);
+      expect(fallback.colorMode, PdfColorMode.original);
+      expect(fallback.coverPageSeparate, isTrue);
+      expect(fallback.marginCropMode, PdfMarginCropMode.off);
+      expect(fallback.manualCropPercent, closeTo(0.08, 0.0001));
+      expect(fallback.reflowFontSize, closeTo(18.0, 0.0001));
+
+      const phase3 = PdfConfig(
+        viewMode: PdfViewMode.verticalScroll,
+        colorMode: PdfColorMode.sepia,
+        marginCropMode: PdfMarginCropMode.manual,
+        manualCropPercent: 0.14,
+        reflowFontSize: 22.0,
+      );
+      final restored3 = PdfConfig.fromJsonString(phase3.toJsonString());
+      expect(restored3.marginCropMode, PdfMarginCropMode.manual);
+      expect(restored3.manualCropPercent, closeTo(0.14, 0.0001));
+      expect(restored3.reflowFontSize, closeTo(22.0, 0.0001));
+    });
+  });
+
+  group('Phase 3: Cross-page annotations, margin cropper & text reflow', () {
+    test('verifyCrossPageText verifies multi-page spans and rejects mismatch',
+        () {
+      const p1 = 'Intro text. Cross-page excerpt starts here';
+      const p2 = 'continues across the middle page';
+      const p3 = 'and ends cleanly. Trailing text.';
+
+      final ok = PdfAnnotationManager.verifyCrossPageText(
+        pageFullTexts: [p1, p2, p3],
+        startOffset: 12,
+        endOffset: 17,
+        expectedContent:
+            'Cross-page excerpt starts here continues across the middle page and ends cleanly.',
+      );
+      expect(ok, PdfAnnotationResolveStatus.exact);
+
+      final mismatched = PdfAnnotationManager.verifyCrossPageText(
+        pageFullTexts: [p1, p3],
+        startOffset: 12,
+        endOffset: 17,
+        expectedContent: 'Different altered text',
+      );
+      expect(mismatched, PdfAnnotationResolveStatus.notFound);
+    });
+
+    test('PdfMarginCropper detects ink bounds and ignores stray scan dust', () {
+      const w = 100;
+      const h = 100;
+      final bgra = Uint8List(w * h * 4);
+      // Fill white background (255, 255, 255, 255)
+      for (int i = 0; i < bgra.length; i++) {
+        bgra[i] = 255;
+      }
+      // Single stray dust pixel at (2, 2) should be ignored.
+      final dustIdx = (2 * w + 2) * 4;
+      bgra[dustIdx] = 0;
+      bgra[dustIdx + 1] = 0;
+      bgra[dustIdx + 2] = 0;
+
+      // Dark text block in x=[20..79], y=[15..84]
+      for (int y = 15; y < 85; y++) {
+        for (int x = 20; x < 80; x++) {
+          final idx = (y * w + x) * 4;
+          bgra[idx] = 20;
+          bgra[idx + 1] = 20;
+          bgra[idx + 2] = 20;
+        }
+      }
+
+      final bounds = PdfMarginCropper.detectContentBoundsFromBgra(bgra, w, h);
+      expect(bounds.left, closeTo(0.182, 0.02));
+      expect(bounds.right, closeTo(0.818, 0.02));
+      expect(bounds.top, closeTo(0.132, 0.02));
+      expect(bounds.bottom, closeTo(0.868, 0.02));
+
+      final autoTransform = PdfMarginCropper.computeAutoCropTransform(bounds);
+      expect(autoTransform.zoomFactor, greaterThan(1.4));
+      expect(autoTransform.centerXRatio, closeTo(0.5, 0.02));
+
+      final manualTransform = PdfMarginCropper.computeManualCropTransform(0.10);
+      expect(manualTransform.zoomFactor, closeTo(1.25, 0.001));
+    });
+
+    test('PdfReflowFormatter joins wraps, de-hyphenates Latin, preserves CJK',
+        () {
+      const raw =
+          'This is a long sen-\ntence wrapped across lines.\n\n第一行中文\n第二行紧接着。\n  新段落开始。';
+      final paragraphs = PdfReflowFormatter.formatPageParagraphs(raw);
+      expect(paragraphs, [
+        'This is a long sentence wrapped across lines.',
+        '第一行中文第二行紧接着。',
+        '新段落开始。',
+      ]);
+    });
+  });
+
+  group('SyncRequestQueue direction preservation', () {
+    test(
+        'keeps manual download direction intact when queued alongside auto upload',
+        () {
+      final queue = SyncRequestQueue();
+      queue.enqueue(
+        SyncDirection.upload,
+        SyncTrigger.auto,
+        enqueuedAtRevision: 2,
+      );
+      queue.enqueue(
+        SyncDirection.download,
+        SyncTrigger.manual,
+        enqueuedAtRevision: 2,
+      );
+
+      expect(queue.length, 2);
+      final first = queue.takeNext()!;
+      expect(first.direction, SyncDirection.download);
+      expect(first.trigger, SyncTrigger.manual);
+
+      // After manual download succeeds at rev 2, superseded pre-download auto
+      // upload is discarded, while a newer rev 3 auto upload would be kept.
+      queue.enqueue(
+        SyncDirection.upload,
+        SyncTrigger.auto,
+        enqueuedAtRevision: 3,
+      );
+      queue.discardSupersededAutoRequests(2);
+      expect(queue.length, 1);
+      final second = queue.takeNext()!;
+      expect(second.direction, SyncDirection.upload);
+      expect(second.enqueuedAtRevision, 3);
+    });
+  });
+
+  group('Production BookDao & Sync.syncData SQLite consistency', () {
+    late Directory tempRoot;
+    late ProviderContainer container;
+    late Sync syncNotifier;
+    late _InMemorySyncClient fakeClient;
+
+    setUpAll(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+      // Sync() is a process-wide singleton Notifier; bind it to one container
+      // for the group so Riverpod never rebinds a disposed Notifier.
+      container = ProviderContainer();
+      syncNotifier = container.read(syncProvider.notifier);
+    });
+
+    tearDownAll(() {
+      syncNotifier.resetSyncCoordinationForTesting();
+      container.dispose();
+    });
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('anx_pdf_sync_int_');
+      await Directory(p.join(tempRoot.path, 'databases'))
+          .create(recursive: true);
+      await Directory(p.join(tempRoot.path, 'cache')).create(recursive: true);
+      await Directory(p.join(tempRoot.path, 'file')).create(recursive: true);
+      await Directory(p.join(tempRoot.path, 'cover')).create(recursive: true);
+
+      testDocumentsPathOverride = tempRoot.path;
+      documentPath = tempRoot.path;
+      testCacheDirOverride = Directory(p.join(tempRoot.path, 'cache'));
+
+      SharedPreferences.setMockInitialValues({
+        'webdavStatus': true,
+        'autoSync': true,
+        'onlySyncWhenWifi': false,
+        'syncCompletedToast': false,
+      });
+      await Prefs().initPrefs();
+      await DBHelper.close();
+      PdfPersistenceCoordinator.instance.resetForTesting();
+
+      fakeClient = _InMemorySyncClient(tempDir: tempRoot);
+      SyncClientFactory.setClientForTesting(fakeClient);
+      syncNotifier.resetSyncCoordinationForTesting();
+    });
+
+    tearDown(() async {
+      syncNotifier.resetSyncCoordinationForTesting();
+      SyncClientFactory.resetCurrentClient();
+      PdfPersistenceCoordinator.instance.resetForTesting();
+      await DBHelper.close();
+      testDocumentsPathOverride = null;
+      testCacheDirOverride = null;
+      documentPath = '';
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    Future<Book> seedBookInLocalDb({
+      String title = 'Local Book',
+      String coverPath = 'cover/orig.jpg',
+      String filePath = 'file/book.pdf',
+      String lastReadPosition = 'epubcfi(/6/20)',
+      double readingPercentage = 0.10,
+      int groupId = 0,
+      String md5 = 'abc123md5',
+    }) async {
+      await File(p.join(tempRoot.path, filePath)).writeAsBytes([1, 2, 3, 4]);
+      await File(p.join(tempRoot.path, coverPath)).writeAsBytes([5, 6, 7, 8]);
+      final book = Book(
+        id: -1,
+        title: title,
+        coverPath: coverPath,
+        filePath: filePath,
+        lastReadPosition: lastReadPosition,
+        readingPercentage: readingPercentage,
+        author: 'Author',
+        isDeleted: false,
+        rating: 0,
+        groupId: groupId,
+        md5: md5,
+        createTime: DateTime(2026, 1, 1),
+        updateTime: DateTime(2026, 1, 1),
+      );
+      book.id = await bookDao.insertBook(book);
+      return book;
+    }
+
+    test(
+        'cross-page retry updates ONLY progress columns and preserves newer metadata edits',
+        () async {
+      final readerBook = await seedBookInLocalDb(
+        title: 'Original Title',
+        coverPath: 'cover/old.jpg',
+        lastReadPosition: PdfLocator.encodePageCfi(10),
+        groupId: 0,
+      );
+
+      // 1. First write attempt fails -> pending page 42 retained at app level,
+      //    shared Book stays at page 10.
+      bool failNextWrite = true;
+      final coordinator = PdfPersistenceCoordinator(
+        retryDelay: Duration.zero,
+        updateReadingProgress: ({
+          required int bookId,
+          required String lastReadPosition,
+          required double readingPercentage,
+          required DateTime updateTime,
+          required String expectedFilePath,
+          String? expectedMd5,
+        }) async {
+          if (failNextWrite) {
+            throw Exception('sqlite busy');
+          }
+          return bookDao.updateReadingProgress(
+            bookId: bookId,
+            lastReadPosition: lastReadPosition,
+            readingPercentage: readingPercentage,
+            updateTime: updateTime,
+            expectedFilePath: expectedFilePath,
+            expectedMd5: expectedMd5,
+          );
+        },
+        insertReadingTime: (_, __, ___) async {},
+      );
+
+      final sessionToken = Object();
+      coordinator.registerActiveSession(
+        sessionToken,
+        () => PdfActiveSessionSnapshot(
+          progress: PendingPdfProgress(
+            book: readerBook,
+            pageNumber: 42,
+            lastReadPosition: PdfLocator.encodePageCfi(42),
+            readingPercentage: 0.42,
+            updateTime: DateTime(2026, 1, 2),
+          ),
+        ),
+      );
+      coordinator.captureActiveSessionSnapshot();
+      coordinator.unregisterActiveSession(sessionToken);
+
+      final firstFlush = await coordinator.flushAll();
+      expect(firstFlush.allSucceeded, isFalse);
+      expect(readerBook.lastReadPosition, PdfLocator.encodePageCfi(10));
+      expect(coordinator.pendingProgressForBook(readerBook.id)?.pageNumber, 42);
+
+      // 2. Meanwhile user edits title, cover, and group via another Book object.
+      final editedBook = await bookDao.selectBookById(readerBook.id);
+      editedBook.title = 'Edited Title';
+      editedBook.coverPath = 'cover/new.jpg';
+      editedBook.groupId = 3;
+      await bookDao.updateBook(editedBook);
+
+      // 3. DB recovers -> retry writes ONLY progress columns via BookDao.
+      failNextWrite = false;
+      final retryFlush = await coordinator.flushAll();
+      expect(retryFlush.allSucceeded, isTrue);
+      expect(coordinator.pendingProgressForBook(readerBook.id), isNull);
+
+      final persisted = await bookDao.selectBookById(readerBook.id);
+      expect(persisted.lastReadPosition, PdfLocator.encodePageCfi(42));
+      expect(persisted.readingPercentage, closeTo(0.42, 0.0001));
+      expect(persisted.title, 'Edited Title');
+      expect(persisted.coverPath, 'cover/new.jpg');
+      expect(persisted.groupId, 3);
+
+      // 4. Identity check: if book is marked deleted, partial update returns false.
+      persisted.isDeleted = true;
+      await bookDao.updateBook(persisted);
+      final updatedDeleted = await bookDao.updateReadingProgress(
+        bookId: persisted.id,
+        lastReadPosition: PdfLocator.encodePageCfi(99),
+        readingPercentage: 0.99,
+        updateTime: DateTime(2026, 1, 3),
+        expectedFilePath: persisted.filePath,
+        expectedMd5: persisted.md5,
+      );
+      expect(updatedDeleted, isFalse);
+    });
+
+    test(
+        'real Sync.syncData: follow-up upload within <5s after Round 1 uploads Page 55 snapshot',
+        () async {
+      final book = await seedBookInLocalDb(
+        lastReadPosition: PdfLocator.encodePageCfi(10),
+      );
+
+      // Pause Round 1 DB upload mid-flight so user can turn to Page 55 and exit.
+      final round1UploadStarted = Completer<void>();
+      final allowRound1UploadFinish = Completer<void>();
+      fakeClient.pauseFirstDbUpload(
+        started: round1UploadStarted,
+        release: allowRound1UploadFinish,
+      );
+
+      final round1Future = syncNotifier.syncData(
+        SyncDirection.upload,
+        null,
+        trigger: SyncTrigger.auto,
+      );
+      await round1UploadStarted.future;
+
+      // While Round 1 is uploading Page 10, user commits Page 55 (< 1s later)
+      // and triggers PDF exit upload -> queued while _syncInFlight == true.
+      PdfPersistenceCoordinator.instance.recordPendingProgress(
+        PendingPdfProgress(
+          book: book,
+          pageNumber: 55,
+          lastReadPosition: PdfLocator.encodePageCfi(55),
+          readingPercentage: 0.55,
+          updateTime: DateTime.now(),
+        ),
+      );
+      final flushRes = await PdfPersistenceCoordinator.instance.flushAll();
+      expect(flushRes.allSucceeded, isTrue);
+      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+
+      await syncNotifier.syncData(
+        SyncDirection.upload,
+        null,
+        trigger: SyncTrigger.auto,
+      );
+
+      // Release Round 1 -> Round 2 must NOT be dropped by the 5-second dedup!
+      allowRound1UploadFinish.complete();
+      await round1Future;
+      await syncNotifier.waitUntilSyncQueueIdleForTesting();
+
+      expect(fakeClient.uploadedDbPositions.length, 2);
+      expect(fakeClient.uploadedDbPositions[0], PdfLocator.encodePageCfi(10));
+      expect(fakeClient.uploadedDbPositions[1], PdfLocator.encodePageCfi(55));
+      expect(
+        PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit,
+        isFalse,
+      );
+    });
+
+    test(
+        'real Sync.syncData: PDF exit during standalone downloadFile drains queue and uploads Page 55',
+        () async {
+      final book = await seedBookInLocalDb(
+        lastReadPosition: PdfLocator.encodePageCfi(10),
+      );
+      // Seed matching DB row for other.pdf so SyncStatus.pathToBookId resolves it.
+      await seedBookInLocalDb(
+        title: 'Other PDF',
+        filePath: 'file/other.pdf',
+        coverPath: 'cover/other.jpg',
+        lastReadPosition: PdfLocator.encodePageCfi(1),
+        md5: 'other123md5',
+      );
+      fakeClient.seedRemoteFile('anx/data/file/other.pdf', Uint8List(32));
+
+      final downloadStarted = Completer<void>();
+      final allowDownloadFinish = Completer<void>();
+      fakeClient.pauseNextFileDownload(
+        started: downloadStarted,
+        release: allowDownloadFinish,
+      );
+
+      // Start standalone single-book download (outside syncData).
+      final standaloneDownloadFuture = syncNotifier.downloadFile(
+        'anx/data/file/other.pdf',
+        p.join(tempRoot.path, 'file', 'other.pdf'),
+      );
+      await downloadStarted.future;
+
+      // User turns to Page 55 and exits PDF while standalone download is active.
+      PdfPersistenceCoordinator.instance.recordPendingProgress(
+        PendingPdfProgress(
+          book: book,
+          pageNumber: 55,
+          lastReadPosition: PdfLocator.encodePageCfi(55),
+          readingPercentage: 0.55,
+          updateTime: DateTime.now(),
+        ),
+      );
+      await PdfPersistenceCoordinator.instance.flushAll();
+
+      // Queued behind standalone file transfer.
+      await syncNotifier.syncData(
+        SyncDirection.upload,
+        null,
+        trigger: SyncTrigger.auto,
+      );
+      expect(fakeClient.uploadedDbPositions, isEmpty);
+
+      // When standalone download finishes, queue drains and uploads Page 55!
+      allowDownloadFinish.complete();
+      await standaloneDownloadFuture;
+      await syncNotifier.waitUntilSyncQueueIdleForTesting();
+
+      expect(fakeClient.uploadedDbPositions, [PdfLocator.encodePageCfi(55)]);
+    });
+
+    test(
+        'real Sync.syncData: concurrent manual download + PDF auto upload preserves manual download and never overwrites remote',
+        () async {
+      // 1. Build a valid remote DB snapshot where the book is at Page 7.
+      final book = await seedBookInLocalDb(
+        title: 'Remote Book',
+        lastReadPosition: PdfLocator.encodePageCfi(7),
+        readingPercentage: 0.07,
+      );
+      // Seed matching DB row for other.pdf so SyncStatus.pathToBookId resolves it.
+      await seedBookInLocalDb(
+        title: 'Other PDF',
+        filePath: 'file/other.pdf',
+        coverPath: 'cover/other.jpg',
+        lastReadPosition: PdfLocator.encodePageCfi(1),
+        md5: 'other456md5',
+      );
+      final remoteSnapshotPath = await DBHelper.prepareUploadSnapshot();
+      final remoteDbBytes = await File(remoteSnapshotPath).readAsBytes();
+      await File(remoteSnapshotPath).delete();
+      fakeClient.seedRemoteDb(
+        'anx/database$currentDbVersion.db',
+        remoteDbBytes,
+        mTime: DateTime.now().subtract(const Duration(minutes: 10)),
+      );
+      fakeClient.seedRemoteFile('anx/data/file/other.pdf', Uint8List(16));
+
+      // 2. Advance local DB to Page 55 via PdfPersistenceCoordinator (newer
+      //    timestamp AND active unuploaded PDF commit revision!).
+      book.title = 'Local Book';
+      await bookDao.updateBook(book);
+      PdfPersistenceCoordinator.instance.recordPendingProgress(
+        PendingPdfProgress(
+          book: book,
+          pageNumber: 55,
+          lastReadPosition: PdfLocator.encodePageCfi(55),
+          readingPercentage: 0.55,
+          updateTime: DateTime.now(),
+        ),
+      );
+      await PdfPersistenceCoordinator.instance.flushAll();
+      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+
+      // 3. Hold sync busy via standalone file download so both requests enqueue.
+      final gateStarted = Completer<void>();
+      final allowGateFinish = Completer<void>();
+      fakeClient.pauseNextFileDownload(
+        started: gateStarted,
+        release: allowGateFinish,
+      );
+      final holdFuture = syncNotifier.downloadFile(
+        'anx/data/file/other.pdf',
+        p.join(tempRoot.path, 'file', 'other.pdf'),
+      );
+      await gateStarted.future;
+
+      // Enqueue PDF auto-upload AND explicit manual download concurrently.
+      await syncNotifier.syncData(
+        SyncDirection.upload,
+        null,
+        trigger: SyncTrigger.auto,
+      );
+      await syncNotifier.syncData(
+        SyncDirection.download,
+        null,
+        trigger: SyncTrigger.manual,
+      );
+
+      // Release gate -> manual download executes FIRST with exact download
+      // direction, replacing local DB with Remote Book (Page 7) and NEVER
+      // uploading Local Book (Page 55) over remote!
+      allowGateFinish.complete();
+      await holdFuture;
+      await syncNotifier.waitUntilSyncQueueIdleForTesting();
+
+      expect(fakeClient.dbDownloadCount, 1);
+      expect(fakeClient.uploadedDbPositions, isEmpty);
+      expect(
+        PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit,
+        isFalse,
+      );
+
+      final localAfter = await bookDao.selectBookById(book.id);
+      expect(localAfter.title, 'Remote Book');
+      expect(localAfter.lastReadPosition, PdfLocator.encodePageCfi(7));
+    });
+
+    test(
+        'real Sync.syncData: two devices updating within <5s with different ETags triggers conflict dialog and never auto-overwrites remote',
+        () async {
+      final book = await seedBookInLocalDb(
+        lastReadPosition: PdfLocator.encodePageCfi(10),
+      );
+
+      // 1. Device A performs initial upload -> records ETag & timestamp.
+      await syncNotifier.syncData(
+        SyncDirection.upload,
+        null,
+        trigger: SyncTrigger.auto,
+      );
+      expect(fakeClient.uploadedDbPositions, [PdfLocator.encodePageCfi(10)]);
+      final deviceAEtag = Prefs().lastUploadBookEtag;
+      expect(deviceAEtag, isNotNull);
+
+      // 2. Device A advances locally to Page 55 (1 second later).
+      PdfPersistenceCoordinator.instance.recordPendingProgress(
+        PendingPdfProgress(
+          book: book,
+          pageNumber: 55,
+          lastReadPosition: PdfLocator.encodePageCfi(55),
+          readingPercentage: 0.55,
+          updateTime: DateTime.now(),
+        ),
+      );
+      await PdfPersistenceCoordinator.instance.flushAll();
+      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+
+      // 3. Device B updates remote DB within 2 seconds (< 5s!) with a DIFFERENT ETag.
+      final remoteDbKey = 'anx/database$currentDbVersion.db';
+      final existingBytes = fakeClient.rawFileBytes(remoteDbKey)!;
+      fakeClient.seedRemoteDb(
+        remoteDbKey,
+        existingBytes,
+        mTime: DateTime.now().add(const Duration(seconds: 1)),
+        eTag: '"device-b-etag"',
+      );
+
+      // 4. Device A triggers background SyncDirection.both AND auto upload:
+      //    BOTH must invoke conflict confirmation instead of auto-overwriting B.
+      int conflictPrompts = 0;
+      syncNotifier.testDirectionConflictHandler = (_, __) async {
+        conflictPrompts++;
+        return null; // User cancels / postpones resolution
+      };
+
+      await syncNotifier.syncData(
+        SyncDirection.both,
+        null,
+        trigger: SyncTrigger.auto,
+      );
+      await syncNotifier.syncData(
+        SyncDirection.upload,
+        null,
+        trigger: SyncTrigger.auto,
+      );
+
+      expect(conflictPrompts, 2);
+      // Still only the initial Round 1 upload; Device B's snapshot was NOT overwritten.
+      expect(fakeClient.uploadedDbPositions.length, 1);
+      expect(fakeClient.currentEtag(remoteDbKey), '"device-b-etag"');
+    });
+
+    test(
+        'real Sync.syncData: manual download on empty remote with non-empty local library produces zero uploads',
+        () async {
+      await seedBookInLocalDb(
+        title: 'Local Non-Empty Library',
+        lastReadPosition: PdfLocator.encodePageCfi(12),
+      );
+
+      int abortedPrompts = 0;
+      syncNotifier.testSyncAbortedHandler = () async {
+        abortedPrompts++;
+      };
+
+      await syncNotifier.syncData(
+        SyncDirection.download,
+        null,
+        trigger: SyncTrigger.manual,
+      );
+      await syncNotifier.waitUntilSyncQueueIdleForTesting();
+
+      expect(abortedPrompts, 1);
+      expect(fakeClient.uploadedDbPositions, isEmpty);
+      expect(fakeClient.uploadedAllPaths, isEmpty);
+    });
+
+    test(
+        'real Sync.syncData: remote changing AFTER direction check triggers 412 If-Match, skips pre-delete, keeps remote snapshot and local pending progress',
+        () async {
+      final book = await seedBookInLocalDb(
+        lastReadPosition: PdfLocator.encodePageCfi(10),
+      );
+
+      // 1. Round 1 upload establishes confirmed remote ETag.
+      await syncNotifier.syncData(
+        SyncDirection.upload,
+        null,
+        trigger: SyncTrigger.auto,
+      );
+      expect(fakeClient.uploadedDbPositions, [PdfLocator.encodePageCfi(10)]);
+      final remoteDbKey = 'anx/database$currentDbVersion.db';
+      final round1Etag = Prefs().lastUploadBookEtag!;
+
+      // Build a distinct Device B snapshot (Page 88) to inject mid-flight.
+      book.lastReadPosition = PdfLocator.encodePageCfi(88);
+      await bookDao.updateBook(book);
+      final deviceBSnapshotPath = await DBHelper.prepareUploadSnapshot();
+      final deviceBBytes = await File(deviceBSnapshotPath).readAsBytes();
+      await File(deviceBSnapshotPath).delete();
+
+      // 2. Device A advances locally to Page 55 via PdfPersistenceCoordinator.
+      PdfPersistenceCoordinator.instance.recordPendingProgress(
+        PendingPdfProgress(
+          book: book,
+          pageNumber: 55,
+          lastReadPosition: PdfLocator.encodePageCfi(55),
+          readingPercentage: 0.55,
+          updateTime: DateTime.now(),
+        ),
+      );
+      await PdfPersistenceCoordinator.instance.flushAll();
+      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+
+      // 3. Intercept right before DB PUT (AFTER determineSyncDirection already
+      //    confirmed round1Etag) and let Device B write Page 88 with a new ETag!
+      fakeClient.onBeforeDbPut = () {
+        fakeClient.seedRemoteDb(
+          remoteDbKey,
+          deviceBBytes,
+          mTime: DateTime.now(),
+          eTag: '"device-b-midflight-etag"',
+        );
+      };
+
+      int conflictPrompts = 0;
+      syncNotifier.testDirectionConflictHandler = (_, remoteDb) async {
+        conflictPrompts++;
+        expect(remoteDb.eTag, '"device-b-midflight-etag"');
+        return null; // User postpones resolution
+      };
+
+      await syncNotifier.syncData(
+        SyncDirection.upload,
+        null,
+        trigger: SyncTrigger.auto,
+      );
+
+      // Conditional PUT used If-Match: round1Etag with NO pre-delete, hit 412!
+      expect(fakeClient.removedPaths, isEmpty);
+      expect(fakeClient.lastDbPutIfMatch, round1Etag);
+      expect(fakeClient.lastDbPutReplace, isFalse);
+      expect(conflictPrompts, 1);
+
+      // Device B's remote snapshot (Page 88) is still intact, and Device A's
+      // local pending progress is still preserved for later conflict resolution.
+      expect(fakeClient.currentEtag(remoteDbKey), '"device-b-midflight-etag"');
+      expect(
+        await fakeClient.readBookPositionFromRemoteDb(remoteDbKey),
+        PdfLocator.encodePageCfi(88),
+      );
+      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+    });
+
+    test(
+        'real Sync.syncData: readProps 503 error aborts cleanly with zero deletes/uploads and preserves pending local progress',
+        () async {
+      final book = await seedBookInLocalDb(
+        lastReadPosition: PdfLocator.encodePageCfi(10),
+      );
+      PdfPersistenceCoordinator.instance.recordPendingProgress(
+        PendingPdfProgress(
+          book: book,
+          pageNumber: 55,
+          lastReadPosition: PdfLocator.encodePageCfi(55),
+          readingPercentage: 0.55,
+          updateTime: DateTime.now(),
+        ),
+      );
+      await PdfPersistenceCoordinator.instance.flushAll();
+      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+
+      // Simulate transient WebDAV 503 on readProps (NOT 404!).
+      fakeClient.readPropsError = DioException(
+        requestOptions: RequestOptions(path: 'anx/database$currentDbVersion.db'),
+        response: Response(
+          requestOptions:
+              RequestOptions(path: 'anx/database$currentDbVersion.db'),
+          statusCode: 503,
+          statusMessage: 'Service Unavailable',
+        ),
+        type: DioExceptionType.badResponse,
+      );
+
+      await syncNotifier.syncData(
+        SyncDirection.both,
+        null,
+        trigger: SyncTrigger.auto,
+      );
+      await syncNotifier.syncData(
+        SyncDirection.upload,
+        null,
+        trigger: SyncTrigger.auto,
+      );
+
+      expect(fakeClient.removedPaths, isEmpty);
+      expect(fakeClient.uploadedDbPositions, isEmpty);
+      expect(fakeClient.uploadedAllPaths, isEmpty);
+      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+    });
+  });
+}
+
+class _InMemorySyncClient implements SyncClientBase {
+  _InMemorySyncClient({required this.tempDir});
+
+  final Directory tempDir;
+  final Map<String, Uint8List> _files = {};
+  final Map<String, DateTime> _mTimes = {};
+  final Map<String, String?> _eTags = {};
+  final List<String> uploadedDbPositions = [];
+  final List<String> uploadedAllPaths = [];
+  final List<String> removedPaths = [];
+  int dbDownloadCount = 0;
+  int _etagCounter = 0;
+
+  String? lastDbPutIfMatch;
+  bool? lastDbPutIfNoneMatchAny;
+  bool? lastDbPutReplace;
+  void Function()? onBeforeDbPut;
+  Object? readPropsError;
+
+  Completer<void>? _pauseDbUploadStarted;
+  Completer<void>? _pauseDbUploadRelease;
+  Completer<void>? _pauseFileDownloadStarted;
+  Completer<void>? _pauseFileDownloadRelease;
+
+  Uint8List? rawFileBytes(String remotePath) => _files[_norm(remotePath)];
+  String? currentEtag(String remotePath) => _eTags[_norm(remotePath)];
+
+  Future<String?> readBookPositionFromRemoteDb(String remotePath) async {
+    final bytes = _files[_norm(remotePath)];
+    if (bytes == null) return null;
+    final inspectPath = p.join(
+      tempDir.path,
+      'cache',
+      'inspect_remote_${DateTime.now().microsecondsSinceEpoch}.db',
+    );
+    await File(inspectPath).writeAsBytes(bytes, flush: true);
+    final db = await databaseFactoryFfi.openDatabase(
+      inspectPath,
+      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+    );
+    try {
+      final rows = await db.query('tb_books', columns: ['last_read_position']);
+      if (rows.isEmpty) return null;
+      return rows.first['last_read_position'] as String?;
+    } finally {
+      await db.close();
+      await File(inspectPath).delete();
+    }
+  }
+
+  void pauseFirstDbUpload({
+    required Completer<void> started,
+    required Completer<void> release,
+  }) {
+    _pauseDbUploadStarted = started;
+    _pauseDbUploadRelease = release;
+  }
+
+  void pauseNextFileDownload({
+    required Completer<void> started,
+    required Completer<void> release,
+  }) {
+    _pauseFileDownloadStarted = started;
+    _pauseFileDownloadRelease = release;
+  }
+
+  void seedRemoteDb(
+    String remotePath,
+    Uint8List bytes, {
+    DateTime? mTime,
+    String? eTag,
+  }) {
+    final key = _norm(remotePath);
+    _files[key] = bytes;
+    _mTimes[key] = mTime ?? DateTime.now();
+    _eTags[key] = eTag ?? '"etag-${++_etagCounter}"';
+  }
+
+  void seedRemoteFile(String remotePath, Uint8List bytes) {
+    final key = _norm(remotePath);
+    _files[key] = bytes;
+    _mTimes[key] = DateTime.now();
+    _eTags[key] = '"etag-${++_etagCounter}"';
+  }
+
+  String _norm(String path) => path.startsWith('/') ? path.substring(1) : path;
+
+  @override
+  Future<void> ping() async {}
+
+  @override
+  Future<void> testFullCapabilities() async {}
+
+  @override
+  Future<void> mkdirAll(String path) async {}
+
+  @override
+  Future<bool> isExist(String path) async => true;
+
+  @override
+  Future<List<RemoteFile>> readDir(String path) async {
+    final prefix = _norm(path);
+    final dirPrefix = prefix.endsWith('/') ? prefix : '$prefix/';
+    final result = <RemoteFile>[];
+    for (final entry in _files.entries) {
+      if (!entry.key.startsWith(dirPrefix)) continue;
+      final rest = entry.key.substring(dirPrefix.length);
+      if (rest.isEmpty || rest.contains('/')) continue;
+      result.add(
+        RemoteFile(
+          path: entry.key,
+          name: rest,
+          isDir: false,
+          size: entry.value.length,
+          eTag: _eTags[entry.key],
+          mTime: _mTimes[entry.key],
+        ),
+      );
+    }
+    return result;
+  }
+
+  @override
+  Future<List<RemoteFile>> safeReadDir(String path) => readDir(path);
+
+  @override
+  Future<RemoteFile?> readProps(String path) async {
+    if (readPropsError != null) {
+      throw readPropsError!;
+    }
+    final key = _norm(path);
+    final bytes = _files[key];
+    if (bytes == null) return null;
+    return RemoteFile(
+      path: key,
+      name: p.basename(key),
+      isDir: false,
+      size: bytes.length,
+      eTag: _eTags[key],
+      mTime: _mTimes[key],
+    );
+  }
+
+  @override
+  Future<void> remove(String path) async {
+    final key = _norm(path);
+    removedPaths.add(key);
+    _files.remove(key);
+    _mTimes.remove(key);
+    _eTags.remove(key);
+  }
+
+  @override
+  Future<void> uploadFile(
+    String localPath,
+    String remotePath, {
+    bool replace = true,
+    String? ifMatchEtag,
+    bool ifNoneMatchAny = false,
+    void Function(int sent, int total)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    final key = _norm(remotePath);
+    final bytes = await File(localPath).readAsBytes();
+    onProgress?.call(0, bytes.length);
+
+    if (key.endsWith('.db')) {
+      lastDbPutIfMatch = ifMatchEtag;
+      lastDbPutIfNoneMatchAny = ifNoneMatchAny;
+      lastDbPutReplace = replace;
+
+      final beforeHook = onBeforeDbPut;
+      if (beforeHook != null) {
+        onBeforeDbPut = null;
+        beforeHook();
+      }
+
+      if (_pauseDbUploadStarted != null) {
+        final started = _pauseDbUploadStarted!;
+        final release = _pauseDbUploadRelease!;
+        _pauseDbUploadStarted = null;
+        _pauseDbUploadRelease = null;
+        if (!started.isCompleted) started.complete();
+        await release.future;
+      }
+
+      // Enforce WebDAV conditional PUT semantics (If-None-Match: * / If-Match).
+      if (ifNoneMatchAny && _files.containsKey(key)) {
+        throw SyncPreconditionFailedException(key, 'If-None-Match: * failed');
+      }
+      if (ifMatchEtag != null && ifMatchEtag.trim().isNotEmpty) {
+        final current = _eTags[key]?.trim();
+        if (current != ifMatchEtag.trim()) {
+          throw SyncPreconditionFailedException(
+            key,
+            'If-Match failed: expected=$ifMatchEtag actual=$current',
+          );
+        }
+      }
+    } else if (replace && !ifNoneMatchAny && ifMatchEtag == null) {
+      if (_files.containsKey(key)) {
+        removedPaths.add(key);
+      }
+    }
+
+    _files[key] = bytes;
+    _mTimes[key] = DateTime.now();
+    _eTags[key] = '"etag-${++_etagCounter}"';
+    uploadedAllPaths.add(key);
+
+    if (key.endsWith('.db')) {
+      final inspectPath = p.join(
+        tempDir.path,
+        'cache',
+        'inspect_${DateTime.now().microsecondsSinceEpoch}.db',
+      );
+      await File(inspectPath).writeAsBytes(bytes, flush: true);
+      final db = await databaseFactoryFfi.openDatabase(
+        inspectPath,
+        options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+      );
+      try {
+        final rows = await db.query('tb_books', columns: ['last_read_position']);
+        if (rows.isNotEmpty) {
+          uploadedDbPositions.add(rows.first['last_read_position'] as String);
+        }
+      } finally {
+        await db.close();
+        await File(inspectPath).delete();
+      }
+    }
+
+    onProgress?.call(bytes.length, bytes.length);
+  }
+
+  @override
+  Future<void> downloadFile(
+    String remotePath,
+    String localPath, {
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final key = _norm(remotePath);
+    final bytes = _files[key];
+    if (bytes == null) {
+      throw StateError('Remote file not found: $key');
+    }
+
+    onProgress?.call(0, bytes.length);
+
+    if (!key.endsWith('.db') && _pauseFileDownloadStarted != null) {
+      final started = _pauseFileDownloadStarted!;
+      final release = _pauseFileDownloadRelease!;
+      _pauseFileDownloadStarted = null;
+      _pauseFileDownloadRelease = null;
+      if (!started.isCompleted) started.complete();
+      await release.future;
+    }
+
+    final file = File(localPath);
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(bytes, flush: true);
+
+    if (key.endsWith('.db')) {
+      dbDownloadCount++;
+    }
+    onProgress?.call(bytes.length, bytes.length);
+  }
+
+  @override
+  String get protocolName => 'FakeSync';
+
+  @override
+  Map<String, dynamic> get config => const {};
+
+  @override
+  void updateConfig(Map<String, dynamic> newConfig) {}
+
+  @override
+  bool get isConfigured => true;
+}

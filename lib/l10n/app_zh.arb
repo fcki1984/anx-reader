@@ -953,5 +953,85 @@
   "notesJsonImportInvalid": "笔记 JSON 格式无效",
   "settingsSyncWebdavUrlHint": "请填写可写入的目录 URL。应用会在该目录下创建 anx/ 文件夹用于同步。",
   "settingsAdvancedTrustUserCertificates": "信任用户/自定义 CA 证书",
-  "settingsAdvancedTrustUserCertificatesDesc": "允许使用用户安装或自签名证书的 HTTPS（如私有 Nextcloud）。默认关闭；在不可信网络请保持关闭。"
+  "settingsAdvancedTrustUserCertificatesDesc": "允许使用用户安装或自签名证书的 HTTPS（如私有 Nextcloud）。默认关闭；在不可信网络请保持关闭。",
+  "pdfZoom": "缩放",
+  "pdfShowCoverAlone": "封面单独成页",
+  "pdfColorSepia": "护眼暖纸",
+  "pdfDarkInvertNotice": "夜间反色模式同样会反色彩色插图，可随时切回原色。",
+  "pdfEnterPasswordTitle": "请输入 PDF 密码",
+  "pdfPasswordHint": "密码",
+  "pdfNoToc": "此 PDF 暂无目录",
+  "pdfSearchSearching": "已找到 {count} 处（{percent}%）",
+  "@pdfSearchSearching": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfSearchCompletedCount": "共找到 {count} 处匹配",
+  "@pdfSearchCompletedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfSearchLimitReached": "已达结果上限（{count}+ 条），部分匹配未显示",
+  "@pdfSearchLimitReached": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfSearchCancelledSummary": "搜索已取消（已扫描 {percent}%，找到 {count} 处）",
+  "@pdfSearchCancelledSummary": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfSearchNoTextLayerShort": "无可检索文本层",
+  "pdfSearchNoTextLayerTitle": "此 PDF 无可检索文本层",
+  "pdfSearchNoTextLayerSubtitle": "该文档可能为纯图片或扫描版 PDF，无法进行全文搜索",
+  "pdfSearchZeroMatches": "0 处匹配",
+  "pdfSearchNoMatches": "未找到匹配内容",
+  "pdfSearchCancelled": "搜索已取消",
+  "pdfSearchFailed": "搜索出错",
+  "pdfCrossPageHighlightUnsupported": "当前版本仅支持单页持久化划线，跨页选区仍可复制、翻译与提问",
+  "pdfAnnotationAmbiguous": "页内存在多处相同摘录，无法唯一定位该标注，已跳转到对应页面",
+  "pdfAnnotationCrossPageUnsupported": "跨页标注暂不支持精确定位，已跳转到起始页",
+  "pdfAnnotationNoTextLayer": "当前页面无可检索文本层，已跳转到对应页面",
+  "pdfAnnotationNotFound": "标注原文定位失败，已保留笔记并跳转到对应页面",
+  "pdfTtsNoTextLayer": "当前页面无可供朗读的文本层（可能为扫描版 PDF）",
+  "pdfThumbnails": "缩略图",
+  "pdfRegionCapture": "区域截屏",
+  "pdfRegionCaptureHint": "拖动框选页面中的任意区域",
+  "pdfRegionCaptureAiPrompt": "请帮我解析《{bookTitle}》第 {page} 页中框选的图表或内容。",
+  "@pdfRegionCaptureAiPrompt": {
+    "placeholders": {
+      "bookTitle": {
+        "type": "String"
+      },
+      "page": {
+        "type": "int"
+      }
+    }
+  },
+  "pdfReflowMode": "纯文本重排",
+  "pdfReflowNoTextLayer": "当前页面无可提取的文本层（可能为扫描版 PDF）",
+  "pdfMarginCrop": "切白边",
+  "pdfMarginCropOff": "关闭",
+  "pdfMarginCropAuto": "自动",
+  "pdfMarginCropManual": "手动",
+  "pdfPrevPage": "上一页",
+  "pdfNextPage": "下一页"
 }

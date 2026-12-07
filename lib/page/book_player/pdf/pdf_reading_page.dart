@@ -1,0 +1,2426 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/book_note.dart';
+import 'package:anx_reader/enums/ai_chat_display_mode.dart';
+import 'package:anx_reader/enums/ai_panel_position.dart';
+import 'package:anx_reader/enums/page_turn_mode.dart';
+import 'package:anx_reader/enums/sync_direction.dart';
+import 'package:anx_reader/enums/sync_trigger.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/main.dart';
+import 'package:anx_reader/models/ai_quick_prompt_chip.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/models/bookmark.dart';
+import 'package:anx_reader/models/pdf_config.dart';
+import 'package:anx_reader/models/read_theme.dart';
+import 'package:anx_reader/models/search_result_model.dart';
+import 'package:anx_reader/models/toc_item.dart';
+import 'package:anx_reader/page/book_detail.dart';
+import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_annotation_manager.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_bottom_panels.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_color_filters.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_context_menu.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_drawer.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_progress_guard.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_thumbnail_grid.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_tts_adapter.dart';
+import 'package:anx_reader/providers/book_list.dart';
+import 'package:anx_reader/providers/book_notes.dart';
+import 'package:anx_reader/providers/book_toc.dart';
+import 'package:anx_reader/providers/bookmark.dart';
+import 'package:anx_reader/providers/chapter_content_bridge.dart';
+import 'package:anx_reader/providers/current_reading.dart';
+import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/providers/toc_search.dart';
+import 'package:anx_reader/service/ai/prompt_generate.dart';
+import 'package:anx_reader/service/pdf/pdf_margin_cropper.dart';
+import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
+import 'package:anx_reader/service/tts/models/tts_sentence.dart';
+import 'package:anx_reader/service/tts/tts_handler.dart';
+import 'package:anx_reader/utils/coordinates_to_part.dart';
+import 'package:anx_reader/utils/env_var.dart';
+import 'package:anx_reader/utils/log/common.dart';
+import 'package:anx_reader/utils/toast/common.dart';
+import 'package:anx_reader/utils/ui/status_bar.dart';
+import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
+import 'package:anx_reader/widgets/common/axis_flex.dart';
+import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/diagram.dart';
+import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/types_and_icons.dart';
+import 'package:anx_reader/widgets/reading_page/notes_widget.dart';
+import 'package:anx_reader/widgets/reading_page/tts_fab.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:iconsx_plus/iconsx_plus.dart';
+import 'package:pdfrx/pdfrx.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+enum _PdfBottomPanelType { none, notes, progress, style, tts }
+
+class _FlatOutlineEntry {
+  const _FlatOutlineEntry({
+    required this.title,
+    required this.href,
+    required this.pageNumber,
+    this.dest,
+  });
+
+  final String title;
+  final String href;
+  final int pageNumber;
+  final PdfDest? dest;
+}
+
+class PdfReadingPage extends ConsumerStatefulWidget {
+  const PdfReadingPage({
+    super.key,
+    required this.book,
+    this.cfi,
+    required this.initialThemes,
+    this.heroTag,
+  });
+
+  final Book book;
+  final String? cfi;
+  final List<ReadTheme> initialThemes;
+  final String? heroTag;
+
+  @override
+  ConsumerState<PdfReadingPage> createState() => PdfReadingPageState();
+}
+
+class PdfReadingPageState extends ConsumerState<PdfReadingPage>
+    with WidgetsBindingObserver
+    implements ActiveReaderBridge {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  final GlobalKey _viewerKey = GlobalKey();
+  final GlobalKey _captureBoundaryKey = GlobalKey();
+  final PdfViewerController _pdfController = PdfViewerController();
+  late final _TrackingPdfTextSearchSession _searchSession;
+  late final PdfAnnotationManager _annotationManager;
+  late final PdfTtsAdapter _ttsAdapter;
+  final FocusNode _readerFocusNode = FocusNode(debugLabel: 'pdf_reader_focus');
+  final Object _persistenceSessionToken = Object();
+
+  late Book _book;
+  late PdfConfig _pdfConfig;
+  late final PdfProgressSaveGuard _progressGuard;
+  late final BookList _bookListNotifier;
+
+  PdfDocument? _document;
+  bool _isDocumentReady = false;
+  bool _exitCommitScheduled = false;
+  bool _sessionPersistedData = false;
+  int _currentPage = 1;
+  int _totalPages = 0;
+  double _homeZoom = 1.0;
+
+  // Explicit search UI state & timing metrics
+  PdfSearchUiStatus _searchStatus = PdfSearchUiStatus.idle;
+  String? _searchErrorMessage;
+  bool _searchCancelledByUser = false;
+  Stopwatch? _searchStopwatch;
+  int? _firstSearchMatchMs;
+
+  List<_FlatOutlineEntry> _flatOutline = const [];
+  final Map<String, PdfDest> _outlineDestByHref = {};
+  String _chapterTitle = '';
+  String _chapterHref = '';
+
+  // Navigation history stack (for internal link / TOC jumps)
+  final List<int> _backHistory = [];
+  final List<int> _forwardHistory = [];
+  bool _showHistoryCapsule = false;
+
+  // UI chrome state
+  bool _chromeHidden = true;
+  _PdfBottomPanelType _activePanel = _PdfBottomPanelType.none;
+  final Stopwatch _readTimeWatch = Stopwatch();
+  DateTime? _sessionStart;
+  Timer? _awakeTimer;
+  Timer? _progressSaveTimer;
+  Timer? _searchSyncTimer;
+
+  // Existing annotation tap context menu state
+  BookNote? _tappedNote;
+  Offset? _tappedNoteAnchor;
+
+  // Phase 3: region capture overlay & auto-crop bounds cache
+  bool _isRegionCaptureActive = false;
+  final Map<int, Rect> _autoCropBoundsCache = {};
+  int _cropApplyToken = 0;
+
+  // AI chat panel state
+  Widget? _aiChat;
+  final GlobalKey<AiChatStreamState> _aiChatKey = GlobalKey<AiChatStreamState>();
+  static const double _aiChatMinWidth = 240;
+  static const double _aiChatMinHeight = 200;
+  late double _aiChatWidth;
+  late double _aiChatHeight;
+
+  @override
+  Book get book => _book;
+
+  @override
+  String get chapterTitle =>
+      _chapterTitle.isNotEmpty ? _chapterTitle : 'Page $_currentPage';
+
+  double get _percentage =>
+      _totalPages > 0 ? (_currentPage / _totalPages).clamp(0.0, 1.0) : 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _book = widget.book;
+    _pdfConfig = Prefs().pdfConfig;
+    final pendingProgress =
+        PdfPersistenceCoordinator.instance.pendingProgressForBook(_book.id);
+    _progressGuard = PdfProgressSaveGuard(
+      rawLastReadPosition:
+          pendingProgress?.lastReadPosition ?? widget.book.lastReadPosition,
+      targetedCfi: widget.cfi,
+    );
+    _bookListNotifier = ref.read(bookListProvider.notifier);
+    _currentPage = _progressGuard.initialPageNumber;
+    _aiChatWidth = Prefs().aiPanelWidth;
+    _aiChatHeight = Prefs().aiPanelHeight;
+
+    _annotationManager = PdfAnnotationManager();
+    _annotationManager.addListener(_onAnnotationsUpdated);
+
+    _searchSession = _TrackingPdfTextSearchSession(
+      _pdfController,
+      contextLength: 60,
+      useCompactText: true,
+    );
+    _searchSession.addListener(_onSearchSessionChanged);
+
+    _ttsAdapter = PdfTtsAdapter(
+      annotationManager: _annotationManager,
+      getDocument: () => _document,
+      getCurrentPage: () => _currentPage,
+      onGoToPage: (page) => _goToPageInternal(page, recordHistory: false),
+      onEnsureRectVisible: (page, rect) async {
+        if (!_pdfController.isReady) return;
+        await _pdfController.goToRectInsidePage(
+          pageNumber: page,
+          rect: rect,
+          anchor: PdfPageAnchor.center,
+        );
+      },
+    );
+
+    ActiveReaderRegistry.attach(this);
+    PdfPersistenceCoordinator.instance.registerActiveSession(
+      _persistenceSessionToken,
+      _capturePersistenceSnapshot,
+    );
+    if (pendingProgress != null ||
+        PdfPersistenceCoordinator.instance.pendingReadingTimeForBook(_book.id) !=
+            null) {
+      // Retry any cross-page pending SQLite writes retained from a previous exit.
+      unawaited(PdfPersistenceCoordinator.instance.flushAll());
+    }
+    WidgetsBinding.instance.addObserver(this);
+
+    if (Prefs().hideStatusBar) {
+      hideStatusBar();
+    }
+    _readTimeWatch.start();
+    _sessionStart = DateTime.now();
+    _setAwakeTimer(Prefs().awakeTime);
+
+    _loadInitialAnnotations();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _readerFocusNode.requestFocus();
+      }
+    });
+  }
+
+  Future<void> _loadInitialAnnotations() async {
+    try {
+      final notes = await bookNoteDao.selectBookNotesByBookId(_book.id);
+      if (!mounted) return;
+      _annotationManager.setNotes(notes);
+    } catch (e, s) {
+      AnxLog.warning('PdfReadingPage: failed to load book notes: $e', s);
+    }
+  }
+
+  void _onAnnotationsUpdated() {
+    if (_pdfController.isReady) {
+      _pdfController.invalidate();
+    }
+  }
+
+  Future<void> _setAwakeTimer(int minutes) async {
+    _awakeTimer?.cancel();
+    _awakeTimer = null;
+    WakelockPlus.enable();
+    if (minutes <= 0) return;
+    _awakeTimer = Timer(Duration(minutes: minutes), () {
+      WakelockPlus.disable();
+      _awakeTimer = null;
+    });
+  }
+
+  void _resetAwakeTimer() {
+    _setAwakeTimer(Prefs().awakeTime);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    switch (state) {
+      case AppLifecycleState.resumed:
+        if (!_readTimeWatch.isRunning) {
+          _readTimeWatch.start();
+        }
+        _sessionStart ??= DateTime.now();
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        if (_readTimeWatch.isRunning) {
+          _readTimeWatch.stop();
+        }
+        if (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden ||
+            state == AppLifecycleState.detached) {
+          // Flush into the shared app-level persistence coordinator so root
+          // background sync (main.dart -> Sync.syncData) strictly awaits this
+          // SQLite write before snapshotting the DB.
+          unawaited(PdfPersistenceCoordinator.instance.flushAll());
+        }
+    }
+  }
+
+  /// Synchronously hands off any dirty reading progress and accumulated reading
+  /// time to the app-level [PdfPersistenceCoordinator] without mutating [_book]
+  /// until SQLite confirms the write.
+  PdfActiveSessionSnapshot _capturePersistenceSnapshot({
+    int minReadingSeconds = 5,
+  }) {
+    PendingPdfReadingTime? readingTime;
+    if (!_progressGuard.isPasswordCancelled) {
+      final elapsed = _readTimeWatch.elapsed.inSeconds;
+      if (elapsed >= minReadingSeconds) {
+        readingTime = PendingPdfReadingTime(
+          bookId: _book.id,
+          readingSeconds: elapsed,
+          startedAt: _sessionStart,
+        );
+        _readTimeWatch.reset();
+        _sessionStart = _readTimeWatch.isRunning ? DateTime.now() : null;
+      }
+    }
+
+    PendingPdfProgress? progress;
+    if (_progressGuard.needsPersistence) {
+      final pageToSave = _progressGuard.currentPage;
+      final encodedCfi = PdfLocator.encodePageCfi(pageToSave);
+      final pct = _progressGuard.readingPercentage;
+      progress = PendingPdfProgress(
+        book: _book,
+        pageNumber: pageToSave,
+        lastReadPosition: encodedCfi,
+        readingPercentage: pct,
+        updateTime: DateTime.now(),
+        onCommitted: () {
+          _sessionPersistedData = true;
+          _progressGuard.markSaveSucceeded(pageToSave);
+          try {
+            _bookListNotifier.refresh();
+          } catch (_) {}
+        },
+      );
+    }
+
+    return PdfActiveSessionSnapshot(
+      progress: progress,
+      readingTime: readingTime,
+    );
+  }
+
+  void _scheduleProgressSave() {
+    if (!_progressGuard.shouldPersistProgress) return;
+    _progressSaveTimer?.cancel();
+    _progressSaveTimer = Timer(
+      const Duration(milliseconds: 600),
+      () => unawaited(PdfPersistenceCoordinator.instance.flushAll()),
+    );
+  }
+
+  /// Called once the route has actually popped (top back button, Android system
+  /// back, iOS native edge-swipe back, or password cancel). Preserves native
+  /// route gestures while handing pending state to the app-level coordinator
+  /// (so retry state survives page disposal) and coalescing WebDAV upload.
+  void _onRoutePopped() {
+    if (_exitCommitScheduled) return;
+    _exitCommitScheduled = true;
+
+    _progressSaveTimer?.cancel();
+    _readTimeWatch.stop();
+
+    final wasPasswordCancelled = _progressGuard.isPasswordCancelled;
+    final finalSnapshot = _capturePersistenceSnapshot(minReadingSeconds: 1);
+    if (finalSnapshot.progress != null) {
+      PdfPersistenceCoordinator.instance
+          .recordPendingProgress(finalSnapshot.progress!);
+    }
+    if (finalSnapshot.readingTime != null) {
+      PdfPersistenceCoordinator.instance
+          .recordPendingReadingTime(finalSnapshot.readingTime!);
+    }
+    PdfPersistenceCoordinator.instance
+        .unregisterActiveSession(_persistenceSessionToken);
+
+    unawaited(
+      _finalizeExitPersistence(wasPasswordCancelled: wasPasswordCancelled),
+    );
+  }
+
+  Future<void> _finalizeExitPersistence({
+    required bool wasPasswordCancelled,
+  }) async {
+    try {
+      await audioHandler.stop();
+    } catch (_) {}
+
+    final flushResult = await PdfPersistenceCoordinator.instance.flushAll();
+    if (flushResult.wroteAnyData) {
+      _sessionPersistedData = true;
+    }
+    if (!wasPasswordCancelled &&
+        flushResult.allSucceeded &&
+        _sessionPersistedData) {
+      try {
+        await Sync().syncData(
+          SyncDirection.upload,
+          null,
+          trigger: SyncTrigger.auto,
+        );
+      } catch (e, s) {
+        AnxLog.warning('PdfReadingPage: post-exit WebDAV sync failed: $e', s);
+      }
+    }
+  }
+
+  void _handleBackNavigation() {
+    if (mounted) {
+      Navigator.of(context).maybePop();
+    }
+  }
+
+  @override
+  void dispose() {
+    ActiveReaderRegistry.detach(this);
+    WidgetsBinding.instance.removeObserver(this);
+    _awakeTimer?.cancel();
+    _progressSaveTimer?.cancel();
+    _searchSyncTimer?.cancel();
+    WakelockPlus.disable();
+    showStatusBar();
+    _searchSession.removeListener(_onSearchSessionChanged);
+    _searchSession.dispose();
+    _annotationManager.removeListener(_onAnnotationsUpdated);
+    _annotationManager.dispose();
+    _readerFocusNode.dispose();
+
+    // Ensure exit commit runs even if popped without PopScope callback.
+    _onRoutePopped();
+    super.dispose();
+  }
+
+  // ==================== Document Ready & Outline ====================
+
+  Future<void> _onViewerReady(
+    PdfDocument document,
+    PdfViewerController controller,
+  ) async {
+    if (!mounted) return;
+    _document = document;
+    _totalPages = document.pages.length;
+    _homeZoom = controller.currentZoom;
+    _annotationManager.attachDocument(document);
+
+    final targetPage = _progressGuard.onDocumentReady(_totalPages);
+    setState(() {
+      _isDocumentReady = _totalPages > 0;
+      _currentPage = targetPage;
+    });
+
+    if (controller.pageNumber != targetPage && _totalPages > 0) {
+      await controller.goToPage(
+        pageNumber: targetPage,
+        duration: Duration.zero,
+      );
+    }
+
+    // If opened with a selection anchor (from note/search), resolve via the
+    // exact same safe single-page resolution pipeline used by rendering.
+    if (_progressGuard.isTargetedOpen && widget.cfi != null) {
+      await _jumpToSelectionLocation(widget.cfi!, recordHistory: false);
+    }
+
+    _registerChapterContentBridge();
+    await _loadOutline(document);
+    _updateCurrentChapterAndReadingState();
+    if (_pdfConfig.marginCropMode != PdfMarginCropMode.off) {
+      unawaited(_applyMarginCropForPage(targetPage));
+    }
+  }
+
+  Future<void> _loadOutline(PdfDocument document) async {
+    try {
+      final outlineNodes = await document.loadOutline();
+      if (!mounted) return;
+      final flat = <_FlatOutlineEntry>[];
+      _outlineDestByHref.clear();
+      int counter = 0;
+
+      List<TocItem> mapNodes(List<PdfOutlineNode> nodes, int level) {
+        final list = <TocItem>[];
+        for (final node in nodes) {
+          final id = 'pdf_toc_${counter++}';
+          final dest = node.dest;
+          final pageNum = dest?.pageNumber ?? 0;
+          final href = pageNum > 0
+              ? PdfLocator.encodeDestHref(pageNum)
+              : 'pdf-dest:p=1&id=$id';
+          if (dest != null) {
+            _outlineDestByHref[href] = dest;
+          }
+          if (pageNum > 0) {
+            flat.add(
+              _FlatOutlineEntry(
+                title: node.title,
+                href: href,
+                pageNumber: pageNum,
+                dest: dest,
+              ),
+            );
+          }
+          final startPct = (_totalPages > 0 && pageNum > 0)
+              ? ((pageNum - 1) / _totalPages).clamp(0.0, 1.0)
+              : 0.0;
+          list.add(
+            TocItem(
+              id: id,
+              href: href,
+              label: node.title,
+              level: level,
+              startPage: pageNum,
+              startPercentage: startPct,
+              subitems: mapNodes(node.children, level + 1),
+            ),
+          );
+        }
+        return list;
+      }
+
+      final tocItems = mapNodes(outlineNodes, 0);
+      flat.sort((a, b) => a.pageNumber.compareTo(b.pageNumber));
+      _flatOutline = flat;
+      ref.read(bookTocProvider.notifier).setToc(tocItems);
+    } catch (e, s) {
+      AnxLog.warning('PdfReadingPage: loadOutline failed: $e', s);
+      if (mounted) {
+        ref.read(bookTocProvider.notifier).setToc(const []);
+      }
+    }
+  }
+
+  void _onPageChanged(int? pageNumber) {
+    if (!mounted || pageNumber == null || pageNumber < 1) return;
+    if (_totalPages > 0 && pageNumber > _totalPages) return;
+    if (_currentPage == pageNumber && _progressGuard.isDocumentReady) return;
+
+    _progressGuard.onPageChanged(pageNumber);
+    setState(() {
+      _currentPage = pageNumber;
+    });
+    _updateCurrentChapterAndReadingState();
+    _scheduleProgressSave();
+    if (_pdfConfig.marginCropMode == PdfMarginCropMode.auto) {
+      unawaited(_applyMarginCropForPage(pageNumber));
+    }
+  }
+
+  void _updateCurrentChapterAndReadingState() {
+    _FlatOutlineEntry? active;
+    for (final entry in _flatOutline) {
+      if (entry.pageNumber <= _currentPage) {
+        active = entry;
+      } else {
+        break;
+      }
+    }
+    final resolvedTitle =
+        active?.title.trim().isNotEmpty == true ? active!.title.trim() : 'Page $_currentPage';
+    final resolvedHref = active?.href ?? PdfLocator.encodeDestHref(_currentPage);
+
+    if (mounted) {
+      setState(() {
+        _chapterTitle = resolvedTitle;
+        _chapterHref = resolvedHref;
+      });
+    } else {
+      _chapterTitle = resolvedTitle;
+      _chapterHref = resolvedHref;
+    }
+
+    if (mounted) {
+      ref.read(currentReadingProvider.notifier).update(
+            cfi: PdfLocator.encodePageCfi(_currentPage),
+            percentage: _percentage,
+            chapterTitle: resolvedTitle,
+            chapterHref: resolvedHref,
+            chapterCurrentPage: _currentPage,
+            chapterTotalPages: _totalPages,
+          );
+    }
+  }
+
+  // ==================== AI Chapter Content Bridge ====================
+
+  void _registerChapterContentBridge() {
+    ref.read(chapterContentBridgeProvider.notifier).state =
+        ChapterContentHandlers(
+      fetchCurrentChapter: ({int? maxCharacters}) =>
+          _extractCurrentChapterText(maxCharacters: maxCharacters),
+      fetchChapterByHref: (href, {int? maxCharacters}) =>
+          _extractChapterTextByHref(href, maxCharacters: maxCharacters),
+    );
+  }
+
+  Future<String> _extractCurrentChapterText({int? maxCharacters}) async {
+    final doc = _document;
+    if (doc == null || _totalPages <= 0) return '';
+
+    int startPage = _currentPage;
+    int endPage = _currentPage;
+
+    if (_flatOutline.isNotEmpty) {
+      int activeIdx = -1;
+      for (int i = 0; i < _flatOutline.length; i++) {
+        if (_flatOutline[i].pageNumber <= _currentPage) {
+          activeIdx = i;
+        } else {
+          break;
+        }
+      }
+      if (activeIdx >= 0) {
+        startPage = _flatOutline[activeIdx].pageNumber;
+        final nextPage = activeIdx + 1 < _flatOutline.length
+            ? _flatOutline[activeIdx + 1].pageNumber - 1
+            : _totalPages;
+        endPage = math.max(startPage, nextPage);
+      }
+    } else {
+      startPage = math.max(1, _currentPage - 1);
+      endPage = math.min(_totalPages, _currentPage + 2);
+    }
+
+    // Cap page span so huge outline-less sections cannot stall extraction.
+    const maxPagesPerExtract = 15;
+    if (endPage - startPage + 1 > maxPagesPerExtract) {
+      startPage = math.max(startPage, _currentPage - 2);
+      endPage = math.min(_totalPages, startPage + maxPagesPerExtract - 1);
+    }
+
+    return _extractPageRangeText(
+      startPage,
+      endPage,
+      maxCharacters: maxCharacters ?? 12000,
+    );
+  }
+
+  Future<String> _extractChapterTextByHref(
+    String href, {
+    int? maxCharacters,
+  }) async {
+    if (_document == null || _totalPages <= 0) return '';
+    final page = PdfLocator.extractPageNumber(href, maxPage: _totalPages);
+    if (page == null) return '';
+
+    int endPage = math.min(_totalPages, page + 4);
+    final idx = _flatOutline.indexWhere((e) => e.href == href);
+    if (idx >= 0 && idx + 1 < _flatOutline.length) {
+      final nextStart = _flatOutline[idx + 1].pageNumber - 1;
+      endPage = math.min(math.max(page, nextStart), page + 14);
+    }
+
+    return _extractPageRangeText(
+      page,
+      endPage,
+      maxCharacters: maxCharacters ?? 12000,
+    );
+  }
+
+  Future<String> _extractPageRangeText(
+    int startPage,
+    int endPage, {
+    int? maxCharacters,
+  }) async {
+    final buf = StringBuffer();
+    for (int p = startPage; p <= endPage; p++) {
+      final pageText = await _annotationManager.loadPageStructuredText(p);
+      final text = pageText?.fullText.trim() ?? '';
+      if (text.isEmpty) continue;
+      if (buf.isNotEmpty) buf.write('\n\n');
+      buf.write('[Page $p]\n');
+      buf.write(text);
+      if (maxCharacters != null && buf.length >= maxCharacters) {
+        return buf.toString().substring(0, maxCharacters);
+      }
+    }
+    return buf.toString();
+  }
+
+  // ==================== Navigation & History ====================
+
+  void _pushHistory(int fromPage) {
+    if (fromPage < 1 || fromPage == _currentPage && _backHistory.isNotEmpty && _backHistory.last == fromPage) {
+      return;
+    }
+    _backHistory.add(fromPage);
+    if (_backHistory.length > 50) {
+      _backHistory.removeAt(0);
+    }
+    _forwardHistory.clear();
+    if (mounted) {
+      setState(() => _showHistoryCapsule = true);
+    }
+  }
+
+  Future<void> _goBackHistory() async {
+    if (_backHistory.isEmpty || !_pdfController.isReady) return;
+    final target = _backHistory.removeLast();
+    _forwardHistory.add(_currentPage);
+    await _goToPageInternal(target, recordHistory: false);
+    if (mounted) {
+      setState(() {
+        _showHistoryCapsule = _backHistory.isNotEmpty || _forwardHistory.isNotEmpty;
+      });
+    }
+  }
+
+  Future<void> _goForwardHistory() async {
+    if (_forwardHistory.isEmpty || !_pdfController.isReady) return;
+    final target = _forwardHistory.removeLast();
+    _backHistory.add(_currentPage);
+    await _goToPageInternal(target, recordHistory: false);
+    if (mounted) {
+      setState(() {
+        _showHistoryCapsule = _backHistory.isNotEmpty || _forwardHistory.isNotEmpty;
+      });
+    }
+  }
+
+  Future<void> _goToPageInternal(
+    int pageNumber, {
+    bool recordHistory = true,
+    bool explicitUserAction = true,
+  }) async {
+    if (!_pdfController.isReady || _totalPages <= 0) return;
+    final clamped = pageNumber.clamp(1, _totalPages);
+    if (explicitUserAction) {
+      _progressGuard.onPageChanged(clamped, explicitUserAction: true);
+    }
+    if (recordHistory && (clamped - _currentPage).abs() > 1) {
+      _pushHistory(_currentPage);
+    }
+    await _pdfController.goToPage(pageNumber: clamped);
+  }
+
+  Future<void> _goToHref(String href) async {
+    if (!_pdfController.isReady || _totalPages <= 0) return;
+    final dest = _outlineDestByHref[href];
+    if (dest != null) {
+      _progressGuard.onPageChanged(dest.pageNumber, explicitUserAction: true);
+      if ((dest.pageNumber - _currentPage).abs() > 1) {
+        _pushHistory(_currentPage);
+      }
+      await _pdfController.goToDest(dest);
+      return;
+    }
+    final page = PdfLocator.extractPageNumber(href, maxPage: _totalPages);
+    if (page != null) {
+      await _goToPageInternal(page);
+    }
+  }
+
+  void _prevPage() {
+    if (!_pdfController.isReady || _totalPages <= 0) return;
+    final step = _pdfConfig.viewMode == PdfViewMode.facingPages ? 2 : 1;
+    final target = (_currentPage - step).clamp(1, _totalPages);
+    if (target != _currentPage) {
+      _progressGuard.onPageChanged(target, explicitUserAction: true);
+      _pdfController.goToPage(pageNumber: target);
+    }
+  }
+
+  void _nextPage() {
+    if (!_pdfController.isReady || _totalPages <= 0) return;
+    final step = _pdfConfig.viewMode == PdfViewMode.facingPages ? 2 : 1;
+    final target = (_currentPage + step).clamp(1, _totalPages);
+    if (target != _currentPage) {
+      _progressGuard.onPageChanged(target, explicitUserAction: true);
+      _pdfController.goToPage(pageNumber: target);
+    }
+  }
+
+  void _prevChapter() {
+    if (_flatOutline.isEmpty) {
+      _prevPage();
+      return;
+    }
+    for (int i = _flatOutline.length - 1; i >= 0; i--) {
+      if (_flatOutline[i].pageNumber < _currentPage) {
+        _goToHref(_flatOutline[i].href);
+        return;
+      }
+    }
+    _goToPageInternal(1);
+  }
+
+  void _nextChapter() {
+    if (_flatOutline.isEmpty) {
+      _nextPage();
+      return;
+    }
+    for (final entry in _flatOutline) {
+      if (entry.pageNumber > _currentPage) {
+        _goToHref(entry.href);
+        return;
+      }
+    }
+    _goToPageInternal(_totalPages);
+  }
+
+  // ==================== Search Sync ====================
+
+  void _startSearch(String query) {
+    if (!_isDocumentReady) return;
+    _searchCancelledByUser = false;
+    _searchErrorMessage = null;
+    _firstSearchMatchMs = null;
+    _searchStopwatch = Stopwatch()..start();
+
+    setState(() {
+      _searchStatus = PdfSearchUiStatus.searching;
+    });
+    ref.read(tocSearchProvider.notifier).start(query);
+    _searchSession.startTextSearch(
+      query,
+      caseInsensitive: true,
+      goToFirstMatch: false,
+      searchImmediately: true,
+      startPageNumber: _currentPage,
+      maxResults: 500,
+    );
+  }
+
+  void _cancelSearch() {
+    if (!_searchSession.isSearching) return;
+    _searchCancelledByUser = true;
+    _searchSyncTimer?.cancel();
+    _searchStopwatch?.stop();
+    _searchSession.stopTextSearch();
+    setState(() {
+      _searchStatus = PdfSearchUiStatus.cancelled;
+    });
+    _syncSearchResultsToProvider();
+  }
+
+  void _clearSearch() {
+    _searchCancelledByUser = false;
+    _searchErrorMessage = null;
+    _firstSearchMatchMs = null;
+    _searchStopwatch?.stop();
+    _searchStopwatch = null;
+    _searchSyncTimer?.cancel();
+    _searchSession.resetTextSearch();
+    setState(() {
+      _searchStatus = PdfSearchUiStatus.idle;
+    });
+    ref.read(tocSearchProvider.notifier).clear();
+  }
+
+  void _onSearchSessionChanged() {
+    if (_searchCancelledByUser) return;
+    if (_firstSearchMatchMs == null && _searchSession.matches.isNotEmpty) {
+      _firstSearchMatchMs = _searchStopwatch?.elapsedMilliseconds;
+    }
+    _searchSyncTimer?.cancel();
+    if (!_searchSession.isSearching) {
+      _syncSearchResultsToProvider();
+      return;
+    }
+    _searchSyncTimer = Timer(
+      const Duration(milliseconds: 120),
+      _syncSearchResultsToProvider,
+    );
+  }
+
+  void _syncSearchResultsToProvider() {
+    if (!mounted) return;
+    final query = ref.read(tocSearchProvider).query;
+    if (query == null || query.isEmpty) return;
+
+    final matches = _searchSession.matches;
+    final grouped = <int, List<SearchResultSubitemModel>>{};
+
+    for (final match in matches) {
+      final relStart = (match.start - match.contextStart)
+          .clamp(0, match.contextText.length);
+      final relEnd = (match.end - match.contextStart)
+          .clamp(relStart, match.contextText.length);
+
+      final pre = match.contextText.substring(0, relStart).replaceAll('\n', ' ');
+      final matched =
+          match.contextText.substring(relStart, relEnd).replaceAll('\n', ' ');
+      final post = match.contextText.substring(relEnd).replaceAll('\n', ' ');
+
+      grouped.putIfAbsent(match.pageNumber, () => []).add(
+            SearchResultSubitemModel(
+              cfi: PdfLocator.encodeSelectionAnchor(
+                startPage: match.pageNumber,
+                startOffset: match.start,
+                endOffset: match.end,
+              ),
+              pre: pre,
+              match: matched,
+              post: post,
+            ),
+          );
+    }
+
+    final pageNumbers = grouped.keys.toList()..sort();
+    final models = <SearchResultModel>[
+      for (final pageNum in pageNumbers)
+        SearchResultModel(
+          label: 'Page $pageNum',
+          cfi: PdfLocator.encodePageCfi(pageNum),
+          subitems: grouped[pageNum]!,
+        ),
+    ];
+
+    final notifier = ref.read(tocSearchProvider.notifier);
+    notifier.start(query);
+    for (final model in models) {
+      notifier.addResult(model);
+    }
+
+    // Do NOT force progress to 1.0 when search stopped prematurely (limit
+    // reached, cancelled, or error); report exact upstream completion status.
+    final double progress;
+    final PdfSearchUiStatus nextStatus;
+    String? errorMsg;
+
+    if (_searchCancelledByUser) {
+      progress = (_searchSession.searchProgress ?? 0.0).clamp(0.0, 0.99);
+      nextStatus = PdfSearchUiStatus.cancelled;
+    } else if (_searchSession.searchError != null) {
+      progress = (_searchSession.searchProgress ?? 0.0).clamp(0.0, 0.99);
+      nextStatus = PdfSearchUiStatus.error;
+      errorMsg = _searchSession.searchError.toString();
+    } else if (_searchSession.isSearching) {
+      progress = (_searchSession.searchProgress ?? 0.0).clamp(0.0, 0.99);
+      nextStatus = PdfSearchUiStatus.searching;
+    } else if (_searchSession.isResultLimitReached) {
+      progress = (_searchSession.searchProgress ?? 0.0).clamp(0.0, 0.99);
+      nextStatus = PdfSearchUiStatus.resultLimitReached;
+    } else if (_searchSession.isSearchComplete) {
+      progress = 1.0;
+      if (matches.isNotEmpty) {
+        nextStatus = PdfSearchUiStatus.completedWithMatches;
+      } else if (_searchSession.confirmedNoTextLayer) {
+        // Only report noTextLayer when EVERY page in the document was scanned
+        // during this search and confirmed empty (prevents false positives on
+        // hybrid PDFs with scanned covers and selectable interior pages).
+        nextStatus = PdfSearchUiStatus.noTextLayer;
+      } else {
+        nextStatus = PdfSearchUiStatus.noMatches;
+      }
+    } else {
+      progress = (_searchSession.searchProgress ?? 0.0).clamp(0.0, 0.99);
+      nextStatus = matches.isNotEmpty
+          ? PdfSearchUiStatus.completedWithMatches
+          : PdfSearchUiStatus.noMatches;
+    }
+
+    notifier.updateProgress(progress);
+
+    if (!_searchSession.isSearching && _searchStopwatch?.isRunning == true) {
+      _searchStopwatch!.stop();
+      AnxLog.info(
+        'PdfSearch completed: status=$nextStatus, matches=${matches.length}, '
+        'firstMatchMs=$_firstSearchMatchMs, totalMs=${_searchStopwatch!.elapsedMilliseconds}',
+      );
+    }
+
+    setState(() {
+      _searchStatus = nextStatus;
+      _searchErrorMessage = errorMsg;
+    });
+  }
+
+  // ==================== Bookmarks ====================
+
+  BookmarkModel? _findCurrentPageBookmark(List<BookmarkModel> bookmarks) {
+    for (final bm in bookmarks) {
+      final page = PdfLocator.extractPageNumber(bm.cfi, maxPage: _totalPages);
+      if (page == _currentPage) return bm;
+    }
+    return null;
+  }
+
+  Future<void> _toggleCurrentPageBookmark(List<BookmarkModel> bookmarks) async {
+    if (!_isDocumentReady || _totalPages <= 0) return;
+    final existing = _findCurrentPageBookmark(bookmarks);
+    if (existing != null && existing.id != null) {
+      ref
+          .read(BookmarkProvider(_book.id).notifier)
+          .removeBookmark(id: existing.id);
+      return;
+    }
+
+    String snippet = 'Page $_currentPage';
+    final pageText =
+        await _annotationManager.loadPageStructuredText(_currentPage);
+    if (pageText != null) {
+      final cleaned =
+          pageText.fullText.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (cleaned.isNotEmpty) {
+        snippet = cleaned.length > 80 ? '${cleaned.substring(0, 80)}…' : cleaned;
+      }
+    }
+
+    final now = DateTime.now();
+    await ref.read(BookmarkProvider(_book.id).notifier).addBookmark(
+          BookmarkModel(
+            bookId: _book.id,
+            content: snippet,
+            cfi: PdfLocator.encodePageCfi(_currentPage),
+            chapter: chapterTitle,
+            percentage: _percentage,
+            createTime: now,
+            updateTime: now,
+          ),
+        );
+  }
+
+  // ==================== Password Dialog ====================
+
+  Future<String?> _requestPassword() async {
+    if (!mounted) return null;
+    final controller = TextEditingController();
+    final password = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text(L10n.of(ctx).pdfEnterPasswordTitle),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          obscureText: true,
+          decoration: InputDecoration(
+            hintText: L10n.of(ctx).pdfPasswordHint,
+          ),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: Text(L10n.of(ctx).commonCancel),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, controller.text),
+            child: Text(L10n.of(ctx).commonOk),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (password == null) {
+      _progressGuard.onPasswordCancelled();
+      if (mounted) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) Navigator.of(context).pop();
+        });
+      }
+    }
+    return password;
+  }
+
+  // ==================== Tap & Keyboard Arbitration ====================
+
+  bool _onGeneralTap(
+    BuildContext context,
+    PdfViewerController controller,
+    PdfViewerGeneralTapHandlerDetails details,
+  ) {
+    _resetAwakeTimer();
+
+    if (_tappedNote != null) {
+      setState(() {
+        _tappedNote = null;
+        _tappedNoteAnchor = null;
+      });
+      return true;
+    }
+
+    if (details.type != PdfViewerGeneralTapType.tap) {
+      return false;
+    }
+
+    if (details.tapOn == PdfViewerPart.selectedText) {
+      return false;
+    }
+
+    // If a text selection is active, tap clears selection first rather than
+    // turning pages.
+    if (controller.isReady &&
+        controller.textSelectionDelegate.hasSelectedText) {
+      controller.textSelectionDelegate.clearTextSelection();
+      return true;
+    }
+
+    // Check if the user tapped on an existing persistent highlight/underline.
+    if (controller.isReady && _document != null) {
+      final hit = _hitTestAnnotationAt(details.documentPosition);
+      if (hit != null) {
+        setState(() {
+          _tappedNote = hit.note;
+          _tappedNoteAnchor = details.localPosition;
+        });
+        return true;
+      }
+    }
+
+    // Apply Anx tap zones (respecting zoom state to avoid accidental page turns).
+    final renderBox =
+        _viewerKey.currentContext?.findRenderObject() as RenderBox?;
+    final size = renderBox?.size ?? MediaQuery.of(context).size;
+    if (size.width <= 0 || size.height <= 0) return false;
+
+    final normX = (details.localPosition.dx / size.width).clamp(0.0, 1.0);
+    final normY = (details.localPosition.dy / size.height).clamp(0.0, 1.0);
+    final action = _resolveTapZoneAction(normX, normY);
+
+    final isZoomedIn =
+        controller.isReady && controller.currentZoom > (_homeZoom + 0.15);
+
+    switch (action) {
+      case PageTurningType.menu:
+        _toggleChrome(_chromeHidden);
+        return true;
+      case PageTurningType.prev:
+        if (!isZoomedIn) {
+          _prevPage();
+          return true;
+        }
+        return false;
+      case PageTurningType.next:
+        if (!isZoomedIn) {
+          _nextPage();
+          return true;
+        }
+        return false;
+      case PageTurningType.none:
+        return false;
+    }
+  }
+
+  ResolvedPdfAnnotation? _hitTestAnnotationAt(Offset documentPosition) {
+    final doc = _document;
+    if (doc == null || !_pdfController.isReady) return null;
+    final pageLayouts = _pdfController.layout.pageLayouts;
+    for (int i = 0; i < pageLayouts.length && i < doc.pages.length; i++) {
+      final rect = pageLayouts[i];
+      if (!rect.contains(documentPosition)) continue;
+      final page = doc.pages[i];
+      final localInPage = documentPosition - rect.topLeft;
+      final pdfPoint = localInPage.toPdfPoint(
+        page: page,
+        scaledPageSize: rect.size,
+      );
+      return _annotationManager.hitTest(page.pageNumber, pdfPoint);
+    }
+    return null;
+  }
+
+  PageTurningType _resolveTapZoneAction(double x, double y) {
+    final part = coordinatesToPart(x, y);
+    PageTurningType action;
+    final mode = PageTurnMode.fromCode(Prefs().pageTurnMode);
+    if (mode == PageTurnMode.simple) {
+      final typeIdx =
+          Prefs().pageTurningType.clamp(0, pageTurningTypes.length - 1);
+      action = pageTurningTypes[typeIdx][part];
+      if (Prefs().swapPageTurnArea) {
+        if (action == PageTurningType.prev) {
+          action = PageTurningType.next;
+        } else if (action == PageTurningType.next) {
+          action = PageTurningType.prev;
+        }
+      }
+    } else {
+      final custom = Prefs().customPageTurnConfig;
+      action = PageTurningType.values[custom[part]];
+    }
+
+    if (Prefs().keyboardShortcutTurnPage &&
+        (action == PageTurningType.prev || action == PageTurningType.next)) {
+      return PageTurningType.none;
+    }
+    return action;
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent || !_chromeHidden) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.pageDown ||
+        key == LogicalKeyboardKey.space) {
+      _nextPage();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.pageUp) {
+      _prevPage();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.enter) {
+      _toggleChrome(true);
+      return KeyEventResult.handled;
+    }
+    if (Prefs().keyboardShortcutTurnPage &&
+        HardwareKeyboard.instance.isControlPressed) {
+      if (key == LogicalKeyboardKey.bracketLeft) {
+        _prevPage();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.bracketRight) {
+        _nextPage();
+        return KeyEventResult.handled;
+      }
+    }
+    if (Prefs().volumeKeyTurnPage) {
+      if (event.physicalKey == PhysicalKeyboardKey.audioVolumeUp) {
+        _prevPage();
+        return KeyEventResult.handled;
+      }
+      if (event.physicalKey == PhysicalKeyboardKey.audioVolumeDown) {
+        _nextPage();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  // ==================== Chrome, Panels & AI Chat ====================
+
+  void _toggleChrome(bool show) {
+    setState(() {
+      _chromeHidden = !show;
+      if (!show) {
+        _activePanel = _PdfBottomPanelType.none;
+        if (Prefs().hideStatusBar) hideStatusBar();
+        _readerFocusNode.requestFocus();
+      } else {
+        showStatusBarWithoutResize();
+        _readerFocusNode.unfocus();
+      }
+    });
+  }
+
+  void _showAiChat({String? content}) {
+    final quickPrompts = <AiQuickPromptChip>[
+      AiQuickPromptChip(
+        icon: Icons.summarize_outlined,
+        label: L10n.of(context).settingsAiPromptSummaryTheChapter,
+        prompt: generatePromptSummaryTheChapter().buildString(),
+      ),
+      AiQuickPromptChip(
+        icon: Icons.menu_book_outlined,
+        label: L10n.of(context).settingsAiPromptSummaryTheBook,
+        prompt: generatePromptSummaryTheBook().buildString(),
+      ),
+    ];
+
+    final displayMode = Prefs().aiChatDisplayMode;
+    final screenWidth = MediaQuery.of(context).size.width;
+    final bool split = switch (displayMode) {
+      AiChatDisplayMode.adaptive => screenWidth >= 600,
+      AiChatDisplayMode.split => true,
+      AiChatDisplayMode.popup => false,
+    };
+
+    if (!split) {
+      showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => Container(
+          height: MediaQuery.of(ctx).size.height * 0.72,
+          decoration: BoxDecoration(
+            color: Theme.of(ctx).colorScheme.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+          ),
+          child: AiChatStream(
+            key: _aiChatKey,
+            initialMessage: content,
+            sendImmediate: false,
+            quickPromptChips: quickPrompts,
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _aiChat = AiChatStream(
+        key: _aiChatKey,
+        initialMessage: content,
+        sendImmediate: false,
+        quickPromptChips: quickPrompts,
+        trailing: [
+          IconButton(
+            icon: const Icon(Icons.close),
+            onPressed: () => setState(() => _aiChat = null),
+          ),
+        ],
+      );
+    });
+    if (content != null && content.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _aiChatKey.currentState?.inputController.text = content;
+      });
+    }
+  }
+
+  // ==================== Zoom & Layout Helpers ====================
+
+  PdfPageLayoutStrategy _buildLayoutStrategy() {
+    switch (_pdfConfig.viewMode) {
+      case PdfViewMode.verticalScroll:
+        return const SequentialPagesLayout(
+          scrollDirection: Axis.vertical,
+          fitMode: PdfFitMode.fill,
+        );
+      case PdfViewMode.horizontalScroll:
+        return const SequentialPagesLayout(
+          scrollDirection: Axis.horizontal,
+          fitMode: PdfFitMode.fit,
+        );
+      case PdfViewMode.facingPages:
+        return FacingPagesLayout(
+          coverPage: _pdfConfig.coverPageSeparate,
+          fitMode: PdfFitMode.fit,
+        );
+    }
+  }
+
+  PdfPaging? _buildPaging() {
+    switch (_pdfConfig.viewMode) {
+      case PdfViewMode.verticalScroll:
+        return null;
+      case PdfViewMode.horizontalScroll:
+      case PdfViewMode.facingPages:
+        return const PdfPaging();
+    }
+  }
+
+  void _zoomBy(double factor) {
+    if (!_pdfController.isReady) return;
+    final next = (_pdfController.currentZoom * factor).clamp(0.5, 6.0);
+    _pdfController.setZoom(_pdfController.centerPosition, next);
+    setState(() {});
+  }
+
+  void _resetZoom() {
+    if (!_pdfController.isReady) return;
+    _pdfController.setZoom(_pdfController.centerPosition, _homeZoom);
+    setState(() {});
+  }
+
+  // ==================== Phase 3: Margin Crop, Thumbnails, Reflow, Capture ====================
+
+  Future<void> _applyMarginCropForPage(int pageNumber) async {
+    final doc = _document;
+    if (!_pdfController.isReady || doc == null || _totalPages <= 0) return;
+
+    final token = ++_cropApplyToken;
+    switch (_pdfConfig.marginCropMode) {
+      case PdfMarginCropMode.off:
+        await _pdfController.setZoom(_pdfController.centerPosition, _homeZoom);
+        return;
+      case PdfMarginCropMode.manual:
+        final transform = PdfMarginCropper.computeManualCropTransform(
+          _pdfConfig.manualCropPercent,
+        );
+        final targetZoom = (_homeZoom * transform.zoomFactor).clamp(0.5, 6.0);
+        await _pdfController.setZoom(
+          _pdfController.centerPosition,
+          targetZoom,
+        );
+        return;
+      case PdfMarginCropMode.auto:
+        final idx = (pageNumber - 1).clamp(0, doc.pages.length - 1);
+        Rect? bounds = _autoCropBoundsCache[pageNumber];
+        if (bounds == null) {
+          bounds = await PdfMarginCropper.probePageContentBounds(doc.pages[idx]);
+          if (!mounted || token != _cropApplyToken) return;
+          if (_autoCropBoundsCache.length >= 64) {
+            _autoCropBoundsCache.remove(_autoCropBoundsCache.keys.first);
+          }
+          _autoCropBoundsCache[pageNumber] = bounds;
+        }
+        if (!mounted || token != _cropApplyToken || !_pdfController.isReady) {
+          return;
+        }
+        final transform = PdfMarginCropper.computeAutoCropTransform(bounds);
+        final targetZoom = (_homeZoom * transform.zoomFactor).clamp(0.5, 6.0);
+        final pageLayouts = _pdfController.layout.pageLayouts;
+        Offset focusPoint = _pdfController.centerPosition;
+        if (idx < pageLayouts.length) {
+          final pageRect = pageLayouts[idx];
+          focusPoint = Offset(
+            pageRect.left + pageRect.width * transform.centerXRatio,
+            _pdfController.centerPosition.dy.clamp(pageRect.top, pageRect.bottom),
+          );
+        }
+        await _pdfController.setZoom(focusPoint, targetZoom);
+        return;
+    }
+  }
+
+  void _openThumbnailGrid(List<BookmarkModel> bookmarks) {
+    final doc = _document;
+    if (doc == null || !_isDocumentReady) return;
+    final bookmarkedPages = <int>{};
+    for (final bm in bookmarks) {
+      final p = PdfLocator.extractPageNumber(bm.cfi, maxPage: _totalPages);
+      if (p != null) bookmarkedPages.add(p);
+    }
+    _toggleChrome(false);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.78,
+        child: PdfThumbnailGridSheet(
+          document: doc,
+          currentPage: _currentPage,
+          bookmarkedPages: bookmarkedPages,
+          onSelectPage: (page) => _goToPageInternal(page),
+        ),
+      ),
+    );
+  }
+
+  void _openReflowSheet() {
+    if (!_isDocumentReady || _totalPages <= 0) return;
+    _toggleChrome(false);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.92,
+        child: PdfReflowSheet(
+          initialPage: _currentPage,
+          totalPages: _totalPages,
+          colorMode: _pdfConfig.colorMode,
+          initialFontSize: _pdfConfig.reflowFontSize,
+          loadPageRawText: (page) async {
+            final pageText =
+                await _annotationManager.loadPageStructuredText(page);
+            return pageText?.fullText ?? '';
+          },
+          onFontSizeChanged: (nextSize) {
+            final updated = _pdfConfig.copyWith(reflowFontSize: nextSize);
+            Prefs().pdfConfig = updated;
+            if (mounted) {
+              setState(() => _pdfConfig = updated);
+            }
+          },
+          onPageChanged: (page) => _goToPageInternal(page),
+        ),
+      ),
+    );
+  }
+
+  /// Extracts any structured PDF text whose bounding box falls inside
+  /// [viewportRect] (in local coordinates of the viewer RepaintBoundary).
+  Future<String> _extractTextInViewportRect(Rect viewportRect) async {
+    final doc = _document;
+    if (doc == null || !_pdfController.isReady) return '';
+
+    final topLeftDoc = _pdfController.localToDocument(viewportRect.topLeft);
+    final bottomRightDoc =
+        _pdfController.localToDocument(viewportRect.bottomRight);
+
+    final docRect = Rect.fromPoints(topLeftDoc, bottomRightDoc);
+    final pageLayouts = _pdfController.layout.pageLayouts;
+    final buf = StringBuffer();
+
+    for (int i = 0; i < pageLayouts.length && i < doc.pages.length; i++) {
+      final pageRect = pageLayouts[i];
+      if (!pageRect.overlaps(docRect)) continue;
+      final page = doc.pages[i];
+      final pageText =
+          await _annotationManager.loadPageStructuredText(page.pageNumber);
+      if (pageText == null || pageText.fragments.isEmpty) continue;
+
+      final pagePieces = <String>[];
+      for (final frag in pageText.fragments) {
+        final fragDocRect =
+            frag.bounds.toRectInDocument(page: page, pageRect: pageRect);
+        if (fragDocRect.overlaps(docRect)) {
+          pagePieces.add(frag.text);
+        }
+      }
+      final joined = pagePieces.join().trim();
+      if (joined.isNotEmpty) {
+        if (buf.isNotEmpty) buf.write('\n');
+        buf.write(joined);
+      }
+    }
+    return buf.toString();
+  }
+
+  // ==================== Link Handling ====================
+
+  Future<void> _onLinkTap(PdfLink link) async {
+    if (link.dest != null) {
+      if (link.dest!.pageNumber > 0) {
+        _progressGuard.onPageChanged(
+          link.dest!.pageNumber,
+          explicitUserAction: true,
+        );
+      }
+      _pushHistory(_currentPage);
+      await _pdfController.goToDest(link.dest);
+      return;
+    }
+    final url = link.url;
+    if (url == null || !mounted) return;
+    final confirmed = await SmartDialog.show<bool>(
+      builder: (ctx) => AlertDialog(
+        title: Text(L10n.of(ctx).readingPageOpenExternalLinkTitle),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(L10n.of(ctx).readingPageOpenExternalLinkMessage),
+            const SizedBox(height: 8),
+            SelectableText(url.toString()),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => SmartDialog.dismiss(result: false),
+            child: Text(L10n.of(ctx).commonCancel),
+          ),
+          TextButton(
+            onPressed: () => SmartDialog.dismiss(result: true),
+            child: Text(L10n.of(ctx).readingPageOpenExternalLinkAction),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await launchUrl(url, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  // ==================== ActiveReaderBridge Implementation ====================
+
+  Future<void> _jumpToSelectionLocation(
+    String location, {
+    required bool recordHistory,
+  }) async {
+    if (!_pdfController.isReady || _totalPages <= 0) return;
+
+    final resolution =
+        await _annotationManager.resolveLocationForJump(location);
+    if (!mounted || !_pdfController.isReady) return;
+
+    if (resolution.isResolved && resolution.pageNumber != null) {
+      if (recordHistory && (resolution.pageNumber! - _currentPage).abs() > 1) {
+        _pushHistory(_currentPage);
+      }
+      _progressGuard.onPageChanged(
+        resolution.pageNumber!,
+        explicitUserAction: recordHistory,
+      );
+      await _pdfController.goToRectInsidePage(
+        pageNumber: resolution.pageNumber!,
+        rect: resolution.rects.first,
+        anchor: PdfPageAnchor.center,
+      );
+      return;
+    }
+
+    // Fallback: jump to start page if known, and clearly notify the user that
+    // exact annotation grounding failed (while preserving the note record).
+    final fallbackPage = resolution.pageNumber ??
+        PdfLocator.extractPageNumber(location, maxPage: _totalPages);
+    if (fallbackPage != null) {
+      await _goToPageInternal(
+        fallbackPage,
+        recordHistory: recordHistory,
+        explicitUserAction: recordHistory,
+      );
+    }
+    if (mounted) {
+      final l10n = L10n.of(context);
+      final message = switch (resolution.status) {
+        PdfAnnotationResolveStatus.ambiguous => l10n.pdfAnnotationAmbiguous,
+        PdfAnnotationResolveStatus.unsupportedCrossPage =>
+          l10n.pdfAnnotationCrossPageUnsupported,
+        PdfAnnotationResolveStatus.noTextLayer => l10n.pdfAnnotationNoTextLayer,
+        _ => l10n.pdfAnnotationNotFound,
+      };
+      AnxToast.show(message);
+    }
+  }
+
+  @override
+  void goToLocation(String location) {
+    if (!_pdfController.isReady || _totalPages <= 0) return;
+    final anchor = PdfLocator.decodeSelectionAnchor(
+      location,
+      maxPage: _totalPages,
+    );
+    if (anchor != null) {
+      unawaited(_jumpToSelectionLocation(location, recordHistory: true));
+      return;
+    }
+    final page = PdfLocator.extractPageNumber(location, maxPage: _totalPages);
+    if (page != null) {
+      unawaited(_goToPageInternal(page));
+    }
+  }
+
+  @override
+  void removeAnnotation(String location) {
+    _annotationManager.removeNoteByCfi(location);
+  }
+
+  @override
+  Future<void> initTts({String? fromLocation}) async {
+    final first = await _ttsAdapter.init(fromLocation: fromLocation);
+    if (first.isEmpty && mounted) {
+      AnxToast.show(L10n.of(context).pdfTtsNoTextLayer);
+    }
+  }
+
+  @override
+  void ttsStop() => _ttsAdapter.stop();
+
+  @override
+  Future<String> ttsPrepare() => _ttsAdapter.prepare();
+
+  @override
+  Future<String> ttsNext() => _ttsAdapter.next();
+
+  @override
+  Future<String> ttsPrev() => _ttsAdapter.prev();
+
+  @override
+  Future<String> ttsPrevSection() => _ttsAdapter.prevSection();
+
+  @override
+  Future<String> ttsNextSection() => _ttsAdapter.nextSection();
+
+  @override
+  Future<List<TtsSentence>> ttsCollectDetails({
+    int count = 1,
+    bool includeCurrent = false,
+    int offset = 1,
+  }) =>
+      _ttsAdapter.collectDetails(
+        count: count,
+        includeCurrent: includeCurrent,
+        offset: offset,
+      );
+
+  @override
+  Future<void> ttsHighlightByLocation(String location) =>
+      _ttsAdapter.highlightByLocation(location);
+
+  Future<void> _startTts({String? fromLocation}) async {
+    await audioHandler.stop();
+    await TtsHandler().init(
+      () => _ttsAdapter.init(fromLocation: fromLocation),
+      _ttsAdapter.next,
+      _ttsAdapter.prev,
+    );
+    await audioHandler.play();
+  }
+
+  // ==================== Build ====================
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final bookmarksAsync = ref.watch(BookmarkProvider(_book.id));
+    final bookmarks = bookmarksAsync.valueOrNull ?? const <BookmarkModel>[];
+    final currentBookmarkExists = _findCurrentPageBookmark(bookmarks) != null;
+
+    final colorFilter = PdfColorFilters.buildPageImageColorFilter(
+      mode: _pdfConfig.colorMode,
+      readTheme: Prefs().readTheme,
+    );
+    final viewerBg = PdfColorFilters.viewerBackgroundColor(
+      mode: _pdfConfig.colorMode,
+      theme: Theme.of(context),
+      readTheme: Prefs().readTheme,
+    );
+
+    final readerWidget = Focus(
+      focusNode: _readerFocusNode,
+      onKeyEvent: _handleKeyEvent,
+      child: Stack(
+        children: [
+          RepaintBoundary(
+            key: _captureBoundaryKey,
+            child: Container(
+              key: _viewerKey,
+              color: viewerBg,
+              child: PdfViewer.file(
+                _book.fileFullPath,
+                controller: _pdfController,
+                initialPageNumber: _progressGuard.initialPageNumber,
+                passwordProvider: _requestPassword,
+                params: PdfViewerParams(
+                backgroundColor: viewerBg,
+                layoutStrategy: _buildLayoutStrategy(),
+                paging: _buildPaging(),
+                pageImageColorFilter: colorFilter,
+                onViewerReady: _onViewerReady,
+                onPageChanged: _onPageChanged,
+                onGeneralTap: _onGeneralTap,
+                linkHandlerParams: PdfLinkHandlerParams(
+                  onLinkTap: _onLinkTap,
+                ),
+                pagePaintCallbacks: [
+                  _searchSession.pageTextMatchPaintCallback,
+                  _annotationManager.paintPage,
+                ],
+                textSelectionParams: const PdfTextSelectionParams(
+                  enabled: true,
+                  showContextMenuAutomatically: true,
+                ),
+                buildContextMenu: (ctx, params) => _PdfSelectionMenuHost(
+                  params: params,
+                  book: _book,
+                  chapterTitle: chapterTitle,
+                  onNoteSaved: (note) {
+                    _annotationManager.upsertNote(note);
+                    ref.invalidate(bookNotesControllerProvider(_book));
+                  },
+                  onNoteDeleted: (note) {
+                    if (note.id != null) {
+                      _annotationManager.removeNoteById(note.id!);
+                    } else {
+                      _annotationManager.removeNoteByCfi(note.cfi);
+                    }
+                    ref.invalidate(bookNotesControllerProvider(_book));
+                  },
+                  onAskAi: (text) => _showAiChat(content: text),
+                  onNarrateFromHere: (cfi) => _startTts(fromLocation: cfi),
+                ),
+                loadingBannerBuilder: (ctx, bytesDownloaded, totalBytes) =>
+                    const Center(child: CircularProgressIndicator()),
+                errorBannerBuilder: (ctx, error, stackTrace, documentRef) =>
+                    Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.error_outline, size: 48),
+                        const SizedBox(height: 12),
+                        Text(
+                          error.toString(),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 16),
+                        FilledButton(
+                          onPressed: _handleBackNavigation,
+                          child: Text(L10n.of(ctx).commonOk),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          ),
+
+          // Subtle bottom page indicator when chrome is hidden
+          if (_chromeHidden && _isDocumentReady && _totalPages > 0)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: MediaQuery.of(context).padding.bottom + 6,
+              child: IgnorePointer(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        chapterTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: _pdfConfig.colorMode == PdfColorMode.darkInvert
+                              ? Colors.white54
+                              : Colors.black45,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      '$_currentPage / $_totalPages  (${(_percentage * 100).toStringAsFixed(1)}%)',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: _pdfConfig.colorMode == PdfColorMode.darkInvert
+                            ? Colors.white54
+                            : Colors.black45,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+          // Navigation history back/forward capsule
+          if (_showHistoryCapsule &&
+              (_backHistory.isNotEmpty || _forwardHistory.isNotEmpty))
+            Positioned(
+              left: 16,
+              bottom: MediaQuery.of(context).padding.bottom + 32,
+              child: Material(
+                elevation: 3,
+                borderRadius: BorderRadius.circular(24),
+                color: Theme.of(context)
+                    .colorScheme
+                    .surfaceContainerHigh
+                    .withValues(alpha: 0.92),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_backHistory.isNotEmpty)
+                      IconButton(
+                        icon: const Icon(Icons.arrow_back, size: 18),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _goBackHistory,
+                      ),
+                    if (_forwardHistory.isNotEmpty)
+                      IconButton(
+                        icon: const Icon(Icons.arrow_forward, size: 18),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _goForwardHistory,
+                      ),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 16),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () =>
+                          setState(() => _showHistoryCapsule = false),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+          // Context menu for tapping an existing persisted annotation
+          if (_tappedNote != null && _tappedNoteAnchor != null)
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (ctx, constraints) => PdfContextMenuOverlay(
+                  book: _book,
+                  chapterTitle: _tappedNote!.chapter.isNotEmpty
+                      ? _tappedNote!.chapter
+                      : chapterTitle,
+                  selectedText: _tappedNote!.content,
+                  anchorCfi: _tappedNote!.cfi,
+                  anchorPoint: _tappedNoteAnchor!,
+                  viewportSize: constraints.biggest,
+                  existingNoteId: _tappedNote!.id,
+                  allowCopy: _document?.permissions?.allowsCopying != false,
+                  onNoteSaved: (note) {
+                    _annotationManager.upsertNote(note);
+                    ref.invalidate(bookNotesControllerProvider(_book));
+                  },
+                  onNoteDeleted: (note) {
+                    if (note.id != null) {
+                      _annotationManager.removeNoteById(note.id!);
+                    } else {
+                      _annotationManager.removeNoteByCfi(note.cfi);
+                    }
+                    ref.invalidate(bookNotesControllerProvider(_book));
+                  },
+                  onAskAi: (text) => _showAiChat(content: text),
+                  onNarrateFromHere: (cfi) => _startTts(fromLocation: cfi),
+                  onDismiss: () {
+                    setState(() {
+                      _tappedNote = null;
+                      _tappedNoteAnchor = null;
+                    });
+                  },
+                ),
+              ),
+            ),
+          if (_isRegionCaptureActive)
+            PdfRegionCaptureOverlay(
+              repaintBoundaryKey: _captureBoundaryKey,
+              bookTitle: _book.title,
+              currentPage: _currentPage,
+              allowCopyText: _document?.permissions?.allowsCopying != false,
+              extractTextInViewportRect: _extractTextInViewportRect,
+              onAskAi: (prompt) => _showAiChat(content: prompt),
+              onClose: () => setState(() => _isRegionCaptureActive = false),
+            ),
+        ],
+      ),
+    );
+
+    final chromeOverlay = Offstage(
+      offstage: _chromeHidden,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _toggleChrome(false),
+              child: Container(color: Colors.black.withAlpha(30)),
+            ),
+          ),
+          Column(
+            children: [
+              AppBar(
+                title: Text(_book.title, overflow: TextOverflow.ellipsis),
+                leading: IconButton(
+                  icon: const Icon(Icons.arrow_back),
+                  onPressed: _handleBackNavigation,
+                ),
+                actions: [
+                  IconButton(
+                    tooltip: l10n.pdfThumbnails,
+                    icon: const Icon(Icons.grid_view_outlined),
+                    onPressed: !_isDocumentReady
+                        ? null
+                        : () => _openThumbnailGrid(bookmarks),
+                  ),
+                  IconButton(
+                    tooltip: l10n.pdfRegionCapture,
+                    icon: const Icon(Icons.crop),
+                    onPressed: !_isDocumentReady
+                        ? null
+                        : () {
+                            _toggleChrome(false);
+                            setState(() => _isRegionCaptureActive = true);
+                          },
+                  ),
+                  if (EnvVar.enableAIFeature)
+                    IconButton(
+                      tooltip: l10n.aiChat,
+                      icon: const Icon(Icons.auto_awesome),
+                      onPressed: () {
+                        if (_aiChat != null) {
+                          setState(() => _aiChat = null);
+                          return;
+                        }
+                        _toggleChrome(false);
+                        _showAiChat();
+                      },
+                    ),
+                  IconButton(
+                    icon: const Icon(Icons.copy),
+                    tooltip: l10n.readingPageCopyChapterContent,
+                    onPressed: !_isDocumentReady
+                        ? null
+                        : () async {
+                            try {
+                              final content =
+                                  await _extractCurrentChapterText();
+                              if (content.isNotEmpty) {
+                                await Clipboard.setData(
+                                  ClipboardData(text: content),
+                                );
+                              }
+                              AnxToast.show(
+                                l10n.readingPageCopiedCharacters(
+                                  content.length,
+                                ),
+                              );
+                            } catch (_) {
+                              AnxToast.show(l10n.readingPageErrorCopyingContent);
+                            }
+                          },
+                  ),
+                  IconButton(
+                    tooltip: l10n.readingPageBookmark,
+                    onPressed: !_isDocumentReady
+                        ? null
+                        : () => _toggleCurrentPageBookmark(bookmarks),
+                    icon: Icon(
+                      currentBookmarkExists
+                          ? Icons.bookmark
+                          : Icons.bookmark_border,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: l10n.readingPageBookDetails,
+                    icon: const Icon(EvaIcons.more_vertical),
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        CupertinoPageRoute(
+                          builder: (_) => BookDetail(book: _book),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+              const Spacer(),
+              BottomSheet(
+                onClosing: () {},
+                enableDrag: false,
+                builder: (ctx) => SafeArea(
+                  top: false,
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 600),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_activePanel != _PdfBottomPanelType.none)
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight:
+                                  MediaQuery.of(ctx).size.height * 0.52,
+                            ),
+                            child: _buildActivePanel(),
+                          ),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.toc),
+                              onPressed: () {
+                                _toggleChrome(false);
+                                _scaffoldKey.currentState?.openDrawer();
+                              },
+                            ),
+                            IconButton(
+                              icon: const Icon(EvaIcons.edit),
+                              onPressed: () => _togglePanel(
+                                _PdfBottomPanelType.notes,
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.data_usage),
+                              onPressed: () => _togglePanel(
+                                _PdfBottomPanelType.progress,
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.color_lens),
+                              onPressed: () => _togglePanel(
+                                _PdfBottomPanelType.style,
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(EvaIcons.headphones),
+                              onPressed: () => _togglePanel(
+                                _PdfBottomPanelType.tts,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    return PopScope(
+      canPop: true,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          _onRoutePopped();
+        }
+      },
+      child: Scaffold(
+        key: _scaffoldKey,
+        resizeToAvoidBottomInset: false,
+        drawer: Drawer(
+          width: math.min(MediaQuery.of(context).size.width * 0.82, 420),
+          child: SafeArea(
+            child: PdfDrawer(
+              bookId: _book.id,
+              currentPage: _currentPage,
+              totalPages: _totalPages,
+              currentChapterHref: _chapterHref,
+              isDocumentReady: _isDocumentReady,
+              searchSession: _searchSession,
+              searchStatus: _searchStatus,
+              searchErrorMessage: _searchErrorMessage,
+              onGoToPage: (page) => _goToPageInternal(page),
+              onGoToHref: _goToHref,
+              onGoToSearchMatch: (idx) async {
+                _pushHistory(_currentPage);
+                await _searchSession.goToMatchOfIndex(idx);
+              },
+              onStartSearch: _startSearch,
+              onCancelSearch: _cancelSearch,
+              onClearSearch: _clearSearch,
+              onCloseDrawer: () {
+                _toggleChrome(false);
+                _scaffoldKey.currentState?.closeDrawer();
+              },
+            ),
+          ),
+        ),
+        body: Stack(
+          children: [
+            AxisFlex(
+              axis: Prefs().aiPanelPosition == AiPanelPositionEnum.right
+                  ? Axis.horizontal
+                  : Axis.vertical,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: readerWidget),
+                if (_aiChat != null) ...[
+                  if (Prefs().aiPanelPosition == AiPanelPositionEnum.right)
+                    const VerticalDivider(width: 2, thickness: 1)
+                  else
+                    const Divider(height: 2, thickness: 1),
+                  SizedBox(
+                    width: Prefs().aiPanelPosition == AiPanelPositionEnum.right
+                        ? _aiChatWidth.clamp(_aiChatMinWidth, 560.0)
+                        : null,
+                    height:
+                        Prefs().aiPanelPosition == AiPanelPositionEnum.bottom
+                            ? _aiChatHeight.clamp(_aiChatMinHeight, 480.0)
+                            : null,
+                    child: _aiChat,
+                  ),
+                ],
+              ],
+            ),
+            chromeOverlay,
+            if (_chromeHidden)
+              const Positioned(
+                right: 16,
+                bottom: 24,
+                child: TtsFab(),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _togglePanel(_PdfBottomPanelType panel) {
+    setState(() {
+      _activePanel = _activePanel == panel ? _PdfBottomPanelType.none : panel;
+    });
+  }
+
+  Widget _buildActivePanel() {
+    switch (_activePanel) {
+      case _PdfBottomPanelType.none:
+        return const SizedBox.shrink();
+      case _PdfBottomPanelType.notes:
+        return ReadingNotes(book: _book);
+      case _PdfBottomPanelType.progress:
+        return PdfProgressPanel(
+          currentPage: _currentPage,
+          totalPages: _totalPages,
+          chapterTitle: chapterTitle,
+          isDocumentReady: _isDocumentReady,
+          onGoToPage: (p) => _goToPageInternal(p),
+          onPrevChapter: _prevChapter,
+          onNextChapter: _nextChapter,
+          onOpenThumbnails: () => _openThumbnailGrid(
+            ref.read(BookmarkProvider(_book.id)).valueOrNull ??
+                const <BookmarkModel>[],
+          ),
+        );
+      case _PdfBottomPanelType.style:
+        return PdfStylePanel(
+          config: _pdfConfig,
+          currentZoom: _pdfController.isReady ? _pdfController.currentZoom : 1.0,
+          isDocumentReady: _isDocumentReady,
+          onConfigChanged: (next) {
+            final cropChanged = next.marginCropMode != _pdfConfig.marginCropMode ||
+                (next.marginCropMode == PdfMarginCropMode.manual &&
+                    next.manualCropPercent != _pdfConfig.manualCropPercent);
+            Prefs().pdfConfig = next;
+            setState(() => _pdfConfig = next);
+            if (cropChanged) {
+              unawaited(_applyMarginCropForPage(_currentPage));
+            }
+          },
+          onZoomIn: () => _zoomBy(1.25),
+          onZoomOut: () => _zoomBy(0.8),
+          onResetZoom: _resetZoom,
+          onOpenReflow: _openReflowSheet,
+        );
+      case _PdfBottomPanelType.tts:
+        return PdfTtsPanel(
+          isDocumentReady: _isDocumentReady,
+          onStartTts: () => _startTts(),
+          onPrevSentence: () async {
+            await TtsHandler().playPrevious();
+          },
+          onNextSentence: () async {
+            await TtsHandler().playNext();
+          },
+          onPrevPage: () async {
+            await _ttsAdapter.prevSection();
+          },
+          onNextPage: () async {
+            await _ttsAdapter.nextSection();
+          },
+        );
+    }
+  }
+}
+
+/// Subclass of [PdfTextSearchSession] that observes every page loaded during
+/// the actual full-document search scan so we only report "no searchable text
+/// layer" when 100% of pages were scanned and confirmed empty (zero sampling
+/// false positives on hybrid PDFs).
+class _TrackingPdfTextSearchSession extends PdfTextSearchSession {
+  _TrackingPdfTextSearchSession(
+    super.controller, {
+    super.contextLength,
+    super.useCompactText,
+  });
+
+  int _observedSessionId = -1;
+  final Set<int> _observedPages = {};
+  bool _observedNonEmptyText = false;
+
+  void _syncObservationSession() {
+    if (_observedSessionId != searchSession) {
+      _observedSessionId = searchSession;
+      _observedPages.clear();
+      _observedNonEmptyText = false;
+    }
+  }
+
+  bool get confirmedNoTextLayer {
+    final total = totalPageCount ?? 0;
+    return isSearchComplete &&
+        total > 0 &&
+        _observedSessionId == searchSession &&
+        _observedPages.length == total &&
+        !_observedNonEmptyText;
+  }
+
+  @override
+  void resetTextSearch() {
+    _observedPages.clear();
+    _observedNonEmptyText = false;
+    _observedSessionId = -1;
+    super.resetTextSearch();
+  }
+
+  @override
+  Future<String?> loadSearchText({required int pageNumber}) async {
+    final sessionAtStart = searchSession;
+    final text = await super.loadSearchText(pageNumber: pageNumber);
+    if (text != null && searchSession == sessionAtStart) {
+      _syncObservationSession();
+      _observedPages.add(pageNumber);
+      if (text.trim().isNotEmpty) {
+        _observedNonEmptyText = true;
+      }
+    }
+    return text;
+  }
+
+  @override
+  Future<PdfPageText?> loadText({required int pageNumber}) async {
+    final sessionAtStart = searchSession;
+    final pageText = await super.loadText(pageNumber: pageNumber);
+    if (pageText != null && searchSession == sessionAtStart) {
+      _syncObservationSession();
+      _observedPages.add(pageNumber);
+      if (pageText.fullText.trim().isNotEmpty) {
+        _observedNonEmptyText = true;
+      }
+    }
+    return pageText;
+  }
+}
+
+/// Bridges `PdfViewerParams.buildContextMenu` to [PdfContextMenuOverlay],
+/// asynchronously resolving the structured-text selection ranges (`PdfPageTextRange`)
+/// into a canonical `pdf-sel:v1:...` anchor and surrounding context text.
+class _PdfSelectionMenuHost extends StatefulWidget {
+  const _PdfSelectionMenuHost({
+    required this.params,
+    required this.book,
+    required this.chapterTitle,
+    required this.onNoteSaved,
+    required this.onNoteDeleted,
+    required this.onAskAi,
+    required this.onNarrateFromHere,
+  });
+
+  final PdfViewerContextMenuBuilderParams params;
+  final Book book;
+  final String chapterTitle;
+  final ValueChanged<BookNote> onNoteSaved;
+  final ValueChanged<BookNote> onNoteDeleted;
+  final ValueChanged<String> onAskAi;
+  final Future<void> Function(String anchorCfi) onNarrateFromHere;
+
+  @override
+  State<_PdfSelectionMenuHost> createState() => _PdfSelectionMenuHostState();
+}
+
+class _PdfSelectionMenuHostState extends State<_PdfSelectionMenuHost> {
+  String _selectedText = '';
+  String _anchorCfi = '';
+  String? _contextText;
+  bool _isCrossPageSelection = false;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveSelection();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PdfSelectionMenuHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.params.anchorA != widget.params.anchorA ||
+        oldWidget.params.anchorB != widget.params.anchorB) {
+      _resolveSelection();
+    }
+  }
+
+  Future<void> _resolveSelection() async {
+    final delegate = widget.params.textSelectionDelegate;
+    if (!delegate.hasSelectedText) {
+      if (mounted) setState(() => _loaded = true);
+      return;
+    }
+
+    try {
+      final ranges = await delegate.getSelectedTextRanges();
+      final text = (await delegate.getSelectedText()).trim();
+      String anchor = '';
+      String? contextText;
+      bool isCrossPage = false;
+
+      if (ranges.isNotEmpty) {
+        final first = ranges.first;
+        final last = ranges.last;
+        final pageSpan = (last.pageNumber - first.pageNumber).abs() + 1;
+        isCrossPage =
+            pageSpan > PdfAnnotationManager.maxCrossPageSpan;
+        if (!isCrossPage) {
+          anchor = PdfLocator.encodeSelectionAnchor(
+            startPage: first.pageNumber,
+            startOffset: first.start,
+            endPage: last.pageNumber,
+            endOffset: last.end,
+          );
+        }
+
+        final fullText = first.pageText.fullText;
+        final ctxStart = math.max(0, first.start - 120);
+        final ctxEnd = math.min(
+          fullText.length,
+          (first.pageNumber == last.pageNumber ? last.end : first.end) + 120,
+        );
+        contextText = fullText
+            .substring(ctxStart, ctxEnd)
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _selectedText = text;
+        _anchorCfi = anchor;
+        _contextText = contextText;
+        _isCrossPageSelection = isCrossPage;
+        _loaded = true;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loaded = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_loaded || _selectedText.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final anchorPoint = widget.params.anchorB != null
+        ? Offset(
+            (widget.params.anchorA.dx + widget.params.anchorB!.dx) / 2,
+            math.min(widget.params.anchorA.dy, widget.params.anchorB!.dy),
+          )
+        : widget.params.anchorA;
+
+    return LayoutBuilder(
+      builder: (ctx, constraints) => PdfContextMenuOverlay(
+        book: widget.book,
+        chapterTitle: widget.chapterTitle,
+        selectedText: _selectedText,
+        anchorCfi: _anchorCfi,
+        anchorPoint: anchorPoint,
+        viewportSize: constraints.biggest,
+        contextText: _contextText,
+        allowCopy: widget.params.textSelectionDelegate.isCopyAllowed,
+        isCrossPageSelection: _isCrossPageSelection,
+        onNoteSaved: widget.onNoteSaved,
+        onNoteDeleted: widget.onNoteDeleted,
+        onAskAi: widget.onAskAi,
+        onNarrateFromHere: widget.onNarrateFromHere,
+        onDismiss: () {
+          widget.params.dismissContextMenu();
+          widget.params.textSelectionDelegate.clearTextSelection();
+        },
+      ),
+    );
+  }
+}
