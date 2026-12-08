@@ -120,7 +120,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         requestReaderFocus();
-        // _attachVolumeKeyListener();
+        _maybeShowSyncedProgressNotice();
       }
     });
     // delay 1000ms to prevent hero animation
@@ -136,28 +136,64 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     super.initState();
   }
 
+  Future<void> _maybeShowSyncedProgressNotice() async {
+    try {
+      final notice = await Sync().takeProgressNoticeForBook(_book);
+      if (!mounted || notice == null) return;
+      final syncedPct = (notice.syncedPercentage * 100).toStringAsFixed(1);
+      final prevPct = (notice.previousPercentage * 100).toStringAsFixed(1);
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 7),
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            L10n.of(context).syncProgressUpdatedBanner(
+              notice.sourceDeviceName,
+              '$syncedPct%',
+            ),
+          ),
+          action: SnackBarAction(
+            label: L10n.of(context).syncProgressRevertAction('$prevPct%'),
+            onPressed: () {
+              epubPlayerKey.currentState?.goToCfi(notice.previousPosition);
+            },
+          ),
+        ),
+      );
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
-    Sync().syncData(SyncDirection.upload, ref, trigger: SyncTrigger.auto);
     _readTimeWatch.stop();
+    final elapsedSeconds = _readTimeWatch.elapsed.inSeconds;
+    final startedAt = _sessionStart;
+    final bookId = _book.id;
+    _sessionStart = null;
     _awakeTimer?.cancel();
     WakelockPlus.disable();
     showStatusBar();
     WidgetsBinding.instance.removeObserver(this);
-    readingTimeDao.insertReadingTime(
-      ReadingTime(
-        bookId: _book.id,
-        readingTime: _readTimeWatch.elapsed.inSeconds,
-      ),
-      startedAt: _sessionStart,
-    );
-    _sessionStart = null;
     audioHandler.stop();
-    // if (_volumeKeyListenerAttached) {
-    //   unawaited(_volumeKeyBoard.removeListener());
-    // }
     HardwareKeyboard.instance.removeHandler(_globalReaderKeyHandler);
     _readerFocusNode.dispose();
+
+    // Persist reading time BEFORE triggering WebDAV sync so the newly recorded
+    // duration is included in the sync snapshot instead of dirtying the DB right
+    // after upload.
+    readingTimeDao
+        .insertReadingTime(
+          ReadingTime(
+            bookId: bookId,
+            readingTime: elapsedSeconds,
+          ),
+          startedAt: startedAt,
+        )
+        .catchError((_) {})
+        .whenComplete(() {
+      Sync().syncData(SyncDirection.upload, null, trigger: SyncTrigger.auto);
+    });
     super.dispose();
   }
 

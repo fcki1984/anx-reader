@@ -1,0 +1,1138 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/enums/sync_direction.dart';
+import 'package:anx_reader/enums/sync_trigger.dart';
+import 'package:anx_reader/models/font_model.dart';
+import 'package:anx_reader/models/remote_file.dart';
+import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/book_player/book_player_server.dart';
+import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/sync_client_factory.dart';
+import 'package:anx_reader/service/sync/v2/calibre_db_bridge.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_engine.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:langchain_core/chat_models.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// In-memory WebDAV server fake simulating real-world WsgiDAV / 坚果云 quirks
+/// (including `PUT` returning NO ETag and NO Last-Modified).
+class _FakeSyncV2WebdavClient extends SyncClientBase {
+  _FakeSyncV2WebdavClient({
+    this.omitPutMetadata = true,
+  });
+
+  final bool omitPutMetadata;
+  final Map<String, Uint8List> files = <String, Uint8List>{};
+  final Set<String> dirs = <String>{};
+  final Map<String, String> etags = <String, String>{};
+  int _rev = 0;
+
+  String _norm(String raw) => raw.replaceAll('\\', '/').replaceAll(RegExp(r'^/+|/+$'), '');
+
+  void _ensureParents(String normPath) {
+    final parts = normPath.split('/');
+    var cur = '';
+    for (var i = 0; i < parts.length - 1; i++) {
+      cur = cur.isEmpty ? parts[i] : '$cur/${parts[i]}';
+      dirs.add(cur);
+    }
+  }
+
+  @override
+  Future<void> ping() async {}
+
+  @override
+  Future<void> testFullCapabilities() async {}
+
+  @override
+  Future<void> mkdirAll(String path) async {
+    final norm = _norm(path);
+    if (norm.isEmpty) return;
+    final parts = norm.split('/');
+    var cur = '';
+    for (final part in parts) {
+      cur = cur.isEmpty ? part : '$cur/$part';
+      dirs.add(cur);
+    }
+  }
+
+  @override
+  Future<bool> isExist(String path) async {
+    final norm = _norm(path);
+    return files.containsKey(norm) || dirs.contains(norm);
+  }
+
+  @override
+  Future<List<RemoteFile>> readDir(String path) async {
+    final norm = _norm(path);
+    final prefix = norm.isEmpty ? '' : '$norm/';
+    final seenNames = <String>{};
+    final out = <RemoteFile>[];
+
+    for (final d in dirs) {
+      if (!d.startsWith(prefix) || d == norm) continue;
+      final rest = d.substring(prefix.length);
+      final first = rest.split('/').first;
+      if (first.isNotEmpty && seenNames.add('dir:$first')) {
+        out.add(RemoteFile(
+          path: '$prefix$first',
+          name: first,
+          isDir: true,
+        ));
+      }
+    }
+    for (final entry in files.entries) {
+      if (!entry.key.startsWith(prefix)) continue;
+      final rest = entry.key.substring(prefix.length);
+      if (rest.contains('/')) {
+        final first = rest.split('/').first;
+        if (first.isNotEmpty && seenNames.add('dir:$first')) {
+          out.add(RemoteFile(
+            path: '$prefix$first',
+            name: first,
+            isDir: true,
+          ));
+        }
+      } else if (rest.isNotEmpty && seenNames.add('file:$rest')) {
+        out.add(RemoteFile(
+          path: entry.key,
+          name: rest,
+          isDir: false,
+          size: entry.value.length,
+          eTag: etags[entry.key],
+          mTime: DateTime.now(),
+        ));
+      }
+    }
+    return out;
+  }
+
+  @override
+  Future<List<RemoteFile>> safeReadDir(String path) async {
+    await mkdirAll(path);
+    return readDir(path);
+  }
+
+  @override
+  Future<RemoteFile?> readProps(String path) async {
+    final norm = _norm(path);
+    final data = files[norm];
+    if (data != null) {
+      return RemoteFile(
+        path: norm,
+        name: p.posix.basename(norm),
+        isDir: false,
+        size: data.length,
+        eTag: etags[norm],
+        mTime: DateTime.now(),
+      );
+    }
+    if (dirs.contains(norm)) {
+      return RemoteFile(
+        path: norm,
+        name: p.posix.basename(norm),
+        isDir: true,
+      );
+    }
+    return null;
+  }
+
+  @override
+  Future<void> remove(String path) async {
+    final norm = _norm(path);
+    files.remove(norm);
+    etags.remove(norm);
+  }
+
+  @override
+  Future<Uint8List?> readBytes(String remotePath) async {
+    final data = files[_norm(remotePath)];
+    return data == null ? null : Uint8List.fromList(data);
+  }
+
+  @override
+  Future<RemoteTransferMetadata?> writeBytes(
+    String remotePath,
+    Uint8List data, {
+    String? ifMatchEtag,
+    bool ifNoneMatchAny = false,
+    CancelToken? cancelToken,
+  }) async {
+    final norm = _norm(remotePath);
+    if (ifNoneMatchAny && files.containsKey(norm)) {
+      throw SyncPreconditionFailedException(norm);
+    }
+    if (ifMatchEtag != null && ifMatchEtag.isNotEmpty) {
+      final cur = SyncClientBase.normalizeEtag(etags[norm]);
+      final expected = SyncClientBase.normalizeEtag(ifMatchEtag);
+      if (cur != expected) {
+        throw SyncPreconditionFailedException(norm);
+      }
+    }
+    _ensureParents(norm);
+    files[norm] = Uint8List.fromList(data);
+    _rev++;
+    final newEtag = '"etag_$_rev"';
+    etags[norm] = newEtag;
+    if (omitPutMetadata) {
+      return const RemoteTransferMetadata(eTag: null, mTime: null);
+    }
+    return RemoteTransferMetadata(eTag: newEtag, mTime: DateTime.now());
+  }
+
+  @override
+  Future<bool> moveFile(
+    String fromRemotePath,
+    String toRemotePath, {
+    bool overwrite = true,
+  }) async {
+    final from = _norm(fromRemotePath);
+    final to = _norm(toRemotePath);
+    final bytes = files.remove(from);
+    if (bytes == null) return false;
+    final tag = etags.remove(from);
+    _ensureParents(to);
+    files[to] = bytes;
+    if (tag != null) etags[to] = tag;
+    return true;
+  }
+
+  @override
+  Future<RemoteTransferMetadata?> uploadFile(
+    String localPath,
+    String remotePath, {
+    bool replace = true,
+    String? ifMatchEtag,
+    bool ifNoneMatchAny = false,
+    void Function(int sent, int total)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    final bytes = await File(localPath).readAsBytes();
+    return writeBytes(
+      remotePath,
+      bytes,
+      ifMatchEtag: ifMatchEtag,
+      ifNoneMatchAny: ifNoneMatchAny,
+      cancelToken: cancelToken,
+    );
+  }
+
+  @override
+  Future<RemoteTransferMetadata?> downloadFile(
+    String remotePath,
+    String localPath, {
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final norm = _norm(remotePath);
+    final bytes = files[norm];
+    if (bytes == null) {
+      throw DioException(
+        requestOptions: RequestOptions(path: norm),
+        response: Response(
+          requestOptions: RequestOptions(path: norm),
+          statusCode: 404,
+        ),
+      );
+    }
+    final target = File(localPath);
+    if (!target.parent.existsSync()) {
+      target.parent.createSync(recursive: true);
+    }
+    await target.writeAsBytes(bytes, flush: true);
+    return RemoteTransferMetadata(eTag: etags[norm], mTime: DateTime.now());
+  }
+
+  @override
+  String get protocolName => 'FakeWebDAV';
+
+  @override
+  Map<String, dynamic> get config => const {'url': 'http://fake.local/webdav'};
+
+  @override
+  void updateConfig(Map<String, dynamic> newConfig) {}
+
+  @override
+  bool get isConfigured => true;
+}
+
+Future<Database> _openTempAnxDb(String path) async {
+  sqfliteFfiInit();
+  return databaseFactoryFfi.openDatabase(
+    path,
+    options: OpenDatabaseOptions(
+      version: currentDbVersion,
+      singleInstance: false,
+      onCreate: (db, version) async {
+        await DBHelper().onUpgradeDatabase(db, 0, version);
+      },
+    ),
+  );
+}
+
+Future<int> _insertBookRow(
+  Database db, {
+  required String title,
+  required String filePath,
+  String coverPath = 'cover/c.png',
+  String? md5,
+  String position = '',
+  double percentage = 0.0,
+  String author = 'Author',
+  double rating = 0.0,
+  bool isDeleted = false,
+  DateTime? updateTime,
+}) async {
+  final ts = (updateTime ?? DateTime(2026, 12, 8, 10, 0)).toIso8601String();
+  return db.insert('tb_books', {
+    'title': title,
+    'cover_path': coverPath,
+    'file_path': filePath,
+    'last_read_position': position,
+    'reading_percentage': percentage,
+    'author': author,
+    'is_deleted': isDeleted ? 1 : 0,
+    'description': '',
+    'rating': rating,
+    'group_id': 0,
+    'file_md5': md5,
+    'create_time': ts,
+    'update_time': ts,
+  });
+}
+
+Future<({int statusCode, Map<String, String> headers, List<int> body})>
+    _rawHttpRequest(
+  String method,
+  String url, {
+  Map<String, String>? headers,
+}) async {
+  final client = HttpClient();
+  try {
+    final req = await client.openUrl(method, Uri.parse(url));
+    headers?.forEach(req.headers.set);
+    final resp = await req.close();
+    final bytes = await resp.fold<List<int>>(<int>[], (acc, b) => acc..addAll(b));
+    final respHeaders = <String, String>{};
+    resp.headers.forEach((k, v) => respHeaders[k.toLowerCase()] = v.join(','));
+    return (
+      statusCode: resp.statusCode,
+      headers: respHeaders,
+      body: bytes,
+    );
+  } finally {
+    client.close(force: true);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('EPUB Local Imported Font Loading Fix', () {
+    late Directory tempRoot;
+    HttpOverrides? savedHttpOverrides;
+
+    setUp(() async {
+      savedHttpOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+
+      SharedPreferences.setMockInitialValues({});
+      await Prefs().initPrefs();
+      tempRoot = await Directory.systemTemp.createTemp('anx_font_fix_test_');
+      documentPath = tempRoot.path;
+      getFontDir().createSync(recursive: true);
+      await Server().start(portOverride: 0);
+    });
+
+    tearDown(() async {
+      await Server().stop();
+      HttpOverrides.global = savedHttpOverrides;
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test(
+        'BookPlayerServer serves Chinese/spaced/percent font filenames for Origin: null (blob iframe) while still blocking external origins and invalid tokens',
+        () async {
+      final fontDir = getFontDir();
+      final zhFont = File(p.join(fontDir.path, '霞鹜文楷 (Regular) #1.ttf'));
+      final pctFont = File(p.join(fontDir.path, '100%Custom.otf'));
+      await zhFont.writeAsBytes([0x00, 0x01, 0x00, 0x00, 0x11, 0x22]);
+      await pctFont.writeAsBytes([0x4F, 0x54, 0x54, 0x4F, 0x33, 0x44]);
+
+      final zhUrl = Server().fontUrl('霞鹜文楷 (Regular) #1.ttf');
+      final pctUrl = Server().fontUrl('100%Custom.otf');
+
+      // 1. Opaque `Origin: null` from sandboxed/blob EPUB iframe MUST succeed!
+      final nullOriginResp = await _rawHttpRequest(
+        'GET',
+        zhUrl,
+        headers: const {'Origin': 'null'},
+      );
+      expect(nullOriginResp.statusCode, equals(200));
+      expect(nullOriginResp.headers['content-type'], equals('font/ttf'));
+      expect(
+        nullOriginResp.headers['access-control-allow-origin'],
+        equals('*'),
+      );
+      expect(nullOriginResp.body, equals([0x00, 0x01, 0x00, 0x00, 0x11, 0x22]));
+
+      // 2. OPTIONS preflight with `Origin: null` succeeds with 204.
+      final preflight = await _rawHttpRequest(
+        'OPTIONS',
+        zhUrl,
+        headers: const {'Origin': 'null'},
+      );
+      expect(preflight.statusCode, equals(204));
+      expect(preflight.headers['access-control-allow-origin'], equals('*'));
+
+      // 3. Filename with `%` is NOT double-decoded and serves font/otf.
+      final pctResp = await _rawHttpRequest(
+        'GET',
+        pctUrl,
+        headers: const {'Origin': 'null'},
+      );
+      expect(pctResp.statusCode, equals(200));
+      expect(pctResp.headers['content-type'], equals('font/otf'));
+
+      // 4. External origin is STILL blocked with 403 even with valid token.
+      final evilResp = await _rawHttpRequest(
+        'GET',
+        zhUrl,
+        headers: const {'Origin': 'https://evil.example'},
+      );
+      expect(evilResp.statusCode, equals(403));
+
+      // 5. `Origin: null` with wrong session token is STILL blocked with 403.
+      final badTokenUrl = zhUrl.replaceFirst(
+        Server().sessionToken,
+        '00000000000000000000000000000000',
+      );
+      final badTokenResp = await _rawHttpRequest(
+        'GET',
+        badTokenUrl,
+        headers: const {'Origin': 'null'},
+      );
+      expect(badTokenResp.statusCode, equals(403));
+
+      // 6. FontModel JSON round-trip preserves sentinels and Chinese filenames.
+      final bookModel = FontModel.fromJson(
+        FontModel(label: 'Follow Book', name: 'book', path: 'book').toJson(),
+      );
+      expect(bookModel.path, equals('book'));
+      expect(bookModel.name, equals('book'));
+
+      final customModel = FontModel(
+        label: '霞鹜文楷',
+        name: FontModel.cssFamilyForFileName('霞鹜文楷 (Regular) #1.ttf'),
+        path: zhUrl,
+      );
+      final roundTripped = FontModel.fromJson(customModel.toJson());
+      expect(roundTripped.litePath, equals('霞鹜文楷 (Regular) #1.ttf'));
+      expect(roundTripped.name, equals(customModel.name));
+      expect(roundTripped.path, equals(zhUrl));
+      expect(roundTripped, equals(customModel));
+    });
+
+    test('foliate-js book.js getCSS emits valid CSS with quoted @font-face and no // comments',
+        () async {
+      final result = await Process.run('node', [
+        '-e',
+        '''
+const fs = require('fs');
+const src = fs.readFileSync('assets/foliate-js/src/book.js', 'utf8');
+const start = src.indexOf('const _escapeCssString');
+const end = src.indexOf('const footnoteDialog');
+const slice = src.slice(start, end);
+const fn = new Function(slice + '; return { getCSS };')();
+const cssCustom = fn.getCSS({
+  fontSize: 1.2,
+  fontName: 'anxFont_abc123',
+  fontPath: 'http://127.0.0.1:9999/fonts/tok/%E9%9C%9E.ttf',
+  fontWeight: 400,
+  letterSpacing: 0,
+  spacing: 1.5,
+  textIndent: 2,
+  paragraphSpacing: 1,
+  fontColor: '#222222',
+  backgroundColor: '#ffffff',
+  justify: true,
+  textAlign: 'auto',
+  hyphenate: false,
+  writingMode: 'auto',
+  backgroundImage: '',
+  flow: false,
+  customCSS: '',
+  customCSSEnabled: false,
+  useBookStyles: false,
+  headingFontSize: 1,
+  codeHighlightTheme: 'default',
+});
+const cssBook = fn.getCSS({
+  fontSize: 1.2,
+  fontName: 'book',
+  fontPath: 'book',
+  fontWeight: 400,
+  letterSpacing: 0,
+  spacing: 1.5,
+  textIndent: 2,
+  paragraphSpacing: 1,
+  fontColor: '#222222',
+  backgroundColor: '#ffffff',
+  justify: true,
+  textAlign: 'auto',
+  hyphenate: false,
+  writingMode: 'auto',
+  backgroundImage: '',
+  flow: false,
+  customCSS: '',
+  customCSSEnabled: false,
+  useBookStyles: false,
+  headingFontSize: 1,
+  codeHighlightTheme: 'default',
+});
+console.log(JSON.stringify({ cssCustom, cssBook }));
+''',
+      ]);
+      expect(result.exitCode, equals(0), reason: result.stderr.toString());
+      final decoded =
+          jsonDecode(result.stdout.toString()) as Map<String, dynamic>;
+      final cssCustom = decoded['cssCustom'] as String;
+      final cssBook = decoded['cssBook'] as String;
+
+      expect(cssCustom, contains('@font-face'));
+      expect(cssCustom, contains('font-family: "anxFont_abc123"'));
+      expect(
+        cssCustom,
+        contains(
+          'src: url("http://127.0.0.1:9999/fonts/tok/%E9%9C%9E.ttf") format("truetype")',
+        ),
+      );
+      expect(cssCustom, contains('font-weight: 100 900;'));
+      expect(cssCustom, contains('body *,'));
+      // Must NOT contain invalid JS single-line `//` comments inside CSS
+      final cssWithoutUrls = cssCustom.replaceAll('http://', '');
+      expect(cssWithoutUrls, isNot(contains('//')));
+
+      // Follow Book mode must NOT emit broken @font-face url('book')
+      expect(cssBook, isNot(contains('@font-face')));
+    });
+  });
+
+  group('WebDAV Sync v2 (Option A+: Per-Device + Calibre Bridge + Optional Modules)', () {
+    late Directory tempRoot;
+    late _FakeSyncV2WebdavClient server;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      await Prefs().initPrefs();
+      tempRoot = await Directory.systemTemp.createTemp('anx_sync_v2_test_');
+      testCacheDirOverride = Directory(p.join(tempRoot.path, 'cache'))
+        ..createSync(recursive: true);
+      testTempDirOverride = Directory(p.join(tempRoot.path, 'tmp'))
+        ..createSync(recursive: true);
+      testDocumentsPathOverride = p.join(tempRoot.path, 'docs');
+      Directory(testDocumentsPathOverride!).createSync(recursive: true);
+      documentPath = testDocumentsPathOverride!;
+      server = _FakeSyncV2WebdavClient(omitPutMetadata: true);
+      SyncDirtyTracker.instance.resetForTesting();
+    });
+
+    tearDown(() async {
+      await DBHelper.close();
+      SyncClientFactory.setClientForTesting(null);
+      testCacheDirOverride = null;
+      testTempDirOverride = null;
+      testDocumentsPathOverride = null;
+      SyncDirtyTracker.instance.resetForTesting();
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test(
+        'Missing PUT ETag/mTime produces zero popups and idempotent subsequent syncs',
+        () async {
+      final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'devA.db'));
+      final metaA = SyncMetaStore(
+        dbPathOverride: p.join(tempRoot.path, 'metaA.db'),
+      );
+      try {
+        await _insertBookRow(
+          dbA,
+          title: 'Dune',
+          filePath: 'file/dune.epub',
+          md5: 'md5_dune',
+          position: 'cfi_1',
+          percentage: 0.1,
+        );
+        final engine = SyncV2Engine(metaStore: metaA);
+
+        final r1 = await engine.runMetadataSync(
+          client: server,
+          localDb: dbA,
+          options: const SyncV2Options(
+            enableCalibreBridge: false,
+            computeMissingMd5: false,
+          ),
+        );
+        expect(r1.success, isTrue);
+        expect(r1.remoteStateUploaded, isTrue);
+
+        // Next 4 repeated syncs with omitPutMetadata=true must succeed cleanly
+        // with ZERO redundant uploads and ZERO conflicts!
+        for (var i = 0; i < 4; i++) {
+          final rn = await engine.runMetadataSync(
+            client: server,
+            localDb: dbA,
+            options: const SyncV2Options(
+              enableCalibreBridge: false,
+              computeMissingMd5: false,
+            ),
+          );
+          expect(rn.success, isTrue);
+          expect(rn.remoteStateUploaded, isFalse);
+          expect(rn.localDbUpdated, isFalse);
+        }
+      } finally {
+        await dbA.close();
+        await metaA.close();
+      }
+    });
+
+    test(
+        'Two devices concurrently edit different books, merge same-highlight fields & preserve both handwritten thoughts, propagate note deletions, and sum reading time accurately without doubling legacy baseline',
+        () async {
+      final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'devA.db'));
+      final dbB = await _openTempAnxDb(p.join(tempRoot.path, 'devB.db'));
+      final metaA = SyncMetaStore(
+        dbPathOverride: p.join(tempRoot.path, 'metaA.db'),
+      );
+      final metaB = SyncMetaStore(
+        dbPathOverride: p.join(tempRoot.path, 'metaB.db'),
+      );
+
+      try {
+        await metaA.setDeviceName('Phone-A');
+        await metaB.setDeviceName('Tablet-B');
+
+        // Seed identical initial pre-v2 library on both devices (simulating upgrade from v1)
+        for (final db in [dbA, dbB]) {
+          final b1 = await _insertBookRow(
+            db,
+            title: 'Book One',
+            filePath: 'file/b1.epub',
+            md5: 'md5_b1',
+            position: 'cfi_start',
+            percentage: 0.10,
+            updateTime: DateTime(2026, 12, 1, 10, 0),
+          );
+          await _insertBookRow(
+            db,
+            title: 'Book Two',
+            filePath: 'file/b2.epub',
+            md5: 'md5_b2',
+            position: 'cfi_b2_start',
+            percentage: 0.05,
+            updateTime: DateTime(2026, 12, 1, 10, 0),
+          );
+          await db.insert('tb_notes', {
+            'book_id': b1,
+            'content': 'Shared quote',
+            'cfi': 'cfi_note_1',
+            'chapter': 'Ch 1',
+            'type': 'highlight',
+            'color': 'FFFF00',
+            'reader_note': '',
+            'create_time': DateTime(2026, 12, 1, 10, 0).toIso8601String(),
+            'update_time': DateTime(2026, 12, 1, 10, 0).toIso8601String(),
+          });
+          await db.insert('tb_notes', {
+            'book_id': b1,
+            'content': 'To be deleted on B',
+            'cfi': 'cfi_note_2',
+            'chapter': 'Ch 1',
+            'type': 'highlight',
+            'color': 'FF0000',
+            'reader_note': '',
+            'create_time': DateTime(2026, 12, 1, 10, 0).toIso8601String(),
+            'update_time': DateTime(2026, 12, 1, 10, 0).toIso8601String(),
+          });
+          // Both devices already have 3600s of historical v1 reading time!
+          await db.insert('tb_reading_time', {
+            'book_id': b1,
+            'date': '2026-12-08',
+            'reading_time': 3600,
+          });
+        }
+
+        final engineA = SyncV2Engine(metaStore: metaA);
+        final engineB = SyncV2Engine(metaStore: metaB);
+        const opts = SyncV2Options(
+          enableCalibreBridge: false,
+          computeMissingMd5: false,
+        );
+
+        // Initial bootstrap sync on A and B -> historical 3600s must NOT double!
+        await engineA.runMetadataSync(client: server, localDb: dbA, options: opts);
+        await engineB.runMetadataSync(client: server, localDb: dbB, options: opts);
+        await engineA.runMetadataSync(client: server, localDb: dbA, options: opts);
+
+        Future<int> readingSum(Database db) async {
+          final rows = await db.rawQuery(
+            "SELECT SUM(reading_time) AS s FROM tb_reading_time WHERE date = '2026-12-08'",
+          );
+          return (rows.first['s'] as num?)?.toInt() ?? 0;
+        }
+
+        expect(await readingSum(dbA), equals(3600));
+        expect(await readingSum(dbB), equals(3600));
+
+        // ---- Concurrent offline edits on Device A & Device B ----
+        // Device A: advances Book 1 to 50%, adds handwritten thought on note 1,
+        // imports Book 3, and reads +600s on Book 1.
+        await dbA.update(
+          'tb_books',
+          {
+            'last_read_position': 'cfi_p50',
+            'reading_percentage': 0.50,
+            'update_time': DateTime(2026, 12, 8, 12, 0).toIso8601String(),
+          },
+          where: "file_md5 = 'md5_b1'",
+        );
+        await dbA.update(
+          'tb_notes',
+          {'reader_note': 'Phone-A insight'},
+          where: "cfi = 'cfi_note_1'",
+        );
+        await _insertBookRow(
+          dbA,
+          title: 'Book Three (from A)',
+          filePath: 'file/b3.epub',
+          md5: 'md5_b3',
+        );
+        await dbA.rawUpdate(
+          "UPDATE tb_reading_time SET reading_time = reading_time + 600 WHERE date = '2026-12-08'",
+        );
+
+        // Device B: advances Book 2 to 80%, changes note 1 color + writes
+        // a DIFFERENT handwritten thought, deletes note 2, imports Book 4,
+        // and reads +300s on Book 1.
+        await dbB.update(
+          'tb_books',
+          {
+            'last_read_position': 'cfi_b2_p80',
+            'reading_percentage': 0.80,
+            'update_time': DateTime(2026, 12, 8, 12, 5).toIso8601String(),
+          },
+          where: "file_md5 = 'md5_b2'",
+        );
+        await dbB.update(
+          'tb_notes',
+          {'color': '00AAFF', 'reader_note': 'Tablet-B insight'},
+          where: "cfi = 'cfi_note_1'",
+        );
+        await dbB.delete('tb_notes', where: "cfi = 'cfi_note_2'");
+        await _insertBookRow(
+          dbB,
+          title: 'Book Four (from B)',
+          filePath: 'file/b4.epub',
+          md5: 'md5_b4',
+        );
+        await dbB.rawUpdate(
+          "UPDATE tb_reading_time SET reading_time = reading_time + 300 WHERE date = '2026-12-08'",
+        );
+
+        // Sync A -> Sync B -> Sync A
+        await engineA.runMetadataSync(client: server, localDb: dbA, options: opts);
+        final resB = await engineB.runMetadataSync(
+          client: server,
+          localDb: dbB,
+          options: opts,
+        );
+        await engineA.runMetadataSync(client: server, localDb: dbA, options: opts);
+
+        // Verify convergence on BOTH devices!
+        for (final db in [dbA, dbB]) {
+          final books = await db.query('tb_books', where: 'is_deleted = 0');
+          final byMd5 = {
+            for (final b in books) b['file_md5'] as String: b,
+          };
+          expect(byMd5.keys, containsAll(['md5_b1', 'md5_b2', 'md5_b3', 'md5_b4']));
+          expect(byMd5['md5_b1']!['last_read_position'], equals('cfi_p50'));
+          expect(byMd5['md5_b2']!['last_read_position'], equals('cfi_b2_p80'));
+
+          final notes = await db.query('tb_notes');
+          expect(notes.length, equals(1), reason: 'cfi_note_2 deletion must propagate');
+          final sharedNote = notes.first;
+          expect(sharedNote['color'], equals('00AAFF'));
+          expect(sharedNote['reader_note'], contains('Phone-A insight'));
+          expect(sharedNote['reader_note'], contains('Tablet-B insight'));
+
+          // Exact CRDT reading time: 3600 (legacy baseline) + 600 (A) + 300 (B) = 4500!
+          expect(await readingSum(db), equals(4500));
+        }
+
+        // Verify non-blocking progress jump notice was recorded on Device B for Book 1!
+        expect(resB.progressNotices.length, equals(1));
+        final notice = await metaB.takeProgressNotice('md5:md5_b1');
+        expect(notice, isNotNull);
+        expect(notice!.previousPosition, equals('cfi_start'));
+        expect(notice.syncedPosition, equals('cfi_p50'));
+        expect(notice.sourceDeviceName, equals('Phone-A'));
+      } finally {
+        await dbA.close();
+        await dbB.close();
+        await metaA.close();
+        await metaB.close();
+      }
+    });
+
+    test(
+        'anx-calibre-manager bridge seamlessly absorbs Calibre book push & KOReader progress from database7.db and projects merged local notes back with zero popups',
+        () async {
+      // Point DBHelper() at Device A's local database so CalibreDbBridge.pushMergedSnapshotIfNeeded
+      // snapshots Device A's real SQLite DB cleanly.
+      final localDbDir = Directory(p.join(testDocumentsPathOverride!, 'databases'))
+        ..createSync(recursive: true);
+      await DBHelper.close();
+      final dbA = await DBHelper().initDB();
+      final metaA = SyncMetaStore(
+        dbPathOverride: p.join(localDbDir.path, 'sync_meta.db'),
+      );
+
+      try {
+        final b1Id = await _insertBookRow(
+          dbA,
+          title: 'Existing Book',
+          filePath: 'file/existing.epub',
+          md5: 'md5_existing',
+          position: 'cfi_10',
+          percentage: 0.10,
+        );
+
+        final engineA = SyncV2Engine(metaStore: metaA);
+        const opts = SyncV2Options(
+          enableCalibreBridge: true,
+          computeMissingMd5: false,
+        );
+
+        // Pass 1: Device A syncs -> projects initial database7.db to anx-calibre-manager.
+        final r1 = await engineA.runMetadataSync(
+          client: server,
+          localDb: dbA,
+          options: opts,
+        );
+        expect(r1.success, isTrue);
+        expect(r1.calibreBridgePushed, isTrue);
+        expect(server.files.containsKey(CalibreDbBridge.remoteDbPath), isTrue);
+
+        // Simulate `anx-calibre-manager` directly mutating `/anx/database7.db`
+        // (pushing a new Calibre book + KOReader updating progress & reading time)!
+        final calibreTmpPath = p.join(tempRoot.path, 'calibre_edit.db');
+        await File(calibreTmpPath).writeAsBytes(
+          server.files[CalibreDbBridge.remoteDbPath]!,
+          flush: true,
+        );
+        final calibreDb = await databaseFactoryFfi.openDatabase(
+          calibreTmpPath,
+          options: OpenDatabaseOptions(readOnly: false, singleInstance: false),
+        );
+        await _insertBookRow(
+          calibreDb,
+          title: 'Calibre Pushed Book',
+          filePath: 'file/calibre_new.epub',
+          md5: 'md5_calibre_new',
+          author: 'Calibre Author',
+        );
+        await calibreDb.update(
+          'tb_books',
+          {
+            'last_read_position': 'cfi_koreader_75',
+            'reading_percentage': 0.75,
+            'update_time': DateTime(2026, 12, 8, 14, 0).toIso8601String(),
+          },
+          where: "file_md5 = 'md5_existing'",
+        );
+        await calibreDb.insert('tb_reading_time', {
+          'book_id': b1Id,
+          'date': '2026-12-08',
+          'reading_time': 900,
+        });
+        await calibreDb.close();
+
+        // Replace remote database7.db as anx-calibre-manager writes it on disk.
+        await server.writeBytes(
+          CalibreDbBridge.remoteDbPath,
+          await File(calibreTmpPath).readAsBytes(),
+        );
+
+        // Concurrently, Device A adds a brand-new local note offline!
+        await dbA.insert('tb_notes', {
+          'book_id': b1Id,
+          'content': 'Local note created offline',
+          'cfi': 'cfi_local_note',
+          'chapter': 'Ch 2',
+          'type': 'highlight',
+          'color': '00FF00',
+          'reader_note': 'Must survive Calibre bridge!',
+          'create_time': DateTime(2026, 12, 8, 13, 30).toIso8601String(),
+          'update_time': DateTime(2026, 12, 8, 13, 30).toIso8601String(),
+        });
+
+        // Pass 2: Device A syncs -> MUST absorb Calibre book + KOReader progress
+        // + 900s reading time AND preserve Device A's local note AND project
+        // everything cleanly back to `/anx/database7.db`!
+        final r2 = await engineA.runMetadataSync(
+          client: server,
+          localDb: dbA,
+          options: opts,
+        );
+        expect(r2.success, isTrue);
+        expect(r2.calibreBridgeImported, greaterThan(0));
+        expect(r2.calibreBridgePushed, isTrue);
+
+        // Verify Device A local DB has BOTH Calibre book & local note!
+        final localBooks = await dbA.query('tb_books', where: 'is_deleted = 0');
+        final localMd5s = localBooks.map((b) => b['file_md5']).toSet();
+        expect(localMd5s, containsAll(['md5_existing', 'md5_calibre_new']));
+        final existingBook = localBooks.firstWhere((b) => b['file_md5'] == 'md5_existing');
+        expect(existingBook['last_read_position'], equals('cfi_koreader_75'));
+        final localNotes = await dbA.query('tb_notes');
+        expect(localNotes.length, equals(1));
+        expect(localNotes.first['reader_note'], equals('Must survive Calibre bridge!'));
+
+        // Verify projected `/anx/database7.db` on server ALSO has Device A's note
+        // AND Calibre's pushed book!
+        final verifyPath = p.join(tempRoot.path, 'verify_remote_db7.db');
+        await File(verifyPath).writeAsBytes(
+          server.files[CalibreDbBridge.remoteDbPath]!,
+          flush: true,
+        );
+        final verifyDb = await databaseFactoryFfi.openDatabase(
+          verifyPath,
+          options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+        );
+        final remoteBooks = await verifyDb.query('tb_books', where: 'is_deleted = 0');
+        final remoteNotes = await verifyDb.query('tb_notes');
+        await verifyDb.close();
+
+        expect(
+          remoteBooks.map((b) => b['file_md5']).toSet(),
+          containsAll(['md5_existing', 'md5_calibre_new']),
+        );
+        expect(remoteNotes.length, equals(1));
+        expect(remoteNotes.first['reader_note'], equals('Must survive Calibre bridge!'));
+      } finally {
+        await metaA.close();
+        await DBHelper.close();
+      }
+    });
+
+    test(
+        'Opt-in AI history remaps bookId by file_md5 across devices, strips huge inline images, and grouped settings keep API keys & tablet appearance isolated by default',
+        () async {
+      final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'optA.db'));
+      final dbB = await _openTempAnxDb(p.join(tempRoot.path, 'optB.db'));
+      final metaA = SyncMetaStore(
+        dbPathOverride: p.join(tempRoot.path, 'optMetaA.db'),
+      );
+      final metaB = SyncMetaStore(
+        dbPathOverride: p.join(tempRoot.path, 'optMetaB.db'),
+      );
+
+      try {
+        // Same book gets DIFFERENT local auto-increment IDs on A (id=1) vs B (id=2)!
+        final bA = await _insertBookRow(
+          dbA,
+          title: 'Shared AI Book',
+          filePath: 'file/ai_book.epub',
+          md5: 'md5_shared_ai',
+        );
+        await _insertBookRow(
+          dbB,
+          title: 'Filler Book on B',
+          filePath: 'file/filler.epub',
+          md5: 'md5_filler',
+        );
+        final bB = await _insertBookRow(
+          dbB,
+          title: 'Shared AI Book',
+          filePath: 'file/ai_book.epub',
+          md5: 'md5_shared_ai',
+        );
+        expect(bA, isNot(equals(bB)));
+
+        var aiHistoryA = <AiChatHistoryEntry>[
+          AiChatHistoryEntry(
+            id: 'conv_1',
+            serviceId: 'openai',
+            model: 'gpt-4o',
+            createdAt: 1000,
+            updatedAt: 2000,
+            completed: true,
+            bookId: bA,
+            bookTitle: 'Shared AI Book',
+            customTitle: 'Chapter 1 Analysis',
+            messages: [
+              HumanChatMessage(
+                content: ChatMessageContent.multiModal([
+                  ChatMessageContent.text('Summarize this page'),
+                  ChatMessageContent.image(
+                    data: 'data:image/png;base64,${'A' * 40000}',
+                  ),
+                ]),
+              ),
+              const AIChatMessage(content: 'Here is the summary.'),
+            ],
+          ),
+        ];
+        var aiHistoryB = <AiChatHistoryEntry>[];
+
+        final prefsA = <String, dynamic>{
+          'aiReadingPersona': {'type': 'string', 'value': 'scholar'},
+          'aiConfig_openai': {'type': 'string', 'value': '{"api_key":"sk-secret"}'},
+          'bookStyle': {'type': 'string', 'value': '{"fontSize":1.8}'},
+        };
+        final prefsB = <String, dynamic>{
+          'aiReadingPersona': {'type': 'string', 'value': 'concise'},
+          'bookStyle': {'type': 'string', 'value': '{"fontSize":1.1}'},
+        };
+
+        final engineA = SyncV2Engine(
+          metaStore: metaA,
+          readLocalAiHistory: () async => aiHistoryA,
+          replaceLocalAiHistory: (items) async => aiHistoryA = items,
+          readLocalPrefsBackup: () async => {'schemaVersion': 1, 'entries': prefsA},
+          applyLocalPrefsEntries: (entries) async => prefsA.addAll(entries),
+        );
+        final engineB = SyncV2Engine(
+          metaStore: metaB,
+          readLocalAiHistory: () async => aiHistoryB,
+          replaceLocalAiHistory: (items) async => aiHistoryB = items,
+          readLocalPrefsBackup: () async => {'schemaVersion': 1, 'entries': prefsB},
+          applyLocalPrefsEntries: (entries) async => prefsB.addAll(entries),
+        );
+
+        // Device A enables AI history + General settings (NOT API keys, NOT Appearance)
+        await engineA.runMetadataSync(
+          client: server,
+          localDb: dbA,
+          options: const SyncV2Options(
+            enableCalibreBridge: false,
+            syncAiHistory: true,
+            syncGeneralSettings: true,
+            syncAiApiKeys: false,
+            syncAppearanceSettings: false,
+            computeMissingMd5: false,
+          ),
+        );
+        // Device B enables same opt-in flags (keeping its tablet appearance independent!)
+        await engineB.runMetadataSync(
+          client: server,
+          localDb: dbB,
+          options: const SyncV2Options(
+            enableCalibreBridge: false,
+            syncAiHistory: true,
+            syncGeneralSettings: true,
+            syncAiApiKeys: false,
+            syncAppearanceSettings: false,
+            computeMissingMd5: false,
+          ),
+        );
+
+        // AI conversation synced & remapped to Device B's local bookId (bB)!
+        expect(aiHistoryB.length, equals(1));
+        expect(aiHistoryB.first.id, equals('conv_1'));
+        expect(aiHistoryB.first.bookId, equals(bB));
+        expect(aiHistoryB.first.customTitle, equals('Chapter 1 Analysis'));
+        // Huge base64 payload was stripped from synced upload!
+        final uploadedAiJson = utf8.decode(
+          server.files.entries
+              .firstWhere((e) => e.key.endsWith('/ai_history.json'))
+              .value,
+        );
+        expect(uploadedAiJson.length, lessThan(8000));
+
+        // General setting synced, API key excluded, tablet appearance untouched!
+        expect(prefsB['aiReadingPersona']['value'], equals('scholar'));
+        expect(prefsB.containsKey('aiConfig_openai'), isFalse);
+        expect(prefsB['bookStyle']['value'], equals('{"fontSize":1.1}'));
+      } finally {
+        await dbA.close();
+        await dbB.close();
+        await metaA.close();
+        await metaB.close();
+      }
+    });
+
+    test(
+        'Sync provider auto-sync with syncV2Enabled=true never invokes conflict dialog even when PUT returns null ETag',
+        () async {
+      await DBHelper.close();
+      final db = await DBHelper().initDB();
+      await _insertBookRow(
+        db,
+        title: 'Provider Test Book',
+        filePath: 'file/provider_test.epub',
+        md5: 'md5_provider_test',
+      );
+      final bookFile = File(getBasePath('file/provider_test.epub'));
+      bookFile.parent.createSync(recursive: true);
+      await bookFile.writeAsBytes([1, 2, 3, 4]);
+
+      Prefs().saveWebdavStatus(true);
+      Prefs().autoSync = true;
+      Prefs().syncV2Enabled = true;
+      Prefs().syncCalibreBridgeEnabled = true;
+      Prefs().syncCompletedToast = false;
+      SyncClientFactory.setClientForTesting(server);
+
+      final container = ProviderContainer();
+      final syncNotifier = container.read(syncProvider.notifier);
+      syncNotifier.resetSyncCoordinationForTesting();
+
+      var dialogCount = 0;
+      syncNotifier.testDirectionConflictHandler = (_, __) async {
+        dialogCount++;
+        return SyncDirection.upload;
+      };
+
+      try {
+        await syncNotifier.syncData(
+          SyncDirection.both,
+          null,
+          trigger: SyncTrigger.auto,
+        );
+        await syncNotifier.syncData(
+          SyncDirection.both,
+          null,
+          trigger: SyncTrigger.manual,
+        );
+        expect(dialogCount, equals(0));
+        expect(syncNotifier.lastSyncError, isNull);
+        expect(syncNotifier.lastSyncV2Result?.success, isTrue);
+      } finally {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await syncNotifier.closeSyncV2StoreForTesting();
+        container.dispose();
+        await DBHelper.close();
+      }
+    });
+  });
+}

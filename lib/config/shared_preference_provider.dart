@@ -1274,6 +1274,60 @@ class Prefs extends ChangeNotifier {
     return prefs.getBool('autoSync') ?? true;
   }
 
+  set syncV2Enabled(bool status) {
+    prefs.setBool('syncV2Enabled', status);
+    notifyListeners();
+  }
+
+  bool get syncV2Enabled {
+    return prefs.getBool('syncV2Enabled') ?? true;
+  }
+
+  set syncCalibreBridgeEnabled(bool status) {
+    prefs.setBool('syncCalibreBridgeEnabled', status);
+    notifyListeners();
+  }
+
+  bool get syncCalibreBridgeEnabled {
+    return prefs.getBool('syncCalibreBridgeEnabled') ?? true;
+  }
+
+  set syncAiHistory(bool status) {
+    prefs.setBool('syncAiHistory', status);
+    notifyListeners();
+  }
+
+  bool get syncAiHistory {
+    return prefs.getBool('syncAiHistory') ?? false;
+  }
+
+  set syncGeneralSettings(bool status) {
+    prefs.setBool('syncGeneralSettings', status);
+    notifyListeners();
+  }
+
+  bool get syncGeneralSettings {
+    return prefs.getBool('syncGeneralSettings') ?? false;
+  }
+
+  set syncAiApiKeys(bool status) {
+    prefs.setBool('syncAiApiKeys', status);
+    notifyListeners();
+  }
+
+  bool get syncAiApiKeys {
+    return prefs.getBool('syncAiApiKeys') ?? false;
+  }
+
+  set syncAppearanceSettings(bool status) {
+    prefs.setBool('syncAppearanceSettings', status);
+    notifyListeners();
+  }
+
+  bool get syncAppearanceSettings {
+    return prefs.getBool('syncAppearanceSettings') ?? false;
+  }
+
   set readingInfo(ReadingInfoModel info) {
     prefs.setString('readingInfo', jsonEncode(info.toJson()));
     notifyListeners();

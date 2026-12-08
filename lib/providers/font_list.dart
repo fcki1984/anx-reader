@@ -1,6 +1,7 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/font_model.dart';
+import 'package:anx_reader/service/font.dart';
 import 'package:anx_reader/utils/font_parser.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:flutter/services.dart';
@@ -17,7 +18,6 @@ class FontList extends _$FontList {
   }
 
   Future<List<FontModel>> loadFonts() async {
-    Directory fontDir = getFontDir();
     List<FontModel> fontList = [
       FontModel(
         label: L10n.of(navigatorKey.currentContext!).systemFont,
@@ -26,12 +26,12 @@ class FontList extends _$FontList {
       ),
     ];
 
-    for (int i = 0; i < fontDir.listSync().length; i++) {
-      File element = fontDir.listSync()[i] as File;
+    for (final element in listLocalFontFiles()) {
+      final fileName = element.path.split(Platform.pathSeparator).last;
       fontList.add(FontModel(
         label: getFontNameFromFile(element),
-        name: 'customFont$i',
-        path: element.path.split(Platform.pathSeparator).last,
+        name: FontModel.cssFamilyForFileName(fileName),
+        path: fileName,
       ));
     }
     for (var font in fontList) {

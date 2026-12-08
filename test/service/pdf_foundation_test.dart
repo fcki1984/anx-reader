@@ -1151,6 +1151,7 @@ trailer
       PdfPersistenceCoordinator.instance.resetForTesting();
 
       fakeClient = _InMemorySyncClient(tempDir: tempRoot);
+      Prefs().syncV2Enabled = false;
       SyncClientFactory.setClientForTesting(fakeClient);
       syncNotifier.resetSyncCoordinationForTesting();
     });
@@ -2153,7 +2154,7 @@ trailer
   });
 }
 
-class _InMemorySyncClient implements SyncClientBase {
+class _InMemorySyncClient extends SyncClientBase {
   _InMemorySyncClient({required this.tempDir});
 
   final Directory tempDir;

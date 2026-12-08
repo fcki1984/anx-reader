@@ -1,5 +1,10 @@
+import 'dart:io' as io;
+import 'dart:typed_data';
+
 import 'package:anx_reader/models/remote_file.dart';
+import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:dio/dio.dart';
+import 'package:path/path.dart' as p;
 
 /// Thrown when a conditional remote write (`If-Match` / `If-None-Match: *`)
 /// is rejected by the server with HTTP 412 Precondition Failed because another
@@ -28,15 +33,29 @@ class RemoteTransferMetadata {
 }
 
 abstract class SyncClientBase {
+  /// Normalizes a WebDAV ETag for comparison by stripping optional weak
+  /// prefix (`W/` / `w/`) and surrounding double quotes.
+  ///
+  /// NOTE: When sending `If-Match` back to a server, keep the raw entity-tag
+  /// header value intact; use [normalizeEtag] for equality comparison only.
+  static String? normalizeEtag(String? raw) {
+    var trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    if (trimmed.startsWith('W/') || trimmed.startsWith('w/')) {
+      trimmed = trimmed.substring(2).trim();
+    }
+    if (trimmed.length >= 2 &&
+        trimmed.startsWith('"') &&
+        trimmed.endsWith('"')) {
+      trimmed = trimmed.substring(1, trimmed.length - 1).trim();
+    }
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
   /// Test connection to the remote server
   Future<void> ping();
 
   /// Test full capabilities (create, upload, download, delete)
-  /// This performs a comprehensive test by:
-  /// 1. Creating a test directory
-  /// 2. Uploading a test file
-  /// 3. Downloading and verifying content
-  /// 4. Cleaning up test files
   Future<void> testFullCapabilities();
 
   /// Create a directory at the given path
@@ -52,11 +71,6 @@ abstract class SyncClientBase {
   Future<bool> isExist(String path);
 
   /// Upload a file from local path to remote path.
-  ///
-  /// When [ifMatchEtag] is provided, sends `If-Match: <etag>` and skips any
-  /// pre-delete so the server atomically rejects concurrent overwrites (412).
-  /// When [ifNoneMatchAny] is true, sends `If-None-Match: *` and skips any
-  /// pre-delete so creation fails (412) if another client already created it.
   Future<RemoteTransferMetadata?> uploadFile(
     String localPath,
     String remotePath, {
@@ -73,6 +87,119 @@ abstract class SyncClientBase {
     String localPath, {
     void Function(int received, int total)? onProgress,
   });
+
+  /// Read a small remote file directly into memory. Returns `null` when the
+  /// remote file does not exist (404).
+  Future<Uint8List?> readBytes(String remotePath) async {
+    final tempDir = await getAnxTempDir();
+    final tempFile = io.File(
+      p.join(
+        tempDir.path,
+        'sync_read_${DateTime.now().microsecondsSinceEpoch}.tmp',
+      ),
+    );
+    try {
+      await downloadFile(remotePath, tempFile.path);
+      if (!await tempFile.exists()) return null;
+      return await tempFile.readAsBytes();
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        return null;
+      }
+      rethrow;
+    } on io.PathNotFoundException {
+      return null;
+    } finally {
+      if (await tempFile.exists()) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Write small in-memory bytes to a remote path.
+  Future<RemoteTransferMetadata?> writeBytes(
+    String remotePath,
+    Uint8List data, {
+    String? ifMatchEtag,
+    bool ifNoneMatchAny = false,
+    CancelToken? cancelToken,
+  }) async {
+    final tempDir = await getAnxTempDir();
+    final tempFile = io.File(
+      p.join(
+        tempDir.path,
+        'sync_write_${DateTime.now().microsecondsSinceEpoch}.tmp',
+      ),
+    );
+    try {
+      await tempFile.writeAsBytes(data, flush: true);
+      return await uploadFile(
+        tempFile.path,
+        remotePath,
+        replace: false,
+        ifMatchEtag: ifMatchEtag,
+        ifNoneMatchAny: ifNoneMatchAny,
+        cancelToken: cancelToken,
+      );
+    } finally {
+      if (await tempFile.exists()) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Move/rename a remote file atomically when supported by the server.
+  /// Returns `true` if moved, `false` if unsupported by this client/server.
+  Future<bool> moveFile(
+    String fromRemotePath,
+    String toRemotePath, {
+    bool overwrite = true,
+  }) async {
+    return false;
+  }
+
+  /// Atomically writes small bytes via temp file + `MOVE` when supported,
+  /// falling back transparently to direct `writeBytes` (`PUT`) otherwise.
+  Future<RemoteTransferMetadata?> writeBytesAtomic(
+    String remotePath,
+    Uint8List data, {
+    CancelToken? cancelToken,
+  }) async {
+    final cleanPath = remotePath.replaceFirst(RegExp(r'^/+'), '');
+    final dir = p.posix.dirname(cleanPath);
+    final base = p.posix.basename(cleanPath);
+    final tmpName = '.tmp_${DateTime.now().microsecondsSinceEpoch}_$base';
+    final tmpPath = (dir == '.' || dir.isEmpty) ? tmpName : '$dir/$tmpName';
+
+    try {
+      final meta = await writeBytes(
+        tmpPath,
+        data,
+        cancelToken: cancelToken,
+      );
+      final moved = await moveFile(tmpPath, cleanPath, overwrite: true);
+      if (moved) {
+        return meta;
+      }
+      // MOVE unsupported -> clean up temp file and perform direct PUT.
+      try {
+        await remove(tmpPath);
+      } catch (_) {}
+    } catch (_) {
+      try {
+        await remove(tmpPath);
+      } catch (_) {}
+    }
+    return await writeBytes(
+      cleanPath,
+      data,
+      cancelToken: cancelToken,
+    );
+  }
 
   /// Safely read directory, create if not exists
   Future<List<RemoteFile>> safeReadDir(String path);

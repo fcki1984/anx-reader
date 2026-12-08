@@ -130,6 +130,7 @@ void main() {
       await _initTestSqliteEnv(tempRoot);
       PdfPersistenceCoordinator.instance.resetForTesting();
       fakeClient = _PausableSyncClient(tempDir: tempRoot);
+      Prefs().syncV2Enabled = false;
       SyncClientFactory.setClientForTesting(fakeClient);
       sharedSyncNotifier.resetSyncCoordinationForTesting();
       sharedSyncNotifier.testSyncAbortedHandler = () async {};
@@ -398,6 +399,7 @@ void main() {
       await _initTestSqliteEnv(tempRoot);
       PdfPersistenceCoordinator.instance.resetForTesting();
       fakeClient = _PausableSyncClient(tempDir: tempRoot);
+      Prefs().syncV2Enabled = false;
       SyncClientFactory.setClientForTesting(fakeClient);
       sharedSyncNotifier.resetSyncCoordinationForTesting();
       sharedSyncNotifier.testSyncAbortedHandler = () async {};
@@ -1130,7 +1132,7 @@ const ttsPrevSection = window.ttsPrevSection;
   });
 }
 
-class _PausableSyncClient implements SyncClientBase {
+class _PausableSyncClient extends SyncClientBase {
   _PausableSyncClient({required this.tempDir});
 
   final Directory tempDir;

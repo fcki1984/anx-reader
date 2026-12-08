@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:crypto/crypto.dart';
@@ -291,6 +292,7 @@ class AiHistoryStore {
 
       await _writeHistoryAtomically(file, limited);
       await _pruneOrphanImages(limited, imageDir);
+      SyncDirtyTracker.instance.markAiHistoryDirty();
       return limited;
     });
   }
@@ -306,6 +308,7 @@ class AiHistoryStore {
           history.where((element) => element.id != id).toList(growable: false);
       await _writeHistoryAtomically(file, filtered);
       await _pruneOrphanImages(filtered, imageDir);
+      SyncDirtyTracker.instance.markAiHistoryDirty();
       return filtered;
     });
   }
@@ -327,7 +330,19 @@ class AiHistoryStore {
         clearCustomTitle: trimmed == null || trimmed.isEmpty,
       );
       await _writeHistoryAtomically(file, history);
+      SyncDirtyTracker.instance.markAiHistoryDirty();
       return history;
+    });
+  }
+
+  static Future<void> replaceAllHistory(List<AiChatHistoryEntry> entries) {
+    return _serialized(() async {
+      final file = await _resolveFile();
+      final imageDir = await _resolveImageDir(create: false);
+      final sorted = List<AiChatHistoryEntry>.from(entries)
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      await _writeHistoryAtomically(file, sorted);
+      await _pruneOrphanImages(sorted, imageDir);
     });
   }
 
@@ -341,6 +356,7 @@ class AiHistoryStore {
       if (await imageDir.exists()) {
         await imageDir.delete(recursive: true);
       }
+      SyncDirtyTracker.instance.markAiHistoryDirty();
     });
   }
 

@@ -275,12 +275,6 @@ class WdDio with DioMixin implements Dio {
     void Function(int count, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
-    // fix auth error
-    var pResp = await this.wdOptions(self, path, cancelToken: cancelToken);
-    if (pResp.statusCode != 200) {
-      throw newResponseError(pResp);
-    }
-
     var resp = await this.req(
       self,
       'GET',
@@ -317,12 +311,6 @@ class WdDio with DioMixin implements Dio {
     void Function(int count, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
-    // fix auth error
-    var pResp = await this.wdOptions(self, path, cancelToken: cancelToken);
-    if (pResp.statusCode != 200) {
-      throw newResponseError(pResp);
-    }
-
     Response<ResponseBody> resp;
 
     // Reference Dio download
@@ -477,36 +465,55 @@ class WdDio with DioMixin implements Dio {
     return _extractTransferMetadata(completedResp.headers);
   }
 
+  /// Ensure auth challenge has been negotiated once before single-use streams.
+  Future<void> _ensureAuthNegotiated(
+    Client self,
+    String path, {
+    CancelToken? cancelToken,
+  }) async {
+    if (self.auth.type == AuthType.NoAuth && self.auth.user.isNotEmpty) {
+      final pResp = await this.wdOptions(self, '/', cancelToken: cancelToken);
+      final status = pResp.statusCode ?? 0;
+      if (status < 200 || status >= 400) {
+        throw newResponseError(pResp);
+      }
+    }
+  }
+
   /// write a file with bytes
-  Future<void> wdWriteWithBytes(
+  Future<WebdavTransferMetadata> wdWriteWithBytes(
     Client self,
     String path,
     Uint8List data, {
+    Map<String, String>? headers,
     void Function(int count, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
-    // fix auth error
-    var pResp = await this.wdOptions(self, path, cancelToken: cancelToken);
-    if (pResp.statusCode != 200) {
-      throw newResponseError(pResp);
+    await _ensureAuthNegotiated(self, path, cancelToken: cancelToken);
+
+    Future<Response> sendPut() => this.req(
+          self,
+          'PUT',
+          path,
+          data: data,
+          optionsHandler: (options) {
+            options.headers?['content-length'] = data.length;
+            if (headers != null && headers.isNotEmpty) {
+              options.headers?.addAll(headers);
+            }
+          },
+          onSendProgress: onProgress,
+          cancelToken: cancelToken,
+        );
+
+    var resp = await sendPut();
+    if (resp.statusCode == 409) {
+      await this._createParent(self, path, cancelToken: cancelToken);
+      resp = await sendPut();
     }
-
-    // mkdir
-    await this._createParent(self, path, cancelToken: cancelToken);
-
-    var resp = await this.req(
-      self,
-      'PUT',
-      path,
-      data: Stream.fromIterable(data.map((e) => [e])),
-      optionsHandler: (options) =>
-          options.headers?['content-length'] = data.length,
-      onSendProgress: onProgress,
-      cancelToken: cancelToken,
-    );
     var status = resp.statusCode;
     if (status == 200 || status == 201 || status == 204) {
-      return;
+      return _extractTransferMetadata(resp.headers);
     }
     throw newResponseError(resp);
   }
@@ -521,13 +528,9 @@ class WdDio with DioMixin implements Dio {
     void Function(int count, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
-    // fix auth error
-    var pResp = await this.wdOptions(self, path, cancelToken: cancelToken);
-    if (pResp.statusCode != 200) {
-      throw newResponseError(pResp);
-    }
+    await _ensureAuthNegotiated(self, path, cancelToken: cancelToken);
 
-    // mkdir
+    // Ensure parent exists before consuming single-subscription stream.
     await this._createParent(self, path, cancelToken: cancelToken);
 
     var resp = await this.req(

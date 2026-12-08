@@ -838,6 +838,18 @@ const getView = async file => {
   return view
 }
 
+const _escapeCssString = (value) =>
+  String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+
+const _fontFormatHint = (fontPath) => {
+  const clean = String(fontPath ?? '').split(/[?#]/)[0].toLowerCase()
+  if (clean.endsWith('.ttf')) return ' format("truetype")'
+  if (clean.endsWith('.otf')) return ' format("opentype")'
+  if (clean.endsWith('.woff2')) return ' format("woff2")'
+  if (clean.endsWith('.woff')) return ' format("woff")'
+  return ''
+}
+
 const getCSS = ({ fontSize,
   fontName,
   fontPath,
@@ -860,10 +872,63 @@ const getCSS = ({ fontSize,
   headingFontSize,
   codeHighlightTheme
 }) => {
+  const hasCustomFont =
+    Boolean(fontName) &&
+    fontName !== 'book' &&
+    fontName !== 'system' &&
+    Boolean(fontPath) &&
+    fontPath !== 'book' &&
+    fontPath !== 'system'
+
+  const escapedFontName = _escapeCssString(fontName)
+  const escapedFontPath = _escapeCssString(fontPath)
+
+  const fontFaceCSS = hasCustomFont
+    ? `
+    @font-face {
+      font-family: "${escapedFontName}";
+      src: url("${escapedFontPath}")${_fontFormatHint(fontPath)};
+      font-weight: 100 900;
+      font-style: normal;
+      font-display: swap;
+    }
+    `
+    : ''
 
   const fontFamily = fontName === 'book' ? '' :
-    fontName === 'system' ? 'font-family: system-ui !important;' :
-      `font-family: ${fontName} !important;`
+    fontName === 'system' ? 'font-family: system-ui, -apple-system, sans-serif !important;' :
+      hasCustomFont ? `font-family: "${escapedFontName}", serif !important;` : ''
+
+  const fontOverrideCSS = fontFamily
+    ? `
+    html,
+    body,
+    body *,
+    p,
+    div,
+    span,
+    li,
+    blockquote,
+    dd,
+    dt,
+    td,
+    th,
+    a,
+    em,
+    strong,
+    b,
+    i,
+    font,
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+      ${fontFamily}
+    }
+    `
+    : ''
 
   const writingModeCSS = writingMode === 'auto' ? '' : `writing-mode: ${writingMode} !important;`
 
@@ -875,11 +940,7 @@ const getCSS = ({ fontSize,
   // Some CSS selectors are inspired by https://github.com/readest/foliate-js
   return `
     @namespace epub "http://www.idpf.org/2007/ops";
-    @font-face {
-      font-family: ${fontName};
-      src: url('${fontPath}');
-      font-display: swap;
-    }
+    ${fontFaceCSS}
 
     html {
         ${writingModeCSS}
@@ -907,14 +968,10 @@ const getCSS = ({ fontSize,
     }
 
     img, svg {
-        // height: auto !important;
-        // width: auto !important;
         object-fit: contain !important;
         break-inside: avoid !important;
         box-sizing: border-box !important;
         font-size: initial !important;
-        // height: initial !important;
-        // width: initial !important;
     }
 
     a:link {
@@ -925,10 +982,7 @@ const getCSS = ({ fontSize,
         font-size: ${fontSize}em !important;
     }
 
-    * {
-        // line-height: ${spacing}em !important;
-        ${fontFamily}
-    }
+    ${fontOverrideCSS}
 
     ${useBookStyles ? '' : `
     h1 { 
@@ -1906,6 +1960,22 @@ const setStyle = (oldStyle) => {
     headingFontSize: style.headingFontSize
   }
   reader.view.renderer.setStyles?.(getCSS(newStyle))
+
+  // Actively trigger font loading on active chapter documents so switching
+  // to a local imported font paints immediately without waiting for relayout.
+  if (
+    style.fontName &&
+    style.fontName !== 'book' &&
+    style.fontName !== 'system' &&
+    style.fontPath
+  ) {
+    try {
+      const contents = reader.view.renderer.getContents?.() ?? []
+      for (const item of contents) {
+        item?.doc?.fonts?.load?.(`1em "${_escapeCssString(style.fontName)}"`).catch(() => {})
+      }
+    } catch (_) {}
+  }
 
   if (!style.useBookStyles && style.fontColor) {
     fixHeadingColor(style.fontColor)

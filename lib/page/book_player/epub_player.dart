@@ -257,12 +257,11 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   }
 
   void changeFont(FontModel font) {
-    webViewController.execute('''
-      changeStyle({
-        fontName: '${font.name}',
-        fontPath: '${font.path}',
-      })
-    ''');
+    final payload = jsonEncode({
+      'fontName': font.name,
+      'fontPath': font.path,
+    });
+    webViewController.execute('changeStyle($payload)');
   }
 
   void changePageTurnStyle(PageTurn pageTurnStyle) {

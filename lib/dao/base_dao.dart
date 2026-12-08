@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'database.dart';
@@ -99,11 +100,13 @@ abstract class BaseDao {
   Future<int> insert(String table, Map<String, Object?> values,
       {ConflictAlgorithm? conflictAlgorithm}) async {
     final database = await _database;
-    return database.insert(
+    final result = await database.insert(
       table,
       values,
       conflictAlgorithm: conflictAlgorithm,
     );
+    SyncDirtyTracker.instance.markCoreDirty();
+    return result;
   }
 
   Future<int> update(
@@ -114,13 +117,17 @@ abstract class BaseDao {
     ConflictAlgorithm? conflictAlgorithm,
   }) async {
     final database = await _database;
-    return database.update(
+    final count = await database.update(
       table,
       values,
       where: where,
       whereArgs: whereArgs,
       conflictAlgorithm: conflictAlgorithm,
     );
+    if (count > 0) {
+      SyncDirtyTracker.instance.markCoreDirty();
+    }
+    return count;
   }
 
   Future<int> delete(
@@ -129,11 +136,15 @@ abstract class BaseDao {
     List<Object?>? whereArgs,
   }) async {
     final database = await _database;
-    return database.delete(
+    final count = await database.delete(
       table,
       where: where,
       whereArgs: whereArgs,
     );
+    if (count > 0) {
+      SyncDirtyTracker.instance.markCoreDirty();
+    }
+    return count;
   }
 
   Future<R> transaction<R>(

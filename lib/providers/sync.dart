@@ -7,11 +7,16 @@ import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/models/sync_state_model.dart';
+import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_engine.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
@@ -45,6 +50,16 @@ class Sync extends _$Sync {
   // Flag to prevent multiple sync direction dialogs
   bool _isShowingDirectionDialog = false;
 
+  // Sync v2 metadata store & runtime diagnostics
+  SyncMetaStore _metaStore = SyncMetaStore();
+  DateTime? _lastAutoV2SyncAt;
+  bool _hasCompletedInitialFileSyncThisSession = false;
+  String? _lastSyncError;
+  SyncV2RunResult? _lastSyncV2Result;
+
+  String? get lastSyncError => _lastSyncError;
+  SyncV2RunResult? get lastSyncV2Result => _lastSyncV2Result;
+
   // Direction-preserving queue for sync requests arriving while a sync or
   // standalone file transfer is active (never rewrites manual direction).
   final SyncRequestQueue _syncQueue = SyncRequestQueue();
@@ -62,12 +77,22 @@ class Sync extends _$Sync {
   Future<void> Function()? testSyncAbortedHandler;
 
   @visibleForTesting
+  Future<void> closeSyncV2StoreForTesting() async {
+    await _metaStore.close();
+    _metaStore = SyncMetaStore();
+  }
+
+  @visibleForTesting
   void resetSyncCoordinationForTesting() {
     _syncQueue.clear();
     _pendingFollowUpRef = null;
     _syncInFlight = false;
     _activeStandaloneFileTransfers = 0;
     _lastDeterminedDbPrecondition = null;
+    _lastAutoV2SyncAt = null;
+    _hasCompletedInitialFileSyncThisSession = false;
+    _lastSyncError = null;
+    _lastSyncV2Result = null;
     testDirectionConflictHandler = null;
     testSyncAbortedHandler = null;
     if (_idleCompleter != null && !_idleCompleter!.isCompleted) {
@@ -82,6 +107,59 @@ class Sync extends _$Sync {
     return trimmed;
   }
 
+  static bool _etagsEqual(String? a, String? b) {
+    final normA = SyncClientBase.normalizeEtag(a);
+    final normB = SyncClientBase.normalizeEtag(b);
+    return normA != null && normB != null && normA == normB;
+  }
+
+  Future<List<SyncKnownDeviceInfo>> listKnownDevices() async {
+    return _metaStore.listKnownDevices();
+  }
+
+  Future<List<SyncDiagnosticEntry>> listSyncLogs({int limit = 50}) async {
+    return _metaStore.listLogs(limit: limit);
+  }
+
+  Future<String> getLocalDeviceId() async {
+    return _metaStore.getOrCreateDeviceId();
+  }
+
+  Future<String> getLocalDeviceName() async {
+    return _metaStore.getOrCreateDeviceName();
+  }
+
+  Future<void> setLocalDeviceName(String name) async {
+    await _metaStore.setDeviceName(name);
+  }
+
+  Future<void> resetSyncV2Metadata() async {
+    await _metaStore.resetSyncState();
+    _lastAutoV2SyncAt = null;
+    _hasCompletedInitialFileSyncThisSession = false;
+    _lastSyncError = null;
+    _lastSyncV2Result = null;
+    SyncDirtyTracker.instance.markCoreDirty();
+  }
+
+  Future<ProgressJumpNotice?> takeProgressNoticeForBook(Book book) async {
+    final key = SyncKeyBuilder.bookKey(
+      fileMd5: book.md5,
+      filePath: book.filePath,
+      title: book.title,
+    );
+    return _metaStore.takeProgressNotice(key);
+  }
+
+  Future<void> forceCalibreBridgeRescan(WidgetRef? ref) async {
+    await _syncWithV2(
+      ref,
+      trigger: SyncTrigger.manual,
+      forceCalibreRead: true,
+      forceFileSync: true,
+    );
+  }
+
   /// Returns `true` ONLY when [remoteDb] is affirmatively verified via WebDAV
   /// ETag (and consistent timestamp) to be the exact remote snapshot we last
   /// synced. If ETag differs or is missing/unverifiable, returns `false` so we
@@ -92,7 +170,7 @@ class Sync extends _$Sync {
     if (savedEtag == null || remoteEtag == null) {
       return false;
     }
-    if (savedEtag != remoteEtag) {
+    if (!_etagsEqual(savedEtag, remoteEtag)) {
       return false;
     }
     final savedDate = Prefs().lastUploadBookDate;
@@ -111,7 +189,7 @@ class Sync extends _$Sync {
     final savedEtag = _normalizeEtag(Prefs().lastUploadBookEtag);
     final remoteEtag = _normalizeEtag(remoteDb.eTag);
     if (savedEtag != null && remoteEtag != null) {
-      return savedEtag != remoteEtag;
+      return !_etagsEqual(savedEtag, remoteEtag);
     }
     final savedDate = Prefs().lastUploadBookDate;
     final remoteDate = remoteDb.mTime;
@@ -474,6 +552,21 @@ class Sync extends _$Sync {
 
     _syncInFlight = true;
     try {
+      // Route through zero-dialog Per-Device Sync v2 (Option A+) when enabled,
+      // except for explicit manual force-upload/force-download recovery actions.
+      final useV2 = Prefs().syncV2Enabled &&
+          (trigger == SyncTrigger.auto || direction == SyncDirection.both);
+      if (useV2) {
+        await _runSyncV2Locked(
+          client: client,
+          ref: ref,
+          trigger: trigger,
+          forceCalibreRead: false,
+          forceFileSync: trigger == SyncTrigger.manual,
+        );
+        return;
+      }
+
       // Flush active/pending PDF local SQLite commits BEFORE reading DB state
       // (skip blocking explicit manual downloads so user can always pull remote).
       if (direction != SyncDirection.download) {
@@ -586,6 +679,189 @@ class Sync extends _$Sync {
     } finally {
       _syncInFlight = false;
       _drainNextQueuedSyncIfIdle();
+    }
+  }
+
+  Future<void> _syncWithV2(
+    WidgetRef? ref, {
+    required SyncTrigger trigger,
+    bool forceCalibreRead = false,
+    bool forceFileSync = false,
+  }) async {
+    final client = _syncClient;
+    if (client == null) return;
+    if (_syncInFlight || _activeStandaloneFileTransfers > 0) {
+      _syncQueue.enqueue(
+        SyncDirection.both,
+        trigger,
+        enqueuedAtRevision:
+            PdfPersistenceCoordinator.instance.committedLocalRevision,
+      );
+      if (ref != null) {
+        _pendingFollowUpRef = ref;
+      }
+      return;
+    }
+    _syncInFlight = true;
+    try {
+      await _runSyncV2Locked(
+        client: client,
+        ref: ref,
+        trigger: trigger,
+        forceCalibreRead: forceCalibreRead,
+        forceFileSync: forceFileSync,
+      );
+    } finally {
+      _syncInFlight = false;
+      _drainNextQueuedSyncIfIdle();
+    }
+  }
+
+  /// Fast-channel + conditional slow-channel Sync v2 execution.
+  /// NEVER opens blocking modal dialogs during automatic sync.
+  Future<void> _runSyncV2Locked({
+    required SyncClientBase client,
+    required WidgetRef? ref,
+    required SyncTrigger trigger,
+    required bool forceCalibreRead,
+    required bool forceFileSync,
+  }) async {
+    final pdfFlushed =
+        await PdfPersistenceCoordinator.instance.flushBeforeSync();
+    if (!pdfFlushed) {
+      AnxLog.warning(
+        'SyncV2: paused because pending PDF local write failed; retained for retry',
+      );
+      return;
+    }
+
+    if (!(await shouldSync())) {
+      return;
+    }
+
+    // Auto-sync cooldown: skip redundant remote polling within 20s when nothing
+    // changed locally.
+    final hasLocalWork = SyncDirtyTracker.instance.hasUnsyncedChanges ||
+        PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit;
+    if (trigger == SyncTrigger.auto &&
+        !forceCalibreRead &&
+        !hasLocalWork &&
+        _lastAutoV2SyncAt != null &&
+        DateTime.now().difference(_lastAutoV2SyncAt!) <
+            const Duration(seconds: 20)) {
+      return;
+    }
+
+    final snapshotPdfRev =
+        PdfPersistenceCoordinator.instance.committedLocalRevision;
+    final snapshotDirtyRev = SyncDirtyTracker.instance.localRevision;
+
+    changeState(state.copyWith(
+      direction: SyncDirection.both,
+      isSyncing: true,
+      fileName: 'Sync v2',
+      count: 0,
+      total: 0,
+    ));
+
+    final shouldToast =
+        trigger == SyncTrigger.manual && Prefs().syncCompletedToast;
+    if (shouldToast && navigatorKey.currentContext != null) {
+      AnxToast.show(L10n.of(navigatorKey.currentContext!).webdavSyncing);
+    }
+
+    try {
+      await client.ping();
+      await _createAnxDir();
+
+      final localDb = await DBHelper().database;
+      final engine = SyncV2Engine(metaStore: _metaStore);
+      final options = SyncV2Options(
+        enableCalibreBridge: Prefs().syncCalibreBridgeEnabled,
+        syncAiHistory: Prefs().syncAiHistory,
+        syncGeneralSettings: Prefs().syncGeneralSettings,
+        syncAiApiKeys: Prefs().syncAiApiKeys,
+        syncAppearanceSettings: Prefs().syncAppearanceSettings,
+        forceCalibreRead: forceCalibreRead,
+      );
+
+      final result = await engine.runMetadataSync(
+        client: client,
+        localDb: localDb,
+        options: options,
+      );
+      _lastSyncV2Result = result;
+
+      if (!result.success) {
+        _lastSyncError = result.errorMessage ?? 'Sync v2 failed';
+        if (trigger == SyncTrigger.manual) {
+          AnxToast.show('Sync failed: $_lastSyncError');
+        }
+        return;
+      }
+
+      _lastSyncError = null;
+      _lastAutoV2SyncAt = DateTime.now();
+      Prefs().lastUploadBookDate = _lastAutoV2SyncAt;
+
+      PdfPersistenceCoordinator.instance
+          .markLocalCommitUploaded(snapshotPdfRev);
+      SyncDirtyTracker.instance.markSyncedUpTo(
+        snapshotDirtyRev,
+        clearCore: true,
+        clearAiHistory: options.syncAiHistory,
+        clearSettings:
+            options.syncGeneralSettings || options.syncAppearanceSettings,
+      );
+
+      // Slow channel (covers & book binaries): only run when manual, first sync
+      // of session, or when book metadata actually changed.
+      final shouldSyncBinaries = forceFileSync ||
+          !_hasCompletedInitialFileSyncThisSession ||
+          result.localDbUpdated ||
+          result.calibreBridgeImported > 0 ||
+          result.remoteStateUploaded;
+      if (shouldSyncBinaries && !(await isCurrentEmpty())) {
+        await syncFiles();
+        _hasCompletedInitialFileSyncThisSession = true;
+      }
+
+      if (result.localDbUpdated) {
+        imageCache.clear();
+        imageCache.clearLiveImages();
+        try {
+          ref?.read(bookListProvider.notifier).refresh();
+          ref?.read(groupDaoProvider.notifier).refresh();
+        } catch (e) {
+          AnxLog.info('SyncV2: failed to refresh bookshelf providers: $e');
+        }
+      }
+      if (options.syncAiHistory) {
+        try {
+          await ref?.read(aiHistoryProvider.notifier).refresh();
+        } catch (_) {}
+      }
+
+      if (shouldToast && navigatorKey.currentContext != null) {
+        AnxToast.show(L10n.of(navigatorKey.currentContext!).webdavSyncComplete);
+      }
+    } catch (e, s) {
+      _lastSyncError = e.toString();
+      AnxLog.severe('SyncV2 failed: $e\n$s');
+      await _metaStore.appendLog(
+        level: 'error',
+        summary: 'Sync v2 connection/transfer error',
+        details: e.toString(),
+      );
+      if (trigger == SyncTrigger.manual) {
+        if (e is DioException && e.type == DioExceptionType.connectionError) {
+          AnxToast.show('Sync connection failed, check your network');
+        } else {
+          AnxToast.show('Sync failed\n$e');
+        }
+      }
+    } finally {
+      changeState(state.copyWith(isSyncing: false));
     }
   }
 

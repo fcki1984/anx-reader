@@ -12,6 +12,7 @@ import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/bookshelf/book_sync_status_icon.dart';
+import 'package:anx_reader/widgets/bookshelf/sync_diagnostics_sheet.dart';
 import 'package:anx_reader/widgets/linear_proportion_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -60,6 +61,7 @@ class SyncStatusBottomSheet extends ConsumerWidget {
     final DateTime localUpdateTime = localDb.lastModifiedSync();
 
     final DateTime? lastUploadTime = Prefs().lastUploadBookDate;
+    final lastSyncError = ref.read(syncProvider.notifier).lastSyncError;
 
     return Container(
       padding: const EdgeInsets.all(16.0),
@@ -67,7 +69,55 @@ class SyncStatusBottomSheet extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _buildSyncingIndicator(syncState, theme, l10n),
+            Row(
+              children: [
+                Expanded(child: _buildSyncingIndicator(syncState, theme, l10n)),
+                if (Prefs().syncV2Enabled)
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    label: const Text('Sync v2'),
+                    avatar: const Icon(Icons.hub_outlined, size: 16),
+                  ),
+                IconButton(
+                  tooltip: l10n.syncV2DiagnosticsTitle,
+                  icon: const Icon(Icons.monitor_heart_outlined),
+                  onPressed: () {
+                    showSyncDiagnosticsSheet(context, ref);
+                  },
+                ),
+              ],
+            ),
+            if (lastSyncError != null && lastSyncError.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 18,
+                      color: theme.colorScheme.onErrorContainer,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        l10n.syncV2LastErrorBanner(lastSyncError),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onErrorContainer,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 10),
             _buildUpdateTimeInfo(localUpdateTime, lastUploadTime, theme, l10n),
             const SizedBox(height: 30),
@@ -333,7 +383,7 @@ class SyncStatusBottomSheet extends ConsumerWidget {
                 icon: const Icon(Icons.sync),
                 label: Text(L10n.of(context).syncNow),
                 onPressed: () {
-                  final isSyncing = ref.watch(syncProvider).isSyncing;
+                  final isSyncing = ref.read(syncProvider).isSyncing;
                   if (isSyncing) {
                     AnxToast.show(l10n.webdavSyncing);
                   } else {

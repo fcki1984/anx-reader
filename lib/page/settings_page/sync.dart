@@ -4,12 +4,15 @@ import 'dart:io';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
+import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/backup/backup_restore_service.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
+import 'package:anx_reader/widgets/bookshelf/sync_diagnostics_sheet.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/utils/save_file_to_download.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
@@ -85,10 +88,17 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
             SettingsTile.navigation(
                 title: Text(L10n.of(context).settingsSyncWebdavSyncNow),
                 leading: const Icon(Icons.sync_alt),
-                // value: Text(Prefs().syncDirection),
                 enabled: Prefs().webdavStatus,
                 onPressed: (context) {
-                  chooseDirection(ref);
+                  if (Prefs().syncV2Enabled) {
+                    ref.read(syncProvider.notifier).syncData(
+                          SyncDirection.both,
+                          ref,
+                          trigger: SyncTrigger.manual,
+                        );
+                  } else {
+                    chooseDirection(ref);
+                  }
                 }),
             SettingsTile.switchTile(
                 title: Text(L10n.of(context).webdavOnlyWifi),
@@ -124,6 +134,97 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                 onPressed: (context) {
                   ref.read(syncProvider.notifier).showBackupManagementDialog();
                 })
+          ],
+        ),
+        SettingsSection(
+          title: Text(L10n.of(context).syncV2SectionTitle),
+          tiles: [
+            SettingsTile.switchTile(
+              title: Text(L10n.of(context).syncV2EnableTitle),
+              description: Text(L10n.of(context).syncV2EnableSubtitle),
+              leading: const Icon(Icons.hub_outlined),
+              initialValue: Prefs().syncV2Enabled,
+              enabled: Prefs().webdavStatus,
+              onToggle: (bool value) {
+                setState(() {
+                  Prefs().syncV2Enabled = value;
+                });
+              },
+            ),
+            SettingsTile.switchTile(
+              title: Text(L10n.of(context).syncV2CalibreBridgeTitle),
+              description: Text(L10n.of(context).syncV2CalibreBridgeSubtitle),
+              leading: const Icon(Icons.compare_arrows),
+              initialValue: Prefs().syncCalibreBridgeEnabled,
+              enabled: Prefs().webdavStatus && Prefs().syncV2Enabled,
+              onToggle: (bool value) {
+                setState(() {
+                  Prefs().syncCalibreBridgeEnabled = value;
+                });
+              },
+            ),
+            SettingsTile.switchTile(
+              title: Text(L10n.of(context).syncV2AiHistoryTitle),
+              description: Text(L10n.of(context).syncV2AiHistorySubtitle),
+              leading: const Icon(Icons.auto_awesome_outlined),
+              initialValue: Prefs().syncAiHistory,
+              enabled: Prefs().webdavStatus && Prefs().syncV2Enabled,
+              onToggle: (bool value) {
+                setState(() {
+                  Prefs().syncAiHistory = value;
+                });
+              },
+            ),
+            SettingsTile.switchTile(
+              title: Text(L10n.of(context).syncV2GeneralSettingsTitle),
+              description: Text(L10n.of(context).syncV2GeneralSettingsSubtitle),
+              leading: const Icon(Icons.tune),
+              initialValue: Prefs().syncGeneralSettings,
+              enabled: Prefs().webdavStatus && Prefs().syncV2Enabled,
+              onToggle: (bool value) {
+                setState(() {
+                  Prefs().syncGeneralSettings = value;
+                  if (!value) {
+                    Prefs().syncAiApiKeys = false;
+                  }
+                });
+              },
+            ),
+            SettingsTile.switchTile(
+              title: Text(L10n.of(context).syncV2IncludeApiKeysTitle),
+              description: Text(L10n.of(context).syncV2IncludeApiKeysSubtitle),
+              leading: const Icon(Icons.key_outlined),
+              initialValue: Prefs().syncAiApiKeys,
+              enabled: Prefs().webdavStatus &&
+                  Prefs().syncV2Enabled &&
+                  Prefs().syncGeneralSettings,
+              onToggle: (bool value) {
+                setState(() {
+                  Prefs().syncAiApiKeys = value;
+                });
+              },
+            ),
+            SettingsTile.switchTile(
+              title: Text(L10n.of(context).syncV2AppearanceSettingsTitle),
+              description:
+                  Text(L10n.of(context).syncV2AppearanceSettingsSubtitle),
+              leading: const Icon(Icons.format_size),
+              initialValue: Prefs().syncAppearanceSettings,
+              enabled: Prefs().webdavStatus && Prefs().syncV2Enabled,
+              onToggle: (bool value) {
+                setState(() {
+                  Prefs().syncAppearanceSettings = value;
+                });
+              },
+            ),
+            SettingsTile.navigation(
+              title: Text(L10n.of(context).syncV2DiagnosticsTitle),
+              leading: const Icon(Icons.monitor_heart_outlined),
+              enabled: Prefs().webdavStatus,
+              onPressed: (context) {
+                showSyncDiagnosticsSheet(context, ref);
+              },
+            ),
           ],
         ),
         SettingsSection(

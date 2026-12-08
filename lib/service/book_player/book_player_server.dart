@@ -104,12 +104,12 @@ class Server {
     _registeredBooks.remove(handle);
   }
 
-  /// Builds a token-scoped font URL whose trailing segment remains the raw
-  /// filename so `path.split('/').last` (used by `FontModel` & share cards)
-  /// continues to extract only the font filename.
+  /// Builds a token-scoped font URL whose trailing segment is the URL-encoded
+  /// font filename so Chinese characters, spaces, `#`, `?`, or parentheses work
+  /// reliably in CSS `@font-face` while ASCII filenames remain unchanged.
   String fontUrl(String fileName) {
     final safeBase = path.basename(fileName);
-    return 'http://127.0.0.1:$port/fonts/$_sessionToken/$safeBase';
+    return 'http://127.0.0.1:$port/fonts/$_sessionToken/${Uri.encodeComponent(safeBase)}';
   }
 
   String bgimgAssetUrl(String assetPath) {
@@ -122,7 +122,7 @@ class Server {
 
   String bgimgLocalUrl(String fileName) {
     final safeBase = path.basename(fileName);
-    return 'http://127.0.0.1:$port/bgimg/$_sessionToken/local/$safeBase';
+    return 'http://127.0.0.1:$port/bgimg/$_sessionToken/local/${Uri.encodeComponent(safeBase)}';
   }
 
   Future<String> _loadAsset(String assetPath) async {
@@ -133,23 +133,57 @@ class Server {
 
   Map<String, String> _responseHeaders(
     shelf.Request request,
-    Map<String, String> base,
-  ) {
+    Map<String, String> base, {
+    bool allowOpaqueNullOrigin = false,
+  }) {
     final headers = Map<String, String>.from(base);
     final origin = request.headers['origin'];
     if (origin != null && origin == _allowedOrigin) {
       headers['Access-Control-Allow-Origin'] = _allowedOrigin;
       headers['Vary'] = 'Origin';
+    } else if (allowOpaqueNullOrigin && origin == 'null') {
+      // Sandboxed / blob EPUB chapter iframes send `Origin: null` for CSS
+      // `@font-face` CORS fetches. Token-authenticated routes safely allow
+      // anonymous CORS without ever exposing resources to external web origins.
+      headers['Access-Control-Allow-Origin'] = '*';
+      headers['Vary'] = 'Origin';
     }
     return headers;
   }
 
-  bool _isAllowedOrigin(shelf.Request request) {
+  bool _isAllowedOrigin(
+    shelf.Request request, {
+    bool allowOpaqueNullOrigin = false,
+  }) {
     final origin = request.headers['origin'];
     if (origin == null || origin.isEmpty) {
       return true;
     }
-    return origin == _allowedOrigin;
+    if (origin == _allowedOrigin) {
+      return true;
+    }
+    if (allowOpaqueNullOrigin && origin == 'null') {
+      return true;
+    }
+    return false;
+  }
+
+  shelf.Response _preflightResponse(
+    shelf.Request request, {
+    required bool allowOpaqueNullOrigin,
+  }) {
+    return shelf.Response(
+      204,
+      headers: _responseHeaders(
+        request,
+        const {
+          'Access-Control-Allow-Methods': 'GET, OPTIONS',
+          'Access-Control-Allow-Headers': '*',
+          'Access-Control-Max-Age': '86400',
+        },
+        allowOpaqueNullOrigin: allowOpaqueNullOrigin,
+      ),
+    );
   }
 
   bool _tokenMatches(String candidate) {
@@ -162,11 +196,25 @@ class Server {
   }
 
   Future<shelf.Response> _handleRequests(shelf.Request request) async {
-    if (!_isAllowedOrigin(request)) {
+    final uriPath = request.requestedUri.path;
+    final isTokenScopedRoute = uriPath.startsWith('/book/') ||
+        uriPath.startsWith('/fonts/') ||
+        uriPath.startsWith('/bgimg/');
+
+    if (!_isAllowedOrigin(
+      request,
+      allowOpaqueNullOrigin: isTokenScopedRoute,
+    )) {
       return shelf.Response.forbidden('Cross-origin access denied');
     }
 
-    final uriPath = request.requestedUri.path;
+    if (request.method.toUpperCase() == 'OPTIONS') {
+      return _preflightResponse(
+        request,
+        allowOpaqueNullOrigin: isTokenScopedRoute,
+      );
+    }
+
     AnxLog.info('Server: Request for $uriPath');
 
     if (uriPath.startsWith('/book/')) {
@@ -203,14 +251,31 @@ class Server {
     }
     return shelf.Response.ok(
       file.openRead(),
-      headers: _responseHeaders(request, {
-        'Content-Type': 'application/epub+zip',
-      }),
+      headers: _responseHeaders(
+        request,
+        {
+          'Content-Type': 'application/epub+zip',
+        },
+        allowOpaqueNullOrigin: true,
+      ),
     );
+  }
+
+  String _fontContentType(String fileName) {
+    final lower = fileName.toLowerCase();
+    if (lower.endsWith('.ttf')) return 'font/ttf';
+    if (lower.endsWith('.otf')) return 'font/otf';
+    if (lower.endsWith('.woff2')) return 'font/woff2';
+    if (lower.endsWith('.woff')) return 'font/woff';
+    if (lower.endsWith('.ttc') || lower.endsWith('.otc')) {
+      return 'font/collection';
+    }
+    return 'application/octet-stream';
   }
 
   shelf.Response _handleFontRequest(shelf.Request request) {
     // Expected path segments: ['fonts', '<token>', '<fileName>']
+    // Note: Uri.pathSegments already percent-decodes each segment once.
     final segments = request.requestedUri.pathSegments;
     if (segments.length != 3 || segments[0] != 'fonts') {
       return shelf.Response.forbidden('Invalid font request');
@@ -218,7 +283,7 @@ class Server {
     if (!_tokenMatches(segments[1])) {
       return shelf.Response.forbidden('Invalid session token');
     }
-    final rawName = Uri.decodeComponent(segments[2]);
+    final rawName = segments[2];
     if (rawName.isEmpty ||
         rawName == '.' ||
         rawName == '..' ||
@@ -240,10 +305,14 @@ class Server {
     }
     return shelf.Response.ok(
       file.openRead(),
-      headers: _responseHeaders(request, {
-        'Content-Type': 'font/opentype',
-        'cache-control': 'public, max-age=31536000',
-      }),
+      headers: _responseHeaders(
+        request,
+        {
+          'Content-Type': _fontContentType(rawName),
+          'cache-control': 'public, max-age=31536000',
+        },
+        allowOpaqueNullOrigin: true,
+      ),
     );
   }
 
@@ -308,8 +377,7 @@ class Server {
     ByteBuffer? fileBuffer;
 
     if (kind == 'assets') {
-      final assetRel =
-          segments.sublist(3).map(Uri.decodeComponent).join('/');
+      final assetRel = segments.sublist(3).join('/');
       if (assetRel.isEmpty ||
           assetRel.contains('\\') ||
           assetRel.split('/').any((seg) => seg == '..') ||
@@ -325,7 +393,7 @@ class Server {
       if (segments.length != 4) {
         return shelf.Response.forbidden('Invalid local bgimg path');
       }
-      final rawName = Uri.decodeComponent(segments[3]);
+      final rawName = segments[3];
       if (rawName.isEmpty ||
           rawName == '.' ||
           rawName == '..' ||
@@ -351,9 +419,13 @@ class Server {
 
     return shelf.Response.ok(
       fileBuffer.asUint8List(),
-      headers: _responseHeaders(request, {
-        'Content-Type': 'image/png',
-      }),
+      headers: _responseHeaders(
+        request,
+        {
+          'Content-Type': 'image/png',
+        },
+        allowOpaqueNullOrigin: true,
+      ),
     );
   }
 }

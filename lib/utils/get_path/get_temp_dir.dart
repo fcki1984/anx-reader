@@ -1,9 +1,15 @@
 import 'dart:io';
 import 'package:anx_reader/utils/platform_utils.dart';
-
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+@visibleForTesting
+Directory? testTempDirOverride;
+
 Future<Directory> getAnxTempDir() async {
+  if (testTempDirOverride != null) {
+    return testTempDirOverride!;
+  }
   switch (AnxPlatform.type) {
     case AnxPlatformEnum.android:
     case AnxPlatformEnum.ohos:

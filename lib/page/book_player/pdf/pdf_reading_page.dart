@@ -253,8 +253,43 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _readerFocusNode.requestFocus();
+        _maybeShowSyncedProgressNotice();
       }
     });
+  }
+
+  Future<void> _maybeShowSyncedProgressNotice() async {
+    try {
+      final notice = await Sync().takeProgressNoticeForBook(_book);
+      if (!mounted || notice == null) return;
+      final syncedPct = (notice.syncedPercentage * 100).toStringAsFixed(1);
+      final prevPct = (notice.previousPercentage * 100).toStringAsFixed(1);
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 7),
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            L10n.of(context).syncProgressUpdatedBanner(
+              notice.sourceDeviceName,
+              '$syncedPct%',
+            ),
+          ),
+          action: SnackBarAction(
+            label: L10n.of(context).syncProgressRevertAction('$prevPct%'),
+            onPressed: () {
+              final prevPage = PdfLocator.extractPageNumber(
+                notice.previousPosition,
+                maxPage: _totalPages > 0 ? _totalPages : 999999,
+              );
+              if (prevPage != null) {
+                _goToPageInternal(prevPage);
+              }
+            },
+          ),
+        ),
+      );
+    } catch (_) {}
   }
 
   Future<void> _loadInitialAnnotations() async {

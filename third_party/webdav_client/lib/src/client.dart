@@ -183,9 +183,10 @@ class Client {
   }
 
   /// Write the bytes to remote path
-  Future<void> write(
+  Future<WebdavTransferMetadata> write(
     String path,
     Uint8List data, {
+    Map<String, String>? headers,
     void Function(int count, int total)? onProgress,
     CancelToken? cancelToken,
   }) {
@@ -193,6 +194,7 @@ class Client {
           this,
           path,
           data,
+          headers: headers,
           onProgress: onProgress,
           cancelToken: cancelToken,
         );

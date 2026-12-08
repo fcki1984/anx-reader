@@ -1128,5 +1128,54 @@
   "aiNotesDigestEmpty": "Add some highlights or notes first to run AI Digest.",
   "settingsAiPromptOcr": "Scanned PDF OCR",
   "settingsAiPromptStudyCards": "Study Cards & Quiz",
-  "settingsAiPromptNotesDigest": "Book Notes Digest"
+  "settingsAiPromptNotesDigest": "Book Notes Digest",
+  "syncV2SectionTitle": "Sync v2 & Optional Modules",
+  "syncV2EnableTitle": "Per-Device Smart Sync (v2)",
+  "syncV2EnableSubtitle": "Zero-conflict multi-device merging with no blocking sync prompts",
+  "syncV2CalibreBridgeTitle": "anx-calibre-manager Bridge",
+  "syncV2CalibreBridgeSubtitle": "Silently bridge Calibre book pushes, KOReader progress & database7.db",
+  "syncV2CalibreRescanTitle": "Rescan Calibre / database7.db",
+  "syncV2AiHistoryTitle": "Sync AI Chat History",
+  "syncV2AiHistorySubtitle": "Merge conversations across devices linked by book fingerprint",
+  "syncV2GeneralSettingsTitle": "Sync General & AI Preferences",
+  "syncV2GeneralSettingsSubtitle": "Personas, custom prompts, translation & TTS preferences",
+  "syncV2IncludeApiKeysTitle": "Include AI & Translation API Keys",
+  "syncV2IncludeApiKeysSubtitle": "Off by default for security; enable only on your private WebDAV",
+  "syncV2AppearanceSettingsTitle": "Sync Layout & Appearance Settings",
+  "syncV2AppearanceSettingsSubtitle": "Off by default so phone and tablet keep independent font & margin layouts",
+  "syncV2DiagnosticsTitle": "Devices & Sync Diagnostics",
+  "syncV2DeviceNameTitle": "This Device Name",
+  "syncV2ConnectedDevices": "Connected Devices",
+  "syncV2NoOtherDevices": "No other Sync v2 devices seen yet",
+  "syncV2RecentLogs": "Recent Sync Logs",
+  "syncV2NoLogs": "No sync logs yet",
+  "syncV2ResetMetadata": "Reset Local Sync v2 State",
+  "syncV2LegacyManualTitle": "Manual Override (Legacy Upload / Download)",
+  "syncV2LastErrorBanner": "Last sync issue: {error}",
+  "@syncV2LastErrorBanner": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "syncProgressUpdatedBanner": "Synced reading progress from {device} ({percent})",
+  "@syncProgressUpdatedBanner": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "String"
+      }
+    }
+  },
+  "syncProgressRevertAction": "Back to {percent}",
+  "@syncProgressRevertAction": {
+    "placeholders": {
+      "percent": {
+        "type": "String"
+      }
+    }
+  }
 }

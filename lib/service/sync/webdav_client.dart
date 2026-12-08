@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io' as io;
+import 'dart:typed_data';
 
 import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
@@ -13,6 +15,39 @@ import 'package:webdav_client/webdav_client.dart';
 class WebdavClient extends SyncClientBase {
   late Client _client;
   late Map<String, dynamic> _config;
+  final Set<String> _ensuredDirs = <String>{};
+
+  static bool _isRetryableDioError(DioException e) {
+    final code = e.response?.statusCode;
+    if (code != null) {
+      return code == 429 || code == 502 || code == 503 || code == 504;
+    }
+    return e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.receiveTimeout ||
+        e.type == DioExceptionType.sendTimeout;
+  }
+
+  Future<T> _retryTransient<T>(
+    Future<T> Function() action, {
+    int maxAttempts = 3,
+  }) async {
+    var attempt = 0;
+    while (true) {
+      try {
+        return await action();
+      } on DioException catch (e) {
+        attempt++;
+        if (attempt >= maxAttempts || !_isRetryableDioError(e)) {
+          rethrow;
+        }
+        final delayMs = 350 * (1 << (attempt - 1));
+        AnxLog.warning(
+          'WebDAV transient error (status=${e.response?.statusCode}, type=${e.type}), retrying in ${delayMs}ms ($attempt/$maxAttempts)',
+        );
+        await Future<void>.delayed(Duration(milliseconds: delayMs));
+      }
+    }
+  }
 
   WebdavClient({
     required String url,
@@ -181,7 +216,12 @@ class WebdavClient extends SyncClientBase {
 
   @override
   Future<void> mkdirAll(String path) async {
-    await _client.mkdirAll(path);
+    final normalized = path.replaceAll(RegExp(r'^/+|/+$'), '');
+    if (normalized.isEmpty || _ensuredDirs.contains(normalized)) {
+      return;
+    }
+    await _retryTransient(() => _client.mkdirAll(normalized));
+    _ensuredDirs.add(normalized);
   }
 
   @override
@@ -191,26 +231,103 @@ class WebdavClient extends SyncClientBase {
 
   @override
   Future<List<RemoteFile>> readDir(String path) async {
-    return (await _client.readDir(path))
-        .map((file) => file.toRemoteFile())
-        .toList();
+    return _retryTransient(() async {
+      return (await _client.readDir(path))
+          .map((file) => file.toRemoteFile())
+          .toList();
+    });
   }
 
   @override
   Future<RemoteFile?> readProps(String path) async {
-    try {
-      return (await _client.readProps(path)).toRemoteFile();
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 404) {
-        return null;
+    return _retryTransient(() async {
+      try {
+        return (await _client.readProps(path)).toRemoteFile();
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 404) {
+          return null;
+        }
+        rethrow;
       }
-      rethrow;
-    }
+    });
   }
 
   @override
   Future<void> remove(String path) async {
-    await _client.remove(path);
+    await _retryTransient(() => _client.remove(path));
+  }
+
+  @override
+  Future<Uint8List?> readBytes(String remotePath) async {
+    final encodedPath = _safeEncodePath(remotePath);
+    return _retryTransient(() async {
+      try {
+        final bytes = await _client.read(encodedPath);
+        return Uint8List.fromList(bytes);
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 404) {
+          return null;
+        }
+        rethrow;
+      }
+    });
+  }
+
+  @override
+  Future<RemoteTransferMetadata?> writeBytes(
+    String remotePath,
+    Uint8List data, {
+    String? ifMatchEtag,
+    bool ifNoneMatchAny = false,
+    CancelToken? cancelToken,
+  }) async {
+    final encodedPath = _safeEncodePath(remotePath);
+    final normalizedEtag = ifMatchEtag?.trim();
+    Map<String, String>? headers;
+    if (ifNoneMatchAny) {
+      headers = const {'If-None-Match': '*'};
+    } else if (normalizedEtag != null && normalizedEtag.isNotEmpty) {
+      headers = {'If-Match': normalizedEtag};
+    }
+
+    return _retryTransient(() async {
+      try {
+        final meta = await _client.write(
+          encodedPath,
+          data,
+          headers: headers,
+          cancelToken: cancelToken,
+        );
+        return RemoteTransferMetadata(eTag: meta.eTag, mTime: meta.mTime);
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 412) {
+          throw SyncPreconditionFailedException(remotePath, e);
+        }
+        rethrow;
+      }
+    });
+  }
+
+  @override
+  Future<bool> moveFile(
+    String fromRemotePath,
+    String toRemotePath, {
+    bool overwrite = true,
+  }) async {
+    final encodedFrom = _safeEncodePath(fromRemotePath);
+    final encodedTo = _safeEncodePath(toRemotePath);
+    try {
+      await _retryTransient(
+        () => _client.rename(encodedFrom, encodedTo, overwrite),
+      );
+      return true;
+    } on DioException catch (e) {
+      final code = e.response?.statusCode;
+      if (code == 405 || code == 501 || code == 403 || code == 400) {
+        return false;
+      }
+      rethrow;
+    }
   }
 
   @override
@@ -245,21 +362,23 @@ class WebdavClient extends SyncClientBase {
       headers = {'If-Match': normalizedEtag};
     }
 
-    try {
-      final meta = await _client.writeFromFile(
-        localPath,
-        encodedPath,
-        headers: headers,
-        onProgress: onProgress,
-        cancelToken: cancelToken,
-      );
-      return RemoteTransferMetadata(eTag: meta.eTag, mTime: meta.mTime);
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 412) {
-        throw SyncPreconditionFailedException(remotePath, e);
+    return _retryTransient(() async {
+      try {
+        final meta = await _client.writeFromFile(
+          localPath,
+          encodedPath,
+          headers: headers,
+          onProgress: onProgress,
+          cancelToken: cancelToken,
+        );
+        return RemoteTransferMetadata(eTag: meta.eTag, mTime: meta.mTime);
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 412) {
+          throw SyncPreconditionFailedException(remotePath, e);
+        }
+        rethrow;
       }
-      rethrow;
-    }
+    });
   }
 
   @override
@@ -268,12 +387,14 @@ class WebdavClient extends SyncClientBase {
     String localPath, {
     void Function(int received, int total)? onProgress,
   }) async {
-    final meta = await _client.read2File(
-      _safeEncodePath(remotePath),
-      localPath,
-      onProgress: onProgress,
-    );
-    return RemoteTransferMetadata(eTag: meta.eTag, mTime: meta.mTime);
+    return _retryTransient(() async {
+      final meta = await _client.read2File(
+        _safeEncodePath(remotePath),
+        localPath,
+        onProgress: onProgress,
+      );
+      return RemoteTransferMetadata(eTag: meta.eTag, mTime: meta.mTime);
+    });
   }
 
   @override
@@ -298,6 +419,7 @@ class WebdavClient extends SyncClientBase {
   @override
   void updateConfig(Map<String, dynamic> newConfig) {
     _config.addAll(newConfig);
+    _ensuredDirs.clear();
     _initClient();
   }
 

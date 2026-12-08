@@ -9,7 +9,6 @@ import 'package:anx_reader/page/settings_page/subpage/fonts.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/font.dart';
 import 'package:anx_reader/utils/font_parser.dart';
-import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/widgets/icon_and_text.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/more_settings.dart';
 import 'package:anx_reader/widgets/reading_page/widget_title.dart';
@@ -93,7 +92,6 @@ class StyleWidgetState extends State<StyleWidget> {
   }
 
   List<FontModel> fonts() {
-    Directory fontDir = getFontDir();
     List<FontModel> fontList = [
       FontModel(
         label: L10n.of(context).downloadFonts,
@@ -116,24 +114,13 @@ class StyleWidgetState extends State<StyleWidget> {
         path: 'system',
       ),
     ];
-    // fontDir.listSync().forEach((element) {
-    //   if (element is File) {
-    //     fontList.add(FontModel(
-    //       label: getFontNameFromFile(element),
-    //       name: 'customFont' + ,
-    //       path:
-    //           'http://127.0.0.1:${Server().port}/fonts/${element.path.split('/').last}',
-    //     ));
-    //   }
-    // });
-    // name = 'customFont' + index
-    for (int i = 0; i < fontDir.listSync().length; i++) {
-      File element = fontDir.listSync()[i] as File;
+
+    for (final element in listLocalFontFiles()) {
+      final fileName = element.path.split(Platform.pathSeparator).last;
       fontList.add(FontModel(
         label: getFontNameFromFile(element),
-        name: 'customFont$i',
-        path: Server()
-            .fontUrl(element.path.split(Platform.pathSeparator).last),
+        name: FontModel.cssFamilyForFileName(fileName),
+        path: Server().fontUrl(fileName),
       ));
     }
 
@@ -141,10 +128,18 @@ class StyleWidgetState extends State<StyleWidget> {
   }
 
   Widget fontAndPageTurn() {
-    FontModel? font = fonts().firstWhere(
-        (element) => element.path == Prefs().font.path,
-        orElse: () => FontModel(
-            label: L10n.of(context).followBook, name: 'book', path: 'book'));
+    final availableFonts = fonts();
+    final savedFont = Prefs().font;
+    FontModel font = availableFonts.firstWhere(
+      (element) =>
+          element.litePath == savedFont.litePath ||
+          element.name == savedFont.name,
+      orElse: () => FontModel(
+        label: L10n.of(context).followBook,
+        name: 'book',
+        path: 'book',
+      ),
+    );
 
     Widget? leadingIcon(String name) {
       if (name == 'download') {
@@ -194,7 +189,21 @@ class StyleWidgetState extends State<StyleWidget> {
             if (font == null) return;
             if (font.name == 'newFont') {
               widget.hideAppBarAndBottomBar(false);
-              await importFont();
+              final imported = await importFont();
+              if (imported.isNotEmpty) {
+                final fileName =
+                    imported.first.path.split(Platform.pathSeparator).last;
+                final newlyImported = FontModel(
+                  label: getFontNameFromFile(imported.first),
+                  name: FontModel.cssFamilyForFileName(fileName),
+                  path: Server().fontUrl(fileName),
+                );
+                Prefs().font = newlyImported;
+                epubPlayerKey.currentState?.changeFont(newlyImported);
+                if (mounted) {
+                  setState(() {});
+                }
+              }
               return;
             } else if (font.name == 'download') {
               widget.hideAppBarAndBottomBar(false);
@@ -205,11 +214,14 @@ class StyleWidgetState extends State<StyleWidget> {
               );
               return;
             } else {
-              epubPlayerKey.currentState!.changeFont(font);
               Prefs().font = font;
+              epubPlayerKey.currentState?.changeFont(font);
+              if (mounted) {
+                setState(() {});
+              }
             }
           },
-          dropdownMenuEntries: fonts()
+          dropdownMenuEntries: availableFonts
               .map((font) => DropdownMenuEntry(
                     value: font,
                     label: font.label,

@@ -13,6 +13,8 @@ import 'package:anx_reader/page/home_page.dart';
 import 'package:anx_reader/page/migration_page.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/network/http_proxy_overrides.dart';
+import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/utils/get_path/macos_migration.dart';
 import 'package:anx_reader/utils/color_scheme.dart';
@@ -215,18 +217,33 @@ class _MyAppState extends ConsumerState<MyApp>
     AnxLog.info('onWindowClose: Offset: $windowOffset, Size: $windowSize');
   }
 
+  bool _wasBackgrounded = false;
+
   @override
   Future<void> didChangeAppLifecycleState(AppLifecycleState state) async {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
+      if (_wasBackgrounded) return;
+      _wasBackgrounded = true;
       if (Prefs().webdavStatus) {
+        final shouldPushOnPause = !Prefs().syncV2Enabled ||
+            SyncDirtyTracker.instance.hasUnsyncedChanges ||
+            PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit;
+        if (shouldPushOnPause) {
+          ref
+              .read(syncProvider.notifier)
+              .syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto);
+        }
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      _wasBackgrounded = false;
+      if (AnxPlatform.isIOS) {
+        Server().start();
+      }
+      if (Prefs().webdavStatus && Prefs().syncV2Enabled) {
         ref
             .read(syncProvider.notifier)
             .syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto);
-      }
-    } else if (state == AppLifecycleState.resumed) {
-      if (AnxPlatform.isIOS) {
-        Server().start();
       }
     }
   }

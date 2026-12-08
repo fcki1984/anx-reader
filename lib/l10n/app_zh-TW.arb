@@ -1016,5 +1016,54 @@
   "aiNotesDigestEmpty": "請先為本書新增劃線或筆記，再使用 AI 綜述。",
   "settingsAiPromptOcr": "掃描版 PDF OCR 辨識",
   "settingsAiPromptStudyCards": "記憶閃卡與出題自測",
-  "settingsAiPromptNotesDigest": "全書筆記深度綜述"
+  "settingsAiPromptNotesDigest": "全書筆記深度綜述",
+  "syncV2SectionTitle": "Sync v2 多端智慧同步與可選模組",
+  "syncV2EnableTitle": "啟用多端無衝突同步（Sync v2）",
+  "syncV2EnableSubtitle": "單寫者隔離 + 欄位級自動合併，告別頻繁方向彈窗",
+  "syncV2CalibreBridgeTitle": "anx-calibre-manager 靜默橋接",
+  "syncV2CalibreBridgeSubtitle": "自動與 database7.db 雙向橋接，相容 Calibre 推書與 KOReader 進度",
+  "syncV2CalibreRescanTitle": "立即重新掃描 Calibre 書庫橋接",
+  "syncV2AiHistoryTitle": "同步 AI 對話歷史",
+  "syncV2AiHistorySubtitle": "依書籍指紋跨裝置關聯並自動合併會話紀錄",
+  "syncV2GeneralSettingsTitle": "同步通用與 AI 偏好設定",
+  "syncV2GeneralSettingsSubtitle": "同步閱讀人格、自訂 Prompt、翻譯與朗讀偏好",
+  "syncV2IncludeApiKeysTitle": "包含 AI 與翻譯 API 金鑰",
+  "syncV2IncludeApiKeysSubtitle": "為保障安全預設關閉，僅建議於私有 WebDAV 環境中開啟",
+  "syncV2AppearanceSettingsTitle": "同步排版與外觀設定",
+  "syncV2AppearanceSettingsSubtitle": "預設關閉，讓手機與平板保持獨立的字型大小、邊距與主題版面",
+  "syncV2DiagnosticsTitle": "已連線裝置與同步診斷日誌",
+  "syncV2DeviceNameTitle": "目前裝置名稱",
+  "syncV2ConnectedDevices": "已同步的其他裝置",
+  "syncV2NoOtherDevices": "暫未發現其他 Sync v2 裝置",
+  "syncV2RecentLogs": "最近同步紀錄",
+  "syncV2NoLogs": "暫無同步紀錄",
+  "syncV2ResetMetadata": "重設本機 Sync v2 狀態",
+  "syncV2LegacyManualTitle": "進階：手動強制覆蓋（上傳/下載整庫）",
+  "syncV2LastErrorBanner": "上次同步異常：{error}",
+  "@syncV2LastErrorBanner": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "syncProgressUpdatedBanner": "已同步來自 {device} 的閱讀進度（{percent}）",
+  "@syncProgressUpdatedBanner": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "String"
+      }
+    }
+  },
+  "syncProgressRevertAction": "回到 {percent}",
+  "@syncProgressRevertAction": {
+    "placeholders": {
+      "percent": {
+        "type": "String"
+      }
+    }
+  }
 }
