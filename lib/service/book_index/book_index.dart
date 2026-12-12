@@ -114,6 +114,21 @@ class BookIndex {
   Future<List<BookPassage>> chapter(String key, String locator) =>
       _withStore((store) => store.chapter(key, locator));
 
+  Future<({int total, int done, int bytes})> stats(String key, String model) =>
+      _withStore((store) => store.stats(key, model));
+
+  Future<List<BookPassage>> searchLocal(
+          String key, String query, String model, List<double> vector) =>
+      _withStore(
+          (store) => store.search(key, query, model: model, vector: vector));
+
+  Future<List<BookPassage>> pending(String key, String model) =>
+      _withStore((store) => store.missingVectors(key, model, limit: 4));
+
+  Future<void> cacheVectors(String key, String model, List<BookPassage> batch,
+          List<List<double>> vectors) =>
+      _withStore((store) => store.saveVectors(key, model, batch, vectors));
+
   Future<List<BookPassage>> search(Book book, String query,
       {int limit = 8,
       EmbeddingClient? semantic,

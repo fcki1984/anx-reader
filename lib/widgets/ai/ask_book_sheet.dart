@@ -3,6 +3,9 @@ import 'dart:async';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/page/settings_page/embedding_settings.dart';
+import 'package:anx_reader/service/book_index/local_index.dart';
+import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
@@ -49,6 +52,68 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   CancelableLangchainRunner? _runner;
   StreamSubscription<String>? _stream;
   int _request = 0;
+  final _job = LocalIndex.instance;
+  LocalModel? _local;
+  ({int total, int done, int bytes})? _stats;
+
+  @override
+  void initState() {
+    super.initState();
+    _job.addListener(_jobChanged);
+    _refresh();
+  }
+
+  void _jobChanged() {
+    if (!mounted) return;
+    if (!_job.busy) _refresh();
+    setState(() {});
+  }
+
+  Future<void> _refresh() async {
+    try {
+      final selected = await selectedLocalModel();
+      if (!mounted) return;
+      setState(() => _local = selected);
+      final key = await _index.ensure(widget.book);
+      final stats = await _index.stats(key, selected?.key ?? '');
+      if (mounted && selected == _local) setState(() => _stats = stats);
+    } catch (_) {
+      // Unsupported or unavailable files are reported when the user searches.
+    }
+  }
+
+  Future<void> _settings() async {
+    await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => const EmbeddingSettingsPage()));
+    if (mounted) {
+      setState(() => _provider = null);
+      await _refresh();
+    }
+  }
+
+  Future<void> _rebuild() async {
+    final l = L10n.of(context);
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: Text(l.bookVectorRedo),
+                content: Text(l.bookVectorCheck),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: Text(l.commonCancel)),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: Text(l.commonOk)),
+                ]));
+    if (ok != true || !mounted || _job.busy) return;
+    final id = _begin(l.bookSearching);
+    await _index.remove(widget.book.id);
+    await _refresh();
+    if (!_active(id)) return;
+    setState(() => _status = null);
+    if (_local != null) await _job.start(widget.book, _local!);
+  }
 
   bool _active(int id) => mounted && id == _request;
   void _stop() {
@@ -64,6 +129,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
 
   @override
   void dispose() {
+    _job.removeListener(_jobChanged);
     _stop();
     _query.dispose();
     _scroll.dispose();
@@ -148,7 +214,8 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     return _request;
   }
 
-  Future<void> _search({required bool ask, bool semantic = false}) async {
+  Future<void> _search(
+      {required bool ask, bool semantic = false, bool keywords = false}) async {
     final query = _query.text.trim();
     if (query.isEmpty) return;
     final l = L10n.of(context);
@@ -157,10 +224,29 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     try {
       if (semantic && _provider != null)
         _client = EmbeddingClient(_provider!, _model);
-      final passages = await _index
-          .search(widget.book, query, semantic: _client, onProgress: (count) {
-        if (_active(id)) setState(() => _status = '${l.bookVectors} · $count');
-      });
+      final local = keywords || semantic ? null : _local;
+      if (local != null) {
+        final ready = await _job.start(widget.book, local);
+        if (!_active(id)) return;
+        if (!ready) {
+          setState(() {
+            _status = null;
+            _notice = _job.busy
+                ? l.bookVectorBusy
+                : _job.failed
+                    ? l.bookVectorError
+                    : null;
+          });
+          return;
+        }
+      }
+      final passages = local != null
+          ? await _job.search(widget.book, local, query)
+          : await _index.search(widget.book, query, semantic: _client,
+              onProgress: (count) {
+              if (_active(id))
+                setState(() => _status = '${l.bookVectors} · $count');
+            });
       if (!_active(id)) return;
       _client?.cancel();
       _client = null;
@@ -272,6 +358,50 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
 
   void _open(BookPassage p) => Navigator.pop(context, p);
 
+  Widget _indexControls(L10n l, bool busy) {
+    final running = _job.active(widget.book, _local);
+    final total = running ? _job.total : _stats?.total ?? 0;
+    final done = running ? _job.done : _stats?.done ?? 0;
+    final bytes = _stats?.bytes;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Row(children: [
+        Expanded(
+            child: ListTile(
+          title: Text(_local?.title ?? l.embeddingSettingsTitle,
+              maxLines: 2, overflow: TextOverflow.ellipsis),
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.tune),
+          onTap: busy || _job.busy ? null : _settings,
+          subtitle: Text([
+            if (_local != null) '$done / $total',
+            if (bytes != null)
+              '${l.bookVectorSize} ${(bytes / 1024 / 1024).toStringAsFixed(2)} MB',
+          ].join(' · ')),
+        )),
+        if (running)
+          IconButton(
+              tooltip: l.bookVectorPause,
+              onPressed: _job.paused ? null : _job.pause,
+              icon: const Icon(Icons.pause))
+        else if (_local != null && (done < total || total == 0))
+          IconButton(
+              tooltip: done > 0 ? l.bookVectorContinue : l.bookVectorBuild,
+              onPressed: busy || _job.busy
+                  ? null
+                  : () => _job.start(widget.book, _local!),
+              icon: const Icon(Icons.play_arrow_outlined)),
+        IconButton(
+            tooltip: l.bookVectorRedo,
+            onPressed: busy || _job.busy ? null : _rebuild,
+            icon: const Icon(Icons.refresh)),
+      ]),
+      if (running)
+        LinearProgressIndicator(value: total == 0 ? null : done / total),
+      if (_job.matches(widget.book, _local) && _job.failed)
+        Text(l.bookVectorError),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
@@ -319,8 +449,15 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                   children: [
                     OutlinedButton.icon(
                         icon: const Icon(Icons.search),
-                        label: Text(l.bookLocal),
+                        label: Text(
+                            _local == null ? l.bookLocal : l.embeddingHybrid),
                         onPressed: busy ? null : () => _search(ask: false)),
+                    if (_local != null)
+                      TextButton(
+                          onPressed: busy
+                              ? null
+                              : () => _search(ask: false, keywords: true),
+                          child: Text(l.embeddingKeywords)),
                     FilledButton.icon(
                         icon: const Icon(Icons.auto_awesome_outlined),
                         label: Text(l.bookAsk),
@@ -334,18 +471,13 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                           tooltip: l.commonCancel,
                           icon: const Icon(Icons.stop_circle_outlined)),
                   ]),
-              Row(children: [
-                Expanded(
-                    child: Text(
-                        _provider == null
-                            ? l.bookSemantic
-                            : '${l.bookSemantic} · ${_provider!.title}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis)),
-                Switch(
-                    value: _provider != null,
-                    onChanged: busy ? null : (_) => _configure()),
-              ]),
+              _indexControls(l, busy),
+              SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l.bookRemoteSearch),
+                  subtitle: _provider == null ? null : Text(_provider!.title),
+                  value: _provider != null,
+                  onChanged: busy ? null : (_) => _configure()),
               if (_provider != null)
                 Align(
                     alignment: AlignmentDirectional.centerStart,

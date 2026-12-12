@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/ai.dart';
 import 'package:anx_reader/page/settings_page/advanced.dart';
 import 'package:anx_reader/page/settings_page/appearance.dart';
 import 'package:anx_reader/page/settings_page/developer/developer_options_page.dart';
+import 'package:anx_reader/page/settings_page/embedding_settings.dart';
 import 'package:anx_reader/page/settings_page/narrate.dart';
 import 'package:anx_reader/page/settings_page/reading.dart';
 import 'package:anx_reader/page/settings_page/settings_page.dart';
@@ -126,6 +129,16 @@ class _SubMoreSettingsState extends State<SubMoreSettings> {
                   "subtitles": [
                     L10n.of(context).settingsAiServices,
                     L10n.of(context).settingsAiPrompt,
+                  ],
+                },
+              if (Platform.isAndroid || Platform.isWindows)
+                {
+                  "title": L10n.of(context).embeddingSettingsTitle,
+                  "icon": Icons.manage_search_outlined,
+                  "sections": const EmbeddingSettingsPage(embedded: true),
+                  "subtitles": [
+                    L10n.of(context).embeddingKeywords,
+                    L10n.of(context).embeddingHybrid,
                   ],
                 },
               {

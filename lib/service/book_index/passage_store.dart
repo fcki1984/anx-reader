@@ -82,6 +82,24 @@ class PassageStore {
 
   void removeBook(int id) => _write(() => _remove('$id:*'));
 
+  ({int total, int done, int bytes}) stats(String key, String model) {
+    final row = _db.select('''
+      SELECT count(*) AS total,
+        (SELECT count(*) FROM vectors v JOIN passages p ON p.id=v.passage_id
+           WHERE p.book_key=? AND v.model=?) AS done,
+        coalesce(sum(length(cast(body as blob))+length(cast(chapter as blob))+
+          length(cast(locator as blob))),0) +
+        (SELECT coalesce(sum(length(v.embedding)),0) FROM vectors v
+          JOIN passages p ON p.id=v.passage_id WHERE p.book_key=?) AS bytes
+        FROM passages WHERE book_key=?
+    ''', [key, model, key, key]).single;
+    return (
+      total: row['total'] as int,
+      done: row['done'] as int,
+      bytes: row['bytes'] as int
+    );
+  }
+
   void _remove(String pattern) {
     if (_hasFts) {
       _db.execute('''
