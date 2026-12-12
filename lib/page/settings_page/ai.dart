@@ -3,6 +3,7 @@ import 'package:anx_reader/enums/ai_prompts.dart';
 import 'package:anx_reader/enums/ai_chat_display_mode.dart';
 import 'package:anx_reader/enums/ai_panel_position.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
+import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/user_prompt.dart';
@@ -1012,21 +1013,82 @@ class _AiScenarioSettingsPageState
       if (!remoteDefault && provider != null) provider.title,
       if (!remoteDefault && model.isNotEmpty) model,
     ];
-    return ListTile(
-      key: ValueKey(scenario),
-      title: Text(_title(l10n, scenario)),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (details.isNotEmpty) Text(details.join(' · ')),
-          if (issue != null)
-            Text(issue,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          if (scenario == AiScenario.embedding) Text(l10n.aiSceneRemoteNote),
-        ],
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      ListTile(
+        key: ValueKey(scenario),
+        title: Text(_title(l10n, scenario)),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (details.isNotEmpty) Text(details.join(' · ')),
+            if (issue != null)
+              Text(issue,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            if (scenario == AiScenario.embedding) Text(l10n.aiSceneRemoteNote),
+          ],
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => _choose(l10n, providers, scenario, route),
       ),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: () => _choose(l10n, providers, scenario, route),
+      if (scenario != AiScenario.embedding &&
+          (remoteDefault ||
+              provider == null ||
+              provider.protocolFor(model) == AiProtocol.openai ||
+              provider.protocolFor(model) == AiProtocol.responses))
+        Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child:
+                _effortButton(l10n, scenario, remoteDefault ? null : provider)),
+    ]);
+  }
+
+  Widget _effortButton(L10n l10n, AiScenario scenario, AiProvider? provider) {
+    final current = getScenarioEffort(scenario);
+    String label(AiReasoningEffort? effort) => switch (effort) {
+          null => l10n.aiEffortInherit,
+          AiReasoningEffort.auto => l10n.settingsAiProviderReasoningEffortAuto,
+          AiReasoningEffort.low => l10n.settingsAiProviderReasoningEffortLow,
+          AiReasoningEffort.medium =>
+            l10n.settingsAiProviderReasoningEffortMedium,
+          AiReasoningEffort.high => l10n.settingsAiProviderReasoningEffortHigh,
+        };
+    final inherited = current == null && provider != null
+        ? ' (${label(provider.reasoningEffort)})'
+        : '';
+    return TextButton.icon(
+      key: ValueKey('effort-${scenario.name}'),
+      style: TextButton.styleFrom(
+          padding: EdgeInsets.zero, alignment: Alignment.centerLeft),
+      icon: const Icon(Icons.tune, size: 16),
+      label: Text(
+          '${l10n.settingsAiProviderReasoningEffort} · ${label(current)}$inherited'),
+      onPressed: () async {
+        final selected = await showDialog<({AiReasoningEffort? effort})>(
+          context: context,
+          builder: (context) => SimpleDialog(
+            title: Text(
+                '${_title(l10n, scenario)} · ${l10n.settingsAiProviderReasoningEffort}'),
+            children: [
+              for (final option in [null, ...AiReasoningEffort.values])
+                ListTile(
+                  title: Text(label(option)),
+                  selected: current == option,
+                  trailing: current == option ? const Icon(Icons.check) : null,
+                  onTap: () => Navigator.pop(context, (effort: option)),
+                ),
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                child: Text(l10n.aiEffortHint,
+                    style: Theme.of(context).textTheme.bodySmall),
+              ),
+            ],
+          ),
+        );
+        if (selected == null) return;
+        await setScenarioEffort(scenario, selected.effort);
+        if (mounted) setState(() {});
+      },
     );
   }
 

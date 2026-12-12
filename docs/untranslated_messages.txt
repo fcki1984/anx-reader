@@ -1,5 +1,7 @@
 {
   "ar": [
+    "aiEffortInherit",
+    "aiEffortHint",
     "pageTurnCurl",
     "aiTitleDefault",
     "aiTitleConfirm",
@@ -403,6 +405,8 @@
   ],
 
   "de": [
+    "aiEffortInherit",
+    "aiEffortHint",
     "pageTurnCurl",
     "aiTitleDefault",
     "aiTitleConfirm",
@@ -806,6 +810,8 @@
   ],
 
   "es": [
+    "aiEffortInherit",
+    "aiEffortHint",
     "pageTurnCurl",
     "aiTitleDefault",
     "aiTitleConfirm",
@@ -1209,6 +1215,8 @@
   ],
 
   "fr": [
+    "aiEffortInherit",
+    "aiEffortHint",
     "pageTurnCurl",
     "aiTitleDefault",
     "aiTitleConfirm",
@@ -1612,6 +1620,8 @@
   ],
 
   "it": [
+    "aiEffortInherit",
+    "aiEffortHint",
     "pageTurnCurl",
     "aiTitleDefault",
     "aiTitleConfirm",
@@ -2015,6 +2025,8 @@
   ],
 
   "ja": [
+    "aiEffortInherit",
+    "aiEffortHint",
     "pageTurnCurl",
     "aiTitleDefault",
     "aiTitleConfirm",
@@ -2418,6 +2430,8 @@
   ],
 
   "ko": [
+    "aiEffortInherit",
+    "aiEffortHint",
     "pageTurnCurl",
     "aiTitleDefault",
     "aiTitleConfirm",
@@ -2821,6 +2835,8 @@
   ],
 
   "pt": [
+    "aiEffortInherit",
+    "aiEffortHint",
     "pageTurnCurl",
     "aiTitleDefault",
     "aiTitleConfirm",
@@ -3224,6 +3240,8 @@
   ],
 
   "ro": [
+    "aiEffortInherit",
+    "aiEffortHint",
     "pageTurnCurl",
     "aiTitleDefault",
     "aiTitleConfirm",
@@ -3627,6 +3645,8 @@
   ],
 
   "ru": [
+    "aiEffortInherit",
+    "aiEffortHint",
     "pageTurnCurl",
     "aiTitleDefault",
     "aiTitleConfirm",
@@ -4030,6 +4050,8 @@
   ],
 
   "tr": [
+    "aiEffortInherit",
+    "aiEffortHint",
     "pageTurnCurl",
     "aiTitleDefault",
     "aiTitleConfirm",

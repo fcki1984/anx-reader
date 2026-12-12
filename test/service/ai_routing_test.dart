@@ -3,7 +3,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/ai_reasoning_effort.dart';
+import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/translate/ai.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_ocr_service.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
@@ -59,6 +62,70 @@ void main() {
     Prefs().saveAiProviders([_provider]);
     Prefs().selectedAiService = _provider.id;
   });
+
+  for (final protocol in [AiProtocol.responses, AiProtocol.openai]) {
+    test(
+        'same model uses low for translation and high for book via ${protocol.name}',
+        () async {
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previous);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final requests = <Map<String, dynamic>>[];
+      server.listen((request) async {
+        requests.add(jsonDecode(await utf8.decoder.bind(request).join()));
+        if (protocol == AiProtocol.responses) {
+          request.response.headers.contentType = ContentType.json;
+          request.response
+              .write(jsonEncode({'status': 'completed', 'output_text': 'ok'}));
+        } else {
+          request.response.headers.contentType =
+              ContentType('text', 'event-stream');
+          request.response.write(
+              'data: {"id":"abc","object":"chat.completion.chunk","created":1,"model":"default","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+        }
+        await request.response.close();
+      });
+      Prefs().saveAiProviders([
+        _provider.copyWith(
+            protocol: protocol,
+            reasoningEffort: AiReasoningEffort.high,
+            url: 'http://127.0.0.1:${server.port}/v1')
+      ]);
+      await store.setString('aiPrompt_translate', 'Translate {text}');
+      await store.setString('aiPrompt_fullTextTranslate', 'Translate {text}');
+      await setScenarioEffort(AiScenario.translate, AiReasoningEffort.low);
+      await setScenarioEffort(AiScenario.book, AiReasoningEffort.high);
+      for (final full in [false, true]) {
+        final response = await AiTranslateProvider()
+            .translateStream(
+                'hello', LangListEnum.english, LangListEnum.simplifiedChinese,
+                isFullText: full)
+            .last;
+        expect(response, 'ok');
+      }
+      await aiGenerateStream(input, scenario: AiScenario.book).drain<void>();
+      await setScenarioEffort(AiScenario.translate, AiReasoningEffort.auto);
+      await aiGenerateStream(input,
+              scenario: AiScenario.translate, route: _route('default'))
+          .drain<void>();
+      await setScenarioEffort(AiScenario.translate, null);
+      await aiGenerateStream(input, scenario: AiScenario.translate)
+          .drain<void>();
+      expect(requests.map((r) => r['model']), everyElement('default'));
+      final responses = protocol == AiProtocol.responses;
+      expect(
+          requests.map((r) =>
+              responses ? (r['reasoning']?['effort']) : r['reasoning_effort']),
+          ['low', 'low', 'high', null, 'high']);
+      expect(
+          requests[3].containsKey(responses ? 'reasoning' : 'reasoning_effort'),
+          isFalse);
+      expect(getAiRoute(AiScenario.translate), isNull);
+      expect(loadAiProviders().single.reasoningEffort, AiReasoningEffort.high);
+    });
+  }
 
   test('pins legacy translation and OCR once without changing non-AI settings',
       () async {

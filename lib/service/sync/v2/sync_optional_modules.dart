@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
@@ -658,6 +660,7 @@ class SyncOptionalModules {
     if (syncGeneral &&
         (generalSettingKeys.contains(key) ||
             key.startsWith('aiRoute_') ||
+            key.startsWith('aiEffort_') ||
             key.startsWith('aiPrompt_'))) {
       return true;
     }
@@ -670,6 +673,12 @@ class SyncOptionalModules {
   static bool _validSetting(String key, dynamic entry) {
     if (entry is! Map) return false;
     final value = entry['value'];
+    if (key.startsWith('aiEffort_')) {
+      return entry['type'] == 'string' &&
+          AiScenario.values.any((s) =>
+              s != AiScenario.embedding && key == 'aiEffort_${s.name}') &&
+          (value == '' || AiReasoningEffort.values.any((e) => e.code == value));
+    }
     if (key.startsWith('aiRoute_')) {
       if (entry['type'] != 'string' || value is! String) return false;
       if (value.isEmpty) return true;

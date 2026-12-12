@@ -45,6 +45,7 @@ void main() {
 
   Future<void> tap(WidgetTester tester, Finder finder) async {
     await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
     await tester.tap(finder);
     await tester.pumpAndSettle();
   }
@@ -107,7 +108,7 @@ void main() {
       'remote embeddings follow book settings and filter by model protocol',
       (tester) async {
     await open(tester);
-    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.scrollUntilVisible(tile(AiScenario.embedding), 240);
     await tester.pumpAndSettle();
     expect(find.textContaining('Only used after you enable remote search'),
         findsOneWidget);

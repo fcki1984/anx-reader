@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 
 enum AiScenario {
@@ -36,6 +37,22 @@ class AiRoute {
 }
 
 String _key(AiScenario scenario) => 'aiRoute_${scenario.name}';
+
+// Store independently of the model so a scene can inherit the default model
+// and still request a different effort. Empty resets are synced to other devices.
+String _effortKey(AiScenario scenario) => 'aiEffort_${scenario.name}';
+
+AiReasoningEffort? getScenarioEffort(AiScenario scenario) {
+  if (scenario == AiScenario.embedding) return null;
+  final raw = Prefs().prefs.get(_effortKey(scenario));
+  return AiReasoningEffort.values.where((e) => e.code == raw).firstOrNull;
+}
+
+Future<void> setScenarioEffort(
+    AiScenario scenario, AiReasoningEffort? effort) async {
+  if (scenario == AiScenario.embedding) return;
+  await Prefs().prefs.setString(_effortKey(scenario), effort?.code ?? '');
+}
 
 AiRoute? getAiRoute(AiScenario scenario) {
   final raw = Prefs().prefs.get(_key(scenario));
@@ -93,5 +110,13 @@ AiProvider? resolveAiProvider(
       ? provider.model.trim()
       : route.model.trim();
   if (!provider.availableModels.contains(model)) return null;
-  return provider.copyWith(model: model, protocol: provider.protocolFor(model));
+  final protocol = provider.protocolFor(model);
+  final supportsEffort =
+      protocol == AiProtocol.openai || protocol == AiProtocol.responses;
+  return provider.copyWith(
+    model: model,
+    protocol: protocol,
+    reasoningEffort: (supportsEffort ? getScenarioEffort(scenario) : null) ??
+        provider.reasoningEffort,
+  );
 }

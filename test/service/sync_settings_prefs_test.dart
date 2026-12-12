@@ -100,6 +100,9 @@ void main() {
     final b = devices['b']!;
     const route = '{"providerId":"custom","model":"small"}';
     await a.setString('aiRoute_translate', route);
+    await a.setString('aiEffort_translate', 'low');
+    await a.setString('aiEffort_book', 'high');
+    await a.setString('aiEffort_chat', 'invalid-secret');
     await a.setString('aiTranslateProviderId', 'custom');
     await a.setString('aiVisionProviderId', 'vision');
     await a.setString('readStyle', '{"fontSize":18}');
@@ -119,6 +122,8 @@ void main() {
     server.offline = false;
     await sync('b');
     expect(b.getString('aiRoute_translate'), route);
+    expect(b.getString('aiEffort_translate'), 'low');
+    expect(b.getString('aiEffort_book'), 'high');
     expect(b.getString('readStyle'), '{"fontSize":18}');
     expect(b.getString('pageTurnStyle'), 'slide');
     expect(b.getBool('pageCurlEnabled'), isTrue);
@@ -128,6 +133,7 @@ void main() {
     expect(b.containsKey('aiProviders'), isFalse);
     expect(b.containsKey('entries'), isFalse);
     await b.setString('aiRoute_translate', '');
+    await b.setString('aiEffort_translate', '');
     server.failUpload = true;
     await expectLater(sync('b'), throwsA(isA<SocketException>()));
     server.failUpload = false;
@@ -136,6 +142,8 @@ void main() {
     await sync('b');
     await sync('a');
     expect(a.getString('aiRoute_translate'), '');
+    expect(a.getString('aiEffort_translate'), '');
+    expect(a.getString('aiEffort_book'), 'high');
   });
 
   test('credentials bootstrap only with both flags and stay deleted locally',

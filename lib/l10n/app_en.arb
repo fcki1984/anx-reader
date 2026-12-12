@@ -1,5 +1,7 @@
 {
   "@@locale": "en",
+  "aiEffortInherit": "Use provider setting",
+  "aiEffortHint": "For OpenAI Chat Completions and Responses. Auto omits the effort parameter. Some models may ignore or reject an explicit level.",
   "pageTurnCurl": "Page curl",
   "aiTitleDefault": "Use the conversation model",
   "aiTitleConfirm": "Send the first question and a short answer excerpt to {target} to generate a title? This may cost extra.",

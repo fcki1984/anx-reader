@@ -1,5 +1,7 @@
 {
   "@@locale": "zh_TW",
+  "aiEffortInherit": "跟隨服務",
+  "aiEffortHint": "適用於 OpenAI 相容的 Chat Completions 和 Responses。選「自動」時不傳送推理強度。部分模型可能忽略或拒絕指定的強度。",
   "pageTurnCurl": "仿真翻頁",
   "aiTitleDefault": "使用此次對話的模型",
   "aiTitleConfirm": "將首個問題和一小段回答傳送給 {target} 產生標題？可能產生額外費用。",
