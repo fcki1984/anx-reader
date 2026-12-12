@@ -12,7 +12,9 @@ class SyncDirtyTracker {
   bool _coreDirty = false;
   bool _aiHistoryDirty = false;
   bool _settingsDirty = false;
-  bool _suppressRecording = false;
+  // Other tasks may still be editing the book or chat while SQLite awaits.
+  static final _suppressionKey = Object();
+  bool get _suppressRecording => Zone.current[_suppressionKey] == true;
   Timer? _debounceTimer;
   void Function()? _onDebouncedSync;
 
@@ -34,15 +36,8 @@ class SyncDirtyTracker {
 
   /// Runs [action] while suppressing mutation recording (used when applying
   /// remote merged state into local storage so we don't mark it dirty again).
-  Future<T> runSuppressed<T>(Future<T> Function() action) async {
-    final previous = _suppressRecording;
-    _suppressRecording = true;
-    try {
-      return await action();
-    } finally {
-      _suppressRecording = previous;
-    }
-  }
+  Future<T> runSuppressed<T>(Future<T> Function() action) =>
+      runZoned(action, zoneValues: {_suppressionKey: true});
 
   void markCoreDirty({bool scheduleDebouncedSync = false}) {
     if (_suppressRecording) return;
@@ -107,7 +102,6 @@ class SyncDirtyTracker {
     _coreDirty = false;
     _aiHistoryDirty = false;
     _settingsDirty = false;
-    _suppressRecording = false;
     _onDebouncedSync = null;
   }
 }

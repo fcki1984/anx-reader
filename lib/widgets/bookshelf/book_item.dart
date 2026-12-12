@@ -1,143 +1,272 @@
+import 'dart:io';
+import 'dart:math' as math;
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/book_sync_status.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
+import 'package:anx_reader/providers/current_reading.dart';
+import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/service/book_player/local_book_chapter.dart';
 import 'package:anx_reader/widgets/bookshelf/book_bottom_sheet.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/bookshelf/book_sync_status_icon.dart';
+import 'package:anx_reader/widgets/bookshelf/continue_reading_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
-class BookItem extends ConsumerWidget {
+enum BookLayout { cover, list, resume }
+
+SliverGridDelegateWithFixedCrossAxisCount shelfGridDelegate(
+  BuildContext context,
+  double width, {
+  double gap = 16,
+}) {
+  final scaler = MediaQuery.textScalerOf(context);
+  final target = math.max(Prefs().bookCoverWidth, scaler.scale(15) * 6);
+  final columns = math.max(1, ((width + gap) / target).round());
+  final coverWidth = (width - (columns - 1) * gap) / columns;
+  final captionHeight = scaler.scale(15) * 2.8 + scaler.scale(12) * 1.5 + 14;
+  return SliverGridDelegateWithFixedCrossAxisCount(
+    crossAxisCount: columns,
+    mainAxisExtent: coverWidth * 1.5 + captionHeight,
+    crossAxisSpacing: gap,
+    mainAxisSpacing: 18,
+  );
+}
+
+class BookItem extends ConsumerStatefulWidget {
   const BookItem({
     super.key,
     required this.book,
+    this.layout = BookLayout.cover,
+    this.draggable = false,
   });
 
   final Book book;
+  final BookLayout layout;
+  final bool draggable;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    Future<void> handleLongPress(BuildContext context) async {
-      showModalBottomSheet(
-          context: context,
-          builder: (BuildContext context) {
-            return BookBottomSheet(book: book);
-          });
+  ConsumerState<BookItem> createState() => _BookItemState();
+}
+
+class _BookItemState extends ConsumerState<BookItem> {
+  bool _opening = false;
+
+  Future<void> _open() async {
+    if (_opening) return;
+    _opening = true;
+    final book = widget.book;
+    try {
+      if (!File(book.fileFullPath).existsSync()) {
+        final downloaded =
+            await ref.read(syncProvider.notifier).downloadBook(book);
+        if (!downloaded ||
+            !mounted ||
+            widget.book.id != book.id ||
+            widget.book.filePath != book.filePath ||
+            ModalRoute.of(context)?.isCurrent != true) {
+          return;
+        }
+      }
+      await pushToReadingPage(ref, context, book, heroTag: _heroTag);
+    } finally {
+      _opening = false;
+    }
+  }
+
+  String get _heroTag => 'shelf-${widget.layout.name}-${widget.book.id}';
+
+  void _showActions() {
+    showModalBottomSheet(
+      context: context,
+      builder: (_) => BookBottomSheet(book: widget.book),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final book = widget.book;
+    final colors = Theme.of(context).colorScheme;
+    final l10n = L10n.of(context);
+    final sync =
+        Prefs().webdavStatus ? ref.watch(syncStatusProvider).valueOrNull : null;
+    final status = switch (sync) {
+      final s? when s.downloading.contains(book.id) =>
+        BookSyncStatusEnum.downloading,
+      final s? when s.uploading.contains(book.id) =>
+        BookSyncStatusEnum.uploading,
+      final s? when s.localOnly.contains(book.id) =>
+        BookSyncStatusEnum.localOnly,
+      final s? when s.remoteOnly.contains(book.id) =>
+        BookSyncStatusEnum.remoteOnly,
+      final s? when s.both.contains(book.id) => BookSyncStatusEnum.both,
+      final s? when s.nonExistent.contains(book.id) =>
+        BookSyncStatusEnum.nonExistent,
+      _ => BookSyncStatusEnum.checking,
+    };
+    final isDownloading = status == BookSyncStatusEnum.downloading;
+    final percent = '${(book.readingPercentage.clamp(0, 1) * 100).round()}%';
+    final format =
+        p.extension(book.filePath).replaceFirst('.', '').toUpperCase();
+    final author =
+        [book.author, format].where((s) => s.isNotEmpty).join('  ·  ');
+    String? savedLocation() {
+      if (widget.layout == BookLayout.cover) return null;
+      if (book.isPdf) {
+        final page = PdfLocator.decodePageCfi(book.lastReadPosition);
+        return page == null ? null : '${l10n.readingPageCurrentPage} $page';
+      }
+      // A relocation refreshes the shelf before the reader is disposed. Only
+      // persist labels on pause/exit, avoiding preference writes on every page.
+      final current = ref.read(currentReadingProvider);
+      if (current.book?.id == book.id &&
+          current.book?.filePath == book.filePath &&
+          current.cfi == book.lastReadPosition &&
+          current.chapterTitle?.isNotEmpty == true) {
+        return current.chapterTitle;
+      }
+      return LocalBookChapter.read(book);
     }
 
-    BookSyncStatusEnum bookSyncStatus =
-        ref.watch(syncStatusProvider).whenOrNull(data: (data) {
-              if (data.downloading.contains(book.id)) {
-                return BookSyncStatusEnum.downloading;
-              } else if (data.uploading.contains(book.id)) {
-                return BookSyncStatusEnum.uploading;
-              } else if (data.localOnly.contains(book.id)) {
-                return BookSyncStatusEnum.localOnly;
-              } else if (data.remoteOnly.contains(book.id)) {
-                return BookSyncStatusEnum.remoteOnly;
-              } else if (data.both.contains(book.id)) {
-                return BookSyncStatusEnum.both;
-              } else if (data.nonExistent.contains(book.id)) {
-                return BookSyncStatusEnum.nonExistent;
-              } else {
-                return BookSyncStatusEnum.checking;
-              }
-            }) ??
-            BookSyncStatusEnum.checking;
+    final location = savedLocation();
+    final cover = Hero(
+      tag: _heroTag,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          boxShadow: Prefs().eInkMode
+              ? null
+              : [
+                  BoxShadow(
+                      color: colors.shadow.withAlpha(40),
+                      blurRadius: 9,
+                      offset: const Offset(0, 4)),
+                ],
+        ),
+        child: BookCover(book: book, radius: 5),
+      ),
+    );
+    final title = Text(
+      book.title,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+          fontSize: widget.layout == BookLayout.list ? 16 : 15,
+          height: 1.35,
+          fontWeight: FontWeight.w600,
+          color: colors.onSurface),
+    );
+    Widget detail(String value) => Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+              fontSize: 12, height: 1.4, color: colors.onSurfaceVariant),
+        );
+    final progress = Text(percent,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+            fontSize: widget.layout == BookLayout.list ? 13 : 12,
+            height: 1.4,
+            color: colors.primary,
+            fontWeight: FontWeight.w500));
+    final syncIcon =
+        Prefs().webdavStatus ? BookSyncStatusIcon(syncStatus: status) : null;
 
-    return GestureDetector(
-      onTap: () {
-        pushToReadingPage(ref, context, book);
-      },
-      onLongPress: () {
-        handleLongPress(context);
-      },
-      onSecondaryTap: () {
-        handleLongPress(context);
-      },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Hero(
-              tag: book.coverFullPath,
-              child: Container(
-                decoration: BoxDecoration(
-                  boxShadow: [
-                    if (!Prefs().eInkMode)
-                      BoxShadow(
-                        color: Colors.grey.withAlpha(100),
-                        spreadRadius: 5,
-                        blurRadius: 10,
-                        offset: const Offset(0, 2),
-                      ),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: BookCover(book: book),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 5),
-          SizedBox(
-            height: 55,
-            child: Column(
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        book.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                    if (Prefs().webdavStatus)
-                      SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: BookSyncStatusIcon(
-                          syncStatus: bookSyncStatus,
-                        ),
-                      ),
-                  ],
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        book.author,
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w300,
-                            fontSize: 9,
-                            overflow: TextOverflow.ellipsis),
-                      ),
-                    ),
-                    Text(
-                      '${(book.readingPercentage * 100).toStringAsFixed(0)}%',
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w300,
-                          fontSize: 9,
-                          overflow: TextOverflow.ellipsis),
-                    ),
-                  ],
-                ),
+    Widget gridTile() => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+                child: Stack(fit: StackFit.expand, children: [
+              cover,
+              if (syncIcon != null)
+                PositionedDirectional(
+                    end: 4,
+                    bottom: 4,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                          shape: BoxShape.circle, color: colors.surface),
+                      child: Padding(
+                          padding: const EdgeInsets.all(4), child: syncIcon),
+                    )),
+            ])),
+            const SizedBox(height: 8),
+            SizedBox(
+                height: MediaQuery.textScalerOf(context).scale(15) * 2.8,
+                child: title),
+            Row(children: [
+              Expanded(child: detail(book.author)),
+              const SizedBox(width: 3),
+              progress,
+            ]),
+          ],
+        );
+
+    Widget listTile() => LayoutBuilder(builder: (context, constraints) {
+          final wide = constraints.maxWidth > 640;
+          final narrow = constraints.maxWidth <
+              MediaQuery.textScalerOf(context).scale(15) * 15;
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(children: [
+              SizedBox(width: 52, height: 78, child: cover),
+              const SizedBox(width: 14),
+              Expanded(
+                  flex: 4,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 3,
+                    children: [
+                      title,
+                      if (!wide && author.isNotEmpty) detail(author),
+                      if (!wide && location != null) detail(location),
+                      if (narrow) progress,
+                    ],
+                  )),
+              if (wide) ...[
+                Expanded(flex: 3, child: detail(author)),
+                Expanded(flex: 3, child: detail(location ?? '')),
               ],
+              const SizedBox(width: 8),
+              if (syncIcon != null) syncIcon,
+              if (!narrow)
+                SizedBox(
+                    width: MediaQuery.textScalerOf(context).scale(13) * 4.4,
+                    child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: progress)),
+            ]),
+          );
+        });
+
+    final resume = widget.layout == BookLayout.resume;
+    return Material(
+      color: resume ? colors.primaryContainer : Colors.transparent,
+      borderRadius: BorderRadius.circular(resume ? 20 : 6),
+      clipBehavior: resume ? Clip.antiAlias : Clip.none,
+      child: InkWell(
+        onTap: isDownloading ? null : _open,
+        onSecondaryTap: _showActions,
+        onLongPress: widget.draggable ? null : _showActions,
+        child: switch (widget.layout) {
+          BookLayout.cover => gridTile(),
+          BookLayout.list => listTile(),
+          BookLayout.resume => ContinueReadingCard(
+              cover: cover,
+              title: book.title,
+              detail: location ?? author,
+              progress: percent,
+              downloading: isDownloading,
+              local: File(book.fileFullPath).existsSync(),
             ),
-          ),
-        ],
+        },
       ),
     );
   }

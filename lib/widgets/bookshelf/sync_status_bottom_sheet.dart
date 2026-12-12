@@ -14,6 +14,7 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/bookshelf/book_sync_status_icon.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_diagnostics_sheet.dart';
 import 'package:anx_reader/widgets/linear_proportion_bar.dart';
+import 'package:anx_reader/widgets/bookshelf/sync_report_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -61,6 +62,9 @@ class SyncStatusBottomSheet extends ConsumerWidget {
     final DateTime localUpdateTime = localDb.lastModifiedSync();
 
     final DateTime? lastUploadTime = Prefs().lastUploadBookDate;
+    final report = Prefs().syncV2Enabled && Prefs().webdavStatus
+        ? ref.watch(syncV2ReportProvider).valueOrNull
+        : null;
     final lastSyncError = ref.read(syncProvider.notifier).lastSyncError;
 
     return Container(
@@ -71,7 +75,11 @@ class SyncStatusBottomSheet extends ConsumerWidget {
           children: [
             Row(
               children: [
-                Expanded(child: _buildSyncingIndicator(syncState, theme, l10n)),
+                Expanded(
+                    child: report != null && !syncState.isSyncing
+                        ? Text(l10n.syncV2ResultDetails,
+                            style: theme.textTheme.titleLarge)
+                        : _buildSyncingIndicator(syncState, theme, l10n)),
                 if (Prefs().syncV2Enabled)
                   Chip(
                     visualDensity: VisualDensity.compact,
@@ -87,7 +95,19 @@ class SyncStatusBottomSheet extends ConsumerWidget {
                 ),
               ],
             ),
-            if (lastSyncError != null && lastSyncError.isNotEmpty) ...[
+            if (report != null)
+              SyncReportView(
+                  report: report,
+                  onRetry: syncState.isSyncing
+                      ? null
+                      : () {
+                          ref.read(syncProvider.notifier).syncData(
+                              SyncDirection.both, ref,
+                              trigger: SyncTrigger.manual);
+                        }),
+            if (report == null &&
+                lastSyncError != null &&
+                lastSyncError.isNotEmpty) ...[
               const SizedBox(height: 8),
               Container(
                 width: double.infinity,
@@ -119,8 +139,13 @@ class SyncStatusBottomSheet extends ConsumerWidget {
               ),
             ],
             const SizedBox(height: 10),
-            _buildUpdateTimeInfo(localUpdateTime, lastUploadTime, theme, l10n),
-            const SizedBox(height: 30),
+            if (report == null)
+              _buildUpdateTimeInfo(
+                  localUpdateTime, lastUploadTime, theme, l10n),
+            if (report != null)
+              Text(l10n.syncV2FileLocations,
+                  style: theme.textTheme.titleMedium),
+            const SizedBox(height: 16),
             _buildBookDistributionChart(localOnlyBooks, remoteOnlyBooks,
                 bothBooks, nonExistentBooks, theme),
             _buildBookStats(localOnlyBooks, remoteOnlyBooks, bothBooks,
@@ -128,7 +153,7 @@ class SyncStatusBottomSheet extends ConsumerWidget {
             const SizedBox(height: 10),
             _buildNonExistentTip(theme, l10n),
             const SizedBox(height: 30),
-            _buildActionButtons(context, ref, l10n),
+            _buildActionButtons(context, ref, l10n, report?.success != false),
           ],
         ),
       ),
@@ -353,49 +378,45 @@ class SyncStatusBottomSheet extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     L10n l10n,
+    bool showSync,
   ) {
-    return Column(
+    return Wrap(
+      spacing: 12,
+      runSpacing: 8,
       children: [
-        Row(
-          children: [
-            OutlinedButton.icon(
-              icon: const Icon(Icons.download_for_offline),
-              label: Text(l10n.downloadAllBooks),
-              onPressed: () {
-                final remoteOnlyIds = ref
-                        .read(syncStatusProvider)
-                        .whenData((data) => data.remoteOnly)
-                        .valueOrNull ??
-                    [];
-                if (remoteOnlyIds.isNotEmpty) {
-                  ref
-                      .read(syncProvider.notifier)
-                      .downloadMultipleBooks(remoteOnlyIds);
-                  AnxToast.show('');
-                } else {
-                  AnxToast.show(l10n.allBooksAreDownloaded);
-                }
-              },
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: FilledButton.icon(
-                icon: const Icon(Icons.sync),
-                label: Text(L10n.of(context).syncNow),
-                onPressed: () {
-                  final isSyncing = ref.read(syncProvider).isSyncing;
-                  if (isSyncing) {
-                    AnxToast.show(l10n.webdavSyncing);
-                  } else {
-                    ref.read(syncProvider.notifier).syncData(
-                        SyncDirection.both, ref,
-                        trigger: SyncTrigger.manual);
-                  }
-                },
-              ),
-            ),
-          ],
+        OutlinedButton.icon(
+          icon: const Icon(Icons.download_for_offline),
+          label: Text(l10n.downloadAllBooks),
+          onPressed: () {
+            final remoteOnlyIds = ref
+                    .read(syncStatusProvider)
+                    .whenData((data) => data.remoteOnly)
+                    .valueOrNull ??
+                [];
+            if (remoteOnlyIds.isNotEmpty) {
+              ref
+                  .read(syncProvider.notifier)
+                  .downloadMultipleBooks(remoteOnlyIds);
+            } else {
+              AnxToast.show(l10n.allBooksAreDownloaded);
+            }
+          },
         ),
+        if (showSync)
+          FilledButton.icon(
+            icon: const Icon(Icons.sync),
+            label: Text(L10n.of(context).syncNow),
+            onPressed: () {
+              final isSyncing = ref.read(syncProvider).isSyncing;
+              if (isSyncing) {
+                AnxToast.show(l10n.webdavSyncing);
+              } else {
+                ref.read(syncProvider.notifier).syncData(
+                    SyncDirection.both, ref,
+                    trigger: SyncTrigger.manual);
+              }
+            },
+          ),
       ],
     );
   }

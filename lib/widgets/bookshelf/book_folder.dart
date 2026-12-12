@@ -1,201 +1,204 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/bookshelf_folder_style.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/models/tb_group.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
+import 'package:anx_reader/widgets/bookshelf/book_bottom_sheet.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'package:anx_reader/widgets/bookshelf/book_opened_folder.dart';
-import 'package:anx_reader/widgets/common/container/outlined_container.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:provider/provider.dart';
 
-class BookFolder extends ConsumerStatefulWidget {
+class BookFolder extends ConsumerWidget {
   const BookFolder({
     super.key,
     required this.books,
+    this.layout = BookLayout.cover,
   });
 
   final List<Book> books;
+  final BookLayout layout;
 
   @override
-  ConsumerState<BookFolder> createState() => _BookFolderState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final first = books.first;
+    final single = books.length == 1;
+    final colors = Theme.of(context).colorScheme;
+
+    void onAcceptBook(DragTargetDetails<Book> details) {
+      final shelf = ref.read(bookListProvider.notifier);
+      if (first.groupId == 0) {
+        shelf.updateBook(first.copyWith(groupId: first.id));
+      }
+      shelf.moveBook(
+          details.data, first.groupId == 0 ? first.id : first.groupId);
+    }
+
+    final item = single
+        ? _DraggableBook(book: first, layout: layout)
+        : _FolderPreview(books: books, list: layout == BookLayout.list);
+
+    return DragTarget<Book>(
+      onAcceptWithDetails: onAcceptBook,
+      onWillAcceptWithDetails: (details) =>
+          !books.any((book) => book.id == details.data.id),
+      builder: (context, candidates, rejected) => DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: candidates.isEmpty
+              ? null
+              : Border.all(color: colors.primary, width: 3),
+        ),
+        child: item,
+      ),
+    );
+  }
 }
 
-class _BookFolderState extends ConsumerState<BookFolder> {
-  bool willAcceptBook = false;
+class _DraggableBook extends StatefulWidget {
+  const _DraggableBook({required this.book, required this.layout});
+  final Book book;
+  final BookLayout layout;
+
+  @override
+  State<_DraggableBook> createState() => _DraggableBookState();
+}
+
+class _DraggableBookState extends State<_DraggableBook> {
+  EdgeDraggingAutoScroller? _scroller;
+  PersistentBottomSheetController? _sheet;
+
+  @override
+  void dispose() {
+    _scroller?.stopAutoScroll();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final folderStyle = context.watch<Prefs>().bookshelfFolderStyle;
+    final book = widget.book;
+    return LongPressDraggable<Book>(
+      data: book,
+      delay: const Duration(milliseconds: 300),
+      maxSimultaneousDrags: 1,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      feedback: Transform.translate(
+        offset: const Offset(-36, -86),
+        child: BookCover(book: book, width: 72, height: 108),
+      ),
+      onDragStarted: () {
+        _scroller = EdgeDraggingAutoScroller(Scrollable.of(context),
+            velocityScalar: 12);
+        _sheet = Scaffold.of(context).showBottomSheet(
+          (_) => BookBottomSheet(book: book),
+        );
+      },
+      onDragUpdate: (details) => _scroller?.startAutoScrollIfNecessary(
+        Rect.fromCenter(center: details.globalPosition, width: 20, height: 64),
+      ),
+      onDragEnd: (details) {
+        _scroller?.stopAutoScroll();
+        if (details.wasAccepted) _sheet?.close();
+      },
+      child: BookItem(book: book, layout: widget.layout, draggable: true),
+    );
+  }
+}
 
-    void onAcceptBook(DragTargetDetails<Book> details) {
-      int targetGroupId;
-      if (widget.books.first.groupId == 0) {
-        ref.read(bookListProvider.notifier).updateBook(
-            widget.books.first.copyWith(groupId: widget.books.first.id));
-        targetGroupId = widget.books.first.id;
-      } else {
-        targetGroupId = widget.books.first.groupId;
-      }
-      ref.read(bookListProvider.notifier).moveBook(details.data, targetGroupId);
-    }
+class _FolderPreview extends ConsumerWidget {
+  const _FolderPreview({required this.books, required this.list});
 
-    Widget scaleTransition(Widget child) {
-      return willAcceptBook
-          ? ScaleTransition(
-              scale: Tween<double>(begin: 1.0, end: 1.1).animate(
-                CurvedAnimation(
-                    parent: const AlwaysStoppedAnimation(0.5),
-                    curve: Curves.easeInOut),
+  final List<Book> books;
+  final bool list;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final style = context.watch<Prefs>().bookshelfFolderStyle;
+    final colors = Theme.of(context).colorScheme;
+    final name = ref
+            .watch(groupDaoProvider)
+            .valueOrNull
+            ?.where((group) => group.id == books.first.groupId)
+            .firstOrNull
+            ?.name ??
+        '…';
+    final preview = switch (style) {
+      BookshelfFolderStyle.stacked => Stack(
+          children: [
+            for (int i = books.take(4).length - 1; i >= 0; i--)
+              Align(
+                alignment: Alignment(0, 1 - i * .65),
+                child: FractionallySizedBox(
+                  heightFactor: .82,
+                  widthFactor: 1 - i * .08,
+                  child: BookCover(book: books[i], radius: list ? 3 : 6),
+                ),
               ),
-              child: child,
-            )
-          : child;
-    }
-
-    bool onWillAcceptBook(DragTargetDetails<Book>? details) {
-      if (details?.data.id == widget.books.first.id) {
-        return false;
-      }
-      willAcceptBook = details?.data != null;
-      return details?.data != null;
-    }
-
-    void onLeaveBook(Book? book) {
-      willAcceptBook = false;
-    }
-
-    void openFolder(String groupName) {
-      showDialog(
-        context: context,
-        builder: (context) => BookOpenedFolder(
-          books: widget.books,
-          groupName: groupName,
+          ],
         ),
-      );
-    }
-
-    String groupName = ref.watch(groupDaoProvider).whenOrNull(
-              data: (groups) => groups
-                  .firstWhere((group) => group.id == widget.books.first.groupId,
-                      orElse: () => TbGroup(id: -1, name: "..."))
-                  .name,
-            ) ??
-        '???';
-
-    final singleBookTarget = DragTarget<Book>(
-      onAcceptWithDetails: (book) => onAcceptBook(book),
-      onWillAcceptWithDetails: (data) => onWillAcceptBook(data),
-      onLeave: (data) => onLeaveBook(data),
-      builder: (context, candidateData, rejectedData) {
-        return scaleTransition(
-          BookItem(book: widget.books[0]),
-        );
-      },
-    );
-
-    final groupTarget = DragTarget<Book>(
-      onAcceptWithDetails: (book) => onAcceptBook(book),
-      onWillAcceptWithDetails: (data) => onWillAcceptBook(data),
-      onLeave: (data) => onLeaveBook(data),
-      builder: (context, candidateData, rejectedData) {
-        int count = -1;
-
-        Widget buildStackedPreview() {
-          return Stack(
-            children: [
-              ...(widget.books.take(4).toList()).map((book) {
-                count++;
-                return Positioned.fill(
-                  right: 0,
-                  top: 30 - count * Prefs().bookCoverWidth * 0.12,
-                  child: Transform.scale(
-                    scale: 1 - (count * 0.08),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: Theme.of(context).colorScheme.outlineVariant,
-                          width: 1,
-                        ),
-                      ),
-                      child: BookCover(book: book),
-                    ),
-                  ),
-                );
-              }),
-            ].reversed.toList(),
-          );
-        }
-
-        Widget buildGridPreview() {
-          final previewBooks = widget.books.take(4).toList();
-          return OutlinedContainer(
-            color: Colors.transparent,
-            outlineColor: Theme.of(context).colorScheme.outlineVariant,
-            padding: const EdgeInsets.all(6),
-            radius: 10,
-            child: GridView.builder(
-              physics: const NeverScrollableScrollPhysics(),
-              shrinkWrap: true,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                childAspectRatio: 1 / 1.6,
-                mainAxisSpacing: 16,
-                crossAxisSpacing: 6,
-              ),
-              itemCount: 4,
-              itemBuilder: (context, index) {
-                if (index >= previewBooks.length) {
-                  return SizedBox.shrink();
-                }
-                final book = previewBooks[index];
-                return BookCover(book: book);
-              },
-            ),
-          );
-        }
-
-        Widget folderPreview;
-        switch (folderStyle) {
-          case BookshelfFolderStyle.grid2x2:
-            folderPreview = buildGridPreview();
-            break;
-          case BookshelfFolderStyle.stacked:
-            folderPreview = buildStackedPreview();
-        }
-
-        return scaleTransition(
-          Column(
-            children: [
-              Expanded(
-                child: InkWell(
-                  onTap: () => openFolder(groupName),
-                  child: folderPreview,
-                ),
-              ),
-              SizedBox(
-                height: 50,
-                child: Text(
-                  groupName,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
+      BookshelfFolderStyle.grid2x2 => Container(
+          decoration: BoxDecoration(
+            border: Border.all(color: colors.outlineVariant),
+            borderRadius: BorderRadius.circular(8),
           ),
-        );
-      },
-    );
+          padding: EdgeInsets.all(list ? 3 : 6),
+          child: Column(spacing: 4, children: [
+            for (final offset in [0, 2])
+              Expanded(
+                  child: Row(spacing: 4, children: [
+                for (final i in [offset, offset + 1])
+                  Expanded(
+                      child: i < books.length
+                          ? BookCover(book: books[i], radius: list ? 2 : 4)
+                          : const SizedBox.shrink()),
+              ])),
+          ]),
+        ),
+    };
+    final label = Text(name,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+            fontWeight: FontWeight.w600,
+            fontSize: list ? 16 : 15,
+            height: 1.35));
+    final count = Text(L10n.of(context).statisticBooksRead(books.length),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+            fontSize: 12, height: 1.4, color: colors.onSurfaceVariant));
 
-    return RepaintBoundary(
-      child: widget.books.length == 1 ? singleBookTarget : groupTarget,
+    return InkWell(
+      onTap: () => showDialog(
+        context: context,
+        builder: (_) =>
+            BookOpenedFolder(books: books, groupName: name, list: list),
+      ),
+      child: list
+          ? Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Row(children: [
+                SizedBox(width: 52, height: 78, child: preview),
+                const SizedBox(width: 14),
+                Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [label, count])),
+                const Icon(Icons.chevron_right),
+              ]),
+            )
+          : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(child: preview),
+              const SizedBox(height: 8),
+              SizedBox(
+                  height: MediaQuery.textScalerOf(context).scale(15) * 2.8,
+                  child: label),
+              count,
+            ]),
     );
   }
 }

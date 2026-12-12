@@ -19,6 +19,7 @@ import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_engine.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
@@ -39,6 +40,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'sync.g.dart';
+
+final syncV2ReportProvider = FutureProvider<SyncV2Report?>((ref) {
+  return SyncV2Report.load(Sync()._metaStore);
+});
 
 @Riverpod(keepAlive: true)
 class Sync extends _$Sync {
@@ -138,6 +143,7 @@ class Sync extends _$Sync {
 
   Future<void> resetSyncV2Metadata() async {
     await _metaStore.resetSyncState();
+    ref.invalidate(syncV2ReportProvider);
     await BookMemory.instance.resetSyncState();
     _lastAutoV2SyncAt = null;
     _hasCompletedInitialFileSyncThisSession = false;
@@ -309,7 +315,6 @@ class Sync extends _$Sync {
     return true;
   }
 
-
   Future<int> _nonDeletedBookCount() async {
     final books = await bookDao.selectNotDeleteBooks();
     return books.length;
@@ -324,7 +329,7 @@ class Sync extends _$Sync {
       return false;
     }
     final context = navigatorKey.currentContext;
-    if (context != null) {
+    if (context != null && context.mounted) {
       AnxToast.show(L10n.of(context).syncEmptyLibraryUploadRejected);
     } else {
       AnxLog.info('Rejected upload: local library has no non-deleted books');
@@ -563,7 +568,6 @@ class Sync extends _$Sync {
       if (useV2) {
         await _runSyncV2Locked(
           client: client,
-          ref: ref,
           trigger: trigger,
           forceCalibreRead: false,
           forceFileSync: trigger == SyncTrigger.manual,
@@ -710,7 +714,6 @@ class Sync extends _$Sync {
     try {
       await _runSyncV2Locked(
         client: client,
-        ref: ref,
         trigger: trigger,
         forceCalibreRead: forceCalibreRead,
         forceFileSync: forceFileSync,
@@ -725,7 +728,6 @@ class Sync extends _$Sync {
   /// NEVER opens blocking modal dialogs during automatic sync.
   Future<void> _runSyncV2Locked({
     required SyncClientBase client,
-    required WidgetRef? ref,
     required SyncTrigger trigger,
     required bool forceCalibreRead,
     required bool forceFileSync,
@@ -774,7 +776,22 @@ class Sync extends _$Sync {
       AnxToast.show(L10n.of(navigatorKey.currentContext!).webdavSyncing);
     }
 
+    final options = SyncV2Options(
+      enableCalibreBridge: Prefs().syncCalibreBridgeEnabled,
+      syncAiHistory: Prefs().syncAiHistory,
+      syncBookMemory: Prefs().syncBookMemory,
+      syncGeneralSettings: Prefs().syncGeneralSettings,
+      syncAiApiKeys: Prefs().syncAiApiKeys,
+      syncAppearanceSettings: Prefs().syncAppearanceSettings,
+      forceCalibreRead: forceCalibreRead,
+    );
+
+    final modules = options.initialStatuses();
+    _lastSyncV2Result = null;
+    _lastSyncError = null;
+    SyncV2Report? previous;
     try {
+      previous = await SyncV2Report.load(_metaStore);
       await client.ping();
       await _createAnxDir();
 
@@ -790,97 +807,109 @@ class Sync extends _$Sync {
               key.startsWith('aiConfig_') ||
               key == 'aiTranslateProviderId' ||
               key == 'aiVisionProviderId')) {
-            this.ref.invalidate(aiProvidersProvider);
+            ref.invalidate(aiProvidersProvider);
           }
         },
       );
-      final options = SyncV2Options(
-        enableCalibreBridge: Prefs().syncCalibreBridgeEnabled,
-        syncAiHistory: Prefs().syncAiHistory,
-        syncBookMemory: Prefs().syncBookMemory,
-        syncGeneralSettings: Prefs().syncGeneralSettings,
-        syncAiApiKeys: Prefs().syncAiApiKeys,
-        syncAppearanceSettings: Prefs().syncAppearanceSettings,
-        forceCalibreRead: forceCalibreRead,
-      );
-
       final result = await engine.runMetadataSync(
         client: client,
         localDb: localDb,
         options: options,
       );
       _lastSyncV2Result = result;
+      _lastSyncError = result.errorMessage;
+      modules.addAll(result.report.modules);
 
-      if (!result.success) {
-        _lastSyncError = result.errorMessage ?? 'Sync v2 failed';
-        if (trigger == SyncTrigger.manual) {
-          AnxToast.show('Sync failed: $_lastSyncError');
-        }
-        return;
+      // Peers can discover the new snapshot only after manifest publication.
+      if (result.report.published) {
+        _lastAutoV2SyncAt = DateTime.now();
+        Prefs().lastUploadBookDate = _lastAutoV2SyncAt;
+        PdfPersistenceCoordinator.instance
+            .markLocalCommitUploaded(snapshotPdfRev);
+        SyncDirtyTracker.instance.markSyncedUpTo(
+          snapshotDirtyRev,
+          clearAiHistory:
+              modules[SyncV2Module.aiHistory] == SyncV2Status.completed,
+          clearSettings:
+              modules[SyncV2Module.settings] == SyncV2Status.completed,
+        );
       }
 
-      _lastSyncError = null;
-      _lastAutoV2SyncAt = DateTime.now();
-      Prefs().lastUploadBookDate = _lastAutoV2SyncAt;
-
-      PdfPersistenceCoordinator.instance
-          .markLocalCommitUploaded(snapshotPdfRev);
-      SyncDirtyTracker.instance.markSyncedUpTo(
-        snapshotDirtyRev,
-        clearCore: true,
-        clearAiHistory: options.syncAiHistory,
-        clearSettings:
-            options.syncGeneralSettings || options.syncAppearanceSettings,
-      );
-
-      // Slow channel (covers & book binaries): only run when manual, first sync
-      // of session, or when book metadata actually changed.
-      final shouldSyncBinaries = forceFileSync ||
-          !_hasCompletedInitialFileSyncThisSession ||
-          result.localDbUpdated ||
-          result.calibreBridgeImported > 0 ||
-          result.remoteStateUploaded;
-      if (shouldSyncBinaries && !(await isCurrentEmpty())) {
-        await syncFiles();
-        _hasCompletedInitialFileSyncThisSession = true;
-      }
-
+      // Local changes remain valid if a later upload failed.
       if (result.localDbUpdated) {
         imageCache.clear();
         imageCache.clearLiveImages();
         try {
-          ref?.read(bookListProvider.notifier).refresh();
-          ref?.read(groupDaoProvider.notifier).refresh();
+          if (ref.exists(bookListProvider)) {
+            await ref.read(bookListProvider.notifier).refresh();
+          }
+          if (ref.exists(groupDaoProvider)) {
+            await ref.read(groupDaoProvider.notifier).refresh();
+          }
         } catch (e) {
           AnxLog.info('SyncV2: failed to refresh bookshelf providers: $e');
         }
       }
-      if (options.syncAiHistory) {
+      if (options.syncAiHistory && ref.exists(aiHistoryProvider)) {
         try {
-          await ref?.read(aiHistoryProvider.notifier).refresh();
+          await ref.read(aiHistoryProvider.notifier).refresh();
         } catch (_) {}
       }
 
-      if (shouldToast && navigatorKey.currentContext != null) {
-        AnxToast.show(L10n.of(navigatorKey.currentContext!).webdavSyncComplete);
+      final shouldSyncBinaries = forceFileSync ||
+          !_hasCompletedInitialFileSyncThisSession ||
+          previous?.modules[SyncV2Module.files] == SyncV2Status.failed ||
+          result.localDbUpdated ||
+          result.calibreBridgeImported > 0 ||
+          result.remoteStateUploaded;
+      if (result.report.published &&
+          shouldSyncBinaries &&
+          !(await isCurrentEmpty())) {
+        await syncFiles();
+        _hasCompletedInitialFileSyncThisSession = true;
+        modules[SyncV2Module.files] = SyncV2Status.completed;
       }
-    } catch (e, s) {
+    } catch (e) {
+      final failedModule =
+          _lastSyncV2Result == null ? SyncV2Module.library : SyncV2Module.files;
+      modules[failedModule] = SyncV2Status.failed;
       _lastSyncError = e.toString();
-      AnxLog.severe('SyncV2 failed: $e\n$s');
-      await _metaStore.appendLog(
-        level: 'error',
-        summary: 'Sync v2 connection/transfer error',
-        details: e.toString(),
-      );
-      if (trigger == SyncTrigger.manual) {
-        if (e is DioException && e.type == DioExceptionType.connectionError) {
-          AnxToast.show('Sync connection failed, check your network');
-        } else {
-          AnxToast.show('Sync failed\n$e');
-        }
-      }
+      final summary = 'Sync v2 ${failedModule.name} failed (${e.runtimeType})';
+      AnxLog.warning(summary);
+      await _metaStore.appendLog(level: 'error', summary: summary);
     } finally {
-      changeState(state.copyWith(isSyncing: false));
+      try {
+        // A failed connection must not drop unfinished work from the last run.
+        for (final module
+            in previous?.failedModules ?? const <SyncV2Module>{}) {
+          if (modules[module] == SyncV2Status.skipped &&
+              modules[SyncV2Module.manifest] != SyncV2Status.completed) {
+            modules[module] = SyncV2Status.failed;
+          }
+        }
+        final result = _lastSyncV2Result;
+        final report = SyncV2Report(
+          completedAt: DateTime.now(),
+          modules: modules,
+          booksMerged: result?.booksMerged ?? 0,
+          notesMerged: result?.notesMerged ?? 0,
+          readingTimeCellsUpdated: result?.readingTimeCellsUpdated ?? 0,
+          remoteStateUploaded: result?.remoteStateUploaded ?? false,
+        );
+        _lastSyncV2Result = result?.withFinalReport(report, _lastSyncError);
+        await report.save(_metaStore);
+        ref.invalidate(syncV2ReportProvider);
+        if (shouldToast && navigatorKey.currentContext != null) {
+          final l10n = L10n.of(navigatorKey.currentContext!);
+          AnxToast.show(report.success
+              ? l10n.webdavSyncComplete
+              : report.partial
+                  ? l10n.syncV2Partial
+                  : l10n.syncV2Failed);
+        }
+      } finally {
+        changeState(state.copyWith(isSyncing: false));
+      }
     }
   }
 
@@ -912,14 +941,10 @@ class Sync extends _$Sync {
     final deletedBooks =
         allBooks.where((b) => b.isDeleted).toList(growable: false);
 
-    final Set<String> currentBooks = activeBooks
-        .map((b) => b.filePath)
-        .where((p) => p.isNotEmpty)
-        .toSet();
-    final Set<String> currentCover = activeBooks
-        .map((b) => b.coverPath)
-        .where((p) => p.isNotEmpty)
-        .toSet();
+    final Set<String> currentBooks =
+        activeBooks.map((b) => b.filePath).where((p) => p.isNotEmpty).toSet();
+    final Set<String> currentCover =
+        activeBooks.map((b) => b.coverPath).where((p) => p.isNotEmpty).toSet();
 
     final Set<String> totalCurrentFiles = {...currentCover, ...currentBooks};
 
@@ -971,7 +996,8 @@ class Sync extends _$Sync {
     // referenced by any active book) into a recoverable local trash folder.
     final Set<String> explicitlyDeletedPaths = <String>{
       for (final book in deletedBooks) ...[
-        if (book.filePath.isNotEmpty && !totalCurrentFiles.contains(book.filePath))
+        if (book.filePath.isNotEmpty &&
+            !totalCurrentFiles.contains(book.filePath))
           book.filePath,
         if (book.coverPath.isNotEmpty &&
             !totalCurrentFiles.contains(book.coverPath))
@@ -1211,9 +1237,8 @@ class Sync extends _$Sync {
       if (completedTransferMeta?.mTime != null) {
         Prefs().lastUploadBookDate = completedTransferMeta!.mTime;
       } else if (confirmedEtag != null) {
-        Prefs().lastUploadBookDate = completedWasUpload == true
-            ? DateTime.now()
-            : remoteDb?.mTime;
+        Prefs().lastUploadBookDate =
+            completedWasUpload == true ? DateTime.now() : remoteDb?.mTime;
       } else {
         // Transfer response carried neither ETag nor Last-Modified: keep
         // synced version unconfirmed so future auto-uploads prompt on conflict.
@@ -1325,19 +1350,20 @@ class Sync extends _$Sync {
     return remoteFiles.map((e) => e.name!).toList();
   }
 
-  Future<void> downloadBook(Book book) async {
-    final syncStatus = await ref.read(syncStatusProvider.future);
-
-    if (!syncStatus.remoteOnly.contains(book.id)) {
-      AnxToast.show(L10n.of(navigatorKey.currentContext!)
-          .bookSyncStatusBookNotFoundRemote);
-      return;
-    }
-
+  Future<bool> downloadBook(Book book) async {
     try {
+      final syncStatus = await ref.read(syncStatusProvider.future);
+      if (!syncStatus.remoteOnly.contains(book.id)) {
+        final context = navigatorKey.currentContext;
+        if (context != null && context.mounted) {
+          AnxToast.show(L10n.of(context).bookSyncStatusBookNotFoundRemote);
+        }
+        return false;
+      }
       await _downloadBook(book);
-    } catch (e) {
-      // Error handling is done in _downloadBook
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -1418,17 +1444,31 @@ class Sync extends _$Sync {
   }
 
   Future<void> _downloadBook(Book book) async {
+    final localPath = getBasePath(book.filePath);
+    final partial =
+        io.File('$localPath.${DateTime.now().microsecondsSinceEpoch}.part');
     try {
-      AnxToast.show(L10n.of(navigatorKey.currentContext!)
-          .bookSyncStatusDownloadingBook(book.filePath));
-      final remotePath = 'anx/data/${book.filePath}';
-      final localPath = getBasePath(book.filePath);
-      await downloadFile(remotePath, localPath);
+      final context = navigatorKey.currentContext;
+      if (context != null && context.mounted) {
+        AnxToast.show(
+            L10n.of(context).bookSyncStatusDownloadingBook(book.filePath));
+      }
+      await downloadFile('anx/data/${book.filePath}', partial.path);
+      if (await partial.length() == 0) {
+        throw const io.FileSystemException('Empty book download');
+      }
+      await partial.rename(localPath);
+      ref.invalidate(syncStatusProvider);
     } catch (e) {
-      AnxToast.show(
-          L10n.of(navigatorKey.currentContext!).bookSyncStatusDownloadFailed);
+      final context = navigatorKey.currentContext;
+      if (context != null && context.mounted) {
+        AnxToast.show(L10n.of(context).bookSyncStatusDownloadFailed);
+      }
       AnxLog.severe('Failed to download book\n$e');
+      ref.invalidate(syncStatusProvider);
       rethrow;
+    } finally {
+      if (await partial.exists()) await partial.delete();
     }
   }
 

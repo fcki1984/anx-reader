@@ -1,6 +1,7 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/utils/env_var.dart';
+import 'package:anx_reader/utils/reader_palette.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
 import 'package:anx_reader/widgets/settings/settings_title.dart';
 import 'package:anx_reader/widgets/settings/simple_dialog.dart';
@@ -41,6 +42,8 @@ class AppearanceSetting extends StatefulWidget {
 class _AppearanceSettingState extends State<AppearanceSetting> {
   @override
   Widget build(BuildContext context) {
+    final prefs = context.watch<Prefs>();
+    final l10n = L10n.of(context);
     final languageSubtitle = Prefs().locale == null
         ? languageOptions[0].values.first
         : languageOptions
@@ -60,19 +63,18 @@ class _AppearanceSettingState extends State<AppearanceSetting> {
         SettingsSection(
           title: Text(L10n.of(context).settingsAppearanceTheme),
           tiles: [
-            const CustomSettingsTile(
+            if (!prefs.eInkMode) ...[
+              const CustomSettingsTile(
                 child: Padding(
-              padding: EdgeInsets.fromLTRB(20, 8, 20, 8),
-              child: ChangeThemeMode(),
-            )),
-            SettingsTile.navigation(
-                title: Text(L10n.of(context).settingsAppearanceThemeColor),
-                leading: const Icon(Icons.color_lens),
-                onPressed: (context) async {
-                  await showColorPickerDialog(context);
-                }),
+                  padding: EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: ChangeThemeMode(),
+                ),
+              ),
+              const CustomSettingsTile(child: PalettePicker()),
+            ],
             SettingsTile.switchTile(
-              title: const Text("OLED Dark Mode"),
+              enabled: !prefs.eInkMode,
+              title: Text(l10n.uiPureBlack),
               leading: const Icon(Icons.brightness_2),
               initialValue: Prefs().trueDarkMode,
               onToggle: (bool value) {
@@ -87,7 +89,6 @@ class _AppearanceSettingState extends State<AppearanceSetting> {
               initialValue: Prefs().eInkMode,
               onToggle: (bool value) {
                 setState(() {
-                  Prefs().saveThemeModeToPrefs('light');
                   Prefs().eInkMode = value;
                 });
               },
@@ -150,6 +151,30 @@ class _AppearanceSettingState extends State<AppearanceSetting> {
         SettingsSection(
             title: Text(L10n.of(context).settingsBookshelfCover),
             tiles: [
+              CustomSettingsTile(
+                child: ListTile(
+                  title: Text(l10n.uiLayout),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: AnxSegmentedButton<bool>(
+                      segments: [
+                        SegmentButtonItem(
+                            label: l10n.uiCovers,
+                            value: false,
+                            icon: const Icon(Icons.grid_view_rounded)),
+                        SegmentButtonItem(
+                            label: l10n.uiList,
+                            value: true,
+                            icon: const Icon(Icons.view_list_outlined)),
+                      ],
+                      selected: {prefs.bookshelfListView},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (v) =>
+                          prefs.bookshelfListView = v.single,
+                    ),
+                  ),
+                ),
+              ),
               CustomSettingsTile(
                   child: ListTile(
                 title: Text(L10n.of(context).settingsBookshelfCoverWidth),
@@ -317,7 +342,7 @@ Future<void> showColorPickerDialog(BuildContext context) async {
           TextButton(
             child: Text(L10n.of(context).commonOk),
             onPressed: () {
-              prefsProvider.saveThemeToPrefs(pickedColor.value);
+              prefsProvider.saveThemeToPrefs(pickedColor.toARGB32());
               Navigator.of(context).pop();
             },
           ),
@@ -325,4 +350,64 @@ Future<void> showColorPickerDialog(BuildContext context) async {
       );
     },
   );
+}
+
+class PalettePicker extends StatelessWidget {
+  const PalettePicker({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final prefs = context.watch<Prefs>();
+    final l10n = L10n.of(context);
+    final theme = Theme.of(context);
+    final seed = prefs.themeColor.toARGB32();
+    final custom = !ReaderPalette.values.any((p) => p.seed == seed);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(l10n.settingsAppearanceThemeColor,
+              style: theme.textTheme.titleMedium),
+          const SizedBox(height: 4),
+          Text(l10n.uiThemeHint,
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final preset in ReaderPalette.values)
+                ChoiceChip(
+                  showCheckmark: false,
+                  selected: seed == preset.seed,
+                  avatar: CircleAvatar(
+                    backgroundColor: Color(theme.brightness == Brightness.dark
+                        ? preset.nightPrimary
+                        : preset.seed),
+                    child: seed == preset.seed
+                        ? Icon(Icons.check,
+                            size: 14, color: theme.colorScheme.onPrimary)
+                        : null,
+                  ),
+                  label: Text(switch (preset) {
+                    ReaderPalette.pine => l10n.uiPine,
+                    ReaderPalette.indigo => l10n.uiIndigo,
+                    ReaderPalette.clay => l10n.uiClay,
+                  }),
+                  onSelected: (_) => prefs.saveThemeToPrefs(preset.seed),
+                ),
+              ChoiceChip(
+                avatar: const Icon(Icons.color_lens_outlined, size: 18),
+                selected: custom,
+                label: Text(l10n.uiCustom),
+                onSelected: (_) => showColorPickerDialog(context),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

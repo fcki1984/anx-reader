@@ -46,7 +46,10 @@ class BookCover extends StatelessWidget {
       // Default cover with responsive text and icon
       child = LayoutBuilder(
         builder: (context, constraints) {
-          final coverWidth = constraints.maxWidth;
+          // Generated covers are artwork. Keep their typography inside the
+          // cover even in compact search results and folder thumbnails.
+          final coverWidth =
+              math.min(constraints.maxWidth, constraints.maxHeight);
 
           // Calculate responsive sizes based on width
           final titleFontSize = coverWidth * 0.12;
@@ -77,6 +80,7 @@ class BookCover extends StatelessWidget {
                         if (showTitle)
                           Text(
                             book.title,
+                            textScaler: TextScaler.noScaling,
                             maxLines: 3,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -91,6 +95,7 @@ class BookCover extends StatelessWidget {
                         if (showAuthor)
                           Text(
                             book.author,
+                            textScaler: TextScaler.noScaling,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(

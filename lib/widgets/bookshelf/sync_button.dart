@@ -1,3 +1,5 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_status_bottom_sheet.dart';
 import 'package:flutter/material.dart';
@@ -34,17 +36,29 @@ class _SyncButtonState extends ConsumerState<SyncButton>
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(syncProvider.select((value) => value.isSyncing), (_, isSyncing) {
-      if (isSyncing) {
+    final isSyncing = ref.watch(syncProvider.select((s) => s.isSyncing));
+    final prefs = Prefs();
+    final t = L10n.of(context);
+    final report = prefs.syncV2Enabled && prefs.webdavStatus
+        ? ref.watch(syncV2ReportProvider).valueOrNull
+        : null;
+    final pending = report?.failedModules.length ?? 0;
+    final rotate = isSyncing &&
+        !prefs.eInkMode &&
+        !MediaQuery.disableAnimationsOf(context);
+    if (rotate != _syncAnimationController.isAnimating) {
+      if (rotate) {
         _syncAnimationController.repeat();
       } else {
-        _syncAnimationController.stop();
+        _syncAnimationController.reset();
       }
-    });
-
-    final isSyncing = ref.watch(syncProvider.select((s) => s.isSyncing));
-
+    }
     return IconButton(
+      tooltip: isSyncing
+          ? t.webdavSyncing
+          : pending > 0
+              ? t.syncV2Pending(pending)
+              : t.syncV2ResultDetails,
       icon: isSyncing
           ? RepaintBoundary(
               child: RotationTransition(
@@ -52,7 +66,11 @@ class _SyncButtonState extends ConsumerState<SyncButton>
                 child: const Icon(Icons.sync),
               ),
             )
-          : const Icon(Icons.sync),
+          : pending > 0
+              ? Badge.count(
+                  count: pending,
+                  child: const Icon(Icons.sync_problem_outlined))
+              : Icon(report == null ? Icons.sync : Icons.cloud_done_outlined),
       onPressed: () {
         showSyncStatusBottomSheet(context);
       },

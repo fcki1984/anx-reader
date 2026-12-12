@@ -29,6 +29,7 @@ import 'package:anx_reader/providers/chapter_content_bridge.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
+import 'package:anx_reader/service/book_player/local_book_chapter.dart';
 import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
@@ -704,7 +705,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
                 chapterTotalPages: chapterTotalPages,
               );
           widget.updateParent();
-          saveReadingProgress();
+          saveReadingProgress(cacheChapter: false);
           readingPageKey.currentState?.resetAwakeTimer();
         });
     controller.addJavaScriptHandler(
@@ -1005,11 +1006,12 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     super.didChangeDependencies();
   }
 
-  Future<void> saveReadingProgress() async {
+  Future<void> saveReadingProgress({bool cacheChapter = true}) async {
     if (cfi == '' || widget.cfi != null) return;
     Book book = widget.book;
     book.lastReadPosition = cfi;
     book.readingPercentage = percentage;
+    if (cacheChapter) unawaited(LocalBookChapter.save(book, chapterTitle));
     await bookDao.updateBook(book);
     if (mounted) {
       ref.read(bookListProvider.notifier).refresh();

@@ -1,4 +1,3 @@
-import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/providers/book_list.dart';
@@ -12,10 +11,12 @@ class BookOpenedFolder extends ConsumerStatefulWidget {
     super.key,
     required this.books,
     required this.groupName,
+    this.list = false,
   });
 
   final List<Book> books;
   final String groupName;
+  final bool list;
 
   @override
   ConsumerState<BookOpenedFolder> createState() => _BookOpenedFolderState();
@@ -31,7 +32,7 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
   @override
   void initState() {
     super.initState();
-    books = widget.books;
+    books = [...widget.books];
     currentGroupName = widget.groupName;
     _nameController = TextEditingController(text: currentGroupName);
   }
@@ -68,6 +69,28 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
 
   @override
   Widget build(BuildContext context) {
+    Widget itemBuilder(BuildContext context, int index) => Stack(
+          children: [
+            BookItem(
+                book: books[index],
+                layout: widget.list ? BookLayout.list : BookLayout.cover),
+            if (isEditing)
+              Positioned(
+                right: 0,
+                top: 0,
+                child: IconButton.filled(
+                  onPressed: () {
+                    ref
+                        .read(bookListProvider.notifier)
+                        .removeFromGroup(books[index]);
+                    setState(() => books.removeAt(index));
+                    if (books.isEmpty) Navigator.pop(context);
+                  },
+                  icon: const Icon(Icons.remove_circle_outline),
+                ),
+              ),
+          ],
+        );
     return AlertDialog(
       title: isEditingName
           ? Row(
@@ -123,44 +146,19 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
               ),
             ),
       content: SizedBox(
-        width: MediaQuery.of(context).size.width * 0.7,
-        child: GridView.builder(
-            shrinkWrap: true,
-            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: Prefs().bookCoverWidth,
-              childAspectRatio: 1 / 2.2,
-              crossAxisSpacing: 10,
-              mainAxisSpacing: 10,
-            ),
-            itemCount: books.length,
-            itemBuilder: (context, index) => Stack(
-                  children: [
-                    BookItem(book: books[index]),
-                    isEditing
-                        ? Positioned(
-                            right: 0,
-                            top: 0,
-                            child: IconButton(
-                              onPressed: () {
-                                ref
-                                    .read(bookListProvider.notifier)
-                                    .removeFromGroup(books[index]);
-                                books.removeAt(index);
-                                if (books.isEmpty) {
-                                  Navigator.pop(context);
-                                }
-                                setState(() {});
-                              },
-                              icon: const Icon(
-                                Icons.remove_circle,
-                                size: 30,
-                                color: Colors.red,
-                              ),
-                            ),
-                          )
-                        : Container(),
-                  ],
-                )),
+        width: MediaQuery.sizeOf(context).width * .8,
+        height: MediaQuery.sizeOf(context).height * .55,
+        child: widget.list
+            ? ListView.builder(
+                itemCount: books.length, itemBuilder: itemBuilder)
+            : LayoutBuilder(
+                builder: (context, constraints) => GridView.builder(
+                      gridDelegate: shelfGridDelegate(
+                          context, constraints.maxWidth,
+                          gap: 10),
+                      itemCount: books.length,
+                      itemBuilder: itemBuilder,
+                    )),
       ),
       actions: [
         TextButton(

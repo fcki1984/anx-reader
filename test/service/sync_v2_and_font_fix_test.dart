@@ -3,13 +3,16 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/models/font_model.dart';
 import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/book_index/book_memory.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
@@ -18,6 +21,7 @@ import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_engine.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
@@ -42,6 +46,10 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
   final Map<String, String> etags = <String, String>{};
   int _rev = 0;
   bool failNextManifestWrite = false;
+  bool offline = false;
+  bool rejectCalibrePush = false;
+  final failWrites = <String>{};
+  void Function()? onManifestWrite;
 
   @override
   Future<RemoteTransferMetadata?> writeBytesAtomic(
@@ -53,6 +61,10 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
       failNextManifestWrite = false;
       throw const SocketException('Interrupted manifest upload');
     }
+    if (failWrites.any(path.endsWith)) {
+      throw const SocketException('Interrupted upload');
+    }
+    if (path.endsWith('/manifest.json')) onManifestWrite?.call();
     return super.writeBytesAtomic(path, data, cancelToken: cancelToken);
   }
 
@@ -68,7 +80,9 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
   }
 
   @override
-  Future<void> ping() async {}
+  Future<void> ping() async {
+    if (offline) throw const SocketException('Offline');
+  }
 
   @override
   Future<void> testFullCapabilities() async {}
@@ -236,6 +250,12 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
     void Function(int sent, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
+    if (rejectCalibrePush && remotePath == CalibreDbBridge.remoteDbPath) {
+      throw SyncPreconditionFailedException(remotePath);
+    }
+    if (failWrites.any(remotePath.endsWith)) {
+      throw const SocketException('Interrupted upload');
+    }
     final bytes = await File(localPath).readAsBytes();
     return writeBytes(
       remotePath,
@@ -551,6 +571,9 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
   group('WebDAV Sync v2 (Option A+: Per-Device + Calibre Bridge + Optional Modules)', () {
     late Directory tempRoot;
     late _FakeSyncV2WebdavClient server;
+    // The production Sync notifier is a singleton tied to one Riverpod scope.
+    final container = ProviderContainer();
+    tearDownAll(container.dispose);
 
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
@@ -627,6 +650,211 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         await dbA.close();
         await metaA.close();
       }
+    });
+
+    test('AI failure preserves published hash, merged library and cached peers',
+        () async {
+      final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
+      final dbB = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
+      final metaA = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
+      final metaB = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
+      addTearDown(dbA.close);
+      addTearDown(dbB.close);
+      addTearDown(metaA.close);
+      addTearDown(metaB.close);
+      var entriesA = <AiChatHistoryEntry>[
+        const AiChatHistoryEntry(
+          id: 'one',
+          createdAt: 1,
+          updatedAt: 1,
+          serviceId: 'test',
+          model: 'test',
+          completed: true,
+          customTitle: 'Original',
+          messages: [],
+        ),
+      ];
+      var entriesB = <AiChatHistoryEntry>[];
+      const options = SyncV2Options(
+        syncAiHistory: true,
+        enableCalibreBridge: false,
+        computeMissingMd5: false,
+      );
+      Future<SyncV2RunResult> syncA() => SyncV2Engine(
+            metaStore: metaA,
+            readLocalAiHistory: () async => entriesA,
+            replaceLocalAiHistory: (entries) async => entriesA = entries,
+          ).runMetadataSync(client: server, localDb: dbA, options: options);
+      Future<SyncV2RunResult> syncB() => SyncV2Engine(
+            metaStore: metaB,
+            readLocalAiHistory: () async => entriesB,
+            replaceLocalAiHistory: (entries) async => entriesB = entries,
+          ).runMetadataSync(client: server, localDb: dbB, options: options);
+
+      final first = await syncA();
+      expect(first.success, isTrue);
+      final root = 'anx/sync_v2/devices/${first.deviceId}';
+      DeviceManifest manifest() => DeviceManifest.fromJson(jsonDecode(
+            utf8.decode(server.files['$root/manifest.json']!),
+          ));
+      final old = manifest();
+      expect((await syncB()).success, isTrue);
+      expect(entriesB.single.customTitle, 'Original');
+      await _insertBookRow(dbB,
+          title: 'Added on B', filePath: 'file/book.epub', md5: 'book');
+      expect((await syncB()).success, isTrue);
+      entriesA = [
+        entriesA.single.copyWith(customTitle: 'Updated', updatedAt: 2),
+      ];
+      server.failWrites.add('/ai_history.json');
+      final failed = await syncA();
+      expect(failed.success, isFalse);
+      expect(failed.report.partial, isTrue);
+      expect(failed.report.failedModules, {SyncV2Module.aiHistory});
+      expect(failed.report.published, isTrue);
+      expect(failed.errorMessage, isNotNull);
+      expect(failed.localDbUpdated, isTrue);
+      expect(failed.booksMerged, 1);
+      expect(manifest().stateHash, isNot(old.stateHash));
+      expect(manifest().aiHistoryHash, old.aiHistoryHash);
+      expect((await dbA.query('tb_books')).single['title'], 'Added on B');
+      expect((await metaA.listLogs()).first.summary, contains('partial'));
+
+      final stateEtag = server.etags['$root/state.json'];
+      server.failWrites.clear();
+      await metaA.close();
+      expect((await syncA()).success, isTrue);
+      expect(server.etags['$root/state.json'], stateEtag);
+      expect(manifest().aiHistoryHash, isNot(old.aiHistoryHash));
+      final payload = server.files.remove('$root/ai_history.json')!;
+      final missing = await syncB();
+      expect(missing.report.failedModules, {SyncV2Module.aiHistory});
+      expect(entriesB.single.customTitle, 'Original');
+      server.files['$root/ai_history.json'] = payload;
+      expect((await syncB()).success, isTrue);
+      expect(entriesB.single.customTitle, 'Updated');
+      expect(await dbA.query('tb_books'), hasLength(1));
+    });
+
+    test('Book memory and settings failures retry without reuploading state',
+        () async {
+      final db = await _openTempAnxDb(p.join(tempRoot.path, 'app.db'));
+      final meta = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'meta.db'));
+      final memory = BookMemory(dbPathOverride: p.join(tempRoot.path, 'mem.db'));
+      addTearDown(db.close);
+      addTearDown(meta.close);
+      addTearDown(memory.close);
+      const key = '1234567890abcdef1234567890abcdef';
+      await _insertBookRow(db,
+          title: 'Book', filePath: 'file/book.epub', md5: key);
+      await memory.write(key, 'summary:1', 'Original');
+      var persona = 'original';
+      final engine = SyncV2Engine(
+        metaStore: meta,
+        bookMemory: memory,
+        readLocalPrefsBackup: () async => {
+          'aiReadingPersona': {'type': 'string', 'value': persona},
+        },
+      );
+      Future<SyncV2RunResult> sync() => engine.runMetadataSync(
+            client: server,
+            localDb: db,
+            options: const SyncV2Options(
+              enableCalibreBridge: false,
+              computeMissingMd5: false,
+              syncBookMemory: true,
+              syncGeneralSettings: true,
+            ),
+          );
+      final first = await sync();
+      expect(first.success, isTrue);
+      final root = 'anx/sync_v2/devices/${first.deviceId}';
+      final initial = Map.of(server.etags);
+      await memory.write(key, 'summary:1', 'Changed');
+      persona = 'changed';
+      server.failWrites.addAll({'/$key.json', '/settings.json'});
+      final failed = await sync();
+      expect(failed.report.failedModules,
+          {SyncV2Module.bookMemory, SyncV2Module.settings});
+      expect(server.etags, initial);
+      server.failWrites.clear();
+      expect((await sync()).success, isTrue);
+      expect(server.etags['$root/state.json'], initial['$root/state.json']);
+      for (final name in ['manifest.json', 'settings.json', 'book_memory/$key.json']) {
+        expect(server.etags['$root/$name'], isNot(initial['$root/$name']));
+      }
+    });
+
+    test('Remote apply suppression leaves concurrent local edits pending',
+        () async {
+      final tracker = SyncDirtyTracker.instance;
+      final apply = tracker.runSuppressed(() async {
+        await Future<void>.delayed(Duration.zero);
+        tracker.markCoreDirty();
+      });
+      tracker.markAiHistoryDirty();
+      await apply;
+      expect(tracker.isCoreDirty, isFalse);
+      expect(tracker.isAiHistoryDirty, isTrue);
+    });
+
+    test('Automatic sync persists pending AI, manual retry retains newer edits',
+        () async {
+      await DBHelper.close();
+      await DBHelper().initDB();
+      Prefs().saveWebdavStatus(true);
+      Prefs().autoSync = true;
+      Prefs().syncV2Enabled = true;
+      Prefs().syncCalibreBridgeEnabled = false;
+      Prefs().syncCompletedToast = false;
+      Prefs().syncAiHistory = true;
+      Prefs().syncGeneralSettings = true;
+      SyncClientFactory.setClientForTesting(server);
+      final notifier = container.read(syncProvider.notifier);
+      notifier.resetSyncCoordinationForTesting();
+      addTearDown(() async {
+        await notifier.closeSyncV2StoreForTesting();
+      });
+      Future<SyncV2Report> run(SyncTrigger trigger) async {
+        await notifier.syncData(SyncDirection.both, null, trigger: trigger);
+        final report = await container.read(syncV2ReportProvider.future);
+        return report!;
+      }
+
+      final tracker = SyncDirtyTracker.instance;
+      tracker.markCoreDirty();
+      tracker.markAiHistoryDirty();
+      tracker.markSettingsDirty();
+      server.failWrites.add('/ai_history.json');
+      final partial = await run(SyncTrigger.auto);
+      expect(partial.failedModules, {SyncV2Module.aiHistory});
+      expect(partial.modules[SyncV2Module.settings], SyncV2Status.completed);
+      expect(partial.modules[SyncV2Module.bookMemory], SyncV2Status.disabled);
+      expect(partial.modules[SyncV2Module.files], SyncV2Status.skipped);
+      expect(tracker.isAiHistoryDirty, isTrue);
+      expect(tracker.isSettingsDirty, isFalse);
+      expect(tracker.isCoreDirty, isFalse);
+      expect(notifier.lastSyncError, isNotNull);
+      await notifier.closeSyncV2StoreForTesting();
+      container.invalidate(syncV2ReportProvider);
+      final restored = await container.read(syncV2ReportProvider.future);
+      expect(restored?.modules, partial.modules);
+      expect(restored?.completedAt, partial.completedAt);
+      server.offline = true;
+      expect((await run(SyncTrigger.manual)).failedModules,
+          {SyncV2Module.library, SyncV2Module.aiHistory});
+      server.offline = false;
+      server.failWrites.clear();
+      server.failNextManifestWrite = true;
+      final unpublished = await run(SyncTrigger.manual);
+      expect(unpublished.failedModules, {SyncV2Module.manifest});
+      expect(tracker.isAiHistoryDirty, isTrue);
+      server.onManifestWrite = () => tracker.markAiHistoryDirty();
+      expect((await run(SyncTrigger.manual)).success, isTrue);
+      expect(tracker.isAiHistoryDirty, isTrue);
+      expect((await run(SyncTrigger.manual)).success, isTrue);
+      expect(tracker.isAiHistoryDirty, isFalse);
+      expect(notifier.lastSyncError, isNull);
     });
 
     test('Retry publishes the first and updated manifest for a cached peer',
@@ -971,7 +1199,18 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           computeMissingMd5: false,
         );
 
-        // Pass 1: Device A syncs -> projects initial database7.db to anx-calibre-manager.
+        server.rejectCalibrePush = true;
+        final conflict = await engineA.runMetadataSync(
+          client: server,
+          localDb: dbA,
+          options: opts,
+        );
+        expect(conflict.report.partial, isTrue);
+        expect(conflict.report.failedModules, {SyncV2Module.calibre});
+        expect(server.files, isNot(contains(CalibreDbBridge.remoteDbPath)));
+        server.rejectCalibrePush = false;
+
+        // Retry projects the initial database7.db to anx-calibre-manager.
         final r1 = await engineA.runMetadataSync(
           client: server,
           localDb: dbA,
@@ -1225,7 +1464,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         () async {
       await DBHelper.close();
       final db = await DBHelper().initDB();
-      await _insertBookRow(
+      final bookId = await _insertBookRow(
         db,
         title: 'Provider Test Book',
         filePath: 'file/provider_test.epub',
@@ -1242,7 +1481,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       Prefs().syncCompletedToast = false;
       SyncClientFactory.setClientForTesting(server);
 
-      final container = ProviderContainer();
       final syncNotifier = container.read(syncProvider.notifier);
       syncNotifier.resetSyncCoordinationForTesting();
 
@@ -1266,10 +1504,35 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         expect(dialogCount, equals(0));
         expect(syncNotifier.lastSyncError, isNull);
         expect(syncNotifier.lastSyncV2Result?.success, isTrue);
+
+        await bookFile.delete();
+        final book = await bookDao.selectBookById(bookId);
+        container.invalidate(syncStatusProvider);
+        final path = 'anx/data/${book.filePath}';
+        server.files[path] = Uint8List(0);
+        expect(await syncNotifier.downloadBook(book), isFalse);
+        expect(await bookFile.exists(), isFalse);
+        server.files[path] = Uint8List.fromList([1, 2, 3, 4]);
+        expect(await syncNotifier.downloadBook(book), isTrue);
+        expect(await bookFile.readAsBytes(), [1, 2, 3, 4]);
+
+        await server.remove(path);
+        server.failWrites.add('/provider_test.epub');
+        await syncNotifier.syncData(SyncDirection.both, null,
+            trigger: SyncTrigger.manual);
+        final partial = await container.read(syncV2ReportProvider.future);
+        expect(partial?.failedModules, {SyncV2Module.files});
+        expect(syncNotifier.lastSyncV2Result?.success, isFalse);
+        server.failWrites.clear();
+        SyncDirtyTracker.instance.markCoreDirty();
+        await syncNotifier.syncData(SyncDirection.both, null,
+            trigger: SyncTrigger.auto);
+        expect(server.files[path], [1, 2, 3, 4]);
+        final retry = await container.read(syncV2ReportProvider.future);
+        expect(retry?.success, isTrue);
       } finally {
         await Future<void>.delayed(const Duration(milliseconds: 60));
         await syncNotifier.closeSyncV2StoreForTesting();
-        container.dispose();
         await DBHelper.close();
       }
     });

@@ -8,6 +8,7 @@ import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:image/image.dart' as img;
 import 'package:langchain_core/chat_models.dart';
 import 'package:path/path.dart' as p;
@@ -77,6 +78,17 @@ class AiChatHistoryEntry {
     };
   }
 
+  // The legacy UI parser defaults a missing timestamp to "now". Such a
+  // damaged entry must never win a merge against a healthy cloud copy.
+  factory AiChatHistoryEntry.fromSyncJson(Map<String, dynamic> json) {
+    if (json['updatedAt'] is! int ||
+        json['messages'] is! List ||
+        (json['id']?.toString() ?? '').isEmpty) {
+      throw const FormatException('Invalid AI history entry');
+    }
+    return AiChatHistoryEntry.fromJson(json);
+  }
+
   factory AiChatHistoryEntry.fromJson(Map<String, dynamic> json) {
     final rawMessages = json['messages'];
     final messages = <ChatMessage>[];
@@ -114,9 +126,8 @@ class AiChatHistoryEntry {
           : DateTime.now().millisecondsSinceEpoch,
       completed: json['completed'] == true,
       bookId: parsedBookId,
-      bookTitle: (rawBookTitle == null || rawBookTitle.isEmpty)
-          ? null
-          : rawBookTitle,
+      bookTitle:
+          (rawBookTitle == null || rawBookTitle.isEmpty) ? null : rawBookTitle,
       customTitle: (rawCustomTitle == null || rawCustomTitle.isEmpty)
           ? null
           : rawCustomTitle,
@@ -124,6 +135,12 @@ class AiChatHistoryEntry {
     );
   }
 }
+
+typedef AiHistorySyncSnapshot = ({
+  List<AiChatHistoryEntry> entries,
+  Map<String, int> deletes,
+  int revision,
+});
 
 class AiHistoryStore {
   static const String historyFileName = 'ai_history.json';
@@ -136,6 +153,7 @@ class AiHistoryStore {
   /// `clear`) and orphan-image pruning so concurrent chat completion and drawer
   /// deletion can never lose conversations or resurrect deleted entries.
   static Future<void> _serialTail = Future<void>.value();
+  static int _revision = 0;
 
   static Future<T> _serialized<T>(Future<T> Function() action) {
     final completer = Completer<T>();
@@ -177,7 +195,8 @@ class AiHistoryStore {
             ? img.copyResize(decoded, width: maxDimension)
             : img.copyResize(decoded, height: maxDimension);
       }
-      final jpg = Uint8List.fromList(img.encodeJpg(target, quality: jpegQuality));
+      final jpg =
+          Uint8List.fromList(img.encodeJpg(target, quality: jpegQuality));
       if (jpg.isEmpty) {
         return (bytes: rawBytes, mimeType: 'image/png');
       }
@@ -191,50 +210,82 @@ class AiHistoryStore {
     return _serialized(() => _readHistoryUnlocked(backupOnCorrupt: false));
   }
 
+  // Only an explicit remove/clear may enqueue a deletion. Keep these events
+  // outside the evictable history cache until Sync v2 persists its tombstones.
+  static Map<String, int> _pendingDeletes() {
+    final raw = Prefs().prefs.getString(pendingAiHistoryDeletesKey);
+    if (raw == null) return {};
+    return Map<String, int>.from(jsonDecode(raw) as Map);
+  }
+
+  static Future<void> _recordDeletes(Iterable<AiChatHistoryEntry> items) async {
+    final deleted = _pendingDeletes();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final item in items) {
+      if (item.id.isEmpty) continue;
+      final timestamp = item.updatedAt > now ? item.updatedAt : now;
+      if (timestamp > (deleted[item.id] ?? 0)) deleted[item.id] = timestamp;
+    }
+    if (deleted.isNotEmpty &&
+        !await Prefs()
+            .prefs
+            .setString(pendingAiHistoryDeletesKey, jsonEncode(deleted))) {
+      throw StateError('Could not persist AI history deletions');
+    }
+  }
+
+  static Future<AiHistorySyncSnapshot> readForSync() {
+    return _serialized(() async => (
+          entries:
+              await _readHistoryUnlocked(backupOnCorrupt: false, forSync: true),
+          deletes: _pendingDeletes(),
+          revision: _revision,
+        ));
+  }
+
   static Future<List<AiChatHistoryEntry>> _readHistoryUnlocked({
     required bool backupOnCorrupt,
+    bool forSync = false,
   }) async {
     final file = await _resolveFile();
     if (!await file.exists()) {
       return <AiChatHistoryEntry>[];
     }
 
+    final entries = <AiChatHistoryEntry>[];
+    var corrupt = false;
     try {
       final content = await file.readAsString();
-      if (content.trim().isEmpty) {
-        return <AiChatHistoryEntry>[];
-      }
+      if (content.trim().isEmpty) return entries;
       final decoded = json.decode(content);
-      if (decoded is List) {
-        return decoded
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.fromEntries(
-                  e.entries.map(
-                    (entry) => MapEntry(entry.key.toString(), entry.value),
-                  ),
-                ))
-            .map(AiChatHistoryEntry.fromJson)
-            .toList(growable: false);
+      if (decoded is! List) {
+        throw const FormatException('AI history root is not a JSON list');
       }
-      throw const FormatException('AI history root is not a JSON list');
-    } catch (e) {
-      AnxLog.warning('AiHistoryStore: failed to parse history file: $e');
-      // Never delete the user's history file on read failure. On write
-      // operations we preserve a timestamped `.corrupt` backup before writing
-      // a fresh file so nothing is silently lost.
-      if (backupOnCorrupt) {
+      for (final item in decoded) {
         try {
-          final backup = File(
-            '${file.path}.corrupt.${DateTime.now().millisecondsSinceEpoch}',
-          );
-          await file.copy(backup.path);
-          AnxLog.warning(
-            'AiHistoryStore: preserved corrupt history backup at ${backup.path}',
-          );
-        } catch (_) {}
+          entries.add(forSync
+              ? AiChatHistoryEntry.fromSyncJson(item)
+              : AiChatHistoryEntry.fromJson(item));
+        } catch (_) {
+          // A single bad record must not hide valid, unsynced conversations.
+          corrupt = true;
+        }
       }
-      return <AiChatHistoryEntry>[];
+    } on FileSystemException {
+      if (forSync) rethrow;
+      corrupt = true;
+    } catch (_) {
+      corrupt = true;
     }
+    if (corrupt) {
+      AnxLog.warning('AiHistoryStore: invalid history data');
+      if (backupOnCorrupt) {
+        // Do not overwrite the original if its backup fails.
+        await file.copy(
+            '${file.path}.corrupt.${DateTime.now().millisecondsSinceEpoch}');
+      }
+    }
+    return entries;
   }
 
   /// Hydrates any external `anx-img-cache://` image references in [entry] back
@@ -306,6 +357,8 @@ class AiHistoryStore {
       );
       final filtered =
           history.where((element) => element.id != id).toList(growable: false);
+      if (filtered.length == history.length) return history;
+      await _recordDeletes(history.where((element) => element.id == id));
       await _writeHistoryAtomically(file, filtered);
       await _pruneOrphanImages(filtered, imageDir);
       SyncDirtyTracker.instance.markAiHistoryDirty();
@@ -336,13 +389,41 @@ class AiHistoryStore {
   }
 
   static Future<void> replaceAllHistory(List<AiChatHistoryEntry> entries) {
+    return _serialized(() => _replaceHistoryUnlocked(
+        List<AiChatHistoryEntry>.from(entries)
+          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt))));
+  }
+
+  static Future<void> _replaceHistoryUnlocked(
+      List<AiChatHistoryEntry> entries) async {
+    final file = await _resolveFile();
+    final imageDir = await _resolveImageDir(create: false);
+    await _readHistoryUnlocked(backupOnCorrupt: true, forSync: true);
+    await _writeHistoryAtomically(file, entries);
+    await _pruneOrphanImages(entries, imageDir);
+  }
+
+  static Future<void> completeSync({
+    required AiHistorySyncSnapshot snapshot,
+    required List<AiChatHistoryEntry>? entries,
+  }) {
     return _serialized(() async {
-      final file = await _resolveFile();
-      final imageDir = await _resolveImageDir(create: false);
-      final sorted = List<AiChatHistoryEntry>.from(entries)
-        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      await _writeHistoryAtomically(file, sorted);
-      await _pruneOrphanImages(sorted, imageDir);
+      // An edit during network I/O must survive both replacement and ack.
+      if (_revision != snapshot.revision) {
+        throw StateError('AI history changed during sync');
+      }
+      if (entries != null) {
+        final limit = Prefs().maxAiCacheCount;
+        final local = limit > 0 ? entries.take(limit).toList() : entries;
+        if (!listEquals(local, snapshot.entries)) {
+          await _replaceHistoryUnlocked(local);
+        }
+      }
+      final prefs = Prefs().prefs;
+      if (snapshot.deletes.isNotEmpty &&
+          !await prefs.remove(pendingAiHistoryDeletesKey)) {
+        throw StateError('Could not acknowledge AI history deletions');
+      }
     });
   }
 
@@ -350,7 +431,9 @@ class AiHistoryStore {
     return _serialized(() async {
       final file = await _resolveFile();
       if (await file.exists()) {
+        await _recordDeletes(await _readHistoryUnlocked(backupOnCorrupt: true));
         await file.delete();
+        _revision++;
       }
       final imageDir = await _resolveImageDir(create: false);
       if (await imageDir.exists()) {
@@ -376,6 +459,7 @@ class AiHistoryStore {
     try {
       await tmpFile.writeAsString(payload, flush: true);
       await tmpFile.rename(targetFile.path);
+      _revision++;
     } catch (_) {
       try {
         if (await tmpFile.exists()) {
@@ -562,7 +646,8 @@ class AiHistoryStore {
           if (part is ChatMessageContentImage) {
             final raw = part.data.trim();
             if (raw.startsWith(imageCacheScheme)) {
-              referenced.add(p.basename(raw.substring(imageCacheScheme.length)));
+              referenced
+                  .add(p.basename(raw.substring(imageCacheScheme.length)));
             }
           } else if (part is ChatMessageContentMultiModal) {
             for (final child in part.parts) {

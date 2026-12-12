@@ -498,6 +498,7 @@ class CalibreDbBridge {
     required SyncMetaStore metaStore,
     required RawSqliteSnapshot localAfterMerge,
     required CalibreBridgePullResult pullResult,
+    bool reportConflict = false,
   }) async {
     // Never overwrite a non-empty remote library with an empty local library.
     final activeLocalBooks =
@@ -537,6 +538,7 @@ class CalibreDbBridge {
           ifNoneMatchAny: !pullResult.remoteExists,
         );
       } on SyncPreconditionFailedException {
+        if (reportConflict) rethrow;
         // anx-calibre-manager concurrently modified database7.db during our
         // sync -> skip silent push on this pass; next sync will absorb its
         // delta cleanly with zero data loss and zero popups!

@@ -1,4 +1,5 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/utils/reader_palette.dart';
 import 'package:chinese_font_library/chinese_font_library.dart';
 import 'package:flex_color_scheme/flex_color_scheme.dart';
 import 'package:flutter/material.dart';
@@ -8,53 +9,28 @@ ThemeData colorSchema(
   BuildContext context,
   Brightness brightness,
 ) {
-  brightness = prefsNotifier.eInkMode
-      ? Brightness.light
-      : switch (prefsNotifier.themeMode) {
-          ThemeMode.light => Brightness.light,
-          ThemeMode.dark => Brightness.dark,
-          ThemeMode.system => MediaQuery.platformBrightnessOf(context),
-        };
+  if (prefsNotifier.eInkMode) brightness = Brightness.light;
   Color seedColor = prefsNotifier.themeColor;
-  final isDark = brightness == Brightness.dark;
   final isEinkMode = prefsNotifier.eInkMode;
-
-  final lightGropedBackground = const Color(0xFFF2F2F7);
-  final darkGropedBackground =
-      prefsNotifier.trueDarkMode ? Color(0xFF000000) : Color(0xFF1C1C1E);
-  final gropedBackgroundColor = isEinkMode
-      ? Colors.white
-      : isDark
-          ? darkGropedBackground
-          : lightGropedBackground;
-
   final colorScheme = isEinkMode
       ? const ColorScheme.light(
           primary: Colors.black,
           onPrimary: Colors.white,
-          primaryContainer: Colors.grey,
+          primaryContainer: Color(0xFFEEEEEE),
           onPrimaryContainer: Colors.black,
           secondary: Colors.grey,
           onSecondary: Colors.white,
-          secondaryContainer: Colors.black12,
+          secondaryContainer: Color(0xFFEEEEEE),
+          surfaceContainer: Colors.white,
+          surfaceContainerLow: Colors.white,
+          outlineVariant: Colors.black,
+          onSurfaceVariant: Colors.black,
           onSecondaryContainer: Colors.black,
           surface: Colors.white,
           onSurface: Colors.black,
         )
-      : switch (brightness) {
-          Brightness.light => ColorScheme.fromSeed(
-              seedColor: seedColor,
-              brightness: Brightness.light,
-              surfaceContainer: Color(0xFFFFFFFF),
-              surface: lightGropedBackground,
-            ),
-          Brightness.dark => ColorScheme.fromSeed(
-              seedColor: seedColor,
-              brightness: Brightness.dark,
-              surfaceContainer: Color(0xFF2C2C2E),
-              surface: darkGropedBackground,
-            ),
-        };
+      : ReaderPalette.scheme(seedColor, brightness,
+          oled: prefsNotifier.trueDarkMode);
 
   ThemeData themeData = isEinkMode
       ? FlexThemeData.light(
@@ -77,28 +53,54 @@ ThemeData colorSchema(
 
   return themeData
       .copyWith(
-          sliderTheme: const SliderThemeData(year2023: false),
-          progressIndicatorTheme:
-              const ProgressIndicatorThemeData(year2023: false),
-          scaffoldBackgroundColor: gropedBackgroundColor,
-          bottomSheetTheme: BottomSheetThemeData()
-              .copyWith(backgroundColor: gropedBackgroundColor),
-          drawerTheme: DrawerThemeData()
-              .copyWith(backgroundColor: gropedBackgroundColor),
-          dialogTheme: DialogThemeData()
-              .copyWith(backgroundColor: gropedBackgroundColor),
-          // #986: strip Material motion on e-ink to avoid ghosting / extra refreshes
-          splashFactory: isEinkMode ? NoSplash.splashFactory : null,
-          highlightColor: isEinkMode ? Colors.transparent : null,
-          pageTransitionsTheme: isEinkMode
-              ? PageTransitionsTheme(
-                  builders: {
-                    for (final platform in TargetPlatform.values)
-                      platform: const _NoAnimationPageTransitionsBuilder(),
-                  },
-                )
-              : themeData.pageTransitionsTheme,
-        )
+        colorScheme: colorScheme,
+        primaryColor: colorScheme.primary,
+        dividerColor: colorScheme.outlineVariant,
+        appBarTheme: themeData.appBarTheme.copyWith(
+          backgroundColor: colorScheme.surface,
+          foregroundColor: colorScheme.onSurface,
+          surfaceTintColor: Colors.transparent,
+          scrolledUnderElevation: 0,
+        ),
+        navigationRailTheme: NavigationRailThemeData(
+          indicatorColor: colorScheme.primaryContainer,
+          selectedIconTheme:
+              IconThemeData(color: colorScheme.onPrimaryContainer),
+          selectedLabelTextStyle: TextStyle(
+              color: colorScheme.primary, fontWeight: FontWeight.w600),
+          unselectedIconTheme:
+              IconThemeData(color: colorScheme.onSurfaceVariant),
+          unselectedLabelTextStyle:
+              TextStyle(color: colorScheme.onSurfaceVariant),
+        ),
+        sliderTheme: const SliderThemeData(year2023: false),
+        progressIndicatorTheme:
+            const ProgressIndicatorThemeData(year2023: false),
+        scaffoldBackgroundColor: colorScheme.surface,
+        bottomSheetTheme: BottomSheetThemeData(
+          backgroundColor: colorScheme.surface,
+          modalBackgroundColor: colorScheme.surface,
+          showDragHandle: null,
+          dragHandleColor: colorScheme.outline,
+          shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+        ),
+        drawerTheme:
+            DrawerThemeData().copyWith(backgroundColor: colorScheme.surface),
+        dialogTheme:
+            DialogThemeData().copyWith(backgroundColor: colorScheme.surface),
+        // #986: strip Material motion on e-ink to avoid ghosting / extra refreshes
+        splashFactory: isEinkMode ? NoSplash.splashFactory : null,
+        highlightColor: isEinkMode ? Colors.transparent : null,
+        pageTransitionsTheme: isEinkMode
+            ? PageTransitionsTheme(
+                builders: {
+                  for (final platform in TargetPlatform.values)
+                    platform: const _NoAnimationPageTransitionsBuilder(),
+                },
+              )
+            : themeData.pageTransitionsTheme,
+      )
       .useSystemChineseFont(brightness);
 }
 

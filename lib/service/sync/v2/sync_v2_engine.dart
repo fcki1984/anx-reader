@@ -12,6 +12,7 @@ import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_optional_modules.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_merger.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -36,36 +37,60 @@ class SyncV2Options {
   final bool syncAppearanceSettings;
   final bool forceCalibreRead;
   final bool computeMissingMd5;
+
+  Map<SyncV2Module, SyncV2Status> initialStatuses() {
+    SyncV2Status optional(bool enabled) =>
+        enabled ? SyncV2Status.skipped : SyncV2Status.disabled;
+    return {
+      SyncV2Module.library: SyncV2Status.skipped,
+      SyncV2Module.aiHistory: optional(syncAiHistory),
+      SyncV2Module.bookMemory: optional(syncBookMemory),
+      SyncV2Module.settings:
+          optional(syncGeneralSettings || syncAppearanceSettings),
+      SyncV2Module.calibre: optional(enableCalibreBridge),
+      SyncV2Module.manifest: SyncV2Status.skipped,
+      SyncV2Module.files: SyncV2Status.skipped,
+    };
+  }
 }
 
 class SyncV2RunResult {
   const SyncV2RunResult({
-    required this.success,
+    required this.report,
     required this.deviceId,
     required this.localDbUpdated,
-    required this.remoteStateUploaded,
     required this.calibreBridgeImported,
     required this.calibreBridgePushed,
     required this.remoteDevicesSeen,
-    required this.booksMerged,
-    required this.notesMerged,
-    required this.readingTimeCellsUpdated,
     required this.progressNotices,
     this.errorMessage,
   });
 
-  final bool success;
+  final SyncV2Report report;
+  bool get success => report.success;
   final String deviceId;
   final bool localDbUpdated;
-  final bool remoteStateUploaded;
+  bool get remoteStateUploaded => report.remoteStateUploaded;
   final int calibreBridgeImported;
   final bool calibreBridgePushed;
   final int remoteDevicesSeen;
-  final int booksMerged;
-  final int notesMerged;
-  final int readingTimeCellsUpdated;
+  int get booksMerged => report.booksMerged;
+  int get notesMerged => report.notesMerged;
+  int get readingTimeCellsUpdated => report.readingTimeCellsUpdated;
   final List<ProgressJumpNotice> progressNotices;
   final String? errorMessage;
+
+  SyncV2RunResult withFinalReport(SyncV2Report report, String? error) =>
+      SyncV2RunResult(
+        report: report,
+        deviceId: deviceId,
+        localDbUpdated: localDbUpdated,
+        calibreBridgeImported: calibreBridgeImported,
+        calibreBridgePushed: calibreBridgePushed,
+        remoteDevicesSeen: remoteDevicesSeen,
+        progressNotices: progressNotices,
+        errorMessage: error,
+      );
 }
 
 /// Core Per-Device Single-Writer Sync v2 Engine (Option A+).
@@ -112,6 +137,23 @@ class SyncV2Engine {
     final deviceId = await metaStore.getOrCreateDeviceId();
     final deviceName = await metaStore.getOrCreateDeviceName();
     final clock = await metaStore.loadClock();
+    final modules = options.initialStatuses();
+    var bridgePull = const CalibreBridgePullResult();
+    var calibrePushed = false;
+    var remoteStateUploaded = false;
+    var remoteDevicesSeen = 0;
+    var booksMerged = 0;
+    var notesMerged = 0;
+    SyncV2MergeOutcome? applied;
+    String? errorMessage;
+
+    Future<void> failed(SyncV2Module module, Object error) async {
+      modules[module] = SyncV2Status.failed;
+      errorMessage ??= error.toString();
+      final summary = 'Sync v2 ${module.name} failed (${error.runtimeType})';
+      AnxLog.warning(summary);
+      await metaStore.appendLog(level: 'warning', summary: summary);
+    }
 
     try {
       // 1. Ensure Sync v2 device root exists.
@@ -141,7 +183,8 @@ class SyncV2Engine {
 
       final cachedDevices = await metaStore.loadRemoteDevices();
       final remoteSnapshots = <DeviceStateSnapshot>[];
-      final remoteMemoryHashes = <String, Map<String, String>>{};
+      remoteDevicesSeen = remoteDeviceIds.length;
+      final manifests = <String, DeviceManifest>{};
 
       for (final otherId in remoteDeviceIds) {
         final snapshot = await _loadOrFetchRemoteDeviceState(
@@ -149,7 +192,7 @@ class SyncV2Engine {
           otherDeviceId: otherId,
           cached: cachedDevices[otherId],
           clock: clock,
-          memoryHashes: options.syncBookMemory ? remoteMemoryHashes : null,
+          manifests: manifests,
         );
         if (snapshot != null) {
           remoteSnapshots.add(snapshot);
@@ -157,7 +200,6 @@ class SyncV2Engine {
       }
 
       // 4. Optional `anx-calibre-manager` bridge pull from `/anx/database7.db`.
-      CalibreBridgePullResult bridgePull = const CalibreBridgePullResult();
       if (options.enableCalibreBridge) {
         try {
           bridgePull = await CalibreDbBridge.pullExternalDelta(
@@ -166,16 +208,14 @@ class SyncV2Engine {
             clock: clock,
             forceRead: options.forceCalibreRead,
           );
+          if (bridgePull.remoteExists && bridgePull.remoteRawSnapshot == null) {
+            throw const FormatException('Calibre snapshot unavailable');
+          }
           if (bridgePull.deltaSnapshot != null) {
             remoteSnapshots.add(bridgePull.deltaSnapshot!);
           }
-        } catch (e, s) {
-          AnxLog.warning('SyncV2: Calibre bridge pull failed (non-fatal): $e', s);
-          await metaStore.appendLog(
-            level: 'warning',
-            summary: 'Calibre bridge pull skipped',
-            details: e.toString(),
-          );
+        } catch (e) {
+          await failed(SyncV2Module.calibre, e);
         }
       }
 
@@ -196,6 +236,17 @@ class SyncV2Engine {
           localDb,
           outcome,
         );
+        applied = outcome;
+        // A book or note can win several intermediate merges. Count only the
+        // final differences applied to this device.
+        booksMerged = outcome.books.entries
+            .where(
+                (e) => localState.books[e.key]?.contentEquals(e.value) != true)
+            .length;
+        notesMerged = outcome.notes.entries
+            .where(
+                (e) => localState.notes[e.key]?.contentEquals(e.value) != true)
+            .length;
         for (final notice in outcome.progressNotices) {
           await metaStore.saveProgressNotice(notice);
         }
@@ -238,11 +289,10 @@ class SyncV2Engine {
 
       final ownStateHash = finalOwnSnapshot.computeSemanticHash();
       final lastUploadedHash = await metaStore.getKv(_kvLastStateHash);
-      var remoteStateUploaded = false;
 
       if (ownStateHash != lastUploadedHash) {
-        final stateBytes =
-            Uint8List.fromList(utf8.encode(jsonEncode(finalOwnSnapshot.toJson())));
+        final stateBytes = Uint8List.fromList(
+            utf8.encode(jsonEncode(finalOwnSnapshot.toJson())));
         await client.writeBytesAtomic(
           'anx/sync_v2/devices/$deviceId/state.json',
           stateBytes,
@@ -251,7 +301,15 @@ class SyncV2Engine {
         remoteStateUploaded = true;
       }
 
-      // 9. Optional modules.
+      modules[SyncV2Module.library] = SyncV2Status.completed;
+
+      // 9. A failed module must retain its last published digest, even when
+      // another module changed and a new manifest has to be published.
+      final previous = await metaStore.getKv(_kvLastManifest);
+      final previousManifest = previous == null
+          ? null
+          : DeviceManifest.fromJson(
+              jsonDecode(previous) as Map<String, dynamic>);
       String? aiHash;
       String? settingsHash;
       Map<String, String> bookMemoryHashes = const {};
@@ -272,41 +330,50 @@ class SyncV2Engine {
             metaStore: metaStore,
             localDeviceId: deviceId,
             remoteDeviceIds: remoteDeviceIds,
+            expectedRemoteDeviceIds: {
+              for (final e in manifests.entries)
+                if (e.value.aiHistoryHash?.isNotEmpty == true) e.key,
+            },
             localBookIdToKey: idToKey,
             bookKeyToLocalId: keyToId,
             readLocalHistory: _readLocalAiHistory,
             replaceLocalHistory: _replaceLocalAiHistory,
           );
-        } catch (e, s) {
-          AnxLog.warning('SyncV2: AI history sync failed (non-fatal): $e', s);
-          await metaStore.appendLog(
-            level: 'warning',
-            summary: 'AI history sync skipped',
-            details: e.toString(),
-          );
+          modules[SyncV2Module.aiHistory] = SyncV2Status.completed;
+        } catch (e) {
+          aiHash = previousManifest?.aiHistoryHash;
+          await failed(SyncV2Module.aiHistory, e);
         }
       }
 
       if (options.syncBookMemory) {
         try {
+          var incomplete = false;
           bookMemoryHashes = await BookMemorySync.run(
+            onFailure: () => incomplete = true,
             memory: bookMemory ?? BookMemory.instance,
             client: client,
             localDeviceId: deviceId,
-            remoteHashes: remoteMemoryHashes,
+            remoteHashes: {
+              for (final e in manifests.entries)
+                if (e.value.bookMemoryHashes.isNotEmpty)
+                  e.key: e.value.bookMemoryHashes,
+            },
             bookKeys: {
               for (final book in localRawAfter.books.values)
                 if (!book.isDeleted && book.fileMd5 != null)
                   book.fileMd5!.trim().toLowerCase(),
             },
           );
-        } catch (e, s) {
-          AnxLog.warning('SyncV2: book memory sync failed (non-fatal): $e', s);
-          await metaStore.appendLog(
-            level: 'warning',
-            summary: 'Book memory sync skipped',
-            details: e.toString(),
-          );
+          if (incomplete) {
+            await failed(SyncV2Module.bookMemory,
+                StateError('Book memory transfer incomplete'));
+          } else {
+            modules[SyncV2Module.bookMemory] = SyncV2Status.completed;
+          }
+        } catch (e) {
+          bookMemoryHashes = previousManifest?.bookMemoryHashes ?? const {};
+          await failed(SyncV2Module.bookMemory, e);
         }
       }
 
@@ -318,6 +385,10 @@ class SyncV2Engine {
             clock: clock,
             localDeviceId: deviceId,
             remoteDeviceIds: remoteDeviceIds,
+            expectedRemoteDeviceIds: {
+              for (final e in manifests.entries)
+                if (e.value.settingsHash?.isNotEmpty == true) e.key,
+            },
             syncGeneral: options.syncGeneralSettings,
             syncApiKeys: options.syncAiApiKeys,
             syncAppearance: options.syncAppearanceSettings,
@@ -325,13 +396,10 @@ class SyncV2Engine {
             applyLocalPrefsEntries: _applyLocalPrefsEntries,
           );
           await metaStore.saveClock(clock);
-        } catch (e, s) {
-          AnxLog.warning('SyncV2: settings sync failed (non-fatal): $e', s);
-          await metaStore.appendLog(
-            level: 'warning',
-            summary: 'Settings sync skipped',
-            details: e.toString(),
-          );
+          modules[SyncV2Module.settings] = SyncV2Status.completed;
+        } catch (e) {
+          settingsHash = previousManifest?.settingsHash;
+          await failed(SyncV2Module.settings, e);
         }
       }
 
@@ -353,7 +421,7 @@ class SyncV2Engine {
       final stableManifest = jsonEncode(manifest.toJson()
         ..remove('updatedAtIso')
         ..remove('latestHlc'));
-      if (stableManifest != await metaStore.getKv(_kvLastManifest)) {
+      if (stableManifest != previous) {
         await client.writeBytesAtomic(
           'anx/sync_v2/devices/$deviceId/manifest.json',
           Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
@@ -361,68 +429,62 @@ class SyncV2Engine {
         await metaStore.setKv(_kvLastManifest, stableManifest);
       }
 
+      modules[SyncV2Module.manifest] = SyncV2Status.completed;
+
       // 10. Optional `anx-calibre-manager` bridge push to `/anx/database7.db`.
-      var calibrePushed = false;
-      if (options.enableCalibreBridge) {
+      if (options.enableCalibreBridge &&
+          modules[SyncV2Module.calibre] != SyncV2Status.failed) {
         try {
           calibrePushed = await CalibreDbBridge.pushMergedSnapshotIfNeeded(
             client: client,
             metaStore: metaStore,
             localAfterMerge: localRawAfter,
             pullResult: bridgePull,
+            reportConflict: true,
           );
-        } catch (e, s) {
-          AnxLog.warning('SyncV2: Calibre bridge push failed (non-fatal): $e', s);
-          await metaStore.appendLog(
-            level: 'warning',
-            summary: 'Calibre bridge projection skipped',
-            details: e.toString(),
-          );
+          modules[SyncV2Module.calibre] = SyncV2Status.completed;
+        } catch (e) {
+          await failed(SyncV2Module.calibre, e);
         }
       }
-
-      await metaStore.setKv(_kvLastSyncIso, DateTime.now().toIso8601String());
-
-      final summary =
-          'Sync v2 OK (devices=${remoteDeviceIds.length}, books=${outcome.booksUpdatedCount}, notes=${outcome.notesUpdatedCount}, rt=${outcome.readingTimeCellsUpdated}, upload=$remoteStateUploaded, calibreIn=${bridgePull.importedCount}, calibreOut=$calibrePushed)';
-      AnxLog.info(summary);
-      await metaStore.appendLog(level: 'info', summary: summary);
-
-      return SyncV2RunResult(
-        success: true,
-        deviceId: deviceId,
-        localDbUpdated: outcome.localDbChanged,
-        remoteStateUploaded: remoteStateUploaded,
-        calibreBridgeImported: bridgePull.importedCount,
-        calibreBridgePushed: calibrePushed,
-        remoteDevicesSeen: remoteDeviceIds.length,
-        booksMerged: outcome.booksUpdatedCount,
-        notesMerged: outcome.notesUpdatedCount,
-        readingTimeCellsUpdated: outcome.readingTimeCellsUpdated,
-        progressNotices: outcome.progressNotices,
-      );
-    } catch (e, s) {
-      AnxLog.severe('SyncV2: metadata sync failed: $e', s);
-      await metaStore.appendLog(
-        level: 'error',
-        summary: 'Sync v2 failed',
-        details: e.toString(),
-      );
-      return SyncV2RunResult(
-        success: false,
-        deviceId: deviceId,
-        localDbUpdated: false,
-        remoteStateUploaded: false,
-        calibreBridgeImported: 0,
-        calibreBridgePushed: false,
-        remoteDevicesSeen: 0,
-        booksMerged: 0,
-        notesMerged: 0,
-        readingTimeCellsUpdated: 0,
-        progressNotices: const [],
-        errorMessage: e.toString(),
-      );
+    } catch (e) {
+      final module = modules[SyncV2Module.library] == SyncV2Status.completed
+          ? SyncV2Module.manifest
+          : SyncV2Module.library;
+      await failed(module, e);
     }
+
+    final report = SyncV2Report(
+      completedAt: DateTime.now(),
+      modules: Map.unmodifiable(modules),
+      remoteStateUploaded: remoteStateUploaded,
+      booksMerged: booksMerged,
+      notesMerged: notesMerged,
+      readingTimeCellsUpdated: applied?.readingTimeCellsUpdated ?? 0,
+    );
+    if (report.success) {
+      await metaStore.setKv(
+          _kvLastSyncIso, report.completedAt.toIso8601String());
+    }
+    final status =
+        report.success ? 'OK' : (report.partial ? 'partial' : 'failed');
+    final summary =
+        'Sync v2 $status (devices=$remoteDevicesSeen, books=$booksMerged, notes=$notesMerged, rt=${report.readingTimeCellsUpdated}, upload=$remoteStateUploaded, calibreIn=${bridgePull.importedCount}, calibreOut=$calibrePushed)';
+    AnxLog.info(summary);
+    await metaStore.appendLog(
+      level: report.success ? 'info' : 'warning',
+      summary: summary,
+    );
+    return SyncV2RunResult(
+      report: report,
+      deviceId: deviceId,
+      localDbUpdated: applied != null,
+      calibreBridgeImported: bridgePull.importedCount,
+      calibreBridgePushed: calibrePushed,
+      remoteDevicesSeen: remoteDevicesSeen,
+      progressNotices: applied?.progressNotices ?? const [],
+      errorMessage: errorMessage,
+    );
   }
 
   Future<DeviceStateSnapshot?> _loadOrFetchRemoteDeviceState({
@@ -430,27 +492,18 @@ class SyncV2Engine {
     required String otherDeviceId,
     required CachedRemoteDevice? cached,
     required HlcClock clock,
-    required Map<String, Map<String, String>>? memoryHashes,
+    required Map<String, DeviceManifest> manifests,
   }) async {
     final manifestPath = 'anx/sync_v2/devices/$otherDeviceId/manifest.json';
     final statePath = 'anx/sync_v2/devices/$otherDeviceId/state.json';
 
     DeviceManifest? manifest;
-    try {
-      final manifestBytes = await client.readBytes(manifestPath);
-      if (manifestBytes != null && manifestBytes.isNotEmpty) {
-        final decoded = jsonDecode(utf8.decode(manifestBytes));
-        if (decoded is Map) {
-          manifest = DeviceManifest.fromJson(
-            decoded.map((k, v) => MapEntry(k.toString(), v)),
-          );
-          if (manifest.bookMemoryHashes.isNotEmpty) {
-            memoryHashes?[otherDeviceId] = manifest.bookMemoryHashes;
-          }
-        }
-      }
-    } catch (e) {
-      AnxLog.warning('SyncV2: failed to read manifest for $otherDeviceId: $e');
+    final manifestBytes = await client.readBytes(manifestPath);
+    if (manifestBytes != null) {
+      manifest = DeviceManifest.fromJson(
+        jsonDecode(utf8.decode(manifestBytes)) as Map<String, dynamic>,
+      );
+      manifests[otherDeviceId] = manifest;
     }
 
     // Fast path: unchanged stateHash -> reuse cached parsed state without
@@ -472,42 +525,31 @@ class SyncV2Engine {
       } catch (_) {}
     }
 
-    // Download fresh state.json
-    Uint8List? stateBytes;
-    try {
-      stateBytes = await client.readBytes(statePath);
-    } catch (e) {
-      AnxLog.warning('SyncV2: failed to read state.json for $otherDeviceId: $e');
-      return null;
-    }
+    // A directory may be new or belong to an older client without a
+    // manifest. A declared snapshot must be readable before reporting success.
+    final stateBytes = await client.readBytes(statePath);
+    if (stateBytes == null && manifest == null) return null;
     if (stateBytes == null || stateBytes.isEmpty) {
-      return null;
+      throw const FormatException('Missing device snapshot');
     }
-
-    try {
-      final rawStr = utf8.decode(stateBytes);
-      final decoded = jsonDecode(rawStr);
-      if (decoded is! Map) return null;
-      final snap = DeviceStateSnapshot.fromJson(
-        decoded.map((k, v) => MapEntry(k.toString(), v)),
-      );
-      clock.observe(snap.latestHlc);
-      await metaStore.upsertRemoteDevice(
-        CachedRemoteDevice(
-          deviceId: otherDeviceId,
-          deviceName: manifest?.deviceName ?? snap.deviceName,
-          platform: manifest?.platform ?? 'unknown',
-          lastSeenAt: manifest?.updatedAtIso ?? snap.generatedAtIso,
-          stateHash: manifest?.stateHash ?? snap.computeSemanticHash(),
-          aiHash: manifest?.aiHistoryHash,
-          settingsHash: manifest?.settingsHash,
-          cachedStateJson: rawStr,
-        ),
-      );
-      return snap;
-    } catch (e) {
-      AnxLog.warning('SyncV2: corrupt state.json for $otherDeviceId: $e');
-      return null;
-    }
+    final rawStr = utf8.decode(stateBytes);
+    final decoded = jsonDecode(rawStr) as Map<String, dynamic>;
+    final snap = DeviceStateSnapshot.fromJson(
+      decoded.map((k, v) => MapEntry(k.toString(), v)),
+    );
+    clock.observe(snap.latestHlc);
+    await metaStore.upsertRemoteDevice(
+      CachedRemoteDevice(
+        deviceId: otherDeviceId,
+        deviceName: manifest?.deviceName ?? snap.deviceName,
+        platform: manifest?.platform ?? 'unknown',
+        lastSeenAt: manifest?.updatedAtIso ?? snap.generatedAtIso,
+        stateHash: manifest?.stateHash ?? snap.computeSemanticHash(),
+        aiHash: manifest?.aiHistoryHash,
+        settingsHash: manifest?.settingsHash,
+        cachedStateJson: rawStr,
+      ),
+    );
+    return snap;
   }
 }

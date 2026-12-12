@@ -44,11 +44,16 @@ import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:anx_reader/service/translate/index.dart';
 import 'package:anx_reader/utils/get_current_language_code.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:anx_reader/utils/reader_palette.dart';
 import 'package:anx_reader/widgets/reading_page/style_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const String prefsBackupVersionKey = '__prefsBackupVersion';
 const int prefsBackupSchemaVersion = 1;
+const String pendingAiHistoryDeletesKey = 'pendingAiHistoryDeletes';
+
+bool _localOnly(String key) =>
+    key == pendingAiHistoryDeletesKey || key.startsWith('localBookChapter.');
 const String _prefsBackupEntryTypeKey = 'type';
 const String _prefsBackupEntryValueKey = 'value';
 
@@ -129,6 +134,7 @@ class Prefs extends ChangeNotifier {
       prefsBackupVersionKey: prefsBackupSchemaVersion,
     };
     for (final String key in prefs.getKeys()) {
+      if (_localOnly(key)) continue;
       final Object? value = prefs.get(key);
       final Map<String, Object?>? encoded = encodePrefsBackupEntry(value);
       if (encoded != null) {
@@ -141,7 +147,9 @@ class Prefs extends ChangeNotifier {
   Future<void> applyPrefsBackupMap(Map<String, dynamic> backup) async {
     for (final MapEntry<String, dynamic> entry in backup.entries) {
       final String key = entry.key;
-      if (key == prefsBackupVersionKey || _prefsImportSkipKeys.contains(key)) {
+      if (key == prefsBackupVersionKey ||
+          _prefsImportSkipKeys.contains(key) ||
+          _localOnly(key)) {
         continue;
       }
       final dynamic entryValue = entry.value;
@@ -176,9 +184,15 @@ class Prefs extends ChangeNotifier {
     notifyListeners();
   }
 
-  Color get themeColor {
-    int colorValue = prefs.getInt('themeColor') ?? Colors.blue.value;
-    return Color(colorValue);
+  // Keep the existing ARGB preference readable by older clients.
+  Color get themeColor =>
+      Color(prefs.getInt('themeColor') ?? ReaderPalette.pine.seed);
+
+  bool get bookshelfListView => prefs.getBool('bookshelfListView') ?? false;
+
+  set bookshelfListView(bool value) {
+    prefs.setBool('bookshelfListView', value);
+    notifyListeners();
   }
 
   Future<void> saveThemeToPrefs(int colorValue) async {

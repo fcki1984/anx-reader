@@ -6,7 +6,6 @@ import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/enums/sort_field.dart';
 import 'package:anx_reader/enums/sort_order.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/tag.dart';
 import 'package:anx_reader/providers/book_list.dart';
@@ -18,23 +17,21 @@ import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/color/hash_color.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/utils/log/common.dart';
-import 'package:anx_reader/widgets/bookshelf/book_bottom_sheet.dart';
 import 'package:anx_reader/widgets/bookshelf/book_folder.dart';
+import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_button.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:anx_reader/widgets/common/tag_chip.dart';
 import 'package:anx_reader/widgets/hint/hint_banner.dart';
-import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
-import 'package:anx_reader/widgets/tips/bookshelf_tips.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_reorderable_grid_view/widgets/custom_draggable.dart';
-import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
 import 'package:path/path.dart' as p;
+import 'package:provider/provider.dart';
 
 class BookshelfPage extends ConsumerStatefulWidget {
   const BookshelfPage({super.key, this.controller});
@@ -47,17 +44,16 @@ class BookshelfPage extends ConsumerStatefulWidget {
 class BookshelfPageState extends ConsumerState<BookshelfPage>
     with AutomaticKeepAliveClientMixin {
   late final _scrollController = widget.controller ?? ScrollController();
-  final _gridViewKey = GlobalKey();
+  bool _filtersExpanded = false;
   bool _dragging = false;
   final GlobalKey _tagButtonKey = GlobalKey();
-  final TextEditingController _editTagController = TextEditingController();
 
   @override
   bool get wantKeepAlive => true;
 
   @override
   void dispose() {
-    _editTagController.dispose();
+    if (widget.controller == null) _scrollController.dispose();
     super.dispose();
   }
 
@@ -105,6 +101,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
       fileList = files.map((file) => File(file.path!)).toList();
     }
 
+    if (!mounted) return;
     importBookList(fileList, context, ref);
   }
 
@@ -115,38 +112,81 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
     final selectedTags = ref.watch(tagSelectionProvider);
     final tagsAsync = ref.watch(tagListProvider);
 
+    final prefs = context.watch<Prefs>();
+    final list = prefs.bookshelfListView;
+    final filtered =
+        statusFilter != ReadingStatusFilter.none || selectedTags.isNotEmpty;
+    final l10n = L10n.of(context);
+    final colors = Theme.of(context).colorScheme;
+
+    void search() {
+      Navigator.of(context)
+          .push(MaterialPageRoute(builder: (_) => const SearchPage()));
+    }
+
+    void resetScroll() {
+      if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    }
+
+    Widget sortMenu({bool label = false}) {
+      return PopupMenuButton<Object>(
+        tooltip: l10n.bookshelfSort,
+        onSelected: (choice) {
+          resetScroll();
+          if (choice is SortFieldEnum) prefs.sortField = choice;
+          if (choice is SortOrderEnum) prefs.sortOrder = choice;
+          ref.read(bookListProvider.notifier).refresh();
+        },
+        itemBuilder: (_) => [
+          for (final field in SortFieldEnum.values)
+            CheckedPopupMenuItem(
+                value: field,
+                checked: prefs.sortField == field,
+                child: Text(field.getL10n(context))),
+          const PopupMenuDivider(),
+          for (final order in SortOrderEnum.values)
+            CheckedPopupMenuItem(
+                value: order,
+                checked: prefs.sortOrder == order,
+                child: Text(order.getL10n(context))),
+        ],
+        icon: label ? null : const Icon(Icons.sort),
+        child: !label
+            ? null
+            : ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48, maxWidth: 155),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.sort, size: 19),
+                  const SizedBox(width: 5),
+                  Flexible(
+                      child: Text(prefs.sortField.getL10n(context),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 13, color: colors.onSurfaceVariant))),
+                ]),
+              ),
+      );
+    }
+
     Widget buildFilterBar() {
       final statusChips = [
-        _StatusChip(
-          label: L10n.of(context).bookshelfFilterFinished,
-          selected: statusFilter == ReadingStatusFilter.finished,
-          onTap: () {
-            ref
-                .read(readingStatusFilterNotifierProvider.notifier)
-                .toggle(ReadingStatusFilter.finished);
-            ref.read(bookListProvider.notifier).refresh();
-          },
-        ),
-        _StatusChip(
-          label: L10n.of(context).bookshelfFilterReading,
-          selected: statusFilter == ReadingStatusFilter.reading,
-          onTap: () {
-            ref
-                .read(readingStatusFilterNotifierProvider.notifier)
-                .toggle(ReadingStatusFilter.reading);
-            ref.read(bookListProvider.notifier).refresh();
-          },
-        ),
-        _StatusChip(
-          label: L10n.of(context).bookshelfFilterNotStarted,
-          selected: statusFilter == ReadingStatusFilter.notStarted,
-          onTap: () {
-            ref
-                .read(readingStatusFilterNotifierProvider.notifier)
-                .toggle(ReadingStatusFilter.notStarted);
-            ref.read(bookListProvider.notifier).refresh();
-          },
-        ),
+        for (final (status, label) in [
+          (ReadingStatusFilter.none, l10n.bookshelfAll),
+          (ReadingStatusFilter.reading, l10n.bookshelfFilterReading),
+          (ReadingStatusFilter.finished, l10n.bookshelfFilterFinished),
+          (ReadingStatusFilter.notStarted, l10n.bookshelfFilterNotStarted),
+        ])
+          _StatusChip(
+            label: label,
+            selected: statusFilter == status,
+            onTap: () {
+              resetScroll();
+              ref
+                  .read(readingStatusFilterNotifierProvider.notifier)
+                  .toggle(status);
+            },
+          ),
       ];
 
       Future<void> showTagEditDialog(Tag tag) async {
@@ -346,312 +386,346 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
         error: (_, __) => const SizedBox.shrink(),
       );
 
-      return Container(
-        height: 40,
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 5),
-        child: Row(
-          children: [
-            const SizedBox(width: 8),
-            Expanded(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    ...statusChips,
-                    selectedTagWidgets,
-                  ],
+      return Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(children: [...statusChips, selectedTagWidgets]),
+            ),
+          ),
+          IconButton(
+            key: _tagButtonKey,
+            icon: const Icon(EvaIcons.pricetags_outline, size: 21),
+            tooltip: l10n.bookshelfFilterTagsTooltip,
+            onPressed: showTagMenu,
+          ),
+          if (list) sortMenu(),
+        ],
+      );
+    }
+
+    Widget buildShelf(List<List<Book>> groups) {
+      final showResume = !list &&
+          !filtered &&
+          prefs.sortField == SortFieldEnum.lastReadTime &&
+          prefs.sortOrder == SortOrderEnum.descending;
+      // Filtering after grouping can move an older book ahead of the actual
+      // latest one when a fresh import is in the same folder.
+      final recent = showResume
+          ? groups.expand((group) => group).fold<Book?>(null, (latest, book) {
+              if (book.readingPercentage >= .98 ||
+                  (book.lastReadPosition.isEmpty &&
+                      book.readingPercentage <= 0)) {
+                return latest;
+              }
+              return latest == null ||
+                      book.updateTime.isAfter(latest.updateTime)
+                  ? book
+                  : latest;
+            })
+          : null;
+      final visible = recent == null
+          ? groups
+          : groups
+              .where(
+                (group) => group.length > 1 || group.first.id != recent.id,
+              )
+              .toList();
+      final showFilters = list || filtered || _filtersExpanded;
+
+      Widget item(BuildContext context, int index) {
+        final group = visible[index];
+        return BookFolder(
+          key: ValueKey(group.first.id),
+          books: group,
+          layout: list ? BookLayout.list : BookLayout.cover,
+        );
+      }
+
+      return LayoutBuilder(builder: (context, constraints) {
+        final gap = constraints.maxWidth < 390 ? 12.0 : 18.0;
+        final margin = constraints.maxWidth < 390 ? 14.0 : 20.0;
+        final width = constraints.maxWidth - 2 * margin;
+        return CustomScrollView(
+          controller: _scrollController,
+          slivers: [
+            if (recent != null)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(margin, 8, margin, 8),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 680),
+                      child: groups
+                              .any((g) => g.length > 1 && g.contains(recent))
+                          ? BookItem(book: recent, layout: BookLayout.resume)
+                          : BookFolder(
+                              books: [recent], layout: BookLayout.resume),
+                    ),
+                  ),
                 ),
               ),
-            ),
-            IconButton(
-              key: _tagButtonKey,
-              icon: const Icon(EvaIcons.pricetags_outline, size: 22),
-              tooltip: L10n.of(context).bookshelfFilterTagsTooltip,
-              onPressed: showTagMenu,
-            ),
-          ],
-        ),
-      );
-    }
-
-    void handleBottomSheet(BuildContext context, Book book) {
-      showBottomSheet(
-        context: context,
-        builder: (context) => BookBottomSheet(book: book),
-      );
-    }
-
-    List<int> lockedIndices = [];
-
-    Widget buildBookshelfBody = ref.watch(bookListProvider).when(
-          data: (books) {
-            for (int i = 0; i < books.length; i++) {
-              // folder can't be dragged
-              if (books[i].length != 1) {
-                lockedIndices.add(i);
-              }
-            }
-            return books.isEmpty
-                ? const Center(child: BookshelfTips())
-                : ReorderableBuilder(
-                    // lock all index of books
-                    lockedIndices: lockedIndices,
-                    enableDraggable: true,
-                    longPressDelay: const Duration(milliseconds: 300),
-                    onReorder: (ReorderedListFunction reorderedListFunction) {},
-                    scrollController: _scrollController,
-                    onDragStarted: (index) {
-                      if (books[index].length == 1) {
-                        handleBottomSheet(context, books[index].first);
-                        // add other books to lockedIndices
-                        for (int i = 0; i < books.length; i++) {
-                          if (i != index) {
-                            lockedIndices.add(i);
-                          }
+            if (!list && (visible.isNotEmpty || filtered))
+              SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: margin),
+                sliver: SliverToBoxAdapter(
+                  child: Row(children: [
+                    Expanded(
+                        child: Text(
+                            recent == null
+                                ? l10n.books
+                                : l10n.bookshelfOtherBooks,
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w600),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis)),
+                    IconButton(
+                      tooltip: filtered
+                          ? l10n.notesPageFilterReset
+                          : l10n.bookshelfFilters,
+                      isSelected: showFilters,
+                      onPressed: () {
+                        if (filtered) {
+                          ref
+                              .read(
+                                  readingStatusFilterNotifierProvider.notifier)
+                              .clear();
+                          ref.read(tagSelectionProvider.notifier).clear();
                         }
-                      }
-                    },
-                    onDragEnd: (index) {
-                      // remove all books from lockedIndices
-                      lockedIndices = [];
-                      for (int i = 0; i < books.length; i++) {
-                        if (books[i].length != 1) {
-                          lockedIndices.add(i);
-                        }
-                      }
-                      setState(() {});
-                    },
-                    children: [
-                      ...books.map(
-                        (book) {
-                          final topLevelKey = ValueKey<String>(
-                            book.first.id.toString(),
-                          );
-                          return book.length == 1
-                              ? CustomDraggable(
-                                  key: topLevelKey,
-                                  data: book.first,
-                                  child: BookFolder(books: book),
-                                )
-                              : BookFolder(
-                                  key: topLevelKey,
-                                  books: book,
-                                );
-                        },
+                        setState(() => _filtersExpanded = !showFilters);
+                      },
+                      icon: const Icon(Icons.filter_list),
+                    ),
+                    sortMenu(
+                        label: width > 320 &&
+                            MediaQuery.textScalerOf(context).scale(14) < 20),
+                  ]),
+                ),
+              ),
+            if (showFilters)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: margin),
+                  child: buildFilterBar(),
+                ),
+              ),
+            if (groups.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(
+                      filtered
+                          ? Icons.filter_alt_off_outlined
+                          : Icons.auto_stories_outlined,
+                      size: 54,
+                      color: colors.primary),
+                  const SizedBox(height: 12),
+                  Text(
+                      filtered ? l10n.bookshelfNoMatches : l10n.bookshelfTips_1,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.titleMedium),
+                  if (!filtered) ...[
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                        onPressed: _importBook,
+                        icon: const Icon(Icons.add),
+                        label: Text(l10n.bookshelfAddBooks)),
+                  ],
+                ])),
+              ),
+            if (groups.length > 1)
+              SliverToBoxAdapter(
+                  child: HintBanner(
+                icon: const Icon(Icons.copy),
+                hintKey: HintKey.dragAndDropToCreateFolder,
+                margin: EdgeInsets.fromLTRB(margin, 4, margin, 6),
+                child: Text(l10n.dragAndDropToCreateFolderHint),
+              )),
+            if (visible.isNotEmpty)
+              SliverPadding(
+                padding:
+                    EdgeInsets.fromLTRB(margin, list ? 0 : 10, margin, 100),
+                sliver: list
+                    ? SliverList.separated(
+                        itemCount: visible.length,
+                        itemBuilder: item,
+                        separatorBuilder: (_, __) =>
+                            Divider(height: 1, color: colors.outlineVariant),
+                      )
+                    : SliverGrid.builder(
+                        gridDelegate:
+                            shelfGridDelegate(context, width, gap: gap),
+                        itemCount: visible.length,
+                        itemBuilder: item,
                       ),
-                    ],
-                    builder: (children) {
-                      return LayoutBuilder(builder: (context, constraints) {
-                        return Column(
-                          children: [
-                            HintBanner(
-                                icon: const Icon(Icons.copy),
-                                hintKey: HintKey.dragAndDropToCreateFolder,
-                                margin: EdgeInsets.fromLTRB(20, 0, 20, 5),
-                                child: Text(L10n.of(context)
-                                    .dragAndDropToCreateFolderHint)),
-                            Expanded(
-                              child: GridView(
-                                key: _gridViewKey,
-                                controller: _scrollController,
-                                padding:
-                                    const EdgeInsets.fromLTRB(20, 12, 20, 80),
-                                gridDelegate:
-                                    SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: constraints.maxWidth ~/
-                                      Prefs().bookCoverWidth,
-                                  childAspectRatio: 1 / 2.1,
-                                  mainAxisSpacing: 30,
-                                  crossAxisSpacing: 20,
-                                ),
-                                children: children,
-                              ),
-                            ),
-                          ],
-                        );
-                      });
-                    });
-          },
+              )
+            else if (recent != null)
+              const SliverToBoxAdapter(child: SizedBox(height: 100)),
+          ],
+        );
+      });
+    }
+
+    final buildBookshelfBody = ref.watch(bookListProvider).when(
+          data: buildShelf,
           loading: () => const Center(child: CircularProgressIndicator()),
           error: (error, stack) => Center(child: Text(error.toString())),
         );
 
-    Widget body = Column(
-      children: [
-        buildFilterBar(),
-        Expanded(
-          child: DropTarget(
-            onDragDone: (detail) async {
-              List<File> files = [];
-              for (var file in detail.files) {
-                files.add(await _copyToTempFile(
-                  sourcePath: file.path,
-                  fileName: file.name,
-                ));
-              }
-              importBookList(files, context, ref);
-              setState(() {
-                _dragging = false;
-              });
-            },
-            onDragEntered: (detail) {
-              setState(() {
-                _dragging = true;
-              });
-            },
-            onDragExited: (detail) {
-              setState(() {
-                _dragging = false;
-              });
-            },
-            child: Stack(
-              children: [
-                buildBookshelfBody,
-                if (_dragging)
-                  Container(
-                    color: Theme.of(context).colorScheme.surface.withAlpha(90),
-                    child: Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            EvaIcons.arrowhead_down_outline,
-                            size: 48,
-                            color: Theme.of(context).colorScheme.onSurface,
-                          ),
-                          Text(
-                            L10n.of(context).bookshelfDragging,
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                        ],
-                      ),
+    final body = DropTarget(
+      onDragDone: (detail) async {
+        List<File> files = [];
+        for (var file in detail.files) {
+          files.add(await _copyToTempFile(
+            sourcePath: file.path,
+            fileName: file.name,
+          ));
+        }
+        if (!context.mounted) return;
+        importBookList(files, context, ref);
+        setState(() {
+          _dragging = false;
+        });
+      },
+      onDragEntered: (detail) {
+        setState(() {
+          _dragging = true;
+        });
+      },
+      onDragExited: (detail) {
+        setState(() {
+          _dragging = false;
+        });
+      },
+      child: Stack(
+        children: [
+          buildBookshelfBody,
+          if (_dragging)
+            Container(
+              color: Theme.of(context).colorScheme.surface.withAlpha(90),
+              child: Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      EvaIcons.arrowhead_down_outline,
+                      size: 48,
+                      color: Theme.of(context).colorScheme.onSurface,
                     ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-
-    PreferredSizeWidget appBar = AppBar(
-      forceMaterialTransparency: true,
-      title: Container(
-          height: 34,
-          constraints: const BoxConstraints(maxWidth: 400),
-          child: InkWell(
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const SearchPage(),
-                ),
-              );
-            },
-            child: FilledContainer(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              color: Theme.of(context).colorScheme.surface.withAlpha(80),
-              child: Row(
-                children: [
-                  const Icon(Icons.search, color: Colors.grey),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(L10n.of(context).searchBooksOrNotes,
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodyMedium
-                            ?.copyWith(color: Theme.of(context).hintColor),
-                        overflow: TextOverflow.ellipsis),
-                  )
-                ],
-              ),
-            ),
-          )),
-      actions: [
-        const SyncButton(),
-        IconButton(
-          icon: const Icon(Icons.add),
-          onPressed: _importBook,
-        ),
-        IconButton(
-            icon: const Icon(Icons.sort),
-            onPressed: () {
-              showMenu(
-                context: context,
-                position: RelativeRect.fromLTRB(
-                  MediaQuery.of(context).size.width,
-                  MediaQuery.of(context).padding.top + kToolbarHeight,
-                  0.0,
-                  0.0,
-                ),
-                items: [
-                  for (var sortField in SortFieldEnum.values)
-                    PopupMenuItem(
-                        child: Text(
-                          sortField.getL10n(context),
-                          style: TextStyle(
-                            color: sortField == Prefs().sortField
-                                ? Theme.of(context).colorScheme.primary
-                                : Theme.of(context).colorScheme.onSurface,
-                          ),
-                        ),
-                        onTap: () {
-                          Prefs().sortField = sortField;
-                          ref.read(bookListProvider.notifier).refresh();
-                        }),
-                  PopupMenuItem(
-                    enabled: false,
-                    child: StatefulBuilder(builder: (_, setState) {
-                      return Row(
-                        children: [
-                          Expanded(
-                            child: AnxSegmentedButton<SortOrderEnum>(
-                              onSelectionChanged: (value) {
-                                Prefs().sortOrder = value.first;
-                                ref.read(bookListProvider.notifier).refresh();
-                                setState(() {});
-                              },
-                              segments: SortOrderEnum.values
-                                  .map(
-                                    (e) => SegmentButtonItem(
-                                      value: e,
-                                      label: e.getL10n(
-                                          navigatorKey.currentContext!),
-                                    ),
-                                  )
-                                  .toList(),
-                              selected: {Prefs().sortOrder},
-                            ),
-                          ),
-                        ],
-                      );
-                    }),
-                  )
-                ],
-              );
-            }),
-      ],
-    );
-
-    return Container(
-        decoration: Prefs().eInkMode
-            ? null
-            : BoxDecoration(
-                gradient: RadialGradient(
-                  tileMode: TileMode.clamp,
-                  center: Alignment.topRight,
-                  radius: 1,
-                  colors: [
-                    Theme.of(context).colorScheme.primary.withAlpha(5),
-                    Theme.of(context).scaffoldBackgroundColor,
+                    Text(
+                      L10n.of(context).bookshelfDragging,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
                   ],
                 ),
               ),
-        child: Scaffold(
-          backgroundColor: Colors.transparent,
-          appBar: appBar,
-          body: body,
-        ));
+            ),
+        ],
+      ),
+    );
+
+    final searchBar = Material(
+      color: colors.surface,
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: colors.outlineVariant)),
+      child: InkWell(
+        onTap: search,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Row(children: [
+            Icon(Icons.search, size: 21, color: colors.onSurfaceVariant),
+            const SizedBox(width: 10),
+            Expanded(
+                child: Text(l10n.searchBooksOrNotes,
+                    style:
+                        TextStyle(fontSize: 14, color: colors.onSurfaceVariant),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis)),
+          ]),
+        ),
+      ),
+    );
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): search,
+        const SingleActivator(LogicalKeyboardKey.keyF, meta: true): search,
+      },
+      child: Focus(
+        autofocus: true,
+        child: LayoutBuilder(builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 640;
+          return Scaffold(
+            appBar: AppBar(
+              forceMaterialTransparency: true,
+              automaticallyImplyLeading: false,
+              titleSpacing: constraints.maxWidth < 390 ? 14 : 20,
+              centerTitle: false,
+              title: Row(children: [
+                Flexible(
+                    child: Text(l10n.navBarBookshelf,
+                        style: const TextStyle(
+                            fontSize: 23, fontWeight: FontWeight.w600),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis)),
+                if (wide) ...[
+                  const SizedBox(width: 24),
+                  Flexible(
+                      flex: 3,
+                      child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 440),
+                          child: searchBar)),
+                ],
+              ]),
+              actions: [
+                const SyncButton(),
+                if (!wide && !list)
+                  IconButton(
+                      icon: const Icon(Icons.search),
+                      tooltip: l10n.searchBooksOrNotes,
+                      onPressed: search),
+                IconButton(
+                  icon: Icon(list
+                      ? Icons.grid_view_outlined
+                      : Icons.view_list_outlined),
+                  tooltip:
+                      list ? l10n.bookshelfShowGrid : l10n.bookshelfShowList,
+                  onPressed: () {
+                    resetScroll();
+                    prefs.bookshelfListView = !list;
+                  },
+                ),
+                IconButton(
+                    icon: const Icon(Icons.add),
+                    tooltip: l10n.bookshelfAddBooks,
+                    onPressed: _importBook),
+                const SizedBox(width: 4),
+              ],
+            ),
+            body: SafeArea(
+              top: false,
+              bottom: false,
+              child: Column(children: [
+                if (!wide && list)
+                  Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 4),
+                      child: searchBar),
+                Expanded(child: body),
+              ]),
+            ),
+          );
+        }),
+      ),
+    );
   }
 }
 
@@ -668,17 +742,32 @@ class _StatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: FilterChip(
-        labelPadding: const EdgeInsets.all(0),
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        label: Text(label),
+    final colors = Theme.of(context).colorScheme;
+    return Semantics(
         selected: selected,
-        onSelected: (_) => onTap(),
-        backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
-        checkmarkColor: Theme.of(context).colorScheme.primary,
-      ),
-    );
+        child: TextButton(
+          onPressed: onTap,
+          style: TextButton.styleFrom(
+            minimumSize: const Size(44, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            foregroundColor:
+                selected ? colors.primary : colors.onSurfaceVariant,
+            shape: const RoundedRectangleBorder(),
+          ),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+                border: Border(
+                    bottom: BorderSide(
+                        color: selected ? colors.primary : Colors.transparent,
+                        width: 2))),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 5),
+              child: Text(label,
+                  style: TextStyle(
+                      fontWeight:
+                          selected ? FontWeight.w600 : FontWeight.normal)),
+            ),
+          ),
+        ));
   }
 }

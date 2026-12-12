@@ -1,0 +1,316 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/hint_key.dart';
+import 'package:anx_reader/enums/sort_field.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/current_reading_state.dart';
+import 'package:anx_reader/models/sync_state_model.dart';
+import 'package:anx_reader/models/tag.dart';
+import 'package:anx_reader/models/tb_group.dart';
+import 'package:anx_reader/page/home_page/bookshelf_page.dart';
+import 'package:anx_reader/page/search/search_page.dart';
+import 'package:anx_reader/providers/book_filters.dart';
+import 'package:anx_reader/providers/book_list.dart';
+import 'package:anx_reader/providers/current_reading.dart';
+import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/providers/tags.dart';
+import 'package:anx_reader/providers/tb_groups.dart';
+import 'package:anx_reader/service/book_player/local_book_chapter.dart';
+import 'package:anx_reader/widgets/bookshelf/book_item.dart';
+import 'package:anx_reader/widgets/bookshelf/book_opened_folder.dart';
+import 'package:anx_reader/widgets/bookshelf/continue_reading_card.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart' as app;
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _OfflineSync extends Notifier<SyncStateModel> implements Sync {
+  @override
+  SyncStateModel build() => Sync().build();
+  int downloads = 0;
+  @override
+  Future<bool> downloadBook(Book book) async {
+    downloads++;
+    return false;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Books extends BookList {
+  _Books(this.books);
+  final List<Book> books;
+  int? moved;
+  int? target;
+  @override
+  Future<List<List<Book>>> build() async {
+    final filter = ref.watch(readingStatusFilterNotifierProvider);
+    return groupBooks(books
+        .where((book) => switch (filter) {
+              ReadingStatusFilter.none => true,
+              ReadingStatusFilter.reading => book.readingPercentage == .41,
+              ReadingStatusFilter.finished => book.readingPercentage == 1,
+              ReadingStatusFilter.notStarted => book.readingPercentage == 0,
+            })
+        .toList());
+  }
+
+  @override
+  Future<void> refresh() async => state = AsyncData(await build());
+  @override
+  void updateBook(Book book) {}
+  @override
+  void moveBook(Book data, int groupId) {
+    moved = data.id;
+    target = groupId;
+  }
+}
+
+class _Tags extends TagList {
+  @override
+  Future<List<Tag>> build() async => [];
+}
+
+class _Groups extends GroupDao {
+  @override
+  Future<List<TbGroup>> build() async =>
+      [const TbGroup(id: 5, name: 'Fiction')];
+}
+
+Book _book(int id, {double progress = .41, int group = 0}) =>
+    Book.mock().copyWith(
+      id: id,
+      title: 'Book $id with an unusually long title for a narrow screen',
+      author: 'Writer $id',
+      updateTime: DateTime(2026, 1, 31 - id),
+      filePath: 'file/t$id.epub',
+      groupId: group,
+      readingPercentage: progress,
+      lastReadPosition: progress > 0 ? 'cfi$id' : '',
+    );
+
+Future<_Books> _open(WidgetTester tester, List<Book> books,
+    {double width = 390, double scale = 1}) async {
+  tester.view.physicalSize = Size(width, 940);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final shelf = _Books(books);
+  await tester.pumpWidget(ProviderScope(
+    overrides: [
+      syncProvider.overrideWith(_OfflineSync.new),
+      syncV2ReportProvider.overrideWith((ref) async => null),
+      bookListProvider.overrideWith(() => shelf),
+      tagListProvider.overrideWith(_Tags.new),
+      groupDaoProvider.overrideWith(_Groups.new),
+    ],
+    child: app.ChangeNotifierProvider.value(
+      value: Prefs(),
+      child: MaterialApp(
+        locale: const Locale('en'),
+        supportedLocales: L10n.supportedLocales,
+        localizationsDelegates: L10n.localizationsDelegates,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        home: const BookshelfPage(),
+      ),
+    ),
+  ));
+  await tester.pumpAndSettle();
+  return shelf;
+}
+
+void main() {
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    Prefs().setShowHint(HintKey.dragAndDropToCreateFolder, false);
+  });
+
+  test('chapter label is local and only matches the exact book and location',
+      () async {
+    final book = _book(10);
+    await LocalBookChapter.save(book, 'Chapter 4');
+    expect(LocalBookChapter.read(book), 'Chapter 4');
+    expect(
+        LocalBookChapter.read(book.copyWith(lastReadPosition: 'new')), isNull);
+    expect(
+        LocalBookChapter.read(book.copyWith(filePath: 'replacement')), isNull);
+    expect(
+        (await Prefs().buildPrefsBackupMap())
+            .keys
+            .where((k) => k.startsWith('localBookChapter.')),
+        isEmpty);
+  });
+
+  testWidgets(
+      'a fresh import does not displace a saved position and list filters show all matches',
+      (tester) async {
+    final book = _book(2);
+    await LocalBookChapter.save(book, 'Chapter 4');
+    await _open(tester, [_book(1, progress: 0), book, _book(3, progress: 1)]);
+    expect(find.text('Chapter 4'), findsOneWidget);
+    expect(find.text('Download to device'), findsOneWidget);
+    expect(find.byType(BookItem), findsNWidgets(3));
+    await tester.tap(find.byTooltip('Switch to list view'));
+    await tester.pumpAndSettle();
+    expect(Prefs().bookshelfListView, isTrue);
+    expect(find.byType(ContinueReadingCard), findsNothing);
+    expect(find.text('Writer 2  ·  EPUB'), findsOneWidget);
+    await tester.tap(find.text('Finished'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BookItem), findsOneWidget);
+    expect(find.text('100%'), findsOneWidget);
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BookItem), findsNWidgets(3));
+  });
+
+  testWidgets('no duplicate or empty section for one book', (tester) async {
+    await _open(tester, [_book(4)]);
+    expect(find.byType(BookItem), findsOneWidget);
+    expect(find.text('Other books'), findsNothing);
+  });
+
+  testWidgets('custom sorting keeps all books in the grid', (tester) async {
+    await _open(tester, [_book(1), _book(2)]);
+    expect(find.byType(ContinueReadingCard), findsOneWidget);
+    await tester.tap(find.byTooltip('Sort'));
+    await tester.pumpAndSettle();
+    // CheckedPopupMenuItem routes pointer events around the label.
+    await tester.tapAt(tester.getCenter(find.text('Title')));
+    await tester.pumpAndSettle();
+    expect(Prefs().sortField, SortFieldEnum.title);
+    expect(find.byType(ContinueReadingCard), findsNothing);
+    expect(find.byType(BookItem), findsNWidgets(2));
+  });
+
+  testWidgets('latest reader label is available before the exit cache write',
+      (tester) async {
+    final book = _book(1);
+    final shelf = await _open(tester, [book]);
+    final container =
+        ProviderScope.containerOf(tester.element(find.byType(BookItem)));
+    final reader = container.read(currentReadingProvider.notifier);
+    reader.start(CurrentReadingState(
+        book: book, cfi: book.lastReadPosition, chapterTitle: 'New position'));
+    reader.finish();
+    await shelf.refresh();
+    await tester.pumpAndSettle();
+    expect(find.text('New position'), findsOneWidget);
+    expect(LocalBookChapter.read(book), isNull);
+  });
+
+  testWidgets('a new folder import does not promote older books in the folder',
+      (tester) async {
+    await _open(tester,
+        [_book(1, progress: 0, group: 5), _book(2), _book(3, group: 5)]);
+    expect(
+        tester
+            .widget<ContinueReadingCard>(find.byType(ContinueReadingCard))
+            .title,
+        _book(2).title);
+  });
+
+  testWidgets('grouped recent stays in the folder on desktop', (tester) async {
+    await _open(tester, [_book(1, group: 5), _book(2, group: 5)], width: 1100);
+    expect(tester.getSize(find.byType(ContinueReadingCard)).width,
+        lessThanOrEqualTo(680));
+    await tester.tap(find.text('Fiction'));
+    await tester.pumpAndSettle();
+    expect(
+        find.descendant(
+            of: find.byType(BookOpenedFolder), matching: find.byType(BookItem)),
+        findsNWidgets(2));
+  });
+
+  testWidgets(
+      'narrow screen, long titles, missing covers and large type in both views',
+      (tester) async {
+    await _open(
+        tester, [_book(1), _book(2, progress: 1), _book(3, progress: 0)],
+        width: 320, scale: 2);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byTooltip('Switch to list view'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('empty shelf offers import and no resume section',
+      (tester) async {
+    await _open(tester, [], width: 320, scale: 2);
+    expect(find.text('Import books'), findsOneWidget);
+    expect(find.byType(ContinueReadingCard), findsNothing);
+  });
+
+  testWidgets('a failed download leaves the reader closed and allows retry',
+      (tester) async {
+    await _open(tester, [_book(1)]);
+    final container =
+        ProviderScope.containerOf(tester.element(find.byType(BookItem)));
+    final sync = container.read(syncProvider.notifier) as _OfflineSync;
+    for (final count in [1, 2]) {
+      await tester.tap(find.byType(ContinueReadingCard));
+      await tester.pumpAndSettle();
+      expect(sync.downloads, count);
+      expect(find.text('Download to device'), findsOneWidget);
+    }
+  });
+
+  testWidgets(
+      'list shows saved PDF page and keyboard search opens the existing search page',
+      (tester) async {
+    Prefs().bookshelfListView = true;
+    await _open(
+        tester,
+        [
+          _book(1).copyWith(
+              filePath: 'file/t.pdf', lastReadPosition: 'epubcfi(/6/46)')
+        ],
+        width: 1000);
+    expect(find.text('Current Page 23'), findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPage), findsOneWidget);
+    expect(tester.widget<TextField>(find.byType(TextField)).focusNode?.hasFocus,
+        isTrue);
+  });
+
+  testWidgets('filters with no matches keep controls available',
+      (tester) async {
+    Prefs().bookshelfListView = true;
+    await _open(tester, [_book(1, progress: 0)]);
+    await tester.tap(find.text('Finished'));
+    await tester.pumpAndSettle();
+    expect(find.text('No books match these filters'), findsOneWidget);
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BookItem), findsOneWidget);
+  });
+
+  for (final list in [true, false]) {
+    testWidgets(
+        'long press and drop creates a folder in ${list ? 'list' : 'cover'} view',
+        (tester) async {
+      Prefs().bookshelfListView = list;
+      final shelf = await _open(tester, [_book(1), _book(2)]);
+      final source = tester.getCenter(find.byType(BookItem).first);
+      final destination = tester.getCenter(find.byType(BookItem).last);
+      final gesture = await tester.startGesture(source);
+      await tester.pump(const Duration(milliseconds: 400));
+      await gesture.moveTo(destination);
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(shelf.moved, 1);
+      expect(shelf.target, 2);
+    });
+  }
+}

@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
@@ -31,7 +29,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
-import 'package:iconsx_plus/iconsx_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 WebViewEnvironment? webViewEnvironment;
@@ -132,30 +129,30 @@ class _HomePageState extends ConsumerState<HomePage> {
   Widget build(BuildContext context) {
     List<Map<String, dynamic>> navBarItems = [
       {
-        'icon': EvaIcons.book_open,
+        'icon': Icons.auto_stories_outlined,
         'label': L10n.of(context).navBarBookshelf,
         'identifier': 'bookshelf'
       },
       if (Prefs().bottomNavigatorShowStatistics)
         {
-          'icon': Icons.show_chart,
+          'icon': Icons.bar_chart_rounded,
           'label': L10n.of(context).navBarStatistics,
           'identifier': 'statistics'
         },
       if (Prefs().bottomNavigatorShowAI && EnvVar.enableAIFeature)
         {
-          'icon': Icons.auto_awesome,
+          'icon': Icons.auto_awesome_outlined,
           'label': L10n.of(context).navBarAI,
           'identifier': 'ai'
         },
       if (Prefs().bottomNavigatorShowNote)
         {
-          'icon': Icons.note,
+          'icon': Icons.sticky_note_2_outlined,
           'label': L10n.of(context).navBarNotes,
           'identifier': 'notes'
         },
       {
-        'icon': EvaIcons.settings_2,
+        'icon': Icons.settings_outlined,
         'label': L10n.of(context).navBarSettings,
         'identifier': 'settings'
       },
@@ -204,12 +201,16 @@ class _HomePageState extends ConsumerState<HomePage> {
       );
     }).toList();
 
-    List<BottomNavigationBarItem> bottomBarItems = navBarItems.map((item) {
-      return BottomNavigationBarItem(
-        icon: Icon(item['icon'] as IconData),
-        label: item['label'] as String,
-      );
-    }).toList();
+    final colors = Theme.of(context).colorScheme;
+    final destinations = navBarItems
+        .map((item) => NavigationDestination(
+              icon: Icon(item['icon'] as IconData,
+                  size: 22, color: colors.onSurfaceVariant),
+              selectedIcon: Icon(item['icon'] as IconData,
+                  size: 22, color: colors.onPrimaryContainer),
+              label: item['label'] as String,
+            ))
+        .toList();
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -223,11 +224,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                   bottom: false,
                   child: FilledContainer(
                     margin: const EdgeInsets.all(16),
-                    color: ElevationOverlay.applySurfaceTint(
-                      Theme.of(context).colorScheme.surface,
-                      Theme.of(context).colorScheme.primary,
-                      3,
-                    ),
+                    color: colors.surfaceContainer,
                     radius: 20,
                     child: SafeArea(
                       child: NavigationRail(
@@ -267,7 +264,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           return Scaffold(
             extendBody: true,
             body: BottomBar(
-              width: 330,
+              width: (constraints.maxWidth - 24).clamp(0, 420).toDouble(),
               body: (_, controller) =>
                   pages(currentIndex, constraints, controller),
               hideOnScroll: Prefs().autoHideBottomBar,
@@ -280,36 +277,35 @@ class _HomePageState extends ConsumerState<HomePage> {
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(500),
               ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(32),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 10.0, sigmaY: 10.0),
-                  child: Container(
-                    height: 64,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .surfaceContainer
-                          .withAlpha(123),
-                      borderRadius: BorderRadius.circular(32),
-                      border: Border.all(
-                        color: Theme.of(context).colorScheme.outline,
-                        width: 0.5,
-                      ),
-                    ),
-                    child: BottomNavigationBar(
-                      selectedFontSize: 12,
-                      enableFeedback: true,
-                      type: BottomNavigationBarType.fixed,
-                      landscapeLayout:
-                          BottomNavigationBarLandscapeLayout.linear,
-                      currentIndex: currentIndex,
-                      onTap: (int index) => onBottomTap(index, false),
-                      items: bottomBarItems,
-                      backgroundColor: Colors.transparent,
-                      elevation: 0,
-                      // height: 64,
-                    ),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainer,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: colors.outlineVariant),
+                ),
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeBottom: true,
+                  child: NavigationBar(
+                    height: 66,
+                    backgroundColor: Colors.transparent,
+                    elevation: 0,
+                    indicatorColor: colors.primaryContainer,
+                    labelTextStyle: WidgetStateProperty.resolveWith((states) =>
+                        TextStyle(
+                            fontSize: 12,
+                            color: states.contains(WidgetState.selected)
+                                ? colors.primary
+                                : colors.onSurfaceVariant,
+                            fontWeight: states.contains(WidgetState.selected)
+                                ? FontWeight.w600
+                                : FontWeight.normal)),
+                    animationDuration: Prefs().eInkMode
+                        ? Duration.zero
+                        : const Duration(milliseconds: 180),
+                    selectedIndex: currentIndex,
+                    onDestinationSelected: (index) => onBottomTap(index, false),
+                    destinations: destinations,
                   ),
                 ),
               ),

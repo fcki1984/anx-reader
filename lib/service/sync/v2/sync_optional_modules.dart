@@ -8,7 +8,6 @@ import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
-import 'package:anx_reader/utils/log/common.dart';
 import 'package:crypto/crypto.dart';
 import 'package:langchain_core/chat_models.dart';
 
@@ -67,6 +66,7 @@ class SyncOptionalModules {
   /// Device-specific layout & reading appearance preferences (OFF by default
   /// so phones and tablets keep independent font sizes/margins/layouts).
   static const Set<String> appearanceSettingKeys = {
+    'bookshelfListView',
     'themeMode',
     'themeColor',
     'trueDarkMode',
@@ -102,27 +102,25 @@ class SyncOptionalModules {
     required SyncMetaStore metaStore,
     required String localDeviceId,
     required List<String> remoteDeviceIds,
+    Set<String> expectedRemoteDeviceIds = const {},
     required Map<int, String> localBookIdToKey,
     required Map<String, int> bookKeyToLocalId,
     Future<List<AiChatHistoryEntry>> Function()? readLocalHistory,
-    Future<void> Function(List<AiChatHistoryEntry> entries)? replaceLocalHistory,
+    Future<void> Function(List<AiChatHistoryEntry> entries)?
+        replaceLocalHistory,
   }) async {
-    final readHistoryFn = readLocalHistory ?? AiHistoryStore.readHistory;
-    final replaceHistoryFn =
-        replaceLocalHistory ?? AiHistoryStore.replaceAllHistory;
-
-    final localEntries = await readHistoryFn();
+    final snapshot =
+        readLocalHistory == null ? await AiHistoryStore.readForSync() : null;
+    final localEntries = snapshot?.entries ?? await readLocalHistory!();
     final tombstones = await _loadAiTombstones(metaStore);
     final prevIds = await _loadAiLastIds(metaStore);
+    final lastHash = await metaStore.getKv(_kvAiLastHash);
 
-    // Detect conversations deleted locally since the last AI sync.
-    final currentLocalIds = localEntries.map((e) => e.id).toSet();
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    for (final oldId in prevIds) {
-      if (!currentLocalIds.contains(oldId)) {
-        tombstones[oldId] = (tombstones[oldId] ?? 0) > nowMs
-            ? tombstones[oldId]!
-            : nowMs;
+    // Missing cache entries are never evidence of deletion.
+    for (final event
+        in snapshot?.deletes.entries ?? const <MapEntry<String, int>>[]) {
+      if (event.value > (tombstones[event.key] ?? 0)) {
+        tombstones[event.key] = event.value;
       }
     }
     // If a conversation was re-created/updated later than its tombstone, lift it.
@@ -144,70 +142,64 @@ class SyncOptionalModules {
       );
     }
 
-    // Pull other devices' ai_history.json files and merge deterministically.
+    // Keep the only cloud copy of a conversation even when this device has
+    // evicted it locally. Last IDs are a hint to fetch our old snapshot only.
+    final devices = remoteDeviceIds.toSet()..remove(localDeviceId);
+    if (prevIds.any((id) => !merged.containsKey(id)) ||
+        (prevIds.isEmpty && lastHash != null)) {
+      devices.add(localDeviceId);
+    }
     var localChanged = false;
-    for (final devId in remoteDeviceIds) {
-      if (devId == localDeviceId) continue;
-      Uint8List? rawBytes;
-      try {
-        rawBytes = await client.readBytes(
-          'anx/sync_v2/devices/$devId/ai_history.json',
-        );
-      } catch (e) {
-        AnxLog.warning('SyncV2: failed to read AI history for $devId: $e');
-        continue;
+    for (final devId in devices) {
+      final decoded = await _readOptionalFile(
+        client,
+        devId,
+        'ai_history.json',
+        requiredFile: expectedRemoteDeviceIds.contains(devId),
+      );
+      if (decoded == null) continue;
+      final remoteItems = decoded['conversations'];
+      final remoteTombstones = decoded['tombstones'];
+      if (remoteItems is! List ||
+          (remoteTombstones != null && remoteTombstones is! Map)) {
+        throw const FormatException('Invalid AI history snapshot');
       }
-      if (rawBytes == null || rawBytes.isEmpty) continue;
-      try {
-        final decoded = jsonDecode(utf8.decode(rawBytes));
-        if (decoded is! Map) continue;
-
-        final remoteTombstones = decoded['tombstones'];
-        if (remoteTombstones is Map) {
-          for (final t in remoteTombstones.entries) {
-            final ts = (t.value as num?)?.toInt() ?? 0;
-            if (ts > (tombstones[t.key.toString()] ?? 0)) {
-              tombstones[t.key.toString()] = ts;
-            }
+      if (remoteTombstones is Map) {
+        for (final t in remoteTombstones.entries) {
+          final ts = (t.value as num?)?.toInt() ?? 0;
+          if (ts > (tombstones[t.key.toString()] ?? 0)) {
+            tombstones[t.key.toString()] = ts;
           }
         }
+      }
 
-        final remoteItems = decoded['conversations'];
-        if (remoteItems is List) {
-          for (final item in remoteItems) {
-            if (item is! Map) continue;
-            final map = item.map((k, v) => MapEntry(k.toString(), v));
-            final parsed = AiChatHistoryEntry.fromJson(map);
-            if (parsed.id.isEmpty) continue;
-            final rBookKey = map['bookKey']?.toString();
-            final mappedBookId = (rBookKey != null && rBookKey.isNotEmpty)
-                ? bookKeyToLocalId[rBookKey]
-                : parsed.bookId;
-            final remapped = parsed.copyWith(bookId: mappedBookId);
+      for (final item in remoteItems) {
+        final parsed = AiChatHistoryEntry.fromSyncJson(item);
+        final rBookKey = item['bookKey']?.toString();
+        final mappedBookId = (rBookKey != null && rBookKey.isNotEmpty)
+            ? bookKeyToLocalId[rBookKey]
+            : parsed.bookId;
+        final remapped = parsed.copyWith(bookId: mappedBookId);
 
-            final deletedAt = tombstones[remapped.id];
-            if (deletedAt != null && deletedAt >= remapped.updatedAt) {
-              continue;
-            }
-
-            final existing = merged[remapped.id];
-            if (existing == null) {
-              merged[remapped.id] = _SyncedAiConversation(
-                entry: remapped,
-                bookKey: rBookKey,
-              );
-              localChanged = true;
-            } else if (_shouldPreferIncomingAi(existing.entry, remapped)) {
-              merged[remapped.id] = _SyncedAiConversation(
-                entry: remapped,
-                bookKey: rBookKey ?? existing.bookKey,
-              );
-              localChanged = true;
-            }
-          }
+        final deletedAt = tombstones[remapped.id];
+        if (deletedAt != null && deletedAt >= remapped.updatedAt) {
+          continue;
         }
-      } catch (e) {
-        AnxLog.warning('SyncV2: invalid AI history JSON for $devId: $e');
+
+        final existing = merged[remapped.id];
+        if (existing == null) {
+          merged[remapped.id] = _SyncedAiConversation(
+            entry: remapped,
+            bookKey: rBookKey,
+          );
+          localChanged = true;
+        } else if (_shouldPreferIncomingAi(existing.entry, remapped)) {
+          merged[remapped.id] = _SyncedAiConversation(
+            entry: remapped,
+            bookKey: rBookKey ?? existing.bookKey,
+          );
+          localChanged = true;
+        }
       }
     }
 
@@ -226,14 +218,8 @@ class SyncOptionalModules {
       localChanged = true;
     }
 
-    // Persist merged list locally if changed.
     final sortedMerged = merged.values.toList()
       ..sort((a, b) => b.entry.updatedAt.compareTo(a.entry.updatedAt));
-    if (localChanged) {
-      await replaceHistoryFn(
-        sortedMerged.map((e) => e.entry).toList(growable: false),
-      );
-    }
 
     // Build sanitized own payload and upload ONLY if hash changed.
     final sanitizedConversations = sortedMerged.map((item) {
@@ -254,8 +240,6 @@ class SyncOptionalModules {
     };
     final encoded = jsonEncode(payload);
     final hash = sha256.convert(utf8.encode(encoded)).toString();
-    final lastHash = await metaStore.getKv(_kvAiLastHash);
-
     if (hash != lastHash) {
       await client.writeBytesAtomic(
         'anx/sync_v2/devices/$localDeviceId/ai_history.json',
@@ -269,7 +253,35 @@ class SyncOptionalModules {
       _kvAiLastIds,
       jsonEncode(sortedMerged.map((e) => e.entry.id).toList()),
     );
+    // Apply the cache limit only after all conversations are backed up.
+    final entries = localChanged
+        ? sortedMerged.map((e) => e.entry).toList(growable: false)
+        : null;
+    if (snapshot != null) {
+      await AiHistoryStore.completeSync(snapshot: snapshot, entries: entries);
+    } else if (entries != null) {
+      await (replaceLocalHistory ?? AiHistoryStore.replaceAllHistory)(entries);
+    }
     return hash;
+  }
+
+  static Future<Map<String, dynamic>?> _readOptionalFile(
+    SyncClientBase client,
+    String deviceId,
+    String filename, {
+    required bool requiredFile,
+  }) async {
+    final bytes =
+        await client.readBytes('anx/sync_v2/devices/$deviceId/$filename');
+    if (bytes == null) {
+      if (requiredFile) throw StateError('Missing published $filename');
+      return null;
+    }
+    final decoded = jsonDecode(utf8.decode(bytes));
+    if (decoded is! Map<String, dynamic>) {
+      throw FormatException('Invalid $filename');
+    }
+    return decoded;
   }
 
   static bool _shouldPreferIncomingAi(
@@ -381,6 +393,7 @@ class SyncOptionalModules {
     required HlcClock clock,
     required String localDeviceId,
     required List<String> remoteDeviceIds,
+    Set<String> expectedRemoteDeviceIds = const {},
     required bool syncGeneral,
     required bool syncApiKeys,
     required bool syncAppearance,
@@ -406,28 +419,18 @@ class SyncOptionalModules {
     final remoteEntriesList = <Map<String, dynamic>>[];
     for (final devId in remoteDeviceIds) {
       if (devId == localDeviceId) continue;
-      Uint8List? rawBytes;
-      try {
-        rawBytes = await client.readBytes(
-          'anx/sync_v2/devices/$devId/settings.json',
-        );
-      } catch (e) {
-        AnxLog.warning('SyncV2: failed to read settings for $devId: $e');
-        // A failed read is not an empty cloud. Retry without publishing defaults.
-        rethrow;
+      final decoded = await _readOptionalFile(
+        client,
+        devId,
+        'settings.json',
+        requiredFile: expectedRemoteDeviceIds.contains(devId),
+      );
+      if (decoded == null) continue;
+      final entries = decoded['entries'];
+      if (entries is! Map<String, dynamic>) {
+        throw const FormatException('Invalid settings snapshot');
       }
-      if (rawBytes == null || rawBytes.isEmpty) continue;
-      try {
-        final decoded = jsonDecode(utf8.decode(rawBytes));
-        if (decoded is Map && decoded['entries'] is Map) {
-          remoteEntriesList.add(
-            (decoded['entries'] as Map)
-                .map((k, v) => MapEntry(k.toString(), v)),
-          );
-        }
-      } catch (e) {
-        AnxLog.warning('SyncV2: invalid settings JSON for $devId: $e');
-      }
+      remoteEntriesList.add(entries);
     }
 
     // Prefs backups are flat. Older adapters wrap the typed entries.
