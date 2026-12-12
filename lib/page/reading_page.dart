@@ -21,11 +21,13 @@ import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/ai/ai_stream.dart';
+import 'package:anx_reader/widgets/ai/ask_book_sheet.dart';
 import 'package:anx_reader/widgets/reading_page/notes_widget.dart';
 import 'package:anx_reader/models/reading_time.dart';
 import 'package:anx_reader/widgets/reading_page/progress_widget.dart';
@@ -526,6 +528,9 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   Future<void> onLoadEnd() async {
+    if (EnvVar.enableAIFeature && BookIndex.supports(_book)) {
+      unawaited(BookIndex.instance.warmUp(_book));
+    }
     if (Prefs().autoSummaryPreviousContent) {
       final delayLevel = Prefs().autoSummaryDelayLevel;
       final now = DateTime.now();
@@ -718,6 +723,16 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     }
   }
 
+  Future<void> _askThisBook() async {
+    final passage = await showAskBookSheet(context, _book);
+    if (!mounted || passage == null) return;
+    hideBottomBar();
+    final found = await epubPlayerKey.currentState?.showBookPassage(passage);
+    if (mounted && found != true) {
+      AnxToast.show(L10n.of(context).bookPassageUnavailable);
+    }
+  }
+
   void updateState() {
     if (mounted) {
       setState(() {
@@ -789,6 +804,12 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                     },
                   ),
                   actions: [
+                    if (EnvVar.enableAIFeature && BookIndex.supports(_book))
+                      IconButton(
+                        tooltip: L10n.of(context).askThisBook,
+                        icon: const Icon(Icons.question_answer_outlined),
+                        onPressed: _askThisBook,
+                      ),
                     if (EnvVar.enableAIFeature) aiButton,
                     IconButton(
                       icon: const Icon(Icons.copy),

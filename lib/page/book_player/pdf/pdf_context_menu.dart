@@ -5,10 +5,13 @@ import 'package:anx_reader/constants/note_annotations.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/enums/search_display_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
+import 'package:anx_reader/widgets/ai/inline_companion.dart';
 import 'package:anx_reader/widgets/book_share/excerpt_share_service.dart';
 import 'package:anx_reader/widgets/context_menu/reader_note_menu.dart';
 import 'package:anx_reader/widgets/context_menu/search_menu.dart';
@@ -153,7 +156,7 @@ class PdfContextMenuOverlay extends StatefulWidget {
   final bool isCrossPageSelection;
   final ValueChanged<BookNote> onNoteSaved;
   final ValueChanged<BookNote> onNoteDeleted;
-  final ValueChanged<String> onAskAi;
+  final ValueChanged<AiReadingQuoteContext> onAskAi;
   final Future<void> Function(String anchorCfi) onNarrateFromHere;
   final VoidCallback onDismiss;
 
@@ -173,6 +176,22 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
   bool _showTranslation = false;
   bool _showSearch = false;
   bool _showNoteEditor = false;
+  bool _showCompanion = false;
+
+  AiReadingQuoteContext get _quote => AiReadingQuoteContext(
+    selectedText: widget.selectedText,
+    bookId: widget.book.id,
+    bookTitle: widget.book.title,
+    chapterTitle: widget.chapterTitle,
+    cfi: widget.anchorCfi,
+    existingNoteId: _noteId,
+    pageNumber: PdfLocator.decodeSelectionAnchor(widget.anchorCfi)?.startPage,
+  );
+
+  void _expand(AiReadingQuoteContext quote) {
+    widget.onDismiss();
+    widget.onAskAi(quote);
+  }
 
   @override
   void initState() {
@@ -311,7 +330,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
       topSafeInset: mediaQuery.padding.top,
       bottomSafeInset: mediaQuery.padding.bottom,
       keyboardInset: keyboardInset,
-      preferredPanelHeight: hasExpandedPanel ? 260.0 : 120.0,
+      preferredPanelHeight: _showCompanion ? 350.0 : (hasExpandedPanel ? 260.0 : 120.0),
     );
 
     final bool canAnnotate =
@@ -337,7 +356,16 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                 maxWidth: placement.maxWidth,
                 maxHeight: placement.maxHeight,
               ),
-              child: Column(
+              child: _showCompanion
+                  ? InlineCompanion(
+                      book: widget.book,
+                      quote: _quote,
+                      contextText: widget.contextText,
+                      onNoteSaved: canAnnotate ? widget.onNoteSaved : null,
+                      onExpand: _expand,
+                      onClose: widget.onDismiss,
+                    )
+                  : Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -363,6 +391,19 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                                 );
                                 AnxToast.show(l10n.notesPageCopied);
                                 widget.onDismiss();
+                              },
+                            ),
+                          if (EnvVar.enableAIFeature)
+                            _actionItem(
+                              icon: EvaIcons.message_circle_outline,
+                              label: l10n.navBarAI,
+                              onTap: () {
+                                if (widget.selectedText.trim().isEmpty ||
+                                    PdfLocator.decodeRegionAnchor(widget.anchorCfi) != null) {
+                                  _expand(_quote);
+                                } else {
+                                  setState(() => _showCompanion = true);
+                                }
                               },
                             ),
                           _actionItem(
@@ -434,16 +475,6 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                                   (_) => _noteMenuKey.currentState
                                       ?.showNoteDialog(saved.id!),
                                 );
-                              },
-                            ),
-                          if (EnvVar.enableAIFeature)
-                            _actionItem(
-                              icon: EvaIcons.message_circle_outline,
-                              label: l10n.navBarAI,
-                              onTap: () {
-                                final text = widget.selectedText;
-                                widget.onDismiss();
-                                widget.onAskAi(text);
                               },
                             ),
                           _actionItem(

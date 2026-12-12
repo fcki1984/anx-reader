@@ -1301,6 +1301,13 @@ class Prefs extends ChangeNotifier {
     return prefs.getBool('syncAiHistory') ?? false;
   }
 
+  set syncBookMemory(bool status) {
+    prefs.setBool('syncBookMemory', status);
+    notifyListeners();
+  }
+
+  bool get syncBookMemory => prefs.getBool('syncBookMemory') ?? false;
+
   set syncGeneralSettings(bool status) {
     prefs.setBool('syncGeneralSettings', status);
     notifyListeners();

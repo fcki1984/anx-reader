@@ -134,6 +134,7 @@ export class FixedLayout extends HTMLElement {
         iframe.setAttribute('part', 'filter')
         parent.append(element)
         if (!src) return { blank: true, element, iframe }
+        iframe.dataset.sectionIndex = index
         return new Promise(resolve => {
             const onload = () => {
                 iframe.removeEventListener('load', onload)
@@ -810,7 +811,7 @@ export class FixedLayout extends HTMLElement {
     getContents() {
         return Array.from(this.#root.querySelectorAll('iframe'), frame => ({
             doc: frame.contentDocument,
-            // TODO: index, overlayer
+            index: Number(frame.dataset.sectionIndex),
         }))
     }
     destroy() {

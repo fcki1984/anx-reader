@@ -41,6 +41,20 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
   final Set<String> dirs = <String>{};
   final Map<String, String> etags = <String, String>{};
   int _rev = 0;
+  bool failNextManifestWrite = false;
+
+  @override
+  Future<RemoteTransferMetadata?> writeBytesAtomic(
+    String path,
+    Uint8List data, {
+    CancelToken? cancelToken,
+  }) async {
+    if (failNextManifestWrite && path.endsWith('/manifest.json')) {
+      failNextManifestWrite = false;
+      throw const SocketException('Interrupted manifest upload');
+    }
+    return super.writeBytesAtomic(path, data, cancelToken: cancelToken);
+  }
 
   String _norm(String raw) => raw.replaceAll('\\', '/').replaceAll(RegExp(r'^/+|/+$'), '');
 
@@ -613,6 +627,131 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         await dbA.close();
         await metaA.close();
       }
+    });
+
+    test('Retry publishes the first and updated manifest for a cached peer',
+        () async {
+      final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'devA.db'));
+      final dbB = await _openTempAnxDb(p.join(tempRoot.path, 'devB.db'));
+      final metaA = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'a.db'));
+      final metaB = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'b.db'));
+      addTearDown(dbA.close);
+      addTearDown(dbB.close);
+      addTearDown(metaA.close);
+      addTearDown(metaB.close);
+
+      const options = SyncV2Options(
+        enableCalibreBridge: false,
+        computeMissingMd5: false,
+      );
+      Future<SyncV2RunResult> syncA() => SyncV2Engine(metaStore: metaA)
+          .runMetadataSync(client: server, localDb: dbA, options: options);
+      Future<num> syncB() async {
+        final result = await SyncV2Engine(metaStore: metaB)
+            .runMetadataSync(client: server, localDb: dbB, options: options);
+        expect(result.success, isTrue);
+        return (await dbB.query('tb_books')).single['reading_percentage'] as num;
+      }
+
+      await _insertBookRow(
+        dbA,
+        title: 'Book',
+        filePath: 'file/book.epub',
+        md5: 'md5_book',
+        position: 'cfi_start',
+        percentage: 0.1,
+      );
+      final root = 'anx/sync_v2/devices/${await metaA.getOrCreateDeviceId()}';
+      final state = '$root/state.json';
+      final manifest = '$root/manifest.json';
+
+      Future<void> interruptAndRetry() async {
+        final oldManifest = server.etags[manifest];
+        final oldState = server.etags[state];
+        server.failNextManifestWrite = true;
+        final failed = await syncA();
+        expect(failed.success, isFalse);
+        expect(failed.errorMessage, contains('Interrupted manifest upload'));
+        final newState = server.etags[state];
+        expect(newState, isNotNull);
+        expect(newState, isNot(oldState));
+        expect(server.etags[manifest], oldManifest);
+        if (oldManifest != null) {
+          expect(await syncB(), 0.1, reason: 'B still uses its cached state');
+        }
+
+        await metaA.close();
+        final retry = await syncA();
+        expect(retry.success, isTrue);
+        expect(retry.remoteStateUploaded, isFalse);
+        expect(server.etags[state], newState);
+        expect(server.etags[manifest], isNotNull);
+        expect(server.etags[manifest], isNot(oldManifest));
+      }
+
+      await interruptAndRetry();
+      expect(await syncB(), 0.1);
+      expect((await syncA()).success, isTrue);
+      // Cache A's post-merge manifest on B before the interrupted update.
+      expect(await syncB(), 0.1);
+      await dbA.update('tb_books', {
+        'reading_percentage': 0.6,
+        'last_read_position': 'cfi_next',
+        'update_time': DateTime.now().toIso8601String(),
+      });
+      await interruptAndRetry();
+      expect(await syncB(), 0.6);
+    });
+
+    test('Retry publishes only the manifest after a settings-only change',
+        () async {
+      final db = await _openTempAnxDb(p.join(tempRoot.path, 'devA.db'));
+      final meta = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'a.db'));
+      addTearDown(db.close);
+      addTearDown(meta.close);
+      var persona = 'scholar';
+      final engine = SyncV2Engine(
+        metaStore: meta,
+        readLocalAiHistory: () async => [],
+        readLocalPrefsBackup: () async => {
+          'entries': {
+            'aiReadingPersona': {'type': 'string', 'value': persona},
+          },
+        },
+      );
+      Future<SyncV2RunResult> sync() => engine.runMetadataSync(
+            client: server,
+            localDb: db,
+            options: const SyncV2Options(
+              enableCalibreBridge: false,
+              computeMissingMd5: false,
+              syncAiHistory: true,
+              syncGeneralSettings: true,
+            ),
+          );
+      final first = await sync();
+      expect(first.success, isTrue);
+      final root = 'anx/sync_v2/devices/${first.deviceId}';
+      final path = '$root/manifest.json';
+      DeviceManifest manifest() => DeviceManifest.fromJson(
+            jsonDecode(utf8.decode(server.files[path]!)) as Map<String, dynamic>,
+          );
+      final initial = manifest();
+      expect(initial.aiHistoryHash, isNotNull);
+      expect(initial.settingsHash, isNotNull);
+
+      persona = 'concise';
+      server.failNextManifestWrite = true;
+      expect((await sync()).success, isFalse);
+      expect(manifest().settingsHash, initial.settingsHash);
+      final uploaded = Map.of(server.etags)..remove(path);
+      expect((await sync()).success, isTrue);
+      expect(manifest().settingsHash, isNot(initial.settingsHash));
+      expect(manifest().aiHistoryHash, initial.aiHistoryHash);
+      expect(Map.of(server.etags)..remove(path), uploaded);
+      final published = Map.of(server.etags);
+      expect((await sync()).success, isTrue);
+      expect(server.etags, published);
     });
 
     test(

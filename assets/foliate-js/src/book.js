@@ -2076,6 +2076,8 @@ window.goToHref = href => reader.view.goTo(href)
 
 window.goToCfi = cfi => reader.view.goTo(cfi)
 
+window.showBookPassage = (cfi, text) => reader.view.showBookPassage(cfi, text)
+
 window.goToPercent = percent => reader.view.goToFraction(percent)
 
 window.nextPage = () => reader.view.next()

@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/pdf_config.dart';
@@ -151,6 +152,7 @@ class PdfTopAppBar extends StatelessWidget {
     required this.onRotateClockwise,
     required this.onOpenThumbnails,
     required this.onStartRegionCapture,
+    required this.onAskThisBook,
     required this.onToggleAiChat,
     required this.onCopyChapterContent,
     required this.onToggleBookmark,
@@ -168,6 +170,7 @@ class PdfTopAppBar extends StatelessWidget {
   final VoidCallback onRotateClockwise;
   final VoidCallback onOpenThumbnails;
   final VoidCallback onStartRegionCapture;
+  final VoidCallback onAskThisBook;
   final VoidCallback onToggleAiChat;
   final VoidCallback onCopyChapterContent;
   final VoidCallback onToggleBookmark;
@@ -221,12 +224,18 @@ class PdfTopAppBar extends StatelessWidget {
           icon: const Icon(Icons.crop),
           onPressed: isDocumentReady ? onStartRegionCapture : null,
         ),
-        if (EnvVar.enableAIFeature)
+        if (EnvVar.enableAIFeature) ...[
+          IconButton(
+            tooltip: l10n.askThisBook,
+            icon: const Icon(Icons.question_answer_outlined),
+            onPressed: isDocumentReady ? onAskThisBook : null,
+          ),
           IconButton(
             tooltip: l10n.aiChat,
             icon: const Icon(Icons.auto_awesome),
             onPressed: onToggleAiChat,
           ),
+        ],
         if (isWide)
           IconButton(
             icon: const Icon(Icons.copy),
@@ -334,7 +343,7 @@ class PdfSelectionMenuHost extends StatefulWidget {
   final String chapterTitle;
   final ValueChanged<BookNote> onNoteSaved;
   final ValueChanged<BookNote> onNoteDeleted;
-  final ValueChanged<String> onAskAi;
+  final ValueChanged<AiReadingQuoteContext> onAskAi;
   final Future<void> Function(String anchorCfi) onNarrateFromHere;
 
   @override
@@ -458,6 +467,7 @@ class _PdfSelectionMenuHostState extends State<PdfSelectionMenuHost> {
 
     return LayoutBuilder(
       builder: (ctx, constraints) => PdfContextMenuOverlay(
+        key: ValueKey((_anchorCfi, _selectedText)),
         book: widget.book,
         chapterTitle: widget.chapterTitle,
         selectedText: _selectedText,

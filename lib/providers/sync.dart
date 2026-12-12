@@ -14,6 +14,7 @@ import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_engine.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
@@ -30,6 +31,7 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/service/notes/notes_json.dart';
+import 'package:anx_reader/service/book_index/book_memory.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -135,6 +137,7 @@ class Sync extends _$Sync {
 
   Future<void> resetSyncV2Metadata() async {
     await _metaStore.resetSyncState();
+    await BookMemory.instance.resetSyncState();
     _lastAutoV2SyncAt = null;
     _hasCompletedInitialFileSyncThisSession = false;
     _lastSyncError = null;
@@ -779,6 +782,7 @@ class Sync extends _$Sync {
       final options = SyncV2Options(
         enableCalibreBridge: Prefs().syncCalibreBridgeEnabled,
         syncAiHistory: Prefs().syncAiHistory,
+        syncBookMemory: Prefs().syncBookMemory,
         syncGeneralSettings: Prefs().syncGeneralSettings,
         syncAiApiKeys: Prefs().syncAiApiKeys,
         syncAppearanceSettings: Prefs().syncAppearanceSettings,
@@ -1327,6 +1331,7 @@ class Sync extends _$Sync {
 
     Future<void> deleteLocalBook() async {
       await io.File(getBasePath(book.filePath)).delete();
+      await BookIndex.instance.remove(book.id);
     }
 
     Future<void> uploadBook() async {

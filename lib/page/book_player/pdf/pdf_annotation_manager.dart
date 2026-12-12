@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:ui' as ui;
 
@@ -127,6 +128,8 @@ class PdfAnnotationManager extends ChangeNotifier {
   PdfSelectionAnchor? _ttsAnchor;
   List<PdfRect> _ttsResolvedRects = const [];
   int? _ttsResolvedPage;
+  PdfAnnotationResolution? _passage;
+  Timer? _passageTimer;
 
   bool get isDisposed => _disposed;
   bool _disposed = false;
@@ -147,6 +150,8 @@ class PdfAnnotationManager extends ChangeNotifier {
     _unresolvedNoteIds.clear();
     _ttsResolvedRects = const [];
     _ttsResolvedPage = null;
+    _passageTimer?.cancel();
+    _passage = null;
     if (!_disposed) notifyListeners();
   }
 
@@ -225,6 +230,18 @@ class PdfAnnotationManager extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// A citation is temporary and never enters the note or TTS collections.
+  void showPassage(PdfAnnotationResolution resolution) {
+    if (_disposed || !resolution.isResolved) return;
+    _passageTimer?.cancel();
+    _passage = resolution;
+    _passageTimer = Timer(const Duration(seconds: 6), () {
+      _passage = null;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
   /// Fetches structured text for [pageNumber] (1-based) using the shared LRU cache
   /// and in-flight task deduplication.
   Future<PdfPageText?> loadPageStructuredText(int pageNumber) async {
@@ -274,6 +291,15 @@ class PdfAnnotationManager extends ChangeNotifier {
     final regionNotes = _regionNotesByPage[pageNumber];
     final hasRegions = regionNotes != null && regionNotes.isNotEmpty;
     final hasTts = _ttsAnchor != null && _ttsAnchor!.containsPage(pageNumber);
+    if (_passage?.pageNumber == pageNumber) {
+      final paint = Paint()..color = Colors.tealAccent.withValues(alpha: 0.4);
+      for (final pdfRect in _passage!.rects) {
+        canvas.drawRect(
+          pdfRect.toRectInDocument(page: page, pageRect: pageRect),
+          paint,
+        );
+      }
+    }
     if (!hasNotes && !hasRegions && !hasTts) return;
 
     if (hasNotes && !_resolvedByPage.containsKey(pageNumber)) {
@@ -442,6 +468,7 @@ class PdfAnnotationManager extends ChangeNotifier {
   Future<PdfAnnotationResolution> resolveLocationForJump(
     String location, {
     BookNote? note,
+    String? expectedContent,
   }) async {
     final maxPage = _document?.pages.length;
     final matchedNote = note ?? _notesByCfi[location];
@@ -556,44 +583,11 @@ class PdfAnnotationManager extends ChangeNotifier {
       );
     }
 
-    if (matchedNote != null) {
-      return _resolveNoteOnPage(
-        matchedNote,
-        anchor,
-        anchor.startPage,
-        pageText,
-      );
-    }
-
-    // Transient search anchor without a persisted BookNote: strictly require
-    // valid UTF-16 bounds within `pageText.fullText`.
-    final fullLen = pageText.fullText.length;
-    if (anchor.startOffset < 0 ||
-        anchor.endOffset <= anchor.startOffset ||
-        anchor.endOffset > fullLen) {
-      return PdfAnnotationResolution(
-        status: PdfAnnotationResolveStatus.notFound,
-        pageNumber: anchor.startPage,
-      );
-    }
-
-    final rects = _computeRectsForRange(
+    return _resolveSinglePage(
+      anchor,
       pageText,
-      anchor.startOffset,
-      anchor.endOffset,
-    );
-    if (rects.isEmpty) {
-      return PdfAnnotationResolution(
-        status: PdfAnnotationResolveStatus.notFound,
-        pageNumber: anchor.startPage,
-      );
-    }
-    return PdfAnnotationResolution(
-      status: PdfAnnotationResolveStatus.exact,
-      pageNumber: anchor.startPage,
-      startOffset: anchor.startOffset,
-      endOffset: anchor.endOffset,
-      rects: rects,
+      note: matchedNote,
+      expectedContent: expectedContent,
     );
   }
 
@@ -845,11 +839,21 @@ class PdfAnnotationManager extends ChangeNotifier {
       );
     }
 
+    return _resolveSinglePage(anchor, pageText, note: note);
+  }
+
+  PdfAnnotationResolution _resolveSinglePage(
+    PdfSelectionAnchor anchor,
+    PdfPageText pageText, {
+    BookNote? note,
+    String? expectedContent,
+  }) {
+    final pageNumber = anchor.startPage;
     final span = resolveSinglePageTextSpan(
       fullText: pageText.fullText,
       startOffset: anchor.startOffset,
       endOffset: anchor.endOffset,
-      expectedContent: note.content,
+      expectedContent: expectedContent ?? note?.content ?? '',
     );
 
     if (!span.isResolved) {
@@ -1050,6 +1054,7 @@ class PdfAnnotationManager extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _passageTimer?.cancel();
     _generation++;
     _document = null;
     _textCache.clear();

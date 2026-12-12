@@ -1,5 +1,12 @@
 {
   "@@locale": "en",
+  "inlineCompanionExample": "Example",
+  "inlineCompanionAsk": "Ask about this passage",
+  "inlineCompanionExpand": "Open full chat",
+  "inlineCompanionSend": "Send question",
+  "inlineCompanionEmpty": "No answer received. Please try again.",
+  "inlineCompanionSaveFailed": "Couldn’t save the note. Try again.",
+  "inlineCompanionConsent": "Your selection and the surrounding passages will be sent to your chosen AI provider when you ask a question.",
   "appName": "Anx Reader",
   "appAbout": "About Anx Reader",
   "appVersion": "Version",
@@ -1137,6 +1144,8 @@
   "syncV2CalibreRescanTitle": "Rescan Calibre / database7.db",
   "syncV2AiHistoryTitle": "Sync AI Chat History",
   "syncV2AiHistorySubtitle": "Merge conversations across devices linked by book fingerprint",
+  "syncV2BookMemoryTitle": "Sync Book Memory",
+  "syncV2BookMemorySubtitle": "Reuse chapter summaries across devices. Book memory excludes source text and search indexes.",
   "syncV2GeneralSettingsTitle": "Sync General & AI Preferences",
   "syncV2GeneralSettingsSubtitle": "Personas, custom prompts, translation & TTS preferences",
   "syncV2IncludeApiKeysTitle": "Include AI & Translation API Keys",
@@ -1177,5 +1186,29 @@
         "type": "String"
       }
     }
-  }
+  },
+  "bookPassageUnavailable": "Could not locate this passage. Try searching again.",
+  "bookMemoryWriteError": "Could not save this summary.",
+  "askThisBook": "Ask this book",
+  "bookAskHint": "Keyword or question",
+  "bookLocal": "Search locally",
+  "bookAsk": "Ask AI",
+  "bookSemantic": "Semantic search",
+  "bookSemanticNotice": "The selected service will receive your query and all text from this book, which may incur fees. Vectors are cached on this device.",
+  "bookModel": "Embedding model",
+  "bookConfigure": "Configure an OpenAI-compatible provider in AI settings first.",
+  "bookNoMatches": "No matching passages. Try a different keyword.",
+  "bookNoText": "No text to index. For a scanned page, select a region and use OCR.",
+  "bookIndexError": "Could not index this book. Check the local file.",
+  "bookEmbedError": "Semantic search failed. Check the provider and embedding model, or search locally.",
+  "bookAiError": "No answer received. Check your AI settings.",
+  "bookNoSources": "No verifiable citations in the answer. Check the passages below.",
+  "bookSources": "Passages",
+  "bookSummary": "Chapter summary",
+  "bookPageSummary": "Page summary",
+  "bookFromMemory": "Saved summary",
+  "bookSearching": "Searching the book…",
+  "bookThinking": "Generating…",
+  "bookVectors": "Passages embedded",
+  "bookTooLong": "This chapter is too long to summarize in one request. Select a passage instead."
 }

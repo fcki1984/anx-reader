@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/page/home_page.dart';
 import 'package:anx_reader/page/reading_page.dart';
@@ -49,6 +50,46 @@ class BookContentSearchRepository {
     final book = await _resolveBook(input.bookId);
     AnxLog.info(
         'BookContentSearchRepository: Starting search for book=${book.id}, keyword="$keyword"');
+
+    if (BookIndex.supports(book) && cancelToken?.isCancelled != true) {
+      final timer = Stopwatch()..start();
+      try {
+        final hits = await BookIndex.instance
+            .search(book, keyword, limit: input.resolvedMaxResults())
+            .timeout(_searchTimeout);
+        final maxChars = input.resolvedMaxCharacters();
+        if (hits.isNotEmpty && cancelToken?.isCancelled != true) {
+          return {
+            'bookId': book.id,
+            'bookTitle': book.title,
+            'keyword': keyword,
+            'searchDurationMs': timer.elapsedMilliseconds,
+            'completed': hits.length < input.resolvedMaxResults(),
+            'status': hits.length < input.resolvedMaxResults()
+                ? 'completed'
+                : 'result_limit_reached',
+            'results': [
+              for (final hit in hits)
+                _SearchResult(
+                  chapterTitle: hit.chapter,
+                  chapterCfi: hit.locator,
+                  matches: [
+                    _SearchMatch(
+                      cfi: hit.locator,
+                      pre: '',
+                      match: _SearchMatch._sanitizeSnippet(hit.text, maxChars),
+                      post: '',
+                    )
+                  ],
+                ).toMap(),
+            ],
+          };
+        }
+      } catch (e) {
+        AnxLog.info(
+            'Book index unavailable; using reader search (${e.runtimeType})');
+      }
+    }
 
     if (book.isPdf) {
       return PdfBackgroundSearchService.search(

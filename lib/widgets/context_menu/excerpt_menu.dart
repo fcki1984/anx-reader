@@ -4,7 +4,6 @@ import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/enums/search_display_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
-import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
@@ -26,6 +25,7 @@ class ExcerptMenu extends StatefulWidget {
   final bool footnote;
   final BoxDecoration decoration;
   final Function() toggleTranslationMenu;
+  final VoidCallback openCompanion;
   final void Function({bool? show}) toggleReaderNoteMenu;
   final void Function({bool? show, String? query}) toggleSearchMenu;
   final Future<void> Function(int noteId) openReaderNoteMenu;
@@ -42,6 +42,7 @@ class ExcerptMenu extends StatefulWidget {
     required this.footnote,
     required this.decoration,
     required this.toggleTranslationMenu,
+    required this.openCompanion,
     required this.toggleReaderNoteMenu,
     required this.toggleSearchMenu,
     required this.openReaderNoteMenu,
@@ -279,6 +280,13 @@ class ExcerptMenuState extends State<ExcerptMenu> {
             icon: const Icon(EvaIcons.copy),
             text: L10n.of(context).contextMenuCopy,
           ),
+          if (EnvVar.enableAIFeature && widget.annoContent.trim().isNotEmpty)
+            IconAndText(
+              compact: true,
+              onTap: widget.openCompanion,
+              icon: const Icon(EvaIcons.message_circle_outline),
+              text: L10n.of(context).navBarAI,
+            ),
           // Web search
           IconAndText(
             compact: true,
@@ -357,32 +365,6 @@ class ExcerptMenuState extends State<ExcerptMenu> {
               },
               icon: const Icon(EvaIcons.edit_2_outline),
               text: L10n.of(context).contextMenuWriteIdea,
-            ),
-          // AI chat
-          if (EnvVar.enableAIFeature)
-            IconAndText(
-              compact: true,
-              onTap: () {
-                widget.onClose();
-                final key = readingPageKey.currentState;
-                final player = epubPlayerKey.currentState;
-                if (key != null) {
-                  final quote = AiReadingQuoteContext(
-                    selectedText: widget.annoContent,
-                    bookId: player?.book.id,
-                    bookTitle: player?.book.title,
-                    chapterTitle: player?.chapterTitle,
-                    cfi: widget.annoCfi,
-                    existingNoteId: noteId ?? widget.id,
-                  );
-                  key.showAiChat(
-                    quoteContext: quote,
-                    sendImmediate: false,
-                  );
-                }
-              },
-              icon: const Icon(EvaIcons.message_circle_outline),
-              text: L10n.of(context).navBarAI,
             ),
           // share
           IconAndText(

@@ -27,6 +27,7 @@ import 'package:anx_reader/providers/book_toc.dart';
 import 'package:anx_reader/providers/bookmark.dart';
 import 'package:anx_reader/providers/chapter_content_bridge.dart';
 import 'package:anx_reader/providers/current_reading.dart';
+import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
@@ -275,6 +276,18 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   void goToHref(String href) => webViewController.execute("goToHref('$href')");
 
   void goToCfi(String cfi) => webViewController.execute("goToCfi('$cfi')");
+
+  Future<bool> showBookPassage(BookPassage passage) async {
+    try {
+      final result = await webViewController.callAsyncJavaScript(
+        functionBody: 'return window.showBookPassage('
+            '${jsonEncode(passage.locator)}, ${jsonEncode(passage.text)})',
+      );
+      return result.value == true || result.value == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
 
   void addAnnotation(BookNote bookNote) {
     final noteContent =

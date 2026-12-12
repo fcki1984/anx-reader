@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/widgets/ai/inline_companion.dart';
 import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:anx_reader/widgets/context_menu/excerpt_menu.dart';
 import 'package:anx_reader/widgets/context_menu/reader_note_menu.dart';
@@ -297,6 +299,7 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
   late bool _showTranslationMenu;
   bool _showReaderNoteMenu = false;
   bool _showSearchMenu = false;
+  bool _showCompanion = false;
   String _searchQuery = '';
   bool _waitingForFirstMeasurement = true;
   late BoxConstraints _menuConstraints;
@@ -494,6 +497,47 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
     _scheduleRecalculate();
   }
 
+  void _openCompanion() {
+    epubPlayerKey.currentState?.setSelectionClearLocked(true);
+    readingPageKey.currentState?.releaseReaderFocusForChrome();
+    setState(() => _showCompanion = true);
+    _scheduleRecalculate();
+  }
+
+  Widget _buildCompanion() {
+    final player = epubPlayerKey.currentState;
+    if (player == null) return const SizedBox.shrink();
+    return NotificationListener<SizeChangedLayoutNotification>(
+      onNotification: (_) {
+        _scheduleRecalculate();
+        return false;
+      },
+      child: SizeChangedLayoutNotifier(
+        child: InlineCompanion(
+          book: player.book,
+          quote: AiReadingQuoteContext(
+            selectedText: widget.annoContent,
+            bookId: player.book.id,
+            bookTitle: player.book.title,
+            chapterTitle: player.chapterTitle,
+            cfi: widget.annoCfi,
+            existingNoteId: _noteId,
+          ),
+          contextText: widget.contextText,
+          onClose: widget.onClose,
+          onNoteSaved: widget.footnote ? null : (note) {
+            _noteId = note.id;
+            player.addAnnotation(note);
+          },
+          onExpand: (quote) {
+            widget.onClose();
+            readingPageKey.currentState?.showAiChat(quoteContext: quote);
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Positioned(
@@ -503,7 +547,7 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
         child: Stack(
           children: [
             GestureDetector(
-              onTap: widget.onClose,
+              onTap: _showCompanion ? null : widget.onClose,
               child: IgnorePointer(
                 ignoring: _waitingForFirstMeasurement,
                 child: Opacity(
@@ -512,7 +556,7 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                     key: _menuKey,
                     color: Colors.transparent,
                     constraints: _menuConstraints,
-                    child: AxisFlex(
+                    child: _showCompanion ? _buildCompanion() : AxisFlex(
                       axis: flipAxis(widget.axis),
                       reverse: _reverse,
                       mainAxisSize: MainAxisSize.min,
@@ -532,6 +576,7 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                                   footnote: widget.footnote,
                                   decoration: widget.decoration,
                                   toggleTranslationMenu: _toggleTranslationMenu,
+                                  openCompanion: _openCompanion,
                                   toggleReaderNoteMenu: _toggleReaderNoteMenu,
                                   toggleSearchMenu: _toggleSearchMenu,
                                   openReaderNoteMenu: _openReaderNoteMenu,

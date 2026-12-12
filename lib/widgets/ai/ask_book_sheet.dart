@@ -1,0 +1,417 @@
+import 'dart:async';
+
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/index.dart';
+import 'package:anx_reader/service/ai/langchain_runner.dart';
+import 'package:anx_reader/service/book_index/book_answer.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_reader/service/book_index/book_memory.dart';
+import 'package:anx_reader/service/book_index/embedding_client.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:langchain_core/chat_models.dart';
+
+Future<BookPassage?> showAskBookSheet(BuildContext context, Book book) =>
+    showModalBottomSheet<BookPassage>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 720),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+        child: FractionallySizedBox(
+            heightFactor: .89, child: AskBookSheet(book: book)),
+      ),
+    );
+
+class AskBookSheet extends ConsumerStatefulWidget {
+  const AskBookSheet({super.key, required this.book});
+  final Book book;
+  @override
+  ConsumerState<AskBookSheet> createState() => _AskBookSheetState();
+}
+
+class _AskBookSheetState extends ConsumerState<AskBookSheet> {
+  final _query = TextEditingController();
+  final _scroll = ScrollController();
+  final _index = BookIndex.instance;
+  List<BookPassage> _sources = [];
+  String _answer = '';
+  String? _notice;
+  String? _status;
+  bool _isSummary = false;
+  AiProvider? _provider;
+  String _model = 'text-embedding-3-small';
+  EmbeddingClient? _client;
+  CancelableLangchainRunner? _runner;
+  StreamSubscription<String>? _stream;
+  int _request = 0;
+
+  bool _active(int id) => mounted && id == _request;
+  void _stop() {
+    _request++;
+    _client?.cancel();
+    _client = null;
+    _runner?.cancel();
+    _runner = null;
+    _stream?.cancel();
+    _stream = null;
+    _status = null;
+  }
+
+  @override
+  void dispose() {
+    _stop();
+    _query.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _configure() async {
+    if (_provider != null) {
+      setState(() => _provider = null);
+      return;
+    }
+    final providers = ref
+        .read(aiProvidersProvider)
+        .where((p) =>
+            p.enabled && p.protocol == AiProtocol.openai && p.hasValidKey)
+        .toList();
+    final l = L10n.of(context);
+    if (providers.isEmpty) {
+      setState(() => _notice = l.bookConfigure);
+      return;
+    }
+    var selected = providers.first;
+    var name = _model;
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+            builder: (ctx, refresh) => AlertDialog(
+                    title: Text(l.bookSemantic),
+                    scrollable: true,
+                    content: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Text(l.bookSemanticNotice),
+                      const SizedBox(height: 12),
+                      DropdownButton<AiProvider>(
+                        isExpanded: true,
+                        value: selected,
+                        items: [
+                          for (final p in providers)
+                            DropdownMenuItem(
+                                value: p,
+                                child: Text(p.title,
+                                    overflow: TextOverflow.ellipsis))
+                        ],
+                        onChanged: (p) {
+                          if (p != null) refresh(() => selected = p);
+                        },
+                      ),
+                      Text(Uri.tryParse(selected.url)?.host ?? ''),
+                      TextFormField(
+                          initialValue: name,
+                          onChanged: (s) => refresh(() => name = s.trim()),
+                          decoration: InputDecoration(labelText: l.bookModel)),
+                    ]),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: Text(l.commonCancel)),
+                      FilledButton(
+                          onPressed: name.isEmpty
+                              ? null
+                              : () => Navigator.pop(ctx, true),
+                          child: Text(l.commonOk)),
+                    ])));
+    if (ok == true && mounted)
+      setState(() {
+        _provider = selected;
+        _model = name;
+        _notice = null;
+      });
+  }
+
+  int _begin(String label, {bool summary = false}) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    _stop();
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() {
+      _isSummary = summary;
+      _status = label;
+      _answer = '';
+      _notice = null;
+      if (!summary) _sources = [];
+    });
+    return _request;
+  }
+
+  Future<void> _search({required bool ask, bool semantic = false}) async {
+    final query = _query.text.trim();
+    if (query.isEmpty) return;
+    final l = L10n.of(context);
+    final locale = Localizations.localeOf(context).toLanguageTag();
+    final id = _begin(l.bookSearching);
+    try {
+      if (semantic && _provider != null)
+        _client = EmbeddingClient(_provider!, _model);
+      final passages = await _index
+          .search(widget.book, query, semantic: _client, onProgress: (count) {
+        if (_active(id)) setState(() => _status = '${l.bookVectors} · $count');
+      });
+      if (!_active(id)) return;
+      _client?.cancel();
+      _client = null;
+      setState(() {
+        _sources = passages;
+        _status = null;
+        if (passages.isEmpty) _notice = l.bookNoMatches;
+      });
+      if (ask && passages.isNotEmpty) {
+        _generate(id, bookQuestion(query, passages, locale));
+      }
+    } catch (e) {
+      if (_active(id))
+        setState(() {
+          _stop();
+          _notice = e is NoBookText
+              ? l.bookNoText
+              : semantic
+                  ? l.bookEmbedError
+                  : l.bookIndexError;
+        });
+    }
+  }
+
+  Future<void> _summarize(BookPassage passage) async {
+    final l = L10n.of(context);
+    final locale = Localizations.localeOf(context).toLanguageTag();
+    final id = _begin(l.bookSearching, summary: true);
+    try {
+      final key = await _index.ensure(widget.book);
+      final chapter = await _index.chapter(key, passage.locator);
+      if (!_active(id)) return;
+      final digest = key.split(':').last;
+      final entry = summaryKey(chapter.first, locale);
+      final cached = await BookMemory.instance.read(digest, entry);
+      if (!_active(id)) return;
+      if (cached != null) {
+        setState(() {
+          _answer = cached;
+          _notice = l.bookFromMemory;
+          _status = null;
+        });
+      } else if (chapter.fold<int>(0, (n, p) => n + p.text.length) > 24000) {
+        setState(() {
+          _status = null;
+          _notice = l.bookTooLong;
+        });
+      } else {
+        _generate(id, summaryPrompt(chapter, locale),
+            onAnswer: (answer) =>
+                BookMemory.instance.write(digest, entry, answer));
+      }
+    } catch (_) {
+      if (_active(id))
+        setState(() {
+          _status = null;
+          _notice = l.bookIndexError;
+        });
+    }
+  }
+
+  void _generate(int id, String prompt,
+      {Future<void> Function(String)? onAnswer}) {
+    final l = L10n.of(context);
+    setState(() => _status = l.bookThinking);
+    _runner = CancelableLangchainRunner();
+    _stream = aiGenerateStream([ChatMessage.humanText(prompt)],
+            ref: ref, runner: _runner)
+        .listen(
+            (value) {
+              if (_active(id)) setState(() => _answer = value);
+            },
+            onError: (Object error) {
+              if (_active(id))
+                setState(() {
+                  _status = null;
+                  _notice = l.bookAiError;
+                });
+            },
+            cancelOnError: true,
+            onDone: () async {
+              if (!_active(id)) return;
+              if (_answer.trim().isEmpty ||
+                  _answer.startsWith('Error:') ||
+                  _answer == 'AI service not configured') {
+                setState(() {
+                  _answer = '';
+                  _notice = l.bookAiError;
+                  _status = null;
+                });
+                return;
+              }
+              setState(() {
+                _status = null;
+                if (!_isSummary &&
+                    !citationParts(_answer, _sources.length)
+                        .any((p) => p.index != null)) _notice = l.bookNoSources;
+              });
+              if (onAnswer != null) {
+                try {
+                  await onAnswer(_answer);
+                } catch (_) {
+                  if (_active(id))
+                    setState(() => _notice = l.bookMemoryWriteError);
+                }
+              }
+            });
+  }
+
+  void _open(BookPassage p) => Navigator.pop(context, p);
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    final theme = Theme.of(context);
+    final busy = _status != null;
+    return SafeArea(
+        top: false,
+        child: ListView(
+            controller: _scroll,
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            children: [
+              Row(children: [
+                Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Text(l.askThisBook, style: theme.textTheme.titleLarge),
+                      Text(widget.book.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall),
+                    ])),
+                IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    tooltip:
+                        MaterialLocalizations.of(context).closeButtonTooltip,
+                    icon: const Icon(Icons.close)),
+              ]),
+              const SizedBox(height: 16),
+              TextField(
+                  controller: _query,
+                  minLines: 1,
+                  maxLines: 3,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: busy ? null : (_) => _search(ask: false),
+                  decoration: InputDecoration(
+                      hintText: l.bookAskHint,
+                      border: const OutlineInputBorder(),
+                      isDense: true)),
+              const SizedBox(height: 8),
+              Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    OutlinedButton.icon(
+                        icon: const Icon(Icons.search),
+                        label: Text(l.bookLocal),
+                        onPressed: busy ? null : () => _search(ask: false)),
+                    FilledButton.icon(
+                        icon: const Icon(Icons.auto_awesome_outlined),
+                        label: Text(l.bookAsk),
+                        onPressed: busy
+                            ? null
+                            : () => _search(
+                                ask: true, semantic: _provider != null)),
+                    if (busy)
+                      IconButton(
+                          onPressed: () => setState(_stop),
+                          tooltip: l.commonCancel,
+                          icon: const Icon(Icons.stop_circle_outlined)),
+                  ]),
+              Row(children: [
+                Expanded(
+                    child: Text(
+                        _provider == null
+                            ? l.bookSemantic
+                            : '${l.bookSemantic} · ${_provider!.title}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis)),
+                Switch(
+                    value: _provider != null,
+                    onChanged: busy ? null : (_) => _configure()),
+              ]),
+              if (_provider != null)
+                Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton.icon(
+                        icon: const Icon(Icons.manage_search),
+                        label: Text(l.bookSemantic),
+                        onPressed: busy
+                            ? null
+                            : () => _search(ask: false, semantic: true))),
+              if (busy) ...[
+                const LinearProgressIndicator(),
+                const SizedBox(height: 8),
+                Text(_status!, style: theme.textTheme.bodySmall),
+              ],
+              if (_notice != null)
+                Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(_notice!)),
+              if (_answer.isNotEmpty)
+                Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: _isSummary
+                        ? SelectableText(_answer)
+                        : Text.rich(
+                            TextSpan(children: [
+                              for (final part
+                                  in citationParts(_answer, _sources.length))
+                                if (part.index == null)
+                                  TextSpan(text: part.text)
+                                else
+                                  WidgetSpan(
+                                      alignment: PlaceholderAlignment.middle,
+                                      child: InkWell(
+                                        onTap: () =>
+                                            _open(_sources[part.index!]),
+                                        child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 4, vertical: 2),
+                                            child: Text(part.text,
+                                                style: TextStyle(
+                                                    color: theme
+                                                        .colorScheme.primary,
+                                                    fontWeight:
+                                                        FontWeight.bold))),
+                                      )),
+                            ]),
+                            style: theme.textTheme.bodyLarge)),
+              if (_sources.isNotEmpty) ...[
+                const Divider(),
+                Text(l.bookSources, style: theme.textTheme.titleSmall),
+                for (final (i, p) in _sources.indexed)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('[${i + 1}] ${p.chapter}',
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(p.text,
+                        maxLines: 3, overflow: TextOverflow.ellipsis),
+                    onTap: () => _open(p),
+                    trailing: IconButton(
+                        tooltip: widget.book.isPdf
+                            ? l.bookPageSummary
+                            : l.bookSummary,
+                        onPressed: busy ? null : () => _summarize(p),
+                        icon: const Icon(Icons.summarize_outlined)),
+                  ),
+              ]
+            ]));
+  }
+}

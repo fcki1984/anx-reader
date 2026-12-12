@@ -70,6 +70,7 @@ export class View extends HTMLElement {
   #tocProgress
   #pageProgress
   #searchResults = new Map()
+  #clearPassage
   #index
   isFixedLayout = false
   lastLocation
@@ -140,6 +141,7 @@ export class View extends HTMLElement {
     }
   }
   close() {
+    this.#clearPassage?.()
     this.renderer?.destroy()
     this.renderer?.remove()
     this.#sectionProgress = null
@@ -461,6 +463,37 @@ export class View extends HTMLElement {
       console.error(e)
       console.error(`Could not go to ${target}`)
     }
+  }
+  async showBookPassage(cfi, text) {
+    this.#clearPassage?.()
+    const target = await this.goTo(cfi)
+    if (!target?.anchor) return false
+    const content = this.renderer.getContents().find(x => x.index === target.index)
+    if (!content?.doc) return false
+    const range = target.anchor(content.doc)
+    if (!range || range.collapsed) return false
+    // The local index skips hidden elements between the two CFI endpoints.
+    const fragment = range.cloneContents()
+    for (const el of fragment.querySelectorAll('script, style, template, noscript, nav, [hidden], [style]'))
+      if (el.matches('script, style, template, noscript, nav, [hidden]')
+        || el.style?.display === 'none' || el.style?.visibility === 'hidden') el.remove()
+    const normalize = value => value.replace(/\s+/gu, '')
+    if (normalize(fragment.textContent) !== normalize(text)) return false
+
+    // Fixed-layout pages have no annotation layer. Keep the temporary layer
+    // separate from notes, search results and the active narration sentence.
+    const overlayer = content.overlayer ?? new Overlayer(content.doc)
+    const key = SEARCH_PREFIX + 'passage'
+    overlayer.add(key, range, Overlayer.highlight, { color: '#39c5bb' })
+    if (!content.overlayer) content.doc.documentElement.append(overlayer.element)
+    const timer = setTimeout(() => this.#clearPassage?.(), 6000)
+    this.#clearPassage = () => {
+      clearTimeout(timer)
+      overlayer.remove(key)
+      if (!content.overlayer) overlayer.element.remove()
+      this.#clearPassage = null
+    }
+    return true
   }
   async goToFraction(frac) {
     const [index, anchor] = this.#sectionProgress.getSection(frac)

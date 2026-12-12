@@ -1,0 +1,184 @@
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
+
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
+import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:anx_reader/utils/log/common.dart';
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+import 'package:pdfrx/pdfrx.dart';
+
+import 'book_passage.dart';
+import 'embedding_client.dart';
+import 'epub_extractor.dart';
+import 'passage_store.dart';
+
+export 'book_passage.dart';
+
+Future<T> _withStore<T>(T Function(PassageStore) task) async {
+  final path = p.join((await getAnxCacheDir()).path, 'book_index.db');
+  return Isolate.run(() {
+    final store = PassageStore(path);
+    try {
+      return task(store);
+    } finally {
+      store.close();
+    }
+  });
+}
+
+class BookIndex {
+  BookIndex._();
+  static final instance = BookIndex._();
+
+  static bool supports(Book book) =>
+      book.isPdf || book.filePath.toLowerCase().endsWith('.epub');
+
+  final _inFlight = <int, Future<String>>{};
+  final _fingerprints = <int, ({String stamp, String digest})>{};
+
+  Future<void> warmUp(Book book) async {
+    if (!supports(book)) return;
+    try {
+      await ensure(book);
+    } catch (e) {
+      AnxLog.warning(
+          'Book index unavailable for ${book.id} (${e.runtimeType})');
+    }
+  }
+
+  Future<String> ensure(Book book) {
+    final id = book.id;
+    return _inFlight.putIfAbsent(
+        id,
+        () => _prepare(book).whenComplete(() {
+              _inFlight.remove(id);
+            }));
+  }
+
+  Future<String> _prepare(Book book) async {
+    if (!supports(book)) throw UnsupportedError('Book format');
+    final file = File(book.fileFullPath);
+    final stat = await file.stat();
+    if (stat.type != FileSystemEntityType.file)
+      throw const FileSystemException('Book not downloaded');
+    final stamp =
+        '${file.path}:${stat.modified.microsecondsSinceEpoch}:${stat.size}:${book.md5}';
+    var cached = _fingerprints[book.id];
+    if (cached == null || cached.stamp != stamp) {
+      cached = (
+        stamp: stamp,
+        digest: (await md5.bind(file.openRead()).first).toString()
+      );
+      _fingerprints[book.id] = cached;
+    }
+    final key = '${book.id}:${cached.digest}';
+    if (!await _withStore((store) => store.hasBook(key))) {
+      final passages = book.isPdf
+          ? await _extractPdf(file.path)
+          : await extractEpub(file.path);
+      if (passages.isEmpty) throw const NoBookText();
+      await _withStore((store) => store.replace(key, passages));
+    }
+    return key;
+  }
+
+  Future<void> remove(int id) async {
+    _fingerprints.remove(id);
+    try {
+      await _inFlight[id];
+    } catch (_) {
+      // A file can be deleted while extraction is in progress.
+    }
+    try {
+      await _withStore((store) => store.removeBook(id));
+    } catch (e) {
+      AnxLog.warning('Could not clear index for $id (${e.runtimeType})');
+    }
+  }
+
+  Future<List<BookPassage>> nearby(Book book, String selected,
+      {String? locator}) async {
+    if (!supports(book)) return const [];
+    try {
+      final key = await ensure(book);
+      return await _withStore(
+          (store) => store.nearby(key, selected, locator: locator));
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<BookPassage>> chapter(String key, String locator) =>
+      _withStore((store) => store.chapter(key, locator));
+
+  Future<List<BookPassage>> search(Book book, String query,
+      {int limit = 8,
+      EmbeddingClient? semantic,
+      void Function(int)? onProgress}) async {
+    final key = await ensure(book);
+    final model = semantic?.key;
+    List<double>? probe;
+    if (semantic != null && model != null) {
+      probe = (await semantic.embed([query])).single;
+      var count = 0;
+      while (true) {
+        final batch = await _withStore(
+            (store) => store.missingVectors(key, model, limit: 16));
+        if (batch.isEmpty) break;
+        final vectors = await semantic.embed(batch.map((p) => p.text).toList());
+        if (vectors.any((v) => v.length != probe!.length))
+          throw const FormatException('Embedding dimensions');
+        await _withStore(
+            (store) => store.saveVectors(key, model, batch, vectors));
+        count += batch.length;
+        onProgress?.call(count);
+      }
+    }
+    return _withStore((store) =>
+        store.search(key, query, limit: limit, vector: probe, model: model));
+  }
+}
+
+class NoBookText implements Exception {
+  const NoBookText();
+}
+
+Future<List<BookPassage>> _extractPdf(String path) async {
+  await pdfrxFlutterInitialize();
+  final document =
+      await PdfDocument.openFile(path, useProgressiveLoading: true);
+  try {
+    final result = <BookPassage>[];
+    for (final (i, page) in document.pages.indexed) {
+      final text = (await page.loadStructuredText(ensureLoaded: true)).fullText;
+      result.addAll(splitPdfText(text, i + 1));
+    }
+    return result;
+  } finally {
+    await document.dispose();
+  }
+}
+
+Iterable<BookPassage> splitPdfText(String text, int page) sync* {
+  int start = 0;
+  while (start < text.length) {
+    int end = math.min(start + 600, text.length);
+    if (end < text.length) {
+      final boundary = text.lastIndexOf(RegExp(r'[。！？.!?\n]'), end - 1);
+      if (boundary >= start + 300) end = boundary + 1;
+      if (text.codeUnitAt(end - 1) >> 10 == 0x36) end--;
+    }
+    final chunk = text.substring(start, end);
+    if (chunk.trim().isNotEmpty) {
+      yield BookPassage(
+          text: chunk,
+          chapter: 'Page $page',
+          locator: PdfLocator.encodeSelectionAnchor(
+              startPage: page, startOffset: start, endOffset: end));
+    }
+    start = end;
+  }
+}

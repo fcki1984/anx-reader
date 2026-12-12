@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+typedef InlineCompanionTurn = ({String question, String answer});
+
 /// Active scope mode toggled by the user in the AI reading bar.
 enum AiContextScope {
   free,
@@ -20,6 +22,8 @@ class AiReadingQuoteContext {
     this.cfi,
     this.pageNumber,
     this.existingNoteId,
+    this.inlineTurns = const [],
+    this.inlineDraft = '',
   });
 
   final String? selectedText;
@@ -30,6 +34,8 @@ class AiReadingQuoteContext {
   final String? cfi;
   final int? pageNumber;
   final int? existingNoteId;
+  final List<InlineCompanionTurn> inlineTurns;
+  final String inlineDraft;
 
   bool get hasText => selectedText != null && selectedText!.trim().isNotEmpty;
   bool get hasImage => imageBytes != null && imageBytes!.isNotEmpty;
@@ -74,6 +80,8 @@ class AiReadingQuoteContext {
     String? cfi,
     int? pageNumber,
     int? existingNoteId,
+    List<InlineCompanionTurn>? inlineTurns,
+    String? inlineDraft,
     bool clearImage = false,
   }) {
     return AiReadingQuoteContext(
@@ -85,6 +93,8 @@ class AiReadingQuoteContext {
       cfi: cfi ?? this.cfi,
       pageNumber: pageNumber ?? this.pageNumber,
       existingNoteId: existingNoteId ?? this.existingNoteId,
+      inlineTurns: inlineTurns ?? this.inlineTurns,
+      inlineDraft: inlineDraft ?? this.inlineDraft,
     );
   }
 }

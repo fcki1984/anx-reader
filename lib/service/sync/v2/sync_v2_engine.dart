@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/book_index/book_memory.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/v2/book_memory_sync.dart';
 import 'package:anx_reader/service/sync/v2/calibre_db_bridge.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
@@ -18,6 +20,7 @@ class SyncV2Options {
   const SyncV2Options({
     this.enableCalibreBridge = true,
     this.syncAiHistory = false,
+    this.syncBookMemory = false,
     this.syncGeneralSettings = false,
     this.syncAiApiKeys = false,
     this.syncAppearanceSettings = false,
@@ -27,6 +30,7 @@ class SyncV2Options {
 
   final bool enableCalibreBridge;
   final bool syncAiHistory;
+  final bool syncBookMemory;
   final bool syncGeneralSettings;
   final bool syncAiApiKeys;
   final bool syncAppearanceSettings;
@@ -74,6 +78,7 @@ class SyncV2RunResult {
 class SyncV2Engine {
   SyncV2Engine({
     required this.metaStore,
+    this.bookMemory,
     Future<List<AiChatHistoryEntry>> Function()? readLocalAiHistory,
     Future<void> Function(List<AiChatHistoryEntry> entries)?
         replaceLocalAiHistory,
@@ -85,6 +90,7 @@ class SyncV2Engine {
         _applyLocalPrefsEntries = applyLocalPrefsEntries;
 
   final SyncMetaStore metaStore;
+  final BookMemory? bookMemory;
   final Future<List<AiChatHistoryEntry>> Function()? _readLocalAiHistory;
   final Future<void> Function(List<AiChatHistoryEntry> entries)?
       _replaceLocalAiHistory;
@@ -93,6 +99,7 @@ class SyncV2Engine {
       _applyLocalPrefsEntries;
 
   static const String _kvLastStateHash = 'v2_last_uploaded_state_hash';
+  static const String _kvLastManifest = 'v2_last_published_manifest';
   static const String _kvLastSyncIso = 'v2_last_sync_iso';
 
   /// Runs a full fast-channel Sync v2 cycle (metadata + optional modules +
@@ -134,6 +141,7 @@ class SyncV2Engine {
 
       final cachedDevices = await metaStore.loadRemoteDevices();
       final remoteSnapshots = <DeviceStateSnapshot>[];
+      final remoteMemoryHashes = <String, Map<String, String>>{};
 
       for (final otherId in remoteDeviceIds) {
         final snapshot = await _loadOrFetchRemoteDeviceState(
@@ -141,6 +149,7 @@ class SyncV2Engine {
           otherDeviceId: otherId,
           cached: cachedDevices[otherId],
           clock: clock,
+          memoryHashes: options.syncBookMemory ? remoteMemoryHashes : null,
         );
         if (snapshot != null) {
           remoteSnapshots.add(snapshot);
@@ -242,9 +251,10 @@ class SyncV2Engine {
         remoteStateUploaded = true;
       }
 
-      // 9. Optional modules (AI history & grouped settings).
+      // 9. Optional modules.
       String? aiHash;
       String? settingsHash;
+      Map<String, String> bookMemoryHashes = const {};
       final localRawAfter = outcome.localDbChanged
           ? await SqliteSnapshotCodec.extractRawSnapshot(localDb)
           : localRawBefore;
@@ -277,6 +287,29 @@ class SyncV2Engine {
         }
       }
 
+      if (options.syncBookMemory) {
+        try {
+          bookMemoryHashes = await BookMemorySync.run(
+            memory: bookMemory ?? BookMemory.instance,
+            client: client,
+            localDeviceId: deviceId,
+            remoteHashes: remoteMemoryHashes,
+            bookKeys: {
+              for (final book in localRawAfter.books.values)
+                if (!book.isDeleted && book.fileMd5 != null)
+                  book.fileMd5!.trim().toLowerCase(),
+            },
+          );
+        } catch (e, s) {
+          AnxLog.warning('SyncV2: book memory sync failed (non-fatal): $e', s);
+          await metaStore.appendLog(
+            level: 'warning',
+            summary: 'Book memory sync skipped',
+            details: e.toString(),
+          );
+        }
+      }
+
       if (options.syncGeneralSettings || options.syncAppearanceSettings) {
         try {
           settingsHash = await SyncOptionalModules.syncSettings(
@@ -302,26 +335,30 @@ class SyncV2Engine {
         }
       }
 
-      // Update manifest whenever own state or optional modules uploaded/changed.
-      if (remoteStateUploaded ||
-          aiHash != null ||
-          settingsHash != null ||
-          lastUploadedHash == null) {
-        final manifest = DeviceManifest(
-          schemaVersion: syncV2SchemaVersion,
-          deviceId: deviceId,
-          deviceName: deviceName,
-          platform: AnxPlatform.type.name,
-          updatedAtIso: DateTime.now().toIso8601String(),
-          latestHlc: clock.current,
-          stateHash: ownStateHash,
-          aiHistoryHash: aiHash,
-          settingsHash: settingsHash,
-        );
+      // Peers invalidate cached state only after the manifest is published.
+      // Track its stable fields separately so interrupted writes can retry
+      // without uploading unchanged state or optional modules again.
+      final manifest = DeviceManifest(
+        schemaVersion: syncV2SchemaVersion,
+        deviceId: deviceId,
+        deviceName: deviceName,
+        platform: AnxPlatform.type.name,
+        updatedAtIso: DateTime.now().toIso8601String(),
+        latestHlc: clock.current,
+        stateHash: ownStateHash,
+        aiHistoryHash: aiHash,
+        settingsHash: settingsHash,
+        bookMemoryHashes: bookMemoryHashes,
+      );
+      final stableManifest = jsonEncode(manifest.toJson()
+        ..remove('updatedAtIso')
+        ..remove('latestHlc'));
+      if (stableManifest != await metaStore.getKv(_kvLastManifest)) {
         await client.writeBytesAtomic(
           'anx/sync_v2/devices/$deviceId/manifest.json',
           Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
         );
+        await metaStore.setKv(_kvLastManifest, stableManifest);
       }
 
       // 10. Optional `anx-calibre-manager` bridge push to `/anx/database7.db`.
@@ -393,6 +430,7 @@ class SyncV2Engine {
     required String otherDeviceId,
     required CachedRemoteDevice? cached,
     required HlcClock clock,
+    required Map<String, Map<String, String>>? memoryHashes,
   }) async {
     final manifestPath = 'anx/sync_v2/devices/$otherDeviceId/manifest.json';
     final statePath = 'anx/sync_v2/devices/$otherDeviceId/state.json';
@@ -406,6 +444,9 @@ class SyncV2Engine {
           manifest = DeviceManifest.fromJson(
             decoded.map((k, v) => MapEntry(k.toString(), v)),
           );
+          if (manifest.bookMemoryHashes.isNotEmpty) {
+            memoryHashes?[otherDeviceId] = manifest.bookMemoryHashes;
+          }
         }
       }
     } catch (e) {

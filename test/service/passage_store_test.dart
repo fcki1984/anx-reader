@@ -1,0 +1,187 @@
+import 'dart:io';
+
+import 'package:anx_reader/service/book_index/book_passage.dart';
+import 'package:anx_reader/service/book_index/passage_store.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+BookPassage _passage(String text, [String locator = 'epubcfi(/6/2)']) =>
+    BookPassage(text: text, chapter: 'Chapter 1', locator: locator);
+
+void main() {
+  const key = '1:abc';
+  const model = 'provider/embedding-v1';
+  late Directory directory;
+  late String path;
+  late PassageStore store;
+
+  setUp(() {
+    directory = Directory.systemTemp.createTempSync('anx-passage-');
+    path = '${directory.path}/book_index.db';
+    store = PassageStore(path);
+  });
+  tearDown(() {
+    store.close();
+    directory.deleteSync(recursive: true);
+  });
+
+  test('persists, replaces fingerprints and removes only the target book', () {
+    store.replace(key, [_passage('星际航行')]);
+    store.replace('10:abc', [_passage('星际移民')]);
+    store.close();
+    store = PassageStore(path);
+    expect(store.hasBook(key), isTrue);
+    expect(store.search(key, '星际').single.text, '星际航行');
+    expect(store.search(key, '星际航行').single.chapter, 'Chapter 1');
+    store.replace('1:new', [_passage('极地探险')]);
+    expect(store.hasBook(key), isFalse);
+    expect(store.search('1:new', '星际航行'), isEmpty);
+    expect(store.search('1:new', '极地探险').single.locator, 'epubcfi(/6/2)');
+    store.removeBook(1);
+    expect(store.hasBook('1:new'), isFalse);
+    expect(store.search('10:abc', '星际移民').single.text, '星际移民');
+  });
+
+  test('an interrupted replacement leaves the original book searchable', () {
+    store.replace(key, [_passage('existing text')]);
+    final db = sqlite3.open(path);
+    try {
+      db.execute('''
+        CREATE TRIGGER reject_bad BEFORE INSERT ON passages
+        WHEN NEW.body = 'bad' BEGIN SELECT RAISE(ABORT, 'invalid'); END
+      ''');
+    } finally {
+      db.dispose();
+    }
+    expect(
+      () => store.replace('1:new', [_passage('new text'), _passage('bad')]),
+      throwsA(isA<SqliteException>()),
+    );
+    expect(store.hasBook('1:new'), isFalse);
+    expect(store.search(key, 'existing').single.text, 'existing text');
+  });
+
+  test('supports short Chinese terms, questions, phrases and literal symbols',
+      () {
+    store.replace(key, [
+      _passage('星光下有一座旧车站。'),
+      _passage('小明离开故乡，搭上了开往北京的火车。'),
+      _passage('He planned to cross the mountain by train.'),
+      _passage('A mountain train costs 10% more.'),
+      _passage('The letter was signed "OR" by hand.'),
+    ]);
+    expect(store.search(key, '站').single.text, contains('旧车站'));
+    expect(store.search(key, '北京').single.text, contains('火车'));
+    expect(store.search(key, '小明为什么离开故乡？').first.text, contains('北京'));
+    expect(store.search(key, '小明搭乘火车吗？').first.text, contains('北京'));
+    expect(store.search(key, 'mountain TRAIN', limit: 1).single.text,
+        contains('10%'));
+    expect(store.search(key, 'How did he cross the mountain?').first.text,
+        contains('cross'));
+    expect(store.search(key, '"OR"').single.text, contains('signed'));
+    expect(store.search(key, '%').single.text, contains('10%'));
+    expect(store.search(key, 'missingword'), isEmpty);
+    expect(store.search(key, '  '), isEmpty);
+    expect(store.search(key, 'train', limit: 0), isEmpty);
+  });
+
+  test('a database without FTS still supports local search and replacement',
+      () {
+    store.close();
+    final db = sqlite3.open(path);
+    try {
+      db.execute('DROP TABLE IF EXISTS passage_fts');
+    } finally {
+      db.dispose();
+    }
+    store = PassageStore(path);
+    store.replace(key, [_passage('HELLO world'), _passage('投影仪启动')]);
+    expect(store.search(key, 'hello world').single.text, 'HELLO world');
+    expect(store.search(key, '投影仪').single.text, '投影仪启动');
+    store.replace(key, [_passage('other')]);
+    expect(store.search(key, '投影仪'), isEmpty);
+  });
+
+  test('finds the selected occurrence within an EPUB spine in reading order',
+      () {
+    store.replace(key, [
+      _passage('相同的词在第一章', 'epubcfi(/6/2[one]!/4/2/1:0)'),
+      _passage('相同的词在第二章开头', 'epubcfi(/6/4[two]!/4/2,/1:0,/1:25)'),
+      _passage('上文', 'epubcfi(/6/4[two]!/4/4/1:0)'),
+      _passage('相同的词第二次出现', 'epubcfi(/6/4[two]!/4/10,/1:0,/1:30)'),
+      _passage('下文', 'epubcfi(/6/4[two]!/4/12/1:0)'),
+    ]);
+    final part = store.chapter(key, 'epubcfi(/6/4[two])');
+    expect(part.map((p) => p.text), ['相同的词在第二章开头', '上文', '相同的词第二次出现', '下文']);
+    final nearby =
+        store.nearby(key, '相同的词', locator: 'epubcfi(/6/4!/4/10,/1:2,/1:6)');
+    expect(nearby.map((p) => p.text), ['上文', '相同的词第二次出现', '下文']);
+    expect(store.nearby(key, 'missing'), isEmpty);
+  });
+
+  test('uses the PDF page and text offset including cross-chunk selections',
+      () {
+    store.replace(key, [
+      _passage('echo on page one', 'pdf-sel:v1:p=1&s=0&e=100'),
+      _passage('echo near top, end after', 'pdf-sel:v1:p=2&s=0&e=100'),
+      _passage('before', 'pdf-sel:v1:p=2&s=100&e=200'),
+      _passage('echo near end', 'pdf-sel:v1:p=2&s=200&e=300'),
+      _passage('after', 'pdf-sel:v1:p=2&s=300&e=400'),
+    ]);
+    expect(store.chapter(key, 'epubcfi(/6/4)'), hasLength(4));
+    for (final selected in ['echo', 'end after']) {
+      final hits =
+          store.nearby(key, selected, locator: 'pdf-sel:v1:p=2&s=210&e=304');
+      expect(hits.map((p) => p.text), ['before', 'echo near end', 'after']);
+    }
+  });
+
+  test('caches vectors by model and fuses lexical and cosine ranks', () {
+    store.replace(key, [
+      _passage('train station'),
+      _passage('railway platform'),
+      _passage('train trip')
+    ]);
+    final batch = store.missingVectors(key, model);
+    expect(store.missingVectors(key, model, limit: 1), hasLength(1));
+    store.saveVectors(key, model, batch, [
+      [0, 9],
+      [1, 0],
+      [30, 40]
+    ]);
+    store.close();
+    store = PassageStore(path);
+    expect(store.missingVectors(key, model), isEmpty);
+    expect(store.missingVectors(key, 'other'), hasLength(3));
+    expect(store.search(key, 'train'), hasLength(2));
+    final hybrid = store.search(key, 'train', vector: [1, 0], model: model);
+    expect(hybrid.first.text, 'train trip');
+    expect(hybrid.map((p) => p.text), contains('railway platform'));
+    final semantic = store.search(key, 'travel', vector: [5, 0], model: model);
+    expect(semantic.map((p) => p.text), ['railway platform', 'train trip']);
+    expect(
+        store.search(key, 'travel', vector: [1, 0], model: 'other'), isEmpty);
+    expect(
+        store.search(key, 'travel', vector: [1, 0, 0], model: model), isEmpty);
+    expect(
+        store.search(key, 'train', vector: [0, 0], model: model), hasLength(2));
+  });
+
+  test('ignores stale embeddings and rolls back a malformed batch', () {
+    store.replace(key, [_passage('one'), _passage('two')]);
+    final original = store.missingVectors(key, model);
+    expect(
+        () => store.saveVectors(key, model, original, [
+              [1.0],
+              [double.nan]
+            ]),
+        throwsArgumentError);
+    expect(store.missingVectors(key, model), hasLength(2));
+    store.replace(key, [_passage('new')]);
+    store.saveVectors(key, model, original, [
+      [1.0],
+      [1.0]
+    ]);
+    expect(store.missingVectors(key, model).single.text, 'new');
+  });
+}

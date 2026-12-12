@@ -50,6 +50,7 @@ Stream<String> aiGenerateStream(
   bool regenerate = false,
   bool useAgent = false,
   WidgetRef? ref,
+  CancelableLangchainRunner? runner,
 }) {
   if (useAgent) {
     assert(ref != null, 'ref must be provided when useAgent is true');
@@ -62,6 +63,7 @@ Stream<String> aiGenerateStream(
       overrideConfig: config,
       regenerate: regenerate,
       useAgent: useAgent,
+      runner: runner ?? _runner,
       registry: registry);
 }
 
@@ -76,6 +78,7 @@ Stream<String> _generateStream({
   required bool regenerate,
   required bool useAgent,
   required LangchainAiRegistry registry,
+  required CancelableLangchainRunner runner,
 }) async* {
   AnxLog.info('aiGenerateStream called identifier: $identifier');
   final sanitizedMessages = _sanitizeMessagesForPrompt(messages);
@@ -112,6 +115,7 @@ Stream<String> _generateStream({
 
           await _throttleIfNeeded();
           yield* _executeStream(
+            runner: runner,
             model: model,
             pipeline: pipeline,
             sanitizedMessages: sanitizedMessages,
@@ -178,6 +182,7 @@ Stream<String> _generateStream({
 
             await _throttleIfNeeded();
             yield* _executeStream(
+              runner: runner,
               model: model,
               pipeline: pipeline,
               sanitizedMessages: sanitizedMessages,
@@ -232,6 +237,7 @@ Stream<String> _generateStream({
 
   await _throttleIfNeeded();
   yield* _executeStream(
+    runner: runner,
     model: model,
     pipeline: pipeline,
     sanitizedMessages: sanitizedMessages,
@@ -249,6 +255,7 @@ Stream<String> executeAiPipelineForTest({
   required bool useAgent,
 }) {
   return _executeStream(
+    runner: _runner,
     model: model,
     pipeline: pipeline,
     sanitizedMessages: _sanitizeMessagesForPrompt(messages),
@@ -258,6 +265,7 @@ Stream<String> executeAiPipelineForTest({
 
 /// Execute the AI stream with the given model and pipeline
 Stream<String> _executeStream({
+  required CancelableLangchainRunner runner,
   required BaseChatModel model,
   required LangchainPipeline pipeline,
   required List<ChatMessage> sanitizedMessages,
@@ -275,7 +283,7 @@ Stream<String> _executeStream({
         .sublist(0, sanitizedMessages.length - 1)
         .toList(growable: false);
 
-    stream = _runner.streamAgent(
+    stream = runner.streamAgent(
       model: model,
       tools: pipeline.tools,
       history: historyMessages,
@@ -292,7 +300,7 @@ Stream<String> _executeStream({
       ...sanitizedMessages,
     ];
     final prompt = PromptValue.chat(promptMessages);
-    stream = _runner.stream(model: model, prompt: prompt);
+    stream = runner.stream(model: model, prompt: prompt);
   }
 
   var buffer = '';

@@ -1,5 +1,12 @@
 {
   "@@locale": "zh_CN",
+  "inlineCompanionExample": "举例",
+  "inlineCompanionAsk": "围绕选文追问",
+  "inlineCompanionExpand": "展开到完整对话",
+  "inlineCompanionSend": "发送问题",
+  "inlineCompanionEmpty": "没有收到回答，请重试。",
+  "inlineCompanionSaveFailed": "未能保存笔记，请重试。",
+  "inlineCompanionConsent": "提问时，选中文字和附近段落会发送给你选择的 AI 服务商。",
   "appName": "Anx Reader",
   "appAbout": "关于 Anx Reader",
   "appVersion": "版本",
@@ -1137,6 +1144,8 @@
   "syncV2CalibreRescanTitle": "立即重新扫描 Calibre 书库桥接",
   "syncV2AiHistoryTitle": "同步 AI 对话历史",
   "syncV2AiHistorySubtitle": "按书籍指纹跨设备关联并自动合并会话记录",
+  "syncV2BookMemoryTitle": "同步书籍记忆",
+  "syncV2BookMemorySubtitle": "跨设备复用章节摘要。书籍记忆不含原文和检索索引。",
   "syncV2GeneralSettingsTitle": "同步通用与 AI 偏好设置",
   "syncV2GeneralSettingsSubtitle": "同步阅读人格、自定义 Prompt、翻译与朗读偏好",
   "syncV2IncludeApiKeysTitle": "包含 AI 与翻译 API 密钥",
@@ -1177,5 +1186,29 @@
         "type": "String"
       }
     }
-  }
+  },
+  "bookPassageUnavailable": "找不到这段原文，请重新搜索。",
+  "bookMemoryWriteError": "摘要保存失败。",
+  "askThisBook": "问这本书",
+  "bookAskHint": "输入关键词或问题",
+  "bookLocal": "本地搜索",
+  "bookAsk": "提问",
+  "bookSemantic": "语义检索",
+  "bookSemanticNotice": "所选服务会收到问题和全书文字，可能产生费用。向量仅缓存在本机。",
+  "bookModel": "向量模型",
+  "bookConfigure": "请先在 AI 设置里配置兼容 OpenAI 的服务。",
+  "bookNoMatches": "未找到相关段落，换个关键词试试。",
+  "bookNoText": "没有可索引的文本。扫描页可框选后使用 OCR。",
+  "bookIndexError": "无法建立索引，请检查本机的书籍文件。",
+  "bookEmbedError": "语义检索失败，请检查服务和向量模型，或改用本地搜索。",
+  "bookAiError": "没有收到有效回答，请检查 AI 设置。",
+  "bookNoSources": "回答缺少可核对的出处，请直接查看下方原文。",
+  "bookSources": "原文片段",
+  "bookSummary": "章节摘要",
+  "bookPageSummary": "本页摘要",
+  "bookFromMemory": "已保存的摘要",
+  "bookSearching": "正在检索全书…",
+  "bookThinking": "正在生成…",
+  "bookVectors": "已处理段落",
+  "bookTooLong": "本章过长，无法一次生成摘要。可选中段落单独提问。"
 }

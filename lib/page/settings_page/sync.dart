@@ -176,6 +176,18 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
               },
             ),
             SettingsTile.switchTile(
+              title: Text(L10n.of(context).syncV2BookMemoryTitle),
+              description: Text(L10n.of(context).syncV2BookMemorySubtitle),
+              leading: const Icon(Icons.menu_book_outlined),
+              initialValue: Prefs().syncBookMemory,
+              enabled: Prefs().webdavStatus && Prefs().syncV2Enabled,
+              onToggle: (bool value) {
+                setState(() {
+                  Prefs().syncBookMemory = value;
+                });
+              },
+            ),
+            SettingsTile.switchTile(
               title: Text(L10n.of(context).syncV2GeneralSettingsTitle),
               description: Text(L10n.of(context).syncV2GeneralSettingsSubtitle),
               leading: const Icon(Icons.tune),

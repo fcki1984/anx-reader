@@ -152,6 +152,42 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         _pendingImageBytes = ctx!.imageBytes;
       }
     });
+    _resumeInlineConversation();
+  }
+
+  Future<void> _resumeInlineConversation() async {
+    final quote = _quoteContext;
+    if (quote == null || _isStreaming ||
+        (quote.inlineTurns.isEmpty && quote.inlineDraft.isEmpty)) {
+      return;
+    }
+    await ref.read(aiChatProvider.future);
+    if (!mounted || !identical(quote, _quoteContext) || _isStreaming) return;
+    if (quote.inlineDraft.isNotEmpty) {
+      inputController.text = quote.inlineDraft;
+    }
+    if (quote.inlineTurns.isEmpty) return;
+
+    // Continue in a separate session without replaying requests or writing
+    // over the chat that was open before the user expanded this selection.
+    final messages = <ChatMessage>[];
+    for (final turn in quote.inlineTurns) {
+      messages.add(ChatMessage.humanText(messages.isEmpty
+          ? quote.buildPromptEnvelope(turn.question)
+          : turn.question));
+      messages.add(ChatMessage.ai(turn.answer));
+    }
+    ref.read(aiChatProvider.notifier).restore(
+      messages,
+      sessionId: DateTime.now().microsecondsSinceEpoch.toString(),
+    );
+    setState(() {
+      _quoteContext = null;
+      _messageStream = null;
+      _pendingImageBytes = null;
+      _contextScope = AiContextScope.free;
+    });
+    _scrollToBottom(force: true);
   }
 
   List<Map<String, String>> _getQuickPrompts(BuildContext context) {
@@ -204,6 +240,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     _pendingImageBytes =
         widget.initialImageBytes ?? widget.initialQuoteContext?.imageBytes;
     inputController.text = widget.initialMessage ?? '';
+    if (_quoteContext != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _resumeInlineConversation();
+      });
+    }
     _suggestedPrompts = _pickSuggestedPrompts();
 
     _scrollController.addListener(_onScrollChanged);
@@ -788,6 +829,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           setState(() {
             _isStreaming = false;
           });
+          _resumeInlineConversation();
         }
       },
       cancelOnError: false,

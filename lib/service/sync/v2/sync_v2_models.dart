@@ -573,6 +573,7 @@ class DeviceManifest {
     required this.stateHash,
     this.aiHistoryHash,
     this.settingsHash,
+    this.bookMemoryHashes = const {},
   });
 
   final int schemaVersion;
@@ -584,6 +585,7 @@ class DeviceManifest {
   final String stateHash;
   final String? aiHistoryHash;
   final String? settingsHash;
+  final Map<String, String> bookMemoryHashes;
 
   Map<String, dynamic> toJson() => {
         'schemaVersion': schemaVersion,
@@ -595,6 +597,7 @@ class DeviceManifest {
         'stateHash': stateHash,
         if (aiHistoryHash != null) 'aiHistoryHash': aiHistoryHash,
         if (settingsHash != null) 'settingsHash': settingsHash,
+        if (bookMemoryHashes.isNotEmpty) 'bookMemoryHashes': bookMemoryHashes,
       };
 
   factory DeviceManifest.fromJson(Map<String, dynamic> json) {
@@ -608,6 +611,12 @@ class DeviceManifest {
       stateHash: json['stateHash']?.toString() ?? '',
       aiHistoryHash: json['aiHistoryHash']?.toString(),
       settingsHash: json['settingsHash']?.toString(),
+      bookMemoryHashes: {
+        if (json['bookMemoryHashes'] is Map)
+          for (final item in (json['bookMemoryHashes'] as Map).entries)
+            if (item.key is String && item.value is String)
+              item.key as String: item.value as String,
+      },
     );
   }
 }

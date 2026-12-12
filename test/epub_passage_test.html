@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>foliate-view { display: block; width: 640px; height: 480px }</style>
+<body>LOADING</body>
+<script type="module">
+// Open with Chromium --allow-file-access-from-files and wait 7 seconds for PASS.
+import { EPUB } from '../assets/foliate-js/src/epub.js'
+import { View } from '../assets/foliate-js/src/view.js'
+
+const check = (condition, message) => {
+  if (!condition) throw new Error(message)
+}
+
+async function exercise(fixed) {
+  const resources = {
+    'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    'book.opf': `<package xmlns="http://www.idpf.org/2007/opf">
+      <metadata>${fixed ? '<meta property="rendition:layout">pre-paginated</meta>' : ''}</metadata>
+      <manifest>
+        <item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+        <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+      </manifest>
+      <spine><itemref idref="a"/><itemref idref="b"/></spine>
+    </package>`,
+    'a.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=500,height=600"/></head><body><p>First</p></body></html>',
+    'b.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=500,height=600"/></head><body><p>甲😀乙</p><p hidden="">excluded</p><p>丙丁</p></body></html>',
+  }
+  const book = await new EPUB({
+    loadText: async path => resources[path],
+    getSize: path => resources[path]?.length,
+    loadBlob: async path => new Blob([resources[path]]),
+  }).init()
+  const view = new View()
+  document.body.append(view)
+  await view.open(book)
+  check(view.isFixedLayout === fixed, 'layout')
+  await view.goTo(0)
+  const locator = 'epubcfi(/6/4!/4,/2/1:1,/6/1:1)'
+  const text = '😀乙\n丙'
+  check(await view.showBookPassage(locator, text), 'cross-section passage')
+  const getRects = () => {
+    const page = view.renderer.getContents().find(x => x.index === 1)
+    return (page.overlayer?.element ?? page.doc).querySelectorAll('svg g rect')
+  }
+  check(getRects().length >= 2, 'highlight both paragraphs')
+  check(!await view.showBookPassage(locator, 'wrong'), 'reject stale text')
+  check(!getRects().length, 'clear previous highlight')
+  check(await view.showBookPassage(locator, text), 'show again')
+  await new Promise(resolve => setTimeout(resolve, 6100))
+  check(!getRects().length, 'expire highlight')
+  view.close()
+  view.remove()
+}
+
+try {
+  await Promise.all([exercise(false), exercise(true)])
+  document.body.innerText = 'PASS EPUB reflowable and fixed-layout citation jumps'
+} catch (error) {
+  document.body.innerText = 'FAIL ' + error.stack
+}
+</script>

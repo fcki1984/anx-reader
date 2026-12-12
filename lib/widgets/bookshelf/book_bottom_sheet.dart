@@ -6,6 +6,7 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/book_list.dart';
@@ -57,6 +58,7 @@ class BookBottomSheet extends ConsumerWidget {
       ref.read(bookListProvider.notifier).refresh();
       File(book.fileFullPath).delete();
       File(book.coverFullPath).delete();
+      await BookIndex.instance.remove(book.id);
     }
 
     void handleDetail(BuildContext context) {

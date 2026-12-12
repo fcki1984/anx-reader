@@ -1,5 +1,12 @@
 {
   "@@locale": "zh_TW",
+  "inlineCompanionExample": "舉例",
+  "inlineCompanionAsk": "針對選文追問",
+  "inlineCompanionExpand": "展開完整對話",
+  "inlineCompanionSend": "傳送問題",
+  "inlineCompanionEmpty": "沒有收到回答，請重試。",
+  "inlineCompanionSaveFailed": "未能儲存筆記，請重試。",
+  "inlineCompanionConsent": "提問時，選取的文字與附近段落會傳送給你選擇的 AI 服務商。",
   "appName": "Anx Reader",
   "appAbout": "關於 Anx Reader",
   "appVersion": "版本",
@@ -1025,6 +1032,8 @@
   "syncV2CalibreRescanTitle": "立即重新掃描 Calibre 書庫橋接",
   "syncV2AiHistoryTitle": "同步 AI 對話歷史",
   "syncV2AiHistorySubtitle": "依書籍指紋跨裝置關聯並自動合併會話紀錄",
+  "syncV2BookMemoryTitle": "同步書籍記憶",
+  "syncV2BookMemorySubtitle": "跨裝置重用章節摘要。書籍記憶不含原文和搜尋索引。",
   "syncV2GeneralSettingsTitle": "同步通用與 AI 偏好設定",
   "syncV2GeneralSettingsSubtitle": "同步閱讀人格、自訂 Prompt、翻譯與朗讀偏好",
   "syncV2IncludeApiKeysTitle": "包含 AI 與翻譯 API 金鑰",
@@ -1065,5 +1074,29 @@
         "type": "String"
       }
     }
-  }
+  },
+  "bookPassageUnavailable": "找不到這段原文，請重新搜尋。",
+  "bookMemoryWriteError": "無法儲存摘要。",
+  "askThisBook": "問這本書",
+  "bookAskHint": "輸入關鍵字或問題",
+  "bookLocal": "本機搜尋",
+  "bookAsk": "提問",
+  "bookSemantic": "語意搜尋",
+  "bookSemanticNotice": "所選服務會收到問題和全書文字，可能產生費用。向量僅快取在本機。",
+  "bookModel": "向量模型",
+  "bookConfigure": "請先在 AI 設定裡設定相容 OpenAI 的服務。",
+  "bookNoMatches": "未找到相關段落，請換個關鍵字。",
+  "bookNoText": "沒有可索引的文字。掃描頁可框選後使用 OCR。",
+  "bookIndexError": "無法建立索引，請檢查本機的書籍檔案。",
+  "bookEmbedError": "語意搜尋失敗，請檢查服務和向量模型，或改用本機搜尋。",
+  "bookAiError": "沒有收到有效回答，請檢查 AI 設定。",
+  "bookNoSources": "回答缺少可核對的出處，請直接查看下方原文。",
+  "bookSources": "原文片段",
+  "bookSummary": "章節摘要",
+  "bookPageSummary": "本頁摘要",
+  "bookFromMemory": "已儲存的摘要",
+  "bookSearching": "正在搜尋全書…",
+  "bookThinking": "正在產生…",
+  "bookVectors": "已處理段落",
+  "bookTooLong": "本章過長，無法一次產生摘要。可選取段落單獨提問。"
 }

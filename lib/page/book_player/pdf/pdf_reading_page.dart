@@ -44,6 +44,7 @@ import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
 import 'package:anx_reader/providers/toc_search.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/pdf/pdf_margin_cropper.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/service/pdf/pdf_region_thumbnail_service.dart';
@@ -55,6 +56,7 @@ import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
+import 'package:anx_reader/widgets/ai/ask_book_sheet.dart';
 import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/diagram.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/types_and_icons.dart';
@@ -526,6 +528,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     }
 
     _registerChapterContentBridge();
+    if (EnvVar.enableAIFeature && _isDocumentReady) {
+      unawaited(BookIndex.instance.warmUp(_book));
+    }
     await _loadOutline(document);
     _updateCurrentChapterAndReadingState();
     if (_pdfConfig.marginCropMode != PdfMarginCropMode.off) {
@@ -1523,6 +1528,17 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     }
   }
 
+  Future<void> _askThisBook() async {
+    final passage = await showAskBookSheet(context, _book);
+    if (!mounted || passage == null) return;
+    _toggleChrome(false);
+    await _jumpToSelectionLocation(
+      passage.locator,
+      recordHistory: true,
+      passageText: passage.text,
+    );
+  }
+
   List<Widget> _buildPdfAiChatTrailing(BuildContext context) {
     final isRight = Prefs().aiPanelPosition == AiPanelPositionEnum.right;
     return [
@@ -2047,11 +2063,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   Future<void> _jumpToSelectionLocation(
     String location, {
     required bool recordHistory,
+    String? passageText,
   }) async {
     if (!_pdfController.isReady || _totalPages <= 0) return;
 
-    final resolution =
-        await _annotationManager.resolveLocationForJump(location);
+    final resolution = await _annotationManager.resolveLocationForJump(
+      location,
+      expectedContent: passageText,
+    );
     if (!mounted || !_pdfController.isReady) return;
 
     if (resolution.isResolved && resolution.pageNumber != null) {
@@ -2067,6 +2086,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         rect: resolution.rects.first,
         anchor: PdfPageAnchor.center,
       );
+      if (mounted && passageText != null) {
+        _annotationManager.showPassage(resolution);
+      }
       return;
     }
 
@@ -2084,6 +2106,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     if (mounted) {
       final l10n = L10n.of(context);
       final message = switch (resolution.status) {
+        _ when passageText != null => l10n.bookPassageUnavailable,
         PdfAnnotationResolveStatus.ambiguous => l10n.pdfAnnotationAmbiguous,
         PdfAnnotationResolveStatus.unsupportedCrossPage =>
           l10n.pdfAnnotationCrossPageUnsupported,
@@ -2248,7 +2271,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                           }
                           ref.invalidate(bookNotesControllerProvider(_book));
                         },
-                        onAskAi: (text) => _showAiChat(content: text),
+                        onAskAi: (quote) => _showAiChat(quoteContext: quote),
                         onNarrateFromHere: (cfi) =>
                             _startTts(fromLocation: cfi),
                       ),
@@ -2364,7 +2387,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                       }
                       ref.invalidate(bookNotesControllerProvider(_book));
                     },
-                    onAskAi: (text) async {
+                    onAskAi: (quote) async {
                       final region = PdfLocator.decodeRegionAnchor(
                         tappedNote.cfi,
                         maxPage: _totalPages > 0 ? _totalPages : null,
@@ -2375,17 +2398,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                       }
                       if (!mounted) return;
                       _showAiChat(
-                        quoteContext: AiReadingQuoteContext(
-                          selectedText: text,
+                        quoteContext: quote.copyWith(
                           imageBytes: regionPng,
-                          bookId: _book.id,
-                          bookTitle: _book.title,
-                          chapterTitle: tappedNote.chapter.isNotEmpty
-                              ? tappedNote.chapter
-                              : chapterTitle,
-                          pageNumber: region?.pageNumber ?? _currentPage,
-                          cfi: tappedNote.cfi,
-                          existingNoteId: tappedNote.id,
+                          pageNumber: region?.pageNumber ?? quote.pageNumber ?? _currentPage,
                         ),
                       );
                     },
@@ -2447,6 +2462,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                   _toggleChrome(false);
                   setState(() => _isRegionCaptureActive = true);
                 },
+                onAskThisBook: _askThisBook,
                 onToggleAiChat: () {
                   if (_aiChat != null) {
                     setState(() => _aiChat = null);
