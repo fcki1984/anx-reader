@@ -46,6 +46,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   final _scroll = ScrollController();
   final _index = BookIndex.instance;
   List<BookPassage> _sources = [];
+  Map<int, String> _quotes = const {};
   String _answer = '';
   String? _notice;
   String? _status;
@@ -224,7 +225,10 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       _status = label;
       _answer = '';
       _notice = null;
-      if (!summary) _sources = [];
+      if (!summary) {
+        _sources = [];
+        _quotes = const {};
+      }
     });
     return _request;
   }
@@ -366,15 +370,16 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     }
     setState(() => _status = l.bookThinking);
     _runner = CancelableLangchainRunner();
+    var pending = '';
     _stream = aiGenerateStream([ChatMessage.humanText(prompt)],
             ref: ref,
             runner: _runner,
             scenario: _isSummary ? AiScenario.summary : AiScenario.book)
         .listen(
             (value) {
-              if (_active(id))
-                setState(() =>
-                    _answer = splitReasoningEnvelope(value).answerContent);
+              if (!_active(id)) return;
+              pending = splitReasoningEnvelope(value).answerContent;
+              if (_isSummary) setState(() => _answer = pending);
             },
             onError: (Object error) {
               if (_active(id))
@@ -386,9 +391,9 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
             cancelOnError: true,
             onDone: () async {
               if (!_active(id)) return;
-              if (_answer.trim().isEmpty ||
-                  _answer.startsWith('Error:') ||
-                  _answer == 'AI service not configured') {
+              if (pending.trim().isEmpty ||
+                  pending.startsWith('Error:') ||
+                  pending == 'AI service not configured') {
                 setState(() {
                   _answer = '';
                   _notice = l.bookAiError;
@@ -398,9 +403,16 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
               }
               setState(() {
                 _status = null;
-                if (!_isSummary &&
-                    !citationParts(_answer, _sources.length)
-                        .any((p) => p.index != null)) _notice = l.bookNoSources;
+                if (!_isSummary) {
+                  final result = checkBookAnswer(pending, _sources);
+                  _answer = result.text;
+                  _quotes = result.quotes;
+                  _notice = switch (result.status) {
+                    EvidenceStatus.insufficient => l.bookInsufficientEvidence,
+                    EvidenceStatus.invalid => l.bookUnverifiedAnswer,
+                    EvidenceStatus.supported => null,
+                  };
+                }
               });
               if (onAnswer != null) {
                 try {
@@ -590,7 +602,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                     contentPadding: EdgeInsets.zero,
                     title: Text('[${i + 1}] ${p.chapter}',
                         maxLines: 2, overflow: TextOverflow.ellipsis),
-                    subtitle: Text(p.text,
+                    subtitle: Text(_quotes[i] ?? p.text,
                         maxLines: 3, overflow: TextOverflow.ellipsis),
                     onTap: () => _open(p),
                     trailing: IconButton(

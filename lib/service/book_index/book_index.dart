@@ -191,6 +191,7 @@ Iterable<BookPassage> splitPdfText(String text, int page) sync* {
       yield BookPassage(
           text: chunk,
           chapter: 'Page $page',
+          chapterId: '/6/${page * 2}',
           locator: PdfLocator.encodeSelectionAnchor(
               startPage: page, startOffset: start, endOffset: end));
     }

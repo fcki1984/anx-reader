@@ -5,6 +5,7 @@ import 'package:anx_reader/enums/ai_panel_position.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/models/user_prompt.dart';
 import 'package:anx_reader/page/settings_page/ai_provider_list_page.dart';
 import 'package:anx_reader/providers/ai_cache_count.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
@@ -33,6 +34,7 @@ class AISettings extends ConsumerStatefulWidget {
 class _AISettingsState extends ConsumerState<AISettings> {
   // User prompts state
   String? _expandedUserPromptId;
+  bool _editAllowTool = false;
   final Map<String, TextEditingController> _userPromptNameControllers = {};
   final Map<String, TextEditingController> _userPromptContentControllers = {};
 
@@ -642,7 +644,7 @@ class _AISettingsState extends ConsumerState<AISettings> {
   }
 
   Widget _buildUserPromptItem(
-    prompt,
+    UserPrompt prompt,
     bool isExpanded,
     int index,
     int totalCount,
@@ -701,6 +703,7 @@ class _AISettingsState extends ConsumerState<AISettings> {
                   onPressed: () {
                     setState(() {
                       _expandedUserPromptId = isExpanded ? null : prompt.id;
+                      _editAllowTool = prompt.allowTool;
                     });
                   },
                   tooltip: L10n.of(context).commonEdit,
@@ -735,7 +738,21 @@ class _AISettingsState extends ConsumerState<AISettings> {
     );
   }
 
-  Widget _buildEditForm(prompt) {
+  Widget _allowToolSwitch(bool value, ValueChanged<bool> onChanged) {
+    final l10n = L10n.of(context);
+    return Material(
+      type: MaterialType.transparency,
+      child: SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(l10n.settingsAiUserPromptsAllowTool),
+        subtitle: Text(l10n.settingsAiUserPromptsAllowToolHint),
+        value: value,
+        onChanged: onChanged,
+      ),
+    );
+  }
+
+  Widget _buildEditForm(UserPrompt prompt) {
     final notifier = ref.read(userPromptsProvider.notifier);
     final nameController = _userPromptNameControllers[prompt.id]!;
     final contentController = _userPromptContentControllers[prompt.id]!;
@@ -765,6 +782,10 @@ class _AISettingsState extends ConsumerState<AISettings> {
           maxLines: 8,
           minLines: 5,
           maxLength: 2000,
+        ),
+        _allowToolSwitch(
+          _editAllowTool,
+          (value) => setState(() => _editAllowTool = value),
         ),
         const SizedBox(height: 12),
 
@@ -799,6 +820,7 @@ class _AISettingsState extends ConsumerState<AISettings> {
                 final updatedPrompt = prompt.copyWith(
                   name: name,
                   content: content,
+                  allowTool: _editAllowTool,
                 );
                 notifier.updatePrompt(updatedPrompt);
 
@@ -820,6 +842,7 @@ class _AISettingsState extends ConsumerState<AISettings> {
     final notifier = ref.read(userPromptsProvider.notifier);
     final nameController = TextEditingController();
     final contentController = TextEditingController();
+    var allowTool = false;
 
     SmartDialog.show(
       builder: (context) => AlertDialog(
@@ -848,6 +871,12 @@ class _AISettingsState extends ConsumerState<AISettings> {
                 minLines: 5,
                 maxLength: 2000,
               ),
+              StatefulBuilder(
+                builder: (context, update) => _allowToolSwitch(
+                  allowTool,
+                  (value) => update(() => allowTool = value),
+                ),
+              ),
             ],
           ),
         ),
@@ -870,7 +899,11 @@ class _AISettingsState extends ConsumerState<AISettings> {
                 return;
               }
 
-              notifier.addPrompt(name: name, content: content);
+              notifier.addPrompt(
+                name: name,
+                content: content,
+                allowTool: allowTool,
+              );
 
               SmartDialog.dismiss();
               nameController.dispose();

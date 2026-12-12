@@ -11,5 +11,6 @@ abstract class AiQuickPromptChip with _$AiQuickPromptChip {
     required String label,
     required String prompt,
     @Default(AiScenario.chat) AiScenario scenario,
+    @Default(false) bool organizeCurrentNotes,
   }) = _AiQuickPromptChip;
 }

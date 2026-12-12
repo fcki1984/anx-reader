@@ -46,6 +46,7 @@ class _RecordingChat extends AiChat {
     bool isRegenerate, {
     required AiScenario scenario,
     required AiRoute route,
+    bool organizeCurrentNotes = false,
     Uint8List? imageBytes,
     int? bookId,
     String? bookTitle,

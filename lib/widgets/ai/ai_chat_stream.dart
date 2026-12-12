@@ -712,6 +712,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   void _sendMessage({
     List<ChatMessage>? regenerateHistory,
+    bool organizeCurrentNotes = false,
     String? overrideMessage,
     bool applyQuoteEnvelope = true,
     AiScenario scenario = AiScenario.chat,
@@ -721,9 +722,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }
 
     final isRegenerate = regenerateHistory != null;
+    final digest = isRegenerate
+        ? ref.read(aiChatProvider.notifier).lastDigestBookId != null
+        : organizeCurrentNotes;
     final rawInput = (overrideMessage ?? inputController.text).trim();
-    final activeQuote = _quoteContext;
-    final pendingImage = _pendingImageBytes ?? activeQuote?.imageBytes;
+    final activeQuote = digest ? null : _quoteContext;
+    final pendingImage =
+        digest ? null : (_pendingImageBytes ?? activeQuote?.imageBytes);
 
     if (rawInput.isEmpty &&
         (pendingImage == null || pendingImage.isEmpty) &&
@@ -767,7 +772,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           rawInput.isNotEmpty ? rawInput : L10n.of(context).aiAttachedImage;
     }
 
-    if (!isRegenerate) {
+    if (!isRegenerate && !digest) {
       message = _applyScopePrefix(message);
     }
 
@@ -789,6 +794,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       ref,
       isRegenerate,
       scenario: effectiveScenario,
+      organizeCurrentNotes: digest,
       route: route,
       imageBytes: pendingImage,
       bookId: effectiveBookId,
@@ -861,9 +867,17 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   void _useQuickPrompt(
     String prompt, {
+    bool organizeCurrentNotes = false,
     bool sendImmediately = false,
     AiScenario scenario = AiScenario.chat,
   }) {
+    if (organizeCurrentNotes) {
+      _sendMessage(
+          overrideMessage: prompt,
+          scenario: scenario,
+          organizeCurrentNotes: true);
+      return;
+    }
     final existing = inputController.text.trim();
     inputController.text = existing.isEmpty ? prompt : '$prompt $existing';
     inputController.selection = TextSelection.collapsed(
@@ -1500,17 +1514,23 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         final chips = <Widget>[];
         for (var i = 0; i < widget.quickPromptChips.length; i++) {
           final chip = widget.quickPromptChips[i];
+          if (chip.organizeCurrentNotes &&
+              !ref.watch(currentReadingProvider).isReading) continue;
           chips.add(
             Padding(
               padding: EdgeInsets.only(top: i == 0 ? 0 : 8.0),
               child: GestureDetector(
                 onLongPress: () => _useQuickPrompt(chip.prompt,
-                    sendImmediately: true, scenario: chip.scenario),
+                    organizeCurrentNotes: chip.organizeCurrentNotes,
+                    sendImmediately: true,
+                    scenario: chip.scenario),
                 child: ActionChip(
                   avatar: Icon(chip.icon, size: 18),
                   label: Text(chip.label),
                   onPressed: () => _useQuickPrompt(chip.prompt,
-                      sendImmediately: true, scenario: chip.scenario),
+                      organizeCurrentNotes: chip.organizeCurrentNotes,
+                      sendImmediately: true,
+                      scenario: chip.scenario),
                 ),
               ),
             ),

@@ -12,6 +12,8 @@ import 'package:anx_reader/service/ai/tools/current_book_toc_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_chapter_content_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_reading_metadata_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_time_tool.dart';
+import 'package:anx_reader/service/ai/tools/current_notes_digest_tool.dart';
+import 'package:anx_reader/service/ai/tools/saved_prompt_tool.dart';
 import 'package:anx_reader/service/ai/tools/mindmap_tool.dart';
 import 'package:anx_reader/service/ai/tools/notes_search_tool.dart';
 import 'package:anx_reader/service/ai/tools/reading_history_tool.dart';
@@ -120,6 +122,8 @@ class AiToolRegistry {
     bookshelfLookupToolDefinition,
     bookshelfOrganizeToolDefinition,
     notesSearchToolDefinition,
+    currentNotesDigestToolDefinition,
+    savedPromptToolDefinition,
     readingHistoryToolDefinition,
     currentReadingMetadataToolDefinition,
     currentBookTocToolDefinition,
@@ -160,6 +164,12 @@ class AiToolRegistry {
     final enabled = enabledIds.toSet();
     return _definitions
         .where((def) => enabled.contains(def.id))
+        .where((def) => switch (def.id) {
+              'current_notes_digest' =>
+                context.isReading && enabled.contains('notes_search'),
+              'saved_prompt' => SavedPromptTool.sharedPrompts().isNotEmpty,
+              _ => true,
+            })
         .map((def) => def.build(context))
         .toList(growable: false);
   }

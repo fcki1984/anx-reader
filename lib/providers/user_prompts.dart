@@ -24,6 +24,7 @@ class UserPrompts extends _$UserPrompts {
   void addPrompt({
     required String name,
     required String content,
+    bool allowTool = false,
   }) {
     final now = DateTime.now();
 
@@ -32,6 +33,7 @@ class UserPrompts extends _$UserPrompts {
       name: name,
       content: content,
       enabled: true,
+      allowTool: allowTool,
       order: state.length, // Add to the end
       createdAt: now,
       updatedAt: now,

@@ -38,13 +38,15 @@ List<AiQuickPromptChip> buildDefaultAiQuickPromptChips(BuildContext context) {
       prompt: generatePromptStudyCards().buildString(),
       scenario: AiScenario.cards,
     ),
-    AiQuickPromptChip(
-      icon: Icons.summarize_outlined,
-      label: l10n.aiNotesDigestSummary,
-      scenario: AiScenario.summary,
-      prompt:
-          '${generatePromptNotesDigest().buildString()}\n\n(Use `notes_search` with the current book first.)',
-    ),
+    if (Prefs().isAiToolEnabled('notes_search') &&
+        Prefs().isAiToolEnabled('current_notes_digest'))
+      AiQuickPromptChip(
+        icon: Icons.summarize_outlined,
+        label: l10n.aiToolCurrentNotesDigestName,
+        scenario: AiScenario.summary,
+        organizeCurrentNotes: true,
+        prompt: l10n.aiToolCurrentNotesDigestName,
+      ),
     ...userPrompts.where((prompt) => prompt.enabled).map(
           (prompt) => AiQuickPromptChip(
             icon: Icons.person_outline,

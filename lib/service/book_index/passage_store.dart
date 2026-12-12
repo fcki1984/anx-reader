@@ -11,7 +11,7 @@ class PassageStore {
   PassageStore(String dbPath) : _db = sqlite3.open(dbPath) {
     try {
       _db.execute('PRAGMA busy_timeout = 10000; PRAGMA foreign_keys = ON;');
-      if (_db.userVersion == 0) _write(_create);
+      if (_db.userVersion < 2) _write(_initialize);
       _hasFts = _db
           .select(
             "SELECT 1 FROM sqlite_master WHERE name = 'passage_fts'",
@@ -39,14 +39,25 @@ class PassageStore {
     }
   }
 
-  void _create() {
+  void _initialize() {
     // Another isolate may have initialized the database while we waited.
-    if (_db.userVersion != 0) return;
+    if (_db.userVersion >= 2) return;
+    if (_db.userVersion == 1) {
+      // Old EPUB titles alone cannot disambiguate repeated headings.
+      // Leave their IDs null until the book is next opened and re-extracted.
+      _db.execute('''
+        ALTER TABLE passages ADD COLUMN chapter_id TEXT;
+        UPDATE passages SET chapter_id = section WHERE locator LIKE 'pdf-%';
+      ''');
+      _db.userVersion = 2;
+      return;
+    }
     _db.execute('''
       CREATE TABLE passages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         book_key TEXT NOT NULL,
         section TEXT NOT NULL,
+        chapter_id TEXT,
         chapter TEXT NOT NULL,
         locator TEXT NOT NULL,
         body TEXT NOT NULL
@@ -72,11 +83,11 @@ class PassageStore {
         rethrow;
       }
     }
-    _db.userVersion = 1;
+    _db.userVersion = 2;
   }
 
   bool hasBook(String key) => _db.select(
-        'SELECT 1 FROM passages WHERE book_key = ? LIMIT 1',
+        'SELECT 1 FROM passages WHERE book_key = ? AND chapter_id IS NOT NULL LIMIT 1',
         [key],
       ).isNotEmpty;
 
@@ -88,7 +99,7 @@ class PassageStore {
         (SELECT count(*) FROM vectors v JOIN passages p ON p.id=v.passage_id
            WHERE p.book_key=? AND v.model=?) AS done,
         coalesce(sum(length(cast(body as blob))+length(cast(chapter as blob))+
-          length(cast(locator as blob))),0) +
+          length(cast(locator as blob))+coalesce(length(cast(chapter_id as blob)),0)),0) +
         (SELECT coalesce(sum(length(v.embedding)),0) FROM vectors v
           JOIN passages p ON p.id=v.passage_id WHERE p.book_key=?) AS bytes
         FROM passages WHERE book_key=?
@@ -112,18 +123,26 @@ class PassageStore {
 
   void replace(String key, List<BookPassage> passages) {
     _write(() {
+      if (_upgradeChapters(key, passages)) return;
       // All fingerprints for this book share the same numeric prefix.
       final id = int.parse(key.split(':').first);
       _remove('$id:*');
       final insert = _db.prepare('''
-        INSERT INTO passages(book_key, section, chapter, locator, body)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO passages(book_key, section, chapter_id, chapter, locator, body)
+        VALUES (?, ?, ?, ?, ?, ?)
       ''');
       try {
         for (final p in passages) {
           if (p.text.trim().isEmpty) continue;
-          insert.execute(
-              [key, _section(p.locator), p.chapter, p.locator, p.text]);
+          final section = _section(p.locator);
+          insert.execute([
+            key,
+            section,
+            p.chapterId ?? section,
+            p.chapter,
+            p.locator,
+            p.text,
+          ]);
         }
       } finally {
         insert.dispose();
@@ -137,23 +156,79 @@ class PassageStore {
     });
   }
 
+  // Keep the existing FTS rows and model embeddings when only chapter
+  // metadata changed. A different chunk layout requires a normal rebuild.
+  bool _upgradeChapters(String key, List<BookPassage> passages) {
+    final old = _db.select('''
+      SELECT id FROM passages
+      WHERE book_key = ? AND chapter_id IS NULL ORDER BY id
+    ''', [key]);
+    if (old.isEmpty || old.length != passages.length) return false;
+    final update = _db.prepare('''
+      UPDATE passages SET chapter_id = ?, chapter = ?
+      WHERE id = ? AND locator = ? AND body = ?
+    ''');
+    try {
+      for (final (i, p) in passages.indexed) {
+        update.execute([
+          p.chapterId ?? _section(p.locator),
+          p.chapter,
+          old[i]['id'],
+          p.locator,
+          p.text,
+        ]);
+        if (_db.updatedRows != 1) return false;
+      }
+      return true;
+    } finally {
+      update.dispose();
+    }
+  }
+
   static BookPassage _passage(Row row) => BookPassage(
         id: row['id'],
         chapter: row['chapter'],
+        chapterId: row['chapter_id'],
         locator: row['locator'],
         text: row['body'],
       );
 
-  List<BookPassage> chapter(String key, String locator) => _db.select('''
-    SELECT * FROM passages WHERE book_key = ? AND section = ? ORDER BY id
-  ''', [key, _section(locator)]).map(_passage).toList();
+  List<BookPassage> chapter(String key, String locator) {
+    final section = _section(locator);
+    final chapters = _db.select('''
+      SELECT chapter_id, max(locator = ?) AS exact
+      FROM passages WHERE book_key = ? AND section = ?
+      AND chapter_id IS NOT NULL GROUP BY chapter_id ORDER BY min(id)
+    ''', [locator, key, section]);
+    if (chapters.isEmpty) return [];
+    final exact = chapters.where((row) => row['exact'] == 1).firstOrNull;
+    var chapterId = (exact ?? chapters.first)['chapter_id'] as String;
+    // A live selection can start between indexed ranges or on an empty
+    // anchor. Use the actual chapter boundaries in document order.
+    final target = exact == null ? _position(locator) : null;
+    if (target != null) {
+      for (final row in chapters.skip(1)) {
+        final id = row['chapter_id'] as String;
+        final boundary = _position(id);
+        if (boundary != null && boundary.compareTo(target) > 0) break;
+        if (boundary != null) chapterId = id;
+      }
+    }
+    return _db.select('''
+      SELECT * FROM passages WHERE book_key = ? AND section = ?
+        AND chapter_id = ? ORDER BY id
+    ''', [key, section, chapterId]).map(_passage).toList();
+  }
 
   // PDF progress uses the same legacy /6/<page * 2> step as Foliate.
   static String _section(String locator) {
     final page = PdfLocator.extractPageNumber(locator);
     if (page != null) return '/6/${page * 2}';
-    return RegExp(r'^epubcfi\((/\d+/\d+)').firstMatch(locator)?[1] ?? locator;
+    final path = locator.replaceAll(_assertions, '');
+    return RegExp(r'^epubcfi\((/\d+/\d+)').firstMatch(path)?[1] ?? locator;
   }
+
+  static final _assertions = RegExp(r'\[(?:\^.|[^\]^])*\]');
 
   List<BookPassage> nearby(String key, String selected, {String? locator}) {
     final needle = selected.trim().toLowerCase();
@@ -191,7 +266,7 @@ class PassageStore {
     final pdf = PdfLocator.decodeSelectionAnchor(locator);
     if (pdf != null) return pdf.startOffset.toString().padLeft(10, '0');
     if (!locator.startsWith('epubcfi(') || !locator.contains('!')) return null;
-    final path = locator.split('!').last.replaceAll(RegExp(r'\[[^\]]*\]'), '');
+    final path = locator.replaceAll(_assertions, '').split('!').last;
     return RegExp(r'\d+')
         .allMatches(path.split(',').take(2).join())
         .map((m) => m[0]!.padLeft(10, '0'))

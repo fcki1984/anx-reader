@@ -12,6 +12,7 @@ abstract class UserPrompt with _$UserPrompt {
     required String name, // Prompt name
     required String content, // Prompt content
     @Default(true) bool enabled, // Whether the prompt is enabled
+    @Default(false) bool allowTool,
     required int order, // Display order
     required DateTime createdAt, // Creation time
     required DateTime updatedAt, // Last update time

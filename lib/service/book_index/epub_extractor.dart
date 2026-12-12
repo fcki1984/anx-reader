@@ -56,12 +56,16 @@ List<BookPassage> _extract(String path) {
       if (body == null) continue;
       final title = _child(_child(root, 'head'), 'title')?.innerText.trim();
       final labels = titles[file] ?? const <String, String>{};
+      final hasOutline = labels.containsKey('') ||
+          labels.isNotEmpty &&
+              (labels.containsKey(_anchor(body)) ||
+                  body.descendantElements
+                      .any((e) => labels.containsKey(_anchor(e))));
       final section = _Section(
         passages,
         '/$spineStep/${(index + 1) * 2}',
-        labels,
+        hasOutline ? labels : const {},
         labels[''] ??
-            labels.values.firstOrNull ??
             (title != null && title.isNotEmpty
                 ? title
                 : p.posix.basenameWithoutExtension(file)),
@@ -163,7 +167,7 @@ XmlElement _parseContent(String source, String? type) {
 XmlElement _fromHtml(dom.Element element) => XmlElement(
       XmlName(element.localName!),
       [
-        for (final key in const ['hidden', 'style', 'id'])
+        for (final key in const ['hidden', 'style', 'id', 'name'])
           if (element.attributes[key] case final value?)
             XmlAttribute(XmlName(key), value),
       ],
@@ -175,6 +179,11 @@ XmlElement _fromHtml(dom.Element element) => XmlElement(
             _fromHtml(n),
       ],
     );
+
+String? _anchor(XmlElement element) =>
+    element.getAttribute('id') ??
+    element.getAttribute('xml:id') ??
+    (element.name.local == 'a' ? element.getAttribute('name') : null);
 
 const _blocks = {
   'address',
@@ -213,23 +222,33 @@ class _Section {
   final String packagePath;
   final Map<String, String> labels;
   String chapter;
+  late String chapterId;
   final _text = StringBuffer();
   final _runs = <({int start, String path, int offset})>[];
   bool _newParagraph = false;
 
   void visit(XmlElement element, String path) {
     final name = element.name.local;
+    final label = labels[_anchor(element)];
+    if (name == 'body' || label != null) {
+      flush();
+      chapterId = 'epubcfi($packagePath!$path)';
+      if (label != null) chapter = label;
+    }
     if (_ignored.contains(name) ||
         element.getAttribute('hidden') != null ||
         _hidden.hasMatch(element.getAttribute('style') ?? '')) {
       return;
     }
     final heading = _headings.contains(name);
-    final label = labels[element.getAttribute('id')] ??
-        (heading ? element.innerText.trim() : null);
-    if (label != null && label.isNotEmpty) {
+    if (heading && element.innerText.trim().isNotEmpty) {
+      // Keep chunk boundaries at subheadings, but only use headings as
+      // chapter boundaries when the document has no usable TOC.
       flush();
-      chapter = label;
+      if (labels.isEmpty) {
+        chapterId = 'epubcfi($packagePath!$path)';
+        chapter = element.innerText.trim();
+      }
     }
     final block = heading || _blocks.contains(name);
     if (block) _newParagraph = true;
@@ -285,6 +304,7 @@ class _Section {
       passages.add(BookPassage(
         text: raw.substring(start, end).replaceAll(RegExp(r'[^\S\n]+'), ' '),
         chapter: chapter,
+        chapterId: chapterId,
         locator: _range(packagePath, from, to),
       ));
       start = end;
