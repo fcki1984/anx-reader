@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
@@ -35,10 +36,14 @@ class SyncOptionalModules {
     'aiCustomSystemPrompt',
     'aiQuickPrompts',
     'aiEnabledTools',
+    'enabledAiTools',
+    'userPrompts',
     'aiPromptOverrides',
     'selectedAiService',
     'aiTranslateServiceId',
     'aiVisionServiceId',
+    'aiTranslateProviderId',
+    'aiVisionProviderId',
     'translateService',
     'translateFrom',
     'translateTo',
@@ -67,6 +72,7 @@ class SyncOptionalModules {
     'trueDarkMode',
     'eInkMode',
     'bookStyle',
+    'readStyle',
     'readTheme',
     'font',
     'pageTurnStyle',
@@ -388,27 +394,7 @@ class SyncOptionalModules {
     final readBackup =
         readLocalPrefsBackup ?? () => Prefs().buildPrefsBackupMap();
     final applyEntries = applyLocalPrefsEntries ??
-        (Map<String, dynamic> entries) => Prefs().applyPrefsBackupMap({
-              'schemaVersion': 1,
-              'entries': entries,
-            });
-
-    final fullBackup = await readBackup();
-    final rawEntries = fullBackup['entries'];
-    final localEntries = <String, dynamic>{};
-    if (rawEntries is Map) {
-      for (final e in rawEntries.entries) {
-        final key = e.key.toString();
-        if (_isKeySelectedForSync(
-          key,
-          syncGeneral: syncGeneral,
-          syncApiKeys: syncApiKeys,
-          syncAppearance: syncAppearance,
-        )) {
-          localEntries[key] = e.value;
-        }
-      }
-    }
+        (Map<String, dynamic> entries) => Prefs().applyPrefsBackupMap(entries);
 
     // Load previously stored per-key HLC + value map.
     final prevMeta = await _loadSettingsMeta(metaStore);
@@ -427,7 +413,8 @@ class SyncOptionalModules {
         );
       } catch (e) {
         AnxLog.warning('SyncV2: failed to read settings for $devId: $e');
-        continue;
+        // A failed read is not an empty cloud. Retry without publishing defaults.
+        rethrow;
       }
       if (rawBytes == null || rawBytes.isEmpty) continue;
       try {
@@ -440,6 +427,30 @@ class SyncOptionalModules {
         }
       } catch (e) {
         AnxLog.warning('SyncV2: invalid settings JSON for $devId: $e');
+      }
+    }
+
+    // Prefs backups are flat. Older adapters wrap the typed entries.
+    // Read after the network round trip so edits made while waiting are kept.
+    final fullBackup = await readBackup();
+    final rawEntries = fullBackup['entries'] is Map
+        ? fullBackup['entries'] as Map
+        : fullBackup;
+    final localEntries = <String, dynamic>{};
+    for (final e in rawEntries.entries) {
+      final key = e.key.toString();
+      if (rawEntries.containsKey('aiProviders') && _legacyAiKey(key)) {
+        // Migrated configs may still contain credentials since deleted in the UI.
+        continue;
+      }
+      if (_isKeySelectedForSync(
+            key,
+            syncGeneral: syncGeneral,
+            syncApiKeys: syncApiKeys,
+            syncAppearance: syncAppearance,
+          ) &&
+          _validSetting(key, e.value)) {
+        localEntries[key] = e.value;
       }
     }
 
@@ -469,9 +480,23 @@ class SyncOptionalModules {
 
     // Merge ONLY keys belonging to the groups THIS device opted into!
     final toApplyLocally = <String, dynamic>{};
+    // Credentials are a bootstrap aid, never an instruction to replace an
+    // existing device's provider list or revive a key removed there.
+    final hasLocalAi = rawEntries.keys
+        .any((key) => key == 'aiProviders' || _legacyAiKey(key.toString()));
+    final hasModernRemote =
+        remoteEntriesList.any((entries) => entries.containsKey('aiProviders'));
     for (final items in remoteEntriesList) {
       for (final e in items.entries) {
         final key = e.key;
+        if ((key == 'aiProviders' || _legacyAiKey(key)) &&
+            (hasLocalAi || (_legacyAiKey(key) && hasModernRemote))) {
+          continue;
+        }
+        if (key.startsWith('translateServiceConfig_') &&
+            rawEntries.containsKey(key)) {
+          continue;
+        }
         if (!_isKeySelectedForSync(
           key,
           syncGeneral: syncGeneral,
@@ -486,6 +511,7 @@ class SyncOptionalModules {
         final incHlc = HlcTimestamp.parse(valMap['hlc']?.toString());
         clock.observe(incHlc);
         final incVal = valMap['entry'];
+        if (!_validSetting(key, incVal)) continue;
         final cur = merged[key];
         if (cur == null || incHlc > cur.hlc) {
           merged[key] = _SettingHlcEntry(value: incVal, hlc: incHlc);
@@ -526,24 +552,60 @@ class SyncOptionalModules {
     return hash;
   }
 
+  static bool _legacyAiKey(String key) =>
+      key.startsWith('aiConfig_') || key.startsWith('aiProvidersV1');
+
   static bool _isKeySelectedForSync(
     String key, {
     required bool syncGeneral,
     required bool syncApiKeys,
     required bool syncAppearance,
   }) {
-    final isSecret =
+    final isSecret = key == 'aiProviders' ||
         secretKeyPrefixes.any((prefix) => key.startsWith(prefix));
     if (isSecret) {
       return syncGeneral && syncApiKeys;
     }
-    if (syncGeneral && generalSettingKeys.contains(key)) {
+    if (syncGeneral &&
+        (generalSettingKeys.contains(key) ||
+            key.startsWith('aiRoute_') ||
+            key.startsWith('aiPrompt_'))) {
       return true;
     }
     if (syncAppearance && appearanceSettingKeys.contains(key)) {
       return true;
     }
     return false;
+  }
+
+  static bool _validSetting(String key, dynamic entry) {
+    if (entry is! Map) return false;
+    final value = entry['value'];
+    if (key.startsWith('aiRoute_')) {
+      if (entry['type'] != 'string' || value is! String) return false;
+      if (value.isEmpty) return true;
+      try {
+        final route = jsonDecode(value);
+        return route is Map &&
+            route.length == 2 &&
+            route['providerId'] is String &&
+            route['model'] is String;
+      } on FormatException {
+        return false;
+      }
+    }
+    if (key == 'aiProviders') {
+      if (entry['type'] != 'string' || value is! String) return false;
+      try {
+        final providers = jsonDecode(value) as List;
+        return providers.isNotEmpty &&
+            providers.every((p) =>
+                AiProvider.fromJson(p as Map<String, dynamic>).id.isNotEmpty);
+      } catch (_) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static Future<Map<String, _SettingHlcEntry>> _loadSettingsMeta(

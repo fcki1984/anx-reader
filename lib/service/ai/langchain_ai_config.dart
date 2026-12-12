@@ -80,7 +80,7 @@ class LangchainAiConfig {
       identifier: identifier,
       apiKey: apiKey,
       model: model,
-      baseUrl: _deriveBaseUrl(url),
+      baseUrl: aiBaseUrl(url),
       headers: headers,
       temperature: parseDouble(raw['temperature']),
       topP: parseDouble(raw['top_p']),
@@ -115,7 +115,7 @@ class LangchainAiConfig {
       identifier: providerId,
       apiKey: trimmedKey,
       model: trimmedModel,
-      baseUrl: _deriveBaseUrl(trimmedUrl),
+      baseUrl: aiBaseUrl(trimmedUrl),
       reasoningEffort: reasoningEffort,
     );
   }
@@ -190,7 +190,7 @@ Map<String, dynamic>? _parseJson(String? value) {
   return null;
 }
 
-String? _deriveBaseUrl(String? url) {
+String? aiBaseUrl(String? url) {
   if (url == null || url.trim().isEmpty) {
     return null;
   }
@@ -206,7 +206,7 @@ String? _deriveBaseUrl(String? url) {
     'completions',
     'responses',
     'invoke',
-    'openai',
+    '',
   };
 
   final segments = uri.pathSegments.toList(growable: true);

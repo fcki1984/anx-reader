@@ -1,0 +1,198 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/hint_key.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/main.dart';
+import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/providers/ai_chat.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
+import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:langchain_core/chat_models.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _first = AiProvider(
+  id: 'alpha',
+  title: 'Alpha',
+  url: 'https://example.invalid',
+  protocol: AiProtocol.openai,
+  apiKeys: [AiApiKey(id: 'a', key: 'dummy')],
+  model: 'text',
+);
+const _second = AiProvider(
+  id: 'beta',
+  title: 'Beta',
+  url: 'https://example.invalid',
+  protocol: AiProtocol.openai,
+  apiKeys: [AiApiKey(id: 'b', key: 'dummy')],
+  model: 'text',
+  models: ['text', 'other'],
+);
+
+class _RecordingChat extends AiChat {
+  final requests = <({AiScenario scenario, AiRoute route})>[];
+  final finish = Completer<void>();
+
+  @override
+  Stream<List<ChatMessage>> sendMessageStream(
+    String message,
+    WidgetRef widgetRef,
+    bool isRegenerate, {
+    required AiScenario scenario,
+    required AiRoute route,
+    Uint8List? imageBytes,
+    int? bookId,
+    String? bookTitle,
+  }) async* {
+    requests.add((scenario: scenario, route: route));
+    yield [ChatMessage.humanText(message)];
+    await finish.future;
+  }
+}
+
+Future<ProviderContainer> _showChat(
+  WidgetTester tester, {
+  _RecordingChat? chat,
+}) async {
+  await tester.pumpWidget(ProviderScope(
+    overrides: [if (chat != null) aiChatProvider.overrideWith(() => chat)],
+    child: MaterialApp(
+      navigatorKey: navigatorKey,
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      locale: const Locale('en'),
+      home: Builder(
+        builder: (context) => AiChatStream(
+          quickPromptChips: buildDefaultAiQuickPromptChips(context),
+        ),
+      ),
+    ),
+  ));
+  await tester.pumpAndSettle();
+  return ProviderScope.containerOf(tester.element(find.byType(AiChatStream)));
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    Prefs().selectedAiService = _first.id;
+    Prefs().saveAiProviders([
+      _first,
+      _second,
+      _first.copyWith(id: 'inactive', title: 'Inactive', enabled: false),
+    ]);
+  });
+
+  testWidgets('a temporary model never changes service defaults',
+      (tester) async {
+    final container = await _showChat(tester);
+    final chat = container.read(aiChatProvider.notifier);
+    final defaults = Prefs().getAiProviders();
+    expect(find.text('Alpha · text'), findsOneWidget);
+    await tester.tap(find.byTooltip('Model for this conversation'));
+    await tester.pumpAndSettle();
+    expect(find.text('Inactive · text'), findsNothing);
+    expect(find.text('Beta · text'), findsOneWidget);
+    await tester.tap(find.text('Beta · other'));
+    await tester.pumpAndSettle();
+    expect(chat.sessionRoute?.providerId, 'beta');
+    expect(chat.sessionRoute?.model, 'other');
+    expect(find.text('Beta · other'), findsOneWidget);
+    expect(Prefs().selectedAiService, 'alpha');
+    expect(Prefs().getAiProviders(), defaults);
+
+    await tester.tap(find.byTooltip('Model for this conversation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use the model assigned to each feature'));
+    await tester.pumpAndSettle();
+    expect(chat.sessionRoute, isNull);
+    expect(find.text('Alpha · text'), findsOneWidget);
+
+    chat.selectSessionRoute(AiRoute(providerId: 'beta', model: 'other'));
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.edit_document));
+    await tester.pumpAndSettle();
+    expect(chat.sessionRoute, isNull);
+    expect(find.text('Alpha · text'), findsOneWidget);
+  });
+
+  testWidgets('a missing model blocks sending and leaves the draft intact',
+      (tester) async {
+    final chat = _RecordingChat();
+    final container = await _showChat(tester, chat: chat);
+    chat.selectSessionRoute(AiRoute(providerId: 'beta', model: 'other'));
+    container.read(aiProvidersProvider.notifier).updateProvider(
+          _second.copyWith(models: []),
+        );
+    await tester.pump();
+    expect(find.text('Model unavailable'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'private draft');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.text('private draft'), findsOneWidget);
+    expect(find.textContaining('Choose another model'), findsOneWidget);
+    expect(chat.requests, isEmpty);
+  });
+
+  testWidgets('quick prompts use their assigned model until a session override',
+      (tester) async {
+    await setAiRoute(
+        AiScenario.mindmap, AiRoute(providerId: 'beta', model: 'other'));
+    final chat = _RecordingChat();
+    await _showChat(tester, chat: chat);
+    final chips =
+        tester.widget<AiChatStream>(find.byType(AiChatStream)).quickPromptChips;
+    expect(chips.map((chip) => chip.scenario), [
+      AiScenario.summary,
+      AiScenario.summary,
+      AiScenario.mindmap,
+      AiScenario.cards,
+      AiScenario.summary,
+    ]);
+    await tester.tap(find.text(chips[2].label));
+    await tester.pump();
+    expect(chat.requests.single.scenario, AiScenario.mindmap);
+    expect(chat.requests.single.route.providerId, 'beta');
+    expect(chat.requests.single.route.model, 'other');
+    expect(find.text('Beta · other'), findsOneWidget);
+    chat.finish.complete();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.edit_document));
+    await tester.pumpAndSettle();
+    chat.selectSessionRoute(AiRoute(providerId: 'alpha', model: 'text'));
+    await tester.pump();
+    await tester.tap(find.text(chips[2].label));
+    await tester.pumpAndSettle();
+    expect(chat.requests.last.scenario, AiScenario.mindmap);
+    expect(chat.requests.last.route.providerId, 'alpha');
+    expect(chat.requests.last.route.model, 'text');
+  });
+
+  test('editing keeps the session choice, opening another chat resets it',
+      () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await container.read(aiChatProvider.future);
+    final chat = container.read(aiChatProvider.notifier);
+    chat.restore([], sessionId: 'first');
+    chat.selectSessionRoute(AiRoute(providerId: 'beta', model: 'other'));
+    chat.restore([ChatMessage.human(ChatMessageContent.image(data: 'AA=='))]);
+    expect(chat.sessionRoute?.model, 'other');
+    expect(
+        chat.scenarioFor(AiScenario.chat, hasImage: false), AiScenario.vision);
+    chat.restore([], sessionId: 'second');
+    expect(chat.sessionRoute, isNull);
+    expect(
+        chat.scenarioFor(AiScenario.chat, hasImage: true), AiScenario.vision);
+    expect(chat.scenarioFor(AiScenario.chat, hasImage: false), AiScenario.chat);
+  });
+}

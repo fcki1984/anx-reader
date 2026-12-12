@@ -7,6 +7,7 @@ part 'ai_provider.g.dart';
 /// AI protocol type enumeration
 enum AiProtocol {
   openai('openai'),
+  responses('responses'),
   claude('claude'),
   gemini('gemini');
 
@@ -48,6 +49,8 @@ abstract class AiProvider with _$AiProvider {
     @Default([]) List<AiApiKey> apiKeys,
     // Current selected model
     @JsonKey(fromJson: _stringOrEmpty) @Default('') String model,
+    @Default(<String>[]) List<String> models,
+    @Default(<String, String>{}) Map<String, String> modelProtocols,
     // OpenAI reasoning effort
     @_AiReasoningEffortConverter()
     @Default(AiReasoningEffort.auto)
@@ -63,9 +66,21 @@ abstract class AiProvider with _$AiProvider {
   factory AiProvider.fromJson(Map<String, dynamic> json) =>
       _$AiProviderFromJson(json);
 
+  List<String> get availableModels => {
+        for (final id in [model, ...models])
+          if (id.trim().isNotEmpty) id.trim(),
+      }.toList();
+
+  AiProtocol protocolFor(String model) {
+    final code = modelProtocols[model.trim()];
+    return AiProtocol.values.where((p) => p.code == code).firstOrNull ??
+        protocol;
+  }
+
   /// Get the current active API key (based on enabled keys and keyIndex)
   String? get currentApiKey {
-    final enabledKeys = apiKeys.where((k) => k.enabled).toList();
+    final enabledKeys =
+        apiKeys.where((k) => k.enabled && k.key.trim().isNotEmpty).toList();
     if (enabledKeys.isEmpty) return null;
     final index = keyIndex % enabledKeys.length;
     return enabledKeys[index].key;
@@ -73,7 +88,7 @@ abstract class AiProvider with _$AiProvider {
 
   /// Check if this provider has any enabled API keys
   bool get hasValidKey {
-    return apiKeys.any((k) => k.enabled && k.key.isNotEmpty);
+    return apiKeys.any((k) => k.enabled && k.key.trim().isNotEmpty);
   }
 }
 
@@ -102,7 +117,7 @@ abstract class AiApiKey with _$AiApiKey {
 // Lenient JSON helpers: stored configs may come from older versions or be
 // hand-edited, so coerce scalars to strings instead of failing on type casts.
 // Required keys are enforced by `required`/`disallowNullValue` above, which
-// throw a BadKeyException that AiProviders.build() catches to reinitialize.
+// isolate malformed entries when reading the provider list.
 
 String _requiredString(Object? value) {
   if (value == null) {

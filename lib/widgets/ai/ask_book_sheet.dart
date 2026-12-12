@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/hint_key.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/book.dart';
@@ -141,18 +145,29 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       setState(() => _provider = null);
       return;
     }
-    final providers = ref
-        .read(aiProvidersProvider)
-        .where((p) =>
-            p.enabled && p.protocol == AiProtocol.openai && p.hasValidKey)
-        .toList();
+    final all = ref.read(aiProvidersProvider);
+    final pinned = getAiRoute(AiScenario.embedding);
+    final preferred =
+        pinned == null ? null : resolveAiProvider(all, AiScenario.embedding);
+    const protocols = {AiProtocol.openai, AiProtocol.responses};
+    final providers = [
+      for (final p in all)
+        if (p.enabled && p.hasValidKey)
+          if (preferred != null &&
+              preferred.id == p.id &&
+              protocols.contains(preferred.protocol))
+            preferred
+          else if (protocols.contains(p.protocol))
+            p,
+    ];
     final l = L10n.of(context);
-    if (providers.isEmpty) {
+    if (providers.isEmpty ||
+        (pinned != null && !providers.contains(preferred))) {
       setState(() => _notice = l.bookConfigure);
       return;
     }
-    var selected = providers.first;
-    var name = _model;
+    var selected = preferred ?? providers.first;
+    var name = preferred?.model ?? _model;
     final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => StatefulBuilder(
@@ -222,8 +237,23 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     final locale = Localizations.localeOf(context).toLanguageTag();
     final id = _begin(l.bookSearching);
     try {
-      if (semantic && _provider != null)
-        _client = EmbeddingClient(_provider!, _model);
+      if (semantic && _provider != null) {
+        final current =
+            loadAiProviders().where((p) => p.id == _provider!.id).firstOrNull;
+        if (current == null ||
+            !current.enabled ||
+            !current.hasValidKey ||
+            current.url != _provider!.url) {
+          setState(() {
+            _provider = null;
+            _notice = l.bookConfigure;
+            _status = null;
+          });
+          return;
+        }
+        _client = EmbeddingClient(
+            current.copyWith(protocol: current.protocolFor(_model)), _model);
+      }
       final local = keywords || semantic ? null : _local;
       if (local != null) {
         final ready = await _job.start(widget.book, local);
@@ -309,15 +339,42 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   }
 
   void _generate(int id, String prompt,
-      {Future<void> Function(String)? onAnswer}) {
+      {Future<void> Function(String)? onAnswer}) async {
     final l = L10n.of(context);
+    if (Prefs().shouldShowHint(HintKey.aiDataSharingConsent)) {
+      final consent = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(l.aiDataSharingTitle),
+          content: Text(l.aiDataSharingContent),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(l.commonCancel)),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(l.aiDataSharingAgree)),
+          ],
+        ),
+      );
+      if (!_active(id)) return;
+      if (consent != true) {
+        setState(() => _status = null);
+        return;
+      }
+      Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    }
     setState(() => _status = l.bookThinking);
     _runner = CancelableLangchainRunner();
     _stream = aiGenerateStream([ChatMessage.humanText(prompt)],
-            ref: ref, runner: _runner)
+            ref: ref,
+            runner: _runner,
+            scenario: _isSummary ? AiScenario.summary : AiScenario.book)
         .listen(
             (value) {
-              if (_active(id)) setState(() => _answer = value);
+              if (_active(id))
+                setState(() =>
+                    _answer = splitReasoningEnvelope(value).answerContent);
             },
             onError: (Object error) {
               if (_active(id))

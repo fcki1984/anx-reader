@@ -1,0 +1,203 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/ai_ocr_service.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/index.dart';
+import 'package:anx_reader/service/ai/langchain_runner.dart';
+import 'package:anx_reader/service/ai/responses_chat_model.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:langchain/langchain.dart';
+import 'package:langchain_openai/langchain_openai.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _provider = AiProvider(
+  id: 'example',
+  title: 'Local',
+  url: 'http://127.0.0.1:1/openai/v1/responses/',
+  protocol: AiProtocol.openai,
+  model: 'default',
+  models: ['default', 'fast', 'image', 'image '],
+  modelProtocols: {'image': 'responses'},
+  apiKeys: [AiApiKey(id: 'k', key: 'dummy')],
+);
+
+AiRoute _route(String model) => AiRoute(providerId: 'example', model: model);
+
+class _Runner extends CancelableLangchainRunner {
+  final models = <BaseChatModel>[];
+  final prompts = <String>[];
+  void Function()? duringRequest;
+
+  @override
+  Stream<String> stream(
+      {required BaseChatModel model, required PromptValue prompt}) async* {
+    models.add(model);
+    prompts.add(prompt.toString());
+    duringRequest?.call();
+    yield 'done';
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late ProviderContainer container;
+  late SharedPreferences store;
+  final input = [ChatMessage.humanText('test')];
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    store = Prefs().prefs;
+    container = ProviderContainer();
+    addTearDown(container.dispose);
+    Prefs().saveAiProviders([_provider]);
+    Prefs().selectedAiService = _provider.id;
+  });
+
+  test('pins legacy translation and OCR once without changing non-AI settings',
+      () async {
+    final old = _provider.toJson()
+      ..remove('models')
+      ..remove('modelProtocols');
+    Prefs().saveAiProviders([old]);
+    Prefs().aiTranslateProviderId = 'example';
+    Prefs().aiVisionProviderId = 'example';
+    await store.setString('readerTheme', 'night');
+    final original = store.getString('aiProviders');
+    expect(container.read(aiProvidersProvider).single.availableModels,
+        ['default']);
+    expect(store.getString('aiProviders'), original);
+    expect(getAiRoute(AiScenario.ocr), _route('default'));
+    expect(getAiRoute(AiScenario.translate), _route('default'));
+    container
+        .read(aiProvidersProvider.notifier)
+        .updateProvider(_provider.copyWith(model: 'fast'));
+    expect(
+        resolveAiProvider(loadAiProviders(), AiScenario.chat)?.model, 'fast');
+    expect(
+        resolveAiProvider(loadAiProviders(), AiScenario.ocr)?.model, 'default');
+    await setAiRoute(AiScenario.translate, null);
+    expect(resolveAiProvider(loadAiProviders(), AiScenario.translate)?.model,
+        'fast');
+    expect(store.getString('readerTheme'), 'night');
+  });
+
+  test('round trip keeps per-model protocol and temporary choices isolated',
+      () async {
+    final providers = loadAiProviders();
+    expect(providers.single.availableModels, ['default', 'fast', 'image']);
+    await setAiRoute(AiScenario.ocr, _route('image'));
+    await setAiRoute(AiScenario.translate, _route('fast'));
+    final runner = _Runner();
+    await aiGenerateStream(input, runner: runner, route: _route('image'))
+        .drain<void>();
+    await aiGenerateStream(input, runner: runner).drain<void>();
+    expect(runner.models.first, isA<ResponsesChatModel>());
+    expect(runner.models.last, isA<ChatOpenAI>());
+    expect(resolveAiProvider(providers, AiScenario.ocr)?.protocol,
+        AiProtocol.responses);
+    expect(resolveAiProvider(providers, AiScenario.translate)?.model, 'fast');
+    expect(loadAiProviders().single, _provider);
+  });
+
+  test(
+      'deleted, malformed or disabled choices never silently use another service',
+      () async {
+    final runner = _Runner();
+    Prefs().saveAiConfig('example', {'api_key': 'obsolete', 'model': 'old'});
+    for (final route in [
+      _route('removed'),
+      const AiRoute(providerId: 'absent', model: 'default')
+    ]) {
+      await setAiRoute(AiScenario.chat, route);
+      await expectLater(aiGenerateStream(input, runner: runner),
+          emitsError(isA<StateError>()));
+    }
+    await store.setString('aiRoute_chat', '{');
+    expect(resolveAiProvider(loadAiProviders(), AiScenario.chat), isNull);
+    await setAiRoute(AiScenario.chat, null);
+    Prefs().saveAiProviders([_provider.copyWith(enabled: false)]);
+    await expectLater(
+        aiGenerateStream(input, runner: runner), emitsError(isA<StateError>()));
+    expect(runner.models, isEmpty);
+  });
+
+  test('an in-flight background call cannot restore a removed key or provider',
+      () async {
+    final runner = _Runner()
+      ..duringRequest = () => Prefs()
+          .saveAiProviders([_provider.copyWith(model: 'fast', apiKeys: [])]);
+    await aiGenerateStream(input, runner: runner).drain<void>();
+    expect(loadAiProviders().single.model, 'fast');
+    expect(loadAiProviders().single.apiKeys, isEmpty);
+    Prefs().saveAiProviders([_provider]);
+    runner.duringRequest = () => Prefs().saveAiProviders([]);
+    await aiGenerateStream(input, runner: runner).drain<void>();
+    expect(loadAiProviders(), isEmpty);
+    expect(store.getString('aiProviders'), '[]');
+  });
+
+  test('one broken entry does not erase its neighbors even on edit', () async {
+    final raw = jsonEncode([_provider, {}, false]);
+    await store.setString('aiProviders', raw);
+    expect(container.read(aiProvidersProvider).single, _provider);
+    expect(store.getString('aiProviders'), raw);
+    container.read(aiProvidersProvider.notifier).deleteApiKey('example', 'k');
+    expect(loadAiProviders().single.apiKeys, isEmpty);
+    expect(Prefs().getAiProviders().skip(1), [{}, false]);
+    await store.setString('aiProviders', 'bad');
+    container.read(aiProvidersProvider.notifier).refresh();
+    expect(container.read(aiProvidersProvider), isEmpty);
+    expect(store.getString('aiProviders'), 'bad');
+    expect(
+        () =>
+            container.read(aiProvidersProvider.notifier).addProvider(_provider),
+        throwsFormatException);
+    expect(store.getString('aiProviders'), 'bad');
+    await store.setBool('aiProviders', false);
+    expect(loadAiProviders(), isEmpty);
+    expect(store.get('aiProviders'), false);
+  });
+
+  test('OCR uses Responses and conversational instructions stay out of OCR',
+      () async {
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previous);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <Map<String, dynamic>>[];
+    server.listen((request) async {
+      expect(request.uri.toString(), '/openai/v1/responses?route=test');
+      requests.add(jsonDecode(await utf8.decoder.bind(request).join()));
+      request.response.headers.contentType = ContentType.json;
+      request.response
+          .write(jsonEncode({'status': 'completed', 'output_text': 'ok'}));
+      await request.response.close();
+    });
+    Prefs().saveAiProviders([
+      _provider.copyWith(
+          url:
+              'http://127.0.0.1:${server.port}/openai/v1/responses/?route=test')
+    ]);
+    Prefs().aiCustomSystemPrompt = 'reader-preference';
+    await setAiRoute(AiScenario.ocr, _route('image'));
+    await setAiRoute(AiScenario.book, _route('image'));
+    expect(
+        await AiOcrService.recognizeImageStream(Uint8List.fromList([1, 2, 3]))
+            .last,
+        'ok');
+    await aiGenerateStream(input, scenario: AiScenario.book).drain<void>();
+    expect(requests.first['model'], 'image');
+    expect(requests.first['store'], isFalse);
+    expect(jsonEncode(requests.first), contains('input_image'));
+    expect(jsonEncode(requests.first), isNot(contains('reader-preference')));
+    expect(jsonEncode(requests.last), contains('reader-preference'));
+  });
+}

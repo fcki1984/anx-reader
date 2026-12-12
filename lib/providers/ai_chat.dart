@@ -1,11 +1,10 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/providers/ai_history.dart';
-import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,7 +16,30 @@ part 'ai_chat.g.dart';
 @Riverpod(keepAlive: true)
 class AiChat extends _$AiChat {
   String? _currentSessionId;
+  AiRoute? _sessionRoute;
+  AiScenario _lastScenario = AiScenario.chat;
   final Set<String> _deletedSessionIds = <String>{};
+
+  AiRoute? get sessionRoute => _sessionRoute;
+  AiScenario get lastScenario => _lastScenario;
+
+  void selectSessionRoute(AiRoute? route) {
+    _sessionRoute = route;
+    ref.notifyListeners();
+  }
+
+  void _switchSession(String? id) {
+    _currentSessionId = id;
+    _sessionRoute = null;
+    _lastScenario = AiScenario.chat;
+  }
+
+  // Follow-up requests include the earlier image messages too.
+  AiScenario scenarioFor(AiScenario scenario, {required bool hasImage}) {
+    return hasImage || (state.valueOrNull?.any(hasChatMessageImages) ?? false)
+        ? AiScenario.vision
+        : scenario;
+  }
 
   void markSessionDeleted(String sessionId) {
     _deletedSessionIds.add(sessionId);
@@ -31,7 +53,7 @@ class AiChat extends _$AiChat {
 
   @override
   FutureOr<List<ChatMessage>> build() async {
-    _currentSessionId = null;
+    _switchSession(null);
     return List<ChatMessage>.empty();
   }
 
@@ -43,8 +65,8 @@ class AiChat extends _$AiChat {
   }
 
   void restore(List<ChatMessage> history, {String? sessionId}) {
-    if (sessionId != null) {
-      _currentSessionId = sessionId;
+    if (sessionId != null && sessionId != _currentSessionId) {
+      _switchSession(sessionId);
     }
     state = AsyncData(history);
   }
@@ -53,37 +75,23 @@ class AiChat extends _$AiChat {
     String message,
     WidgetRef widgetRef,
     bool isRegenerate, {
+    required AiScenario scenario,
+    required AiRoute route,
     Uint8List? imageBytes,
     int? bookId,
     String? bookTitle,
   }) async* {
     final sessionId = _ensureSessionId();
+    _lastScenario = scenario;
     _deletedSessionIds.remove(sessionId);
-    final selectedProvider =
-        widgetRef.read(aiProvidersProvider.notifier).getSelectedProvider();
-    final serviceId = selectedProvider?.id ?? Prefs().selectedAiService;
-    final legacyConfig = Prefs().getAiConfig(serviceId);
-    final model = (selectedProvider?.model.trim().isNotEmpty == true
-            ? selectedProvider!.model.trim()
-            : (legacyConfig['model']?.trim() ?? ''));
     final readingState = widgetRef.read(currentReadingProvider);
     final activeBook = readingState.isReading ? readingState.book : null;
     final resolvedBookId = bookId ?? activeBook?.id;
-    final resolvedBookTitle =
-        (bookTitle != null && bookTitle.trim().isNotEmpty)
-            ? bookTitle.trim()
-            : activeBook?.title;
+    final resolvedBookTitle = (bookTitle != null && bookTitle.trim().isNotEmpty)
+        ? bookTitle.trim()
+        : activeBook?.title;
     final historyNotifier = widgetRef.read(aiHistoryProvider.notifier);
-    final initialHistoryState = widgetRef
-        .read(aiHistoryProvider)
-        .maybeWhen(data: (value) => value, orElse: () => const []);
-    AiChatHistoryEntry? entry;
-    for (final item in initialHistoryState) {
-      if (item.id == sessionId) {
-        entry = item;
-        break;
-      }
-    }
+    final entry = historyNotifier.findById(sessionId);
     final now = DateTime.now().millisecondsSinceEpoch;
 
     final ChatMessage humanMessage =
@@ -111,25 +119,17 @@ class AiChat extends _$AiChat {
       ChatMessage.ai(''),
     ];
 
-    final draftEntry = (entry ??
-            AiChatHistoryEntry(
-              id: sessionId,
-              serviceId: serviceId,
-              model: model,
-              createdAt: entry?.createdAt ?? now,
-              updatedAt: now,
-              messages: List<ChatMessage>.from(updatedMessages),
-              completed: false,
-              bookId: resolvedBookId,
-              bookTitle: resolvedBookTitle,
-            ))
-        .copyWith(
-      messages: List<ChatMessage>.from(updatedMessages),
+    final draftEntry = AiChatHistoryEntry(
+      id: sessionId,
+      serviceId: route.providerId,
+      model: route.model,
+      createdAt: entry?.createdAt ?? now,
       updatedAt: now,
+      messages: updatedMessages,
       completed: false,
-      model: model,
       bookId: entry?.bookId ?? resolvedBookId,
       bookTitle: entry?.bookTitle ?? resolvedBookTitle,
+      customTitle: entry?.customTitle,
     );
 
     if (!_deletedSessionIds.contains(sessionId)) {
@@ -142,6 +142,8 @@ class AiChat extends _$AiChat {
     try {
       await for (final chunk in aiGenerateStream(
         messages,
+        scenario: scenario,
+        route: route,
         regenerate: isRegenerate,
         useAgent: true,
         ref: widgetRef,
@@ -165,7 +167,6 @@ class AiChat extends _$AiChat {
           messages: List<ChatMessage>.from(state.value ?? updatedMessages),
           updatedAt: DateTime.now().millisecondsSinceEpoch,
           completed: true,
-          model: model,
         );
         await historyNotifier.upsert(completedEntry);
       }
@@ -175,7 +176,6 @@ class AiChat extends _$AiChat {
           messages: List<ChatMessage>.from(state.value ?? updatedMessages),
           updatedAt: DateTime.now().millisecondsSinceEpoch,
           completed: false,
-          model: model,
         );
         await historyNotifier.upsert(failedEntry);
       }
@@ -184,12 +184,12 @@ class AiChat extends _$AiChat {
   }
 
   void clear() {
+    _switchSession(null);
     state = AsyncData(List<ChatMessage>.empty());
-    _currentSessionId = null;
   }
 
   void loadHistoryEntry(AiChatHistoryEntry entry) {
-    _currentSessionId = entry.id;
+    if (_currentSessionId != entry.id) _switchSession(entry.id);
     state = AsyncData(List<ChatMessage>.from(entry.messages));
   }
 

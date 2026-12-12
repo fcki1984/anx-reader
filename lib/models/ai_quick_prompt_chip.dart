@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:flutter/material.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
@@ -9,5 +10,6 @@ abstract class AiQuickPromptChip with _$AiQuickPromptChip {
     required IconData icon,
     required String label,
     required String prompt,
+    @Default(AiScenario.chat) AiScenario scenario,
   }) = _AiQuickPromptChip;
 }

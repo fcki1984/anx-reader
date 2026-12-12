@@ -14,6 +14,7 @@ import 'package:langchain_google/langchain_google.dart';
 import 'package:langchain_openai/langchain_openai.dart';
 
 import 'langchain_ai_config.dart';
+import 'responses_chat_model.dart';
 
 /// Factory responsible for building chat models based on user preferences.
 class LangchainAiRegistry {
@@ -57,6 +58,12 @@ class LangchainAiRegistry {
     bool useAgent = false,
   }) {
     switch (protocol) {
+      case AiProtocol.responses:
+        return _buildPipeline(
+          config,
+          ResponsesChatModel(config),
+          useAgent: useAgent,
+        );
       case AiProtocol.claude:
         return _buildPipeline(
           config,

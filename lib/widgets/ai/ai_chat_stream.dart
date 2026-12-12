@@ -14,12 +14,11 @@ import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
-import 'package:anx_reader/service/ai/ai_services.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
-import 'package:anx_reader/widgets/ai/model_picker_dialog.dart';
 import 'package:anx_reader/widgets/ai/save_ai_note_dialog.dart';
 import 'package:anx_reader/widgets/ai/tool_step_tile.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/apply_book_tags_step_tile.dart';
@@ -125,6 +124,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   final ScrollController _scrollController = ScrollController();
 
   bool _isStreaming = false;
+  AiRoute? _sendingRoute;
   bool _isNearBottom = true;
   bool _showScrollToBottom = false;
   bool _historyCurrentBookOnly = false;
@@ -157,7 +157,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   Future<void> _resumeInlineConversation() async {
     final quote = _quoteContext;
-    if (quote == null || _isStreaming ||
+    if (quote == null ||
+        _isStreaming ||
         (quote.inlineTurns.isEmpty && quote.inlineDraft.isEmpty)) {
       return;
     }
@@ -178,9 +179,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       messages.add(ChatMessage.ai(turn.answer));
     }
     ref.read(aiChatProvider.notifier).restore(
-      messages,
-      sessionId: DateTime.now().microsecondsSinceEpoch.toString(),
-    );
+          messages,
+          sessionId: DateTime.now().microsecondsSinceEpoch.toString(),
+        );
     setState(() {
       _quoteContext = null;
       _messageStream = null;
@@ -283,30 +284,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     _messageController?.close();
     _scrollController.dispose();
     super.dispose();
-  }
-
-  AiProvider? _currentProvider(List<AiProvider> enabledProviders) {
-    final selectedId = Prefs().selectedAiService;
-    try {
-      return enabledProviders.firstWhere((p) => p.id == selectedId);
-    } catch (_) {
-      return enabledProviders.isNotEmpty ? enabledProviders.first : null;
-    }
-  }
-
-  String _modelLabel(AiProvider provider) {
-    final model = provider.model;
-    if (model.trim().isNotEmpty) return model;
-    final defaults = buildDefaultAiServices();
-    for (final d in defaults) {
-      if (d.identifier == provider.id) return d.defaultModel;
-    }
-    return '';
-  }
-
-  void _onProviderSelected(String providerId) {
-    if (_isStreaming) return;
-    ref.read(aiProvidersProvider.notifier).setSelectedProvider(providerId);
   }
 
   AiProvider? _providerById(List<AiProvider> providers, String id) {
@@ -532,7 +509,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                   icon: const Icon(Icons.drive_file_rename_outline, size: 16),
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                  constraints:
+                      const BoxConstraints(minWidth: 28, minHeight: 28),
                   onPressed: () => _showRenameHistoryDialog(context, entry),
                 ),
                 IconButton(
@@ -540,7 +518,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                   icon: const Icon(Icons.copy_outlined, size: 16),
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                  constraints:
+                      const BoxConstraints(minWidth: 28, minHeight: 28),
                   onPressed: () {
                     final md = formatHistoryEntryAsMarkdown(entry);
                     Clipboard.setData(ClipboardData(text: md));
@@ -732,14 +711,16 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   }
 
   void _sendMessage({
-    bool isRegenerate = false,
+    List<ChatMessage>? regenerateHistory,
     String? overrideMessage,
     bool applyQuoteEnvelope = true,
+    AiScenario scenario = AiScenario.chat,
   }) {
     if (_isStreaming) {
       return;
     }
 
+    final isRegenerate = regenerateHistory != null;
     final rawInput = (overrideMessage ?? inputController.text).trim();
     final activeQuote = _quoteContext;
     final pendingImage = _pendingImageBytes ?? activeQuote?.imageBytes;
@@ -750,6 +731,29 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       return;
     }
 
+    final chat = ref.read(aiChatProvider.notifier);
+    final effectiveScenario = chat.scenarioFor(
+      isRegenerate ? chat.lastScenario : scenario,
+      hasImage: pendingImage?.isNotEmpty == true,
+    );
+    final provider = resolveAiProvider(
+      ref.read(aiProvidersProvider),
+      effectiveScenario,
+      override: chat.sessionRoute,
+    );
+    if (provider == null ||
+        !provider.hasValidKey ||
+        provider.url.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(L10n.of(context).aiSessionChooseModel)),
+      );
+      return;
+    }
+    // Keep the displayed model, history and request in sync even if settings
+    // change while the initial history entry is being saved.
+    final route = AiRoute(providerId: provider.id, model: provider.model);
+    if (isRegenerate) chat.restore(regenerateHistory);
+
     String message;
     if (applyQuoteEnvelope && activeQuote != null && !activeQuote.isEmpty) {
       final instruction = rawInput.isNotEmpty
@@ -759,9 +763,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               : L10n.of(context).aiActionExplainInContext);
       message = activeQuote.buildPromptEnvelope(instruction);
     } else {
-      message = rawInput.isNotEmpty
-          ? rawInput
-          : L10n.of(context).aiAttachedImage;
+      message =
+          rawInput.isNotEmpty ? rawInput : L10n.of(context).aiAttachedImage;
     }
 
     if (!isRegenerate) {
@@ -781,16 +784,19 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         activeQuote?.bookTitle ?? widget.initialQuoteContext?.bookTitle;
 
     final controller = StreamController<List<ChatMessage>>();
-    final stream = ref.read(aiChatProvider.notifier).sendMessageStream(
-          message,
-          ref,
-          isRegenerate,
-          imageBytes: pendingImage,
-          bookId: effectiveBookId,
-          bookTitle: effectiveBookTitle,
-        );
+    final stream = chat.sendMessageStream(
+      message,
+      ref,
+      isRegenerate,
+      scenario: effectiveScenario,
+      route: route,
+      imageBytes: pendingImage,
+      bookId: effectiveBookId,
+      bookTitle: effectiveBookTitle,
+    );
 
     setState(() {
+      _sendingRoute = route;
       _pendingImageBytes = null;
       // Preserve bookId/cfi/existingNoteId metadata on quoteContext only until
       // user clears or replaces it, but clear text/image preview once sent so
@@ -811,13 +817,21 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         _scrollToBottom();
       },
       onError: (error, stack) {
-        controller.addError(error, stack);
         if (!controller.isClosed) {
           controller.close();
         }
         if (mounted) {
+          final l10n = L10n.of(context);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(error is StateError
+                  ? l10n.aiSessionChooseModel
+                  : l10n.commonFailed),
+            ),
+          );
           setState(() {
             _isStreaming = false;
+            _messageStream = null;
           });
         }
       },
@@ -836,22 +850,27 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     );
   }
 
-  void _triggerContextualQuoteAction(String instruction) {
+  void _triggerContextualQuoteAction(String instruction, AiScenario scenario) {
     if (_isStreaming) return;
     _sendMessage(
       overrideMessage: instruction,
+      scenario: scenario,
       applyQuoteEnvelope: true,
     );
   }
 
-  void _useQuickPrompt(String prompt, {bool sendImmediately = false}) {
+  void _useQuickPrompt(
+    String prompt, {
+    bool sendImmediately = false,
+    AiScenario scenario = AiScenario.chat,
+  }) {
     final existing = inputController.text.trim();
     inputController.text = existing.isEmpty ? prompt : '$prompt $existing';
     inputController.selection = TextSelection.collapsed(
       offset: inputController.text.length,
     );
     if (sendImmediately) {
-      _sendMessage();
+      _sendMessage(scenario: scenario);
     }
   }
 
@@ -939,12 +958,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       if (message is HumanChatMessage) {
         final history = messages.take(i).toList(growable: false);
         final images = extractChatMessageImageBytes(message);
-        ref.read(aiChatProvider.notifier).restore(history);
         setState(() {
           inputController.text = chatMessageDisplayContent(message);
           _pendingImageBytes = images.isNotEmpty ? images.first : null;
         });
-        _sendMessage(isRegenerate: true, applyQuoteEnvelope: false);
+        _sendMessage(regenerateHistory: history, applyQuoteEnvelope: false);
         break;
       }
     }
@@ -1151,36 +1169,42 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final l10n = L10n.of(context);
     final theme = Theme.of(context);
 
-    final actions = <(IconData, String, String)>[
+    final actions = <(IconData, String, String, AiScenario)>[
       (
         Icons.lightbulb_outline,
         l10n.aiActionExplainInContext,
         'Explain this passage clearly in the context of the current chapter and book, unpacking any domain concepts or references.',
+        AiScenario.chat,
       ),
       (
         Icons.account_tree_outlined,
         l10n.aiActionBreakdownLogic,
         'Break down the core argument, supporting reasoning, and hidden assumptions of this passage in concise bullet points.',
+        AiScenario.chat,
       ),
       (
         Icons.translate_outlined,
         l10n.aiActionDeepTranslate,
         'Translate this passage fluently and explain key vocabulary, idioms, or nuances in context.',
+        AiScenario.chat,
       ),
       (
         Icons.hub_outlined,
         l10n.aiActionCrossReference,
         'Search this book and my saved notes (`book_content_search` and `notes_search`) to connect this passage with related concepts, characters, or earlier mentions.',
+        AiScenario.chat,
       ),
       (
         Icons.bookmark_add_outlined,
         l10n.aiActionDistillNote,
         'Distill this passage into a crisp, memorable study note and call `create_book_note` so I can confirm saving it.',
+        AiScenario.chat,
       ),
       (
         Icons.style_outlined,
         l10n.aiActionGenerateCards,
         'Create 3-4 active-recall study flashcards from this passage using the `study_cards` tool.',
+        AiScenario.cards,
       ),
     ];
 
@@ -1260,7 +1284,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     onPressed: _isStreaming
                         ? null
-                        : () => _triggerContextualQuoteAction(action.$3),
+                        : () =>
+                            _triggerContextualQuoteAction(action.$3, action.$4),
                   ),
               ],
             ),
@@ -1277,55 +1302,74 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final l10n = L10n.of(context);
     final quickPrompts = _getQuickPrompts(context);
     final allProviders = ref.watch(aiProvidersProvider);
-    final enabledProviders = allProviders.where((p) => p.enabled).toList();
-    final currentProvider = _currentProvider(enabledProviders);
-    final selectedId = Prefs().selectedAiService;
+    final chatState = ref.watch(aiChatProvider);
+    final chat = ref.read(aiChatProvider.notifier);
+    final sessionRoute = chat.sessionRoute;
+    final sending = _isStreaming ? _sendingRoute : null;
+    final scenario = chat.scenarioFor(
+      AiScenario.chat,
+      hasImage:
+          (_pendingImageBytes ?? _quoteContext?.imageBytes)?.isNotEmpty == true,
+    );
+    final provider = sending == null
+        ? resolveAiProvider(allProviders, scenario, override: sessionRoute)
+        : _providerById(allProviders, sending.providerId);
+    final label = provider == null && sending == null
+        ? l10n.aiSessionModelUnavailable
+        : '${provider?.title ?? sending!.providerId} · ${sending?.model ?? provider!.model}';
 
-    var aiService = PopupMenuButton<String>(
+    final aiService = PopupMenuButton<({AiRoute? route})>(
       enabled: !_isStreaming,
-      onSelected: _onProviderSelected,
-      itemBuilder: (context) {
-        return enabledProviders.map((provider) {
-          final isSelected = provider.id == selectedId;
-          final label = _modelLabel(provider);
-          final logo = _providerLogo(provider);
-          return PopupMenuItem<String>(
-            value: provider.id,
-            child: Row(
-              children: [
-                if (logo != null) logo else const SizedBox(width: 20),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    label.isNotEmpty
-                        ? '${provider.title} · $label'
-                        : provider.title,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+      tooltip: l10n.aiSessionModel,
+      onSelected: (selection) => chat.selectSessionRoute(selection.route),
+      itemBuilder: (context) => [
+        PopupMenuItem(
+          value: (route: null),
+          child: Row(
+            children: [
+              Expanded(child: Text(l10n.aiSessionFollowScenario)),
+              if (sessionRoute == null) const Icon(Icons.check, size: 16),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(),
+        for (final service in allProviders)
+          if (service.enabled)
+            for (final model in service.availableModels)
+              PopupMenuItem(
+                value: (route: AiRoute(providerId: service.id, model: model)),
+                child: Row(
+                  children: [
+                    if (_providerLogo(service) case final logo?) ...[
+                      logo,
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(
+                        '${service.title} · $model',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (sessionRoute?.providerId == service.id &&
+                        sessionRoute?.model == model)
+                      const Icon(Icons.check, size: 16),
+                  ],
                 ),
-                if (isSelected) const Icon(Icons.check, size: 16),
-              ],
-            ),
-          );
-        }).toList(growable: false);
-      },
+              ),
+      ],
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (_providerLogo(currentProvider) != null)
-            _providerLogo(currentProvider)!,
-          const SizedBox(width: 6),
+          if (_providerLogo(provider) case final logo?) ...[
+            logo,
+            const SizedBox(width: 6),
+          ],
           Flexible(
             child: Text(
-              currentProvider != null
-                  ? () {
-                      final label = _modelLabel(currentProvider);
-                      return label.isNotEmpty
-                          ? '${currentProvider.title} · $label'
-                          : currentProvider.title;
-                    }()
-                  : '',
+              label,
               style: Theme.of(context).textTheme.bodySmall,
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
           ),
@@ -1357,8 +1401,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                         children: quickPrompts.map((prompt) {
                           return ActionChip(
                             label: Text(prompt['label']!),
-                            onPressed: () =>
-                                _useQuickPrompt(prompt['prompt']!),
+                            onPressed: () => _useQuickPrompt(prompt['prompt']!),
                           );
                         }).toList(),
                       ),
@@ -1420,38 +1463,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      Flexible(child: aiService),
-                      if (currentProvider != null)
-                        IconButton(
-                          icon: const Icon(Icons.tune, size: 16),
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () async {
-                            final selected = await showModelPickerDialog(
-                              context: context,
-                              provider: currentProvider,
-                              currentModel: currentProvider.model,
-                            );
-                            if (selected != null &&
-                                selected != currentProvider.model) {
-                              ref
-                                  .read(aiProvidersProvider.notifier)
-                                  .updateProvider(
-                                    currentProvider.copyWith(model: selected),
-                                  );
-                            }
-                          },
-                        ),
-                    ],
-                  ),
-                ),
+                Expanded(child: aiService),
                 IconButton(
                   tooltip: l10n.aiAttachImage,
-                  icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                  icon:
+                      const Icon(Icons.add_photo_alternate_outlined, size: 18),
                   visualDensity: VisualDensity.compact,
                   onPressed: _isStreaming ? null : _pickImageAttachment,
                 ),
@@ -1488,13 +1504,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             Padding(
               padding: EdgeInsets.only(top: i == 0 ? 0 : 8.0),
               child: GestureDetector(
-                onLongPress: () =>
-                    _useQuickPrompt(chip.prompt, sendImmediately: true),
+                onLongPress: () => _useQuickPrompt(chip.prompt,
+                    sendImmediately: true, scenario: chip.scenario),
                 child: ActionChip(
                   avatar: Icon(chip.icon, size: 18),
                   label: Text(chip.label),
-                  onPressed: () =>
-                      _useQuickPrompt(chip.prompt, sendImmediately: true),
+                  onPressed: () => _useQuickPrompt(chip.prompt,
+                      sendImmediately: true, scenario: chip.scenario),
                 ),
               ),
             ),
@@ -1612,19 +1628,19 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                                 return _buildMessageList(messages);
                               },
                             )
-                          : ref.watch(aiChatProvider).when(
-                                data: (messages) {
-                                  if (messages.isEmpty) {
-                                    return buildEmptyState();
-                                  }
+                          : chatState.when(
+                              data: (messages) {
+                                if (messages.isEmpty) {
+                                  return buildEmptyState();
+                                }
 
-                                  return _buildMessageList(messages);
-                                },
-                                loading: () =>
-                                    Skeletonizer.zone(child: Bone.multiText()),
-                                error: (error, stack) =>
-                                    Center(child: Text('error: $error')),
-                              ),
+                                return _buildMessageList(messages);
+                              },
+                              loading: () =>
+                                  Skeletonizer.zone(child: Bone.multiText()),
+                              error: (error, stack) =>
+                                  Center(child: Text('error: $error')),
+                            ),
                       if (_showScrollToBottom)
                         Positioned(
                           right: 12,
@@ -1813,7 +1829,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                       children: [
                         TextButton.icon(
                           onPressed: () => _saveAssistantReplyToNote(content),
-                          icon: const Icon(Icons.bookmark_add_outlined, size: 15),
+                          icon:
+                              const Icon(Icons.bookmark_add_outlined, size: 15),
                           label: Text(l10n.aiSaveToNote),
                         ),
                         if (isLastAssistant)

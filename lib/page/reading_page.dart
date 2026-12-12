@@ -19,6 +19,7 @@ import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/ai/index.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
@@ -574,6 +575,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           title: Text(L10n.of(context).readingPageSummaryPreviousContent),
           content: AiStream(
             prompt: prompt,
+            scenario: AiScenario.summary,
           ),
         ),
         onDismiss: () {

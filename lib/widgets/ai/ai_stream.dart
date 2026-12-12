@@ -1,5 +1,6 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/ai/index.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
@@ -19,16 +20,14 @@ class AiStream extends ConsumerStatefulWidget {
   const AiStream({
     super.key,
     required this.prompt,
-    this.identifier,
-    this.config,
+    this.scenario = AiScenario.chat,
     this.canCopy = true,
     this.regenerate = false,
     this.useAgent = false,
   });
 
   final PromptTemplatePayload prompt;
-  final String? identifier;
-  final Map<String, String>? config;
+  final AiScenario scenario;
   final bool canCopy;
   final bool regenerate;
   final bool useAgent;
@@ -50,8 +49,7 @@ class AiStreamState extends ConsumerState<AiStream> {
     final messages = widget.prompt.buildMessages();
     return aiGenerateStream(
       messages,
-      identifier: widget.identifier,
-      config: widget.config,
+      scenario: widget.scenario,
       regenerate: regenerate,
       useAgent: widget.useAgent,
       ref: ref,

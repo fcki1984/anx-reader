@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:anx_reader/constants/note_annotations.dart';
+import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
@@ -60,12 +61,8 @@ class CreateBookNoteTool
     final activeBook = readingState.isReading ? readingState.book : null;
 
     final rawBookId = input['bookId'];
-    final int? parsedBookId = rawBookId is int
-        ? rawBookId
-        : (rawBookId is num
-            ? rawBookId.toInt()
-            : int.tryParse(rawBookId?.toString() ?? ''));
-    final targetBookId = parsedBookId ?? activeBook?.id;
+    final targetBookId =
+        rawBookId == null ? activeBook?.id : int.tryParse(rawBookId.toString());
     if (targetBookId == null || targetBookId <= 0) {
       throw StateError(
         'No active book found. Specify bookId or open a book in the reader first.',
@@ -77,29 +74,34 @@ class CreateBookNoteTool
       throw ArgumentError('note must not be empty');
     }
 
+    final target = (await bookDao.selectBooksByIds([targetBookId])).firstOrNull;
+    if (target == null) {
+      throw StateError('The target book is no longer available.');
+    }
+    final isCurrent = activeBook?.id == targetBookId;
+    final currentChapter =
+        isCurrent ? readingState.chapterTitle?.trim() ?? '' : '';
     final rawExcerpt = (input['excerpt']?.toString() ?? '').trim();
     final excerpt = rawExcerpt.isNotEmpty
         ? rawExcerpt
-        : (readingState.chapterTitle?.trim().isNotEmpty == true
-            ? readingState.chapterTitle!.trim()
-            : 'AI Study Note');
+        : (currentChapter.isNotEmpty ? currentChapter : 'AI Study Note');
     final chapter = (input['chapter']?.toString().trim().isNotEmpty == true)
         ? input['chapter'].toString().trim()
-        : (readingState.chapterTitle ?? '');
+        : currentChapter;
     final rawColor =
         (input['color']?.toString() ?? '').replaceAll('#', '').trim();
     final color = notesColors.contains(rawColor) ? rawColor : notesColors.first;
 
-    final baseCfi = readingState.cfi?.trim() ?? '';
+    final baseCfi = isCurrent ? readingState.cfi?.trim() ?? '' : '';
     final uniqueAnchor = baseCfi.isNotEmpty
         ? baseCfi
-        : 'ai-note:${DateTime.now().millisecondsSinceEpoch}';
+        : 'ai-note:${DateTime.now().microsecondsSinceEpoch}';
 
     return {
       'requiresConfirmation': true,
       'draft': {
         'bookId': targetBookId,
-        'bookTitle': activeBook?.id == targetBookId ? activeBook?.title : null,
+        'bookTitle': target.title,
         'chapter': chapter,
         'cfi': uniqueAnchor,
         'excerpt': excerpt,

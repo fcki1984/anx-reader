@@ -9,6 +9,7 @@ import 'package:anx_reader/page/settings_page/ai_provider_list_page.dart';
 import 'package:anx_reader/providers/ai_cache_count.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/providers/user_prompts.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:anx_reader/widgets/common/anx_button.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
@@ -236,6 +237,13 @@ class _AISettingsState extends ConsumerState<AISettings> {
               );
             },
           ),
+          SettingsTile.navigation(
+            title: Text(l10n.aiSceneRoutingTitle),
+            onPressed: (context) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const AiScenarioSettingsPage()),
+            ),
+          ),
           CustomSettingsTile(
               child: _AiRpmTile(setState: () => setState(() {}))),
           // SettingsTile.navigation(
@@ -276,7 +284,6 @@ class _AISettingsState extends ConsumerState<AISettings> {
             title: Text(l10n.aiFollowUpSuggestionsToggle),
             description: Text(l10n.aiFollowUpSuggestionsDesc),
           ),
-          _sceneRoutingTile(l10n),
         ],
       ),
       SettingsSection(
@@ -375,6 +382,7 @@ class _AISettingsState extends ConsumerState<AISettings> {
 
   // Build description showing current selected provider
   Widget? _buildProviderDescription() {
+    ref.watch(aiProvidersProvider);
     final provider =
         ref.read(aiProvidersProvider.notifier).getSelectedProvider();
     if (provider == null) {
@@ -420,7 +428,8 @@ class _AISettingsState extends ConsumerState<AISettings> {
 
   void _showCustomSystemPromptDialog(BuildContext context) {
     final l10n = L10n.of(context);
-    final controller = TextEditingController(text: Prefs().aiCustomSystemPrompt);
+    final controller =
+        TextEditingController(text: Prefs().aiCustomSystemPrompt);
     SmartDialog.show(
       builder: (ctx) => AlertDialog(
         title: Text(l10n.aiCustomSystemPrompt),
@@ -454,84 +463,6 @@ class _AISettingsState extends ConsumerState<AISettings> {
         ],
       ),
       onDismiss: () => controller.dispose(),
-    );
-  }
-
-  AbstractSettingsTile _sceneRoutingTile(L10n l10n) {
-    final enabledProviders =
-        ref.watch(aiProvidersProvider).where((p) => p.enabled).toList();
-    String? sanitize(String? id) {
-      if (id == null) return null;
-      return enabledProviders.any((p) => p.id == id) ? id : null;
-    }
-
-    final translateId = sanitize(Prefs().aiTranslateProviderId);
-    final visionId = sanitize(Prefs().aiVisionProviderId);
-
-    Widget buildDropdown({
-      required String label,
-      required String? value,
-      required ValueChanged<String?> onChanged,
-    }) {
-      return Row(
-        children: [
-          Expanded(child: Text(label)),
-          const SizedBox(width: 12),
-          DropdownButton<String?>(
-            value: value,
-            underline: const SizedBox.shrink(),
-            items: [
-              DropdownMenuItem<String?>(
-                value: null,
-                child: Text(l10n.aiSceneFollowPrimary),
-              ),
-              for (final AiProvider p in enabledProviders)
-                DropdownMenuItem<String?>(
-                  value: p.id,
-                  child: Text(
-                    p.model.trim().isNotEmpty
-                        ? '${p.title} · ${p.model}'
-                        : p.title,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-            ],
-            onChanged: onChanged,
-          ),
-        ],
-      );
-    }
-
-    return CustomSettingsTile(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              l10n.aiSceneRoutingTitle,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 6),
-            buildDropdown(
-              label: l10n.aiSceneTranslateProvider,
-              value: translateId,
-              onChanged: (v) {
-                Prefs().aiTranslateProviderId = v;
-                setState(() {});
-              },
-            ),
-            buildDropdown(
-              label: l10n.aiSceneVisionProvider,
-              value: visionId,
-              onChanged: (v) {
-                Prefs().aiVisionProviderId = v;
-                setState(() {});
-              },
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -952,6 +883,179 @@ class _AISettingsState extends ConsumerState<AISettings> {
         ],
       ),
     );
+  }
+}
+
+class AiScenarioSettingsPage extends ConsumerStatefulWidget {
+  const AiScenarioSettingsPage({super.key});
+
+  @override
+  ConsumerState<AiScenarioSettingsPage> createState() =>
+      _AiScenarioSettingsPageState();
+}
+
+class _AiScenarioSettingsPageState
+    extends ConsumerState<AiScenarioSettingsPage> {
+  String _title(L10n l10n, AiScenario scenario) => switch (scenario) {
+        AiScenario.chat => l10n.aiChat,
+        AiScenario.book => l10n.askThisBook,
+        AiScenario.inline => l10n.inlineCompanionAsk,
+        AiScenario.summary => l10n.aiSceneSummary,
+        AiScenario.translate => l10n.aiSceneTranslation,
+        AiScenario.ocr => l10n.aiSceneOcr,
+        AiScenario.vision => l10n.aiSceneVision,
+        AiScenario.mindmap => l10n.aiToolMindmapName,
+        AiScenario.cards => l10n.settingsAiPromptStudyCards,
+        AiScenario.embedding => l10n.aiSceneEmbedding,
+      };
+
+  String _default(L10n l10n, AiScenario scenario) =>
+      scenario == AiScenario.embedding
+          ? l10n.aiSceneRemoteDefault
+          : l10n.aiSceneGlobal;
+
+  String? _issue(
+      L10n l10n, AiScenario scenario, AiProvider? provider, String model) {
+    if (provider == null) return l10n.aiSceneUnavailable;
+    if (!provider.enabled) return l10n.aiSceneDisabled;
+    if (!provider.availableModels.contains(model)) {
+      return l10n.aiSceneUnavailable;
+    }
+    if (scenario == AiScenario.embedding &&
+        !const {AiProtocol.openai, AiProtocol.responses}
+            .contains(provider.protocolFor(model))) {
+      return l10n.aiSceneIncompatible;
+    }
+    if (!provider.hasValidKey) return l10n.settingsAiProviderNoValidKeys;
+    if (provider.url.trim().isEmpty) return l10n.aiCatalogMissing;
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final providers = ref.watch(aiProvidersProvider);
+    return Scaffold(
+      appBar: AppBar(title: Text(l10n.aiSceneRoutingTitle)),
+      body: SafeArea(
+        child: ListView(
+          children: [
+            for (final scenario in AiScenario.values)
+              _tile(l10n, providers, scenario),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _tile(L10n l10n, List<AiProvider> providers, AiScenario scenario) {
+    final route = getAiRoute(scenario);
+    final remoteDefault = scenario == AiScenario.embedding && route == null;
+    final providerId = route?.providerId ?? Prefs().selectedAiService;
+    final provider = resolveAiProvider(providers, scenario) ??
+        providers.where((p) => p.id == providerId).firstOrNull;
+    final model = route != null && route.model.isNotEmpty
+        ? route.model
+        : provider?.model.trim() ?? '';
+    final issue =
+        remoteDefault ? null : _issue(l10n, scenario, provider, model);
+    final details = [
+      if (route == null) _default(l10n, scenario),
+      if (!remoteDefault && provider != null) provider.title,
+      if (!remoteDefault && model.isNotEmpty) model,
+    ];
+    return ListTile(
+      key: ValueKey(scenario),
+      title: Text(_title(l10n, scenario)),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (details.isNotEmpty) Text(details.join(' · ')),
+          if (issue != null)
+            Text(issue,
+                style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          if (scenario == AiScenario.embedding) Text(l10n.aiSceneRemoteNote),
+        ],
+      ),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => _choose(l10n, providers, scenario, route),
+    );
+  }
+
+  Future<void> _choose(L10n l10n, List<AiProvider> providers,
+      AiScenario scenario, AiRoute? current) async {
+    final options = <AiRoute, String>{
+      for (final provider in providers)
+        for (final model in provider.availableModels)
+          if (_issue(l10n, scenario, provider, model) == null)
+            AiRoute(providerId: provider.id, model: model):
+                '${provider.title} · $model',
+    };
+    var filter = '';
+    // Dismissing the picker and choosing the default have different effects.
+    final selection = await showDialog<({AiRoute? route})>(
+      context: context,
+      builder: (context) => StatefulBuilder(builder: (context, update) {
+        final matches = options.entries
+            .where((entry) => entry.value.toLowerCase().contains(filter))
+            .toList();
+        Widget choice(AiRoute? route, String label) => ListTile(
+              title: Text(label),
+              selected: route == current,
+              trailing: route == current ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(context, (route: route)),
+            );
+        return AlertDialog(
+          title: Text(_title(l10n, scenario)),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          content: SizedBox(
+            width: 440,
+            height: 420,
+            child: Column(
+              children: [
+                if (options.isNotEmpty)
+                  TextField(
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search),
+                      hintText: l10n.aiCatalogFilter,
+                    ),
+                    onChanged: (value) =>
+                        update(() => filter = value.trim().toLowerCase()),
+                  ),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: matches.isEmpty ? 2 : matches.length + 1,
+                    itemBuilder: (context, index) {
+                      if (index == 0) {
+                        return choice(null, _default(l10n, scenario));
+                      }
+                      if (matches.isEmpty) {
+                        return ListTile(
+                            title: Text(options.isEmpty
+                                ? l10n.aiSceneNoModels
+                                : l10n.aiCatalogNoResults));
+                      }
+                      final entry = matches[index - 1];
+                      return choice(entry.key, entry.value);
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(l10n.commonCancel),
+            ),
+          ],
+        );
+      }),
+    );
+    if (selection == null) return;
+    await setAiRoute(scenario, selection.route);
+    if (mounted) setState(() {});
   }
 }
 

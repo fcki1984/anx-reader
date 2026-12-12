@@ -8,6 +8,7 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/models/sync_state_model.dart';
 import 'package:anx_reader/providers/ai_history.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
@@ -778,7 +779,21 @@ class Sync extends _$Sync {
       await _createAnxDir();
 
       final localDb = await DBHelper().database;
-      final engine = SyncV2Engine(metaStore: _metaStore);
+      final engine = SyncV2Engine(
+        metaStore: _metaStore,
+        applyLocalPrefsEntries: (entries) async {
+          await Prefs().applyPrefsBackupMap(entries);
+          if (entries.keys.any((key) =>
+              key == 'aiProviders' ||
+              key == 'selectedAiService' ||
+              key.startsWith('aiRoute_') ||
+              key.startsWith('aiConfig_') ||
+              key == 'aiTranslateProviderId' ||
+              key == 'aiVisionProviderId')) {
+            this.ref.invalidate(aiProvidersProvider);
+          }
+        },
+      );
       final options = SyncV2Options(
         enableCalibreBridge: Prefs().syncCalibreBridgeEnabled,
         syncAiHistory: Prefs().syncAiHistory,
@@ -995,7 +1010,7 @@ class Sync extends _$Sync {
       }
     }
 
-    ref.read(syncStatusProvider.notifier).refresh();
+    await ref.read(syncStatusProvider.notifier).refresh();
   }
 
   Future<bool> syncDatabase(

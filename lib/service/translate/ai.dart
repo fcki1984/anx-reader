@@ -1,4 +1,4 @@
-import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/main.dart';
@@ -44,7 +44,7 @@ class AiTranslateProvider extends TranslateServiceProvider {
 
     return AiStream(
       prompt: prompt,
-      identifier: Prefs().aiTranslateProviderId,
+      scenario: AiScenario.translate,
       regenerate: true,
     );
   }
@@ -75,7 +75,7 @@ class AiTranslateProvider extends TranslateServiceProvider {
 
       await for (final result in aiGenerateStream(
         messages,
-        identifier: Prefs().aiTranslateProviderId,
+        scenario: AiScenario.translate,
         regenerate: false,
       )) {
         yield result;

@@ -3,93 +3,72 @@ import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_model_service.dart';
 import 'package:anx_reader/widgets/common/anx_button.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
-/// A dialog that lets the user either type a model name manually or pick one
-/// from the auto-fetched list (OpenAI-compatible `/v1/models` endpoint only).
-///
-/// Returns the selected/entered model string, or `null` if cancelled.
-Future<String?> showModelPickerDialog({
+/// Only returns additions. A gateway's list may omit previously saved models.
+Future<List<String>?> showModelPickerDialog({
   required BuildContext context,
   required AiProvider provider,
-  String? currentModel,
 }) {
-  return showDialog<String>(
+  return showDialog<List<String>>(
     context: context,
-    builder: (context) => _ModelPickerDialog(
-      provider: provider,
-      currentModel: currentModel,
-    ),
+    builder: (_) => _ModelPickerDialog(provider: provider),
   );
 }
 
 class _ModelPickerDialog extends StatefulWidget {
-  const _ModelPickerDialog({
-    required this.provider,
-    this.currentModel,
-  });
+  const _ModelPickerDialog({required this.provider});
 
   final AiProvider provider;
-  final String? currentModel;
 
   @override
   State<_ModelPickerDialog> createState() => _ModelPickerDialogState();
 }
 
 class _ModelPickerDialogState extends State<_ModelPickerDialog> {
-  late TextEditingController _controller;
-  List<String>? _fetchedModels;
+  late final _saved = widget.provider.availableModels.toSet();
+  final _selected = <String>{};
+  final _manual = TextEditingController();
+  List<String> _models = [];
+  String _filter = '';
+  String? _error;
   bool _isFetching = false;
-  String? _fetchError;
-
-  bool get _canFetch =>
-      widget.provider.protocol == AiProtocol.openai &&
-      widget.provider.hasValidKey &&
-      widget.provider.url.isNotEmpty;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(
-      text: widget.currentModel ?? '',
-    );
-  }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _manual.dispose();
     super.dispose();
   }
 
   Future<void> _fetchModels() async {
+    final provider = widget.provider;
+    final l10n = L10n.of(context);
+    final key = provider.currentApiKey;
+    if (provider.url.trim().isEmpty || key == null || key.trim().isEmpty) {
+      setState(() => _error = l10n.aiCatalogMissing);
+      return;
+    }
+    FocusScope.of(context).unfocus();
     setState(() {
       _isFetching = true;
-      _fetchError = null;
-      _fetchedModels = null;
+      _error = null;
     });
-
     try {
-      final apiKey = widget.provider.currentApiKey ?? '';
       final models = await fetchAiModels(
-        url: widget.provider.url,
-        apiKey: apiKey,
+        protocol: provider.protocol,
+        url: provider.url,
+        apiKey: key,
       );
-      if (mounted) {
-        setState(() {
-          _fetchedModels = models;
-          _isFetching = false;
-          if (models.isEmpty) {
-            _fetchError = L10n.of(context).settingsAiProviderNoModelsFound;
-          }
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isFetching = false;
-          _fetchError = L10n.of(context)
-              .settingsAiProviderFetchModelsFailed(e.toString());
-        });
-      }
+      if (!mounted) return;
+      _models = models;
+      if (models.isEmpty) _error = l10n.settingsAiProviderNoModelsFound;
+    } catch (error) {
+      _error = error is http.ClientException &&
+              RegExp(r'^HTTP \d{3}$').hasMatch(error.message)
+          ? l10n.settingsAiProviderFetchModelsFailed(error.message)
+          : l10n.aiCatalogFetchFailed;
+    } finally {
+      if (mounted) setState(() => _isFetching = false);
     }
   }
 
@@ -97,100 +76,119 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final theme = Theme.of(context);
+    final typed = _manual.text
+        .split('\n')
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final additions = {..._selected, ...typed}..removeAll(_saved);
+    final filtered =
+        _models.where((id) => id.toLowerCase().contains(_filter)).toList();
 
-    return AlertDialog(
-      title: Text(l10n.aiModelSwitchTitle),
-      contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
-      content: SizedBox(
-        width: double.maxFinite,
+    return Dialog(
+      insetPadding: const EdgeInsets.all(16),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 620),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Manual input row
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _controller,
-                    decoration: InputDecoration(
-                      labelText: l10n.aiModelEnterManually,
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    autofocus: !_canFetch,
+            Flexible(
+              child: CustomScrollView(
+                shrinkWrap: true,
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                    sliver: SliverList.list(children: [
+                      Text(l10n.aiCatalogAdd,
+                          style: theme.textTheme.titleLarge),
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: _manual,
+                        minLines: 1,
+                        maxLines: 4,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                          labelText: l10n.aiCatalogManual,
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                      if (_models.isEmpty) ...[
+                        const SizedBox(height: 12),
+                        AnxButton.outlined(
+                          onPressed: _fetchModels,
+                          isLoading: _isFetching,
+                          child: Text(l10n.settingsAiProviderFetchModels),
+                        ),
+                      ],
+                      if (_error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(_error!,
+                              style: TextStyle(color: theme.colorScheme.error)),
+                        ),
+                      if (_models.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        TextField(
+                          onChanged: (value) => setState(
+                              () => _filter = value.trim().toLowerCase()),
+                          decoration: InputDecoration(
+                            prefixIcon: const Icon(Icons.search),
+                            hintText: l10n.aiCatalogFilter,
+                          ),
+                        ),
+                        if (filtered.isEmpty) Text(l10n.aiCatalogNoResults),
+                      ],
+                    ]),
                   ),
-                ),
-                if (_canFetch) ...[
-                  const SizedBox(width: 8),
-                  AnxButton(
-                    onPressed: _isFetching ? null : _fetchModels,
-                    isLoading: _isFetching,
-                    child: Text(l10n.settingsAiProviderFetchModels),
+                  SliverList.builder(
+                    itemCount: filtered.length,
+                    itemBuilder: (_, index) {
+                      final id = filtered[index];
+                      final locked = _saved.contains(id) || typed.contains(id);
+                      return CheckboxListTile(
+                        title: Text(id),
+                        value: locked || _selected.contains(id),
+                        onChanged: locked
+                            ? null
+                            : (checked) {
+                                setState(() {
+                                  if (checked == true) {
+                                    _selected.add(id);
+                                  } else {
+                                    _selected.remove(id);
+                                  }
+                                });
+                              },
+                      );
+                    },
                   ),
                 ],
-              ],
+              ),
             ),
-
-            // Error message
-            if (_fetchError != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  _fetchError!,
-                  style: theme.textTheme.bodySmall
-                      ?.copyWith(color: theme.colorScheme.error),
-                ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: OverflowBar(
+                alignment: MainAxisAlignment.end,
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: Text(l10n.commonCancel),
+                  ),
+                  AnxButton(
+                    onPressed: additions.isEmpty
+                        ? null
+                        : () => Navigator.pop(context, additions.toList()),
+                    child: Text(l10n.aiCatalogAddCount(additions.length)),
+                  ),
+                ],
               ),
-
-            // Fetched model list
-            if (_fetchedModels != null && _fetchedModels!.isNotEmpty) ...[
-              Padding(
-                padding: const EdgeInsets.only(top: 12, bottom: 4),
-                child: Text(
-                  l10n.aiModelOrSelectBelow,
-                  style: theme.textTheme.bodySmall,
-                ),
-              ),
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(context).size.height * 0.35,
-                ),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: _fetchedModels!.length,
-                  itemBuilder: (context, index) {
-                    final modelId = _fetchedModels![index];
-                    final isSelected = _controller.text == modelId;
-                    return ListTile(
-                      dense: true,
-                      title: Text(modelId),
-                      selected: isSelected,
-                      selectedColor: theme.colorScheme.primary,
-                      onTap: () {
-                        setState(() => _controller.text = modelId);
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
+            ),
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(l10n.commonCancel),
-        ),
-        TextButton(
-          onPressed: () {
-            final text = _controller.text.trim();
-            Navigator.pop(context, text.isEmpty ? null : text);
-          },
-          child: Text(l10n.commonConfirm),
-        ),
-      ],
     );
   }
 }

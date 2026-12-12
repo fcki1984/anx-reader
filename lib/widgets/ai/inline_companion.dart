@@ -10,6 +10,7 @@ import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/ai/index.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
@@ -85,6 +86,7 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
   StreamSubscription<String>? _subscription;
   String _question = '';
   String _instruction = '';
+  AiScenario _scenario = AiScenario.inline;
   String _answer = '';
   String? _error;
   bool _saving = false;
@@ -125,7 +127,8 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
     return (widget.contextText ?? '').trim().characters.take(2400).toString();
   }
 
-  Future<void> _ask(String question, String instruction) async {
+  Future<void> _ask(String question, String instruction,
+      [AiScenario scenario = AiScenario.inline]) async {
     if (_busy || _saving || question.trim().isEmpty) return;
     final l10n = L10n.of(context);
     final locale = Localizations.localeOf(context).toLanguageTag();
@@ -133,6 +136,7 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
     setState(() {
       _question = question;
       _instruction = instruction;
+      _scenario = scenario;
       _answer = '';
       _error = null;
       _saved = false;
@@ -166,16 +170,18 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
         'Be concise. Answer in $locale unless asked otherwise. $instruction',
       ),
       ChatMessage.humanText(excerpt),
-      for (final turn
-          in _turns.skip(_turns.length > 4 ? _turns.length - 4 : 0)) ...[
-        ChatMessage.humanText(turn.question),
-        ChatMessage.ai(turn.answer),
-      ],
+      if (scenario != AiScenario.translate)
+        for (final turn
+            in _turns.skip(_turns.length > 4 ? _turns.length - 4 : 0)) ...[
+          ChatMessage.humanText(turn.question),
+          ChatMessage.ai(turn.answer),
+        ],
       ChatMessage.humanText(question),
     ];
     try {
       final stream = widget.generate?.call(messages) ??
-          aiGenerateStream(messages, ref: ref, runner: runner);
+          aiGenerateStream(messages,
+              ref: ref, runner: runner, scenario: scenario);
       _subscription = stream.listen(
         (chunk) {
           if (!mounted || _runner != runner) return;
@@ -240,14 +246,20 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
         ? Localizations.localeOf(context).toLanguageTag()
         : target.code;
     final actions = [
-      (l10n.aiQuickPromptExplain, 'Explain the selection in context.'),
+      (
+        l10n.aiQuickPromptExplain,
+        'Explain the selection in context.',
+        AiScenario.inline
+      ),
       (
         l10n.contextMenuTranslate,
-        'Translate just the selection into $language.'
+        'Translate just the selection into $language. Output only the translation.',
+        AiScenario.translate,
       ),
       (
         l10n.inlineCompanionExample,
-        'Give a concrete example illustrating the selection.'
+        'Give a concrete example illustrating the selection.',
+        AiScenario.inline,
       ),
     ];
     return Material(
@@ -309,7 +321,7 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
               ),
             ] else ...[
               Row(children: [
-                for (final (label, instruction) in actions)
+                for (final (label, instruction, scenario) in actions)
                   Expanded(
                     child: TextButton(
                       style: TextButton.styleFrom(
@@ -317,7 +329,7 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
                       ),
                       onPressed: _busy || _saving
                           ? null
-                          : () => _ask(label, instruction),
+                          : () => _ask(label, instruction, scenario),
                       child: Text(label, textAlign: TextAlign.center),
                     ),
                   ),
@@ -326,7 +338,7 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
               if (_error != null) ...[
                 Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
                 TextButton(
-                  onPressed: () => _ask(_question, _instruction),
+                  onPressed: () => _ask(_question, _instruction, _scenario),
                   child: Text(l10n.commonRetry),
                 ),
               ] else if (_answer.isNotEmpty) ...[

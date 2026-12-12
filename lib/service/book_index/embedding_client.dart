@@ -20,7 +20,7 @@ class EmbeddingClient {
     final url = Uri.parse(provider.url.trim());
     if (!['http', 'https'].contains(url.scheme) ||
         url.host.isEmpty ||
-        provider.protocol != AiProtocol.openai) {
+        !{AiProtocol.openai, AiProtocol.responses}.contains(provider.protocol)) {
       throw const FormatException('OpenAI endpoint required');
     }
     final base = url.path

@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
@@ -38,10 +38,9 @@ class AiOcrService {
       ]),
     );
 
-    final visionProviderId = Prefs().aiVisionProviderId;
     await for (final chunk in aiGenerateStream(
       [humanMessage],
-      identifier: visionProviderId,
+      scenario: AiScenario.ocr,
       useAgent: false,
       ref: ref,
     )) {

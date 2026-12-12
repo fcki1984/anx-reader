@@ -1,0 +1,121 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/page/settings_page/ai.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  const provider = AiProvider(
+    id: 'one',
+    title: 'First',
+    url: 'https://example.invalid/v1',
+    protocol: AiProtocol.openai,
+    model: 'main',
+    models: ['other', 'images'],
+    modelProtocols: {'other': 'responses', 'images': 'claude'},
+    apiKeys: [AiApiKey(id: 'test', key: 'dummy')],
+  );
+  const route = AiRoute(providerId: 'one', model: 'other');
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    Prefs().selectedAiService = provider.id;
+    Prefs().saveAiProviders([
+      provider,
+      provider.copyWith(id: 'two', title: 'Off', enabled: false),
+    ]);
+  });
+
+  Future<void> open(WidgetTester tester) async {
+    await tester.pumpWidget(const ProviderScope(
+      child: MaterialApp(
+        locale: Locale('en'),
+        supportedLocales: L10n.supportedLocales,
+        localizationsDelegates: L10n.localizationsDelegates,
+        home: AiScenarioSettingsPage(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
+  Finder tile(AiScenario scenario) => find.byKey(ValueKey(scenario));
+
+  testWidgets('filter, choose, dismiss and clear a single model assignment',
+      (tester) async {
+    await open(tester);
+    await tap(tester, tile(AiScenario.book));
+    await tester.enterText(find.byType(TextField), 'OTHER');
+    await tester.pumpAndSettle();
+    expect(find.text('First · main'), findsNothing);
+    expect(find.text('Off · other'), findsNothing);
+    await tap(tester, find.text('First · other'));
+    expect(getAiRoute(AiScenario.book), route);
+    expect(getAiRoute(AiScenario.chat), isNull);
+    await tap(tester, tile(AiScenario.book));
+    await tap(tester, find.text('Cancel'));
+    expect(getAiRoute(AiScenario.book), route);
+    await tap(tester, tile(AiScenario.book));
+    await tap(tester, find.text('Use global model'));
+    expect(getAiRoute(AiScenario.book), isNull);
+  });
+
+  testWidgets('disabled and missing selections stay visible until changed',
+      (tester) async {
+    await setAiRoute(
+        AiScenario.chat, const AiRoute(providerId: 'two', model: 'main'));
+    await setAiRoute(
+        AiScenario.inline, const AiRoute(providerId: 'one', model: 'gone'));
+    await open(tester);
+    expect(find.text('Off · main'), findsOneWidget);
+    expect(find.text('Provider disabled'), findsOneWidget);
+    expect(find.text('First · gone'), findsOneWidget);
+    expect(
+        find.textContaining('Provider or model unavailable'), findsOneWidget);
+    expect(getAiRoute(AiScenario.inline)?.model, 'gone');
+  });
+
+  testWidgets('legacy provider can be cleared even when global is disabled',
+      (tester) async {
+    Prefs().selectedAiService = 'two';
+    Prefs().aiTranslateProviderId = 'one';
+    await open(tester);
+    final translation = tile(AiScenario.translate);
+    expect(
+        find.descendant(of: translation, matching: find.text('First · main')),
+        findsOneWidget);
+    await tap(tester, translation);
+    await tap(tester, find.text('Use global model'));
+    expect(getAiRoute(AiScenario.translate), isNull);
+    expect(
+        find.descendant(
+            of: translation, matching: find.text('Provider disabled')),
+        findsOneWidget);
+  });
+
+  testWidgets(
+      'remote embeddings follow book settings and filter by model protocol',
+      (tester) async {
+    await open(tester);
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Only used after you enable remote search'),
+        findsOneWidget);
+    await tap(tester, tile(AiScenario.embedding));
+    expect(find.text('First · main'), findsOneWidget);
+    expect(find.text('First · images'), findsNothing);
+    await tap(tester, find.text('First · other'));
+    expect(getAiRoute(AiScenario.embedding), route);
+    expect(getAiRoute(AiScenario.book), isNull);
+  });
+}

@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_services.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -6,94 +9,135 @@ import 'package:uuid/uuid.dart';
 
 part 'ai_providers.g.dart';
 
+AiProvider? _decodeProvider(Object? entry) {
+  try {
+    final provider = AiProvider.fromJson(entry as Map<String, dynamic>);
+    return provider.id.isEmpty ? null : provider;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Both background tasks and the settings screen use the same migration.
+List<AiProvider> loadAiProviders() {
+  if (!Prefs().prefs.containsKey('aiProviders')) {
+    return _initializeDefaultProviders();
+  }
+  final providers = Prefs()
+      .getAiProviders()
+      .map(_decodeProvider)
+      .whereType<AiProvider>()
+      .toList();
+  _pinLegacyRoutes(providers);
+  return providers;
+}
+
+void _pinLegacyRoutes(List<AiProvider> providers) {
+  for (final scenario in [AiScenario.ocr, AiScenario.translate]) {
+    final route = getAiRoute(scenario);
+    if (route == null || route.providerId.isEmpty || route.model.isNotEmpty)
+      continue;
+    final provider =
+        providers.where((p) => p.id == route.providerId).firstOrNull;
+    if (provider != null && provider.model.trim().isNotEmpty) {
+      setAiRoute(scenario,
+          AiRoute(providerId: provider.id, model: provider.model.trim()));
+    }
+  }
+}
+
+List<AiProvider> _initializeDefaultProviders() {
+  final defaultServices = buildDefaultAiServices();
+  final now = DateTime.now();
+
+  final providers = defaultServices.map((option) {
+    // Try to migrate from old config
+    Map<String, String> oldConfig;
+    try {
+      oldConfig = Prefs().getAiConfig(option.identifier);
+    } catch (_) {
+      oldConfig = {};
+    }
+    final url = oldConfig['url'] ?? option.defaultUrl;
+    final model = oldConfig['model'] ?? option.defaultModel;
+    final apiKey = oldConfig['api_key'] ?? option.defaultApiKey;
+
+    // Determine protocol from identifier
+    AiProtocol protocol;
+    switch (option.identifier) {
+      case 'claude':
+        protocol = AiProtocol.claude;
+        break;
+      case 'gemini':
+        protocol = AiProtocol.gemini;
+        break;
+      default:
+        protocol = AiProtocol.openai;
+    }
+
+    return AiProvider(
+      id: option.identifier,
+      title: option.title,
+      logoAsset: option.logo,
+      url: url,
+      protocol: protocol,
+      enabled: true,
+      isBuiltin: true,
+      apiKeys: apiKey.isNotEmpty && apiKey != 'YOUR_API_KEY'
+          ? [
+              AiApiKey(
+                id: const Uuid().v4(),
+                key: apiKey,
+                enabled: true,
+                createdAt: now,
+              )
+            ]
+          : [],
+      model: model,
+      keyIndex: 0,
+      createdAt: now,
+      updatedAt: now,
+    );
+  }).toList();
+
+  // Save to storage
+  Prefs().saveAiProviders(providers);
+
+  _pinLegacyRoutes(providers);
+  return providers;
+}
+
 @Riverpod(keepAlive: true)
 class AiProviders extends _$AiProviders {
   @override
-  List<AiProvider> build() {
-    final rawProviders = Prefs().getAiProviders();
+  List<AiProvider> build() => loadAiProviders();
 
-    // If empty, initialize with built-in providers migrated from old config
-    if (rawProviders.isEmpty) {
-      return _initializeDefaultProviders();
-    }
-
-    // Convert from JSON
+  void _save(List<AiProvider> providers) {
+    // Preserve malformed records locally. Never silently replace a broken
+    // top-level value with defaults or revive an old aiConfig_* credential.
+    final prefs = Prefs();
+    final raw = prefs.prefs.get('aiProviders');
+    final List<dynamic> original;
     try {
-      return rawProviders
-          .map((json) => AiProvider.fromJson(json as Map<String, dynamic>))
-          .toList();
-    } catch (e) {
-      // If parsing fails, reinitialize
-      return _initializeDefaultProviders();
-    }
-  }
-
-  /// Initialize default providers from old configuration
-  List<AiProvider> _initializeDefaultProviders() {
-    final defaultServices = buildDefaultAiServices();
-    final now = DateTime.now();
-
-    final providers = defaultServices.map((option) {
-      // Try to migrate from old config
-      final oldConfig = Prefs().getAiConfig(option.identifier);
-      final url = oldConfig['url'] ?? option.defaultUrl;
-      final model = oldConfig['model'] ?? option.defaultModel;
-      final apiKey = oldConfig['api_key'] ?? option.defaultApiKey;
-
-      // Determine protocol from identifier
-      AiProtocol protocol;
-      switch (option.identifier) {
-        case 'claude':
-          protocol = AiProtocol.claude;
-          break;
-        case 'gemini':
-          protocol = AiProtocol.gemini;
-          break;
-        default:
-          protocol = AiProtocol.openai;
-      }
-
-      return AiProvider(
-        id: option.identifier,
-        title: option.title,
-        logoAsset: option.logo,
-        url: url,
-        protocol: protocol,
-        enabled: true,
-        isBuiltin: true,
-        apiKeys: apiKey.isNotEmpty && apiKey != 'YOUR_API_KEY'
-            ? [
-                AiApiKey(
-                  id: const Uuid().v4(),
-                  key: apiKey,
-                  enabled: true,
-                  createdAt: now,
-                )
-              ]
-            : [],
-        model: model,
-        keyIndex: 0,
-        createdAt: now,
-        updatedAt: now,
-      );
-    }).toList();
-
-    // Save to storage
-    Prefs().saveAiProviders(providers);
-
-    return providers;
-  }
-
-  /// Get the currently selected provider
-  AiProvider? getSelectedProvider() {
-    final selectedId = Prefs().selectedAiService;
-    try {
-      return state.firstWhere((p) => p.id == selectedId);
+      original = raw == null ? [] : jsonDecode(raw as String) as List;
     } catch (_) {
-      // If not found, return first enabled provider
-      final enabled = state.where((p) => p.enabled).toList();
-      return enabled.isNotEmpty ? enabled.first : null;
+      throw const FormatException('Cannot edit unreadable AI provider data');
     }
+    prefs.prefs.setString(
+        'aiProviders',
+        jsonEncode([
+          ...providers,
+          ...original.where((value) => _decodeProvider(value) == null),
+        ]));
+    state = providers;
+  }
+
+  AiProvider? getSelectedProvider() {
+    final id = Prefs().selectedAiService;
+    return getProviderById(id) ??
+        (Prefs().prefs.containsKey('selectedAiService')
+            ? null
+            : state.where((p) => p.enabled).firstOrNull);
   }
 
   /// Get a provider by its id, returns null if not found
@@ -120,8 +164,7 @@ class AiProviders extends _$AiProviders {
       updatedAt: now,
     );
 
-    state = [...state, newProvider];
-    Prefs().saveAiProviders(state);
+    _save([...state, newProvider]);
   }
 
   /// Update an existing provider
@@ -129,11 +172,10 @@ class AiProviders extends _$AiProviders {
     final now = DateTime.now();
     final updatedProvider = provider.copyWith(updatedAt: now);
 
-    state = [
+    _save([
       for (final p in state)
         if (p.id == provider.id) updatedProvider else p
-    ];
-    Prefs().saveAiProviders(state);
+    ]);
   }
 
   /// Delete a provider (only custom providers can be deleted)
@@ -144,8 +186,7 @@ class AiProviders extends _$AiProviders {
       throw Exception('Cannot delete built-in provider');
     }
 
-    state = state.where((p) => p.id != providerId).toList();
-    Prefs().saveAiProviders(state);
+    _save(state.where((p) => p.id != providerId).toList());
 
     // If deleted provider was selected, select another
     if (Prefs().selectedAiService == providerId) {
@@ -158,23 +199,10 @@ class AiProviders extends _$AiProviders {
 
   /// Toggle provider enabled state
   void toggleProvider(String providerId, bool enabled) {
-    state = [
+    _save([
       for (final p in state)
         if (p.id == providerId) p.copyWith(enabled: enabled) else p
-    ];
-    Prefs().saveAiProviders(state);
-  }
-
-  /// Advance the key index for round-robin (called after successful API call)
-  void advanceKeyIndex(String providerId) {
-    state = [
-      for (final p in state)
-        if (p.id == providerId)
-          p.copyWith(keyIndex: p.keyIndex + 1, updatedAt: DateTime.now())
-        else
-          p
-    ];
-    Prefs().saveAiProviders(state);
+    ]);
   }
 
   /// Add API key to a provider
@@ -236,9 +264,6 @@ class AiProviders extends _$AiProviders {
 
   /// Refresh providers (reload from storage)
   void refresh() {
-    final providers = Prefs().getAiProviders();
-    state = providers
-        .map((json) => AiProvider.fromJson(json as Map<String, dynamic>))
-        .toList();
+    state = loadAiProviders();
   }
 }

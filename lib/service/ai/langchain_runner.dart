@@ -7,11 +7,12 @@ import 'package:langchain/langchain.dart';
 
 class CancelableLangchainRunner {
   static const String thinkTag = '<think/>';
-  StreamSubscription<ChatResult>? _subscription;
+  void Function()? _cancelStream;
+  void Function()? _cancelAgent;
 
   void cancel() {
-    _subscription?.cancel();
-    _subscription = null;
+    _cancelAgent?.call();
+    _cancelStream?.call();
   }
 
   Stream<String> stream({
@@ -24,10 +25,21 @@ class CancelableLangchainRunner {
     bool answerPhaseStarted = false;
 
     late StreamController<String> controller;
+    StreamSubscription<ChatResult>? subscription;
+    void stop() {
+      if (_cancelStream == stop) _cancelStream = null;
+      final active = subscription;
+      subscription = null;
+      unawaited(active?.cancel());
+      unawaited(_closeModel(model));
+      if (!controller.isClosed) unawaited(controller.close());
+    }
+
     controller = StreamController<String>(
       onListen: () {
+        _cancelStream = stop;
         final source = model.stream(prompt);
-        _subscription = source.listen(
+        subscription = source.listen(
           (event) {
             final rawChunk = event.output.content;
             final reasoningChunk = event.output.reasoningContent;
@@ -76,23 +88,15 @@ class CancelableLangchainRunner {
               controller.addError(error, stackTrace);
             }
           },
-          onDone: () async {
-            await _closeModel(model);
-            if (!controller.isClosed) {
-              await controller.close();
-            }
-            _subscription = null;
+          onDone: () {
+            subscription = null;
+            stop();
           },
           cancelOnError: false,
         );
       },
-      onCancel: () async {
-        await _subscription?.cancel();
-        _subscription = null;
-        await _closeModel(model);
-        if (!controller.isClosed) {
-          await controller.close();
-        }
+      onCancel: () {
+        if (!controller.isClosed) stop();
       },
     );
 
@@ -108,7 +112,14 @@ class CancelableLangchainRunner {
     ChatMessage? systemMessage,
     int maxIterations = 120,
   }) {
-    final controller = StreamController<String>();
+    final cancelled = Completer<void>();
+    void stop() {
+      if (!cancelled.isCompleted) cancelled.complete();
+    }
+
+    final controller = StreamController<String>(onCancel: stop);
+    _cancelAgent = stop;
+    StreamSubscription<ChatResult>? subscription;
 
     Future<void>(() async {
       final parser = const ToolsAgentOutputParser();
@@ -123,7 +134,7 @@ class CancelableLangchainRunner {
       var iterations = 0;
 
       void emit() {
-        if (controller.isClosed) return;
+        if (controller.isClosed || cancelled.isCompleted) return;
         controller.add(
           _composeAgentPayload(
             timeline: timeline,
@@ -185,7 +196,7 @@ class CancelableLangchainRunner {
       var consecutiveToolErrors = 0;
 
       try {
-        while (iterations < maxIterations && !controller.isClosed) {
+        while (iterations < maxIterations && !cancelled.isCompleted) {
           final promptMessages = buildConversation();
           if (promptMessages.isEmpty) {
             throw StateError('Agent prompt messages cannot be empty');
@@ -196,7 +207,7 @@ class CancelableLangchainRunner {
 
           ChatResult? aggregated;
           final completer = Completer<void>();
-          _subscription = model.stream(prompt, options: options).listen(
+          subscription = model.stream(prompt, options: options).listen(
             (chunk) {
               final normalizedChunk = _normalizeThinkChunk(chunk);
 
@@ -221,7 +232,7 @@ class CancelableLangchainRunner {
             },
             onError: (Object error, StackTrace stack) {
               streamFailed = true;
-              if (!controller.isClosed) {
+              if (!controller.isClosed && !cancelled.isCompleted) {
                 controller.addError(error, stack);
               }
               if (!completer.isCompleted) {
@@ -229,7 +240,7 @@ class CancelableLangchainRunner {
               }
             },
             onDone: () {
-              _subscription = null;
+              subscription = null;
               if (!completer.isCompleted) {
                 completer.complete();
               }
@@ -237,7 +248,9 @@ class CancelableLangchainRunner {
             cancelOnError: true,
           );
 
-          await completer.future;
+          // Cancelling a subscription does not fire its onDone callback.
+          await Future.any([completer.future, cancelled.future]);
+          if (cancelled.isCompleted) return;
 
           if (aggregated == null) {
             throw StateError('Model returned no output');
@@ -253,6 +266,7 @@ class CancelableLangchainRunner {
 
           var shouldStop = false;
           for (final action in actions) {
+            if (cancelled.isCompleted) return;
             if (action is AgentFinish) {
               shouldStop = true;
               break;
@@ -261,10 +275,6 @@ class CancelableLangchainRunner {
             final agentAction = action as AgentAction;
 
             final tool = toolMap[agentAction.tool];
-            if (tool == null) {
-              throw Exception('Tool ${agentAction.tool} not found');
-            }
-
             final toolStep = _ToolStep(
               action: agentAction,
               status: ToolStepStatus.pending,
@@ -273,18 +283,17 @@ class CancelableLangchainRunner {
             emit();
 
             try {
-              final inputJson = agentAction.toolInput;
-              String? message;
-              late final dynamic toolInput;
-              try {
-                toolInput = tool.getInputFromJson(inputJson);
-              } catch (e) {
-                message = 'Invalid tool input: $e';
+              if (tool == null) {
+                throw StateError('Requested tool is unavailable');
               }
-              final observation = message == null
-                  ? await tool.invoke(toolInput)
-                  : 'Error: $message';
+              final toolInput = tool.getInputFromJson(agentAction.toolInput);
+              final observation = await Future.any<dynamic>([
+                tool.invoke(toolInput),
+                cancelled.future,
+              ]);
+              if (cancelled.isCompleted) return;
               final observationText = observation.toString();
+              _checkToolResult(observationText);
               consecutiveToolErrors = 0;
               toolStep.status = ToolStepStatus.success;
               toolStep.output = observationText;
@@ -297,8 +306,9 @@ class CancelableLangchainRunner {
                 ),
               );
             } catch (error) {
+              if (cancelled.isCompleted) return;
               AnxLog.severe(
-                  'Tool ${agentAction.tool} execution failed: $error');
+                  'Tool ${tool?.name ?? "unknown"} failed (${error.runtimeType})');
               final message = error.toString();
               consecutiveToolErrors += 1;
               toolStep.status = ToolStepStatus.failed;
@@ -320,6 +330,7 @@ class CancelableLangchainRunner {
                 shouldStop = true;
                 break;
               }
+              continue;
             }
 
             if (tool.returnDirect) {
@@ -338,13 +349,14 @@ class CancelableLangchainRunner {
           iterations += 1;
         }
       } catch (error, stack) {
-        if (!controller.isClosed && !streamFailed) {
+        if (!controller.isClosed && !streamFailed && !cancelled.isCompleted) {
           controller.addError(error, stack);
         }
       } finally {
-        await _subscription?.cancel();
-        _subscription = null;
+        if (_cancelAgent == stop) _cancelAgent = null;
+        final cleanup = subscription?.cancel();
         await _closeModel(model);
+        await cleanup;
         if (!controller.isClosed) {
           await controller.close();
         }
@@ -352,6 +364,20 @@ class CancelableLangchainRunner {
     });
 
     return controller.stream;
+  }
+
+  // RepositoryTool reports failures in an envelope. Plain text tools can
+  // still return arbitrary strings, including non-JSON data.
+  void _checkToolResult(String result) {
+    if (!result.trimLeft().startsWith('{')) return;
+    try {
+      final decoded = jsonDecode(result);
+      if (decoded is Map && decoded['status'] == 'error') {
+        throw StateError(decoded['message']?.toString() ?? 'Tool failed');
+      }
+    } on FormatException {
+      return;
+    }
   }
 
   ChatResult _normalizeThinkChunk(ChatResult chunk) {

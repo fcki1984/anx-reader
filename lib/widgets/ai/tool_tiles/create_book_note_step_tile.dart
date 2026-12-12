@@ -1,14 +1,75 @@
 import 'dart:convert';
 
 import 'package:anx_reader/constants/note_annotations.dart';
+import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/tool_tile_base.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:flutter/material.dart';
+
+Future<bool> saveConfirmedBookNote(Map<String, dynamic> draft) async {
+  final bookId = draft['bookId'];
+  final title = draft['bookTitle'];
+  final text = (draft['readerNote']?.toString() ?? '').trim();
+  final cfi = (draft['cfi']?.toString() ?? '').trim();
+  if (bookId is! int ||
+      bookId <= 0 ||
+      title is! String ||
+      text.isEmpty ||
+      cfi.isEmpty) {
+    return false;
+  }
+  // Drafts can outlive their book, or be opened on a different device.
+  final saved = await bookNoteDao.transaction((txn) async {
+    final books = await txn.query(BookDao.table,
+        columns: ['id'],
+        where: 'id = ? AND title = ? AND is_deleted = 0',
+        whereArgs: [bookId, title]);
+    if (books.isEmpty) return false;
+    final now = DateTime.now();
+    final existing = await txn.query(BookNoteDao.table,
+        columns: ['id', 'reader_note'],
+        where:
+            "book_id = ? AND cfi = ? AND type IN ('highlight', 'underline', 'bookmark')",
+        whereArgs: [bookId, cfi],
+        orderBy: 'update_time DESC',
+        limit: 1);
+    if (existing.isNotEmpty) {
+      final previous = existing.first['reader_note'] as String? ?? '';
+      await txn.update(
+          BookNoteDao.table,
+          {
+            'reader_note':
+                previous.trim().isEmpty ? text : '$previous\n\n---\n$text',
+            'update_time': now.toIso8601String(),
+          },
+          where: 'id = ?',
+          whereArgs: [existing.first['id']]);
+    } else {
+      final color = draft['color']?.toString() ?? notesColors.first;
+      final note = BookNote(
+        bookId: bookId,
+        content: (draft['excerpt']?.toString() ?? '').trim(),
+        cfi: cfi,
+        chapter: (draft['chapter']?.toString() ?? '').trim(),
+        type: 'highlight',
+        color: notesColors.contains(color) ? color : notesColors.first,
+        readerNote: text,
+        createTime: now,
+        updateTime: now,
+      );
+      await txn.insert(BookNoteDao.table, note.toMap());
+    }
+    return true;
+  });
+  if (saved) SyncDirtyTracker.instance.markCoreDirty();
+  return saved;
+}
 
 class CreateBookNoteStepTile extends StatefulWidget {
   const CreateBookNoteStepTile({super.key, required this.step});
@@ -34,7 +95,8 @@ class _CreateBookNoteStepTileState extends State<CreateBookNoteStepTile> {
   @override
   void didUpdateWidget(covariant CreateBookNoteStepTile oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.step.output != oldWidget.step.output) {
+    if (widget.step.output != oldWidget.step.output ||
+        widget.step.status != oldWidget.step.status) {
       _syncFromStep();
     }
   }
@@ -44,7 +106,7 @@ class _CreateBookNoteStepTileState extends State<CreateBookNoteStepTile> {
     if (output == null || output.trim().isEmpty) {
       setState(() {
         _draft = null;
-        _error = null;
+        _error = widget.step.error;
       });
       return;
     }
@@ -75,36 +137,20 @@ class _CreateBookNoteStepTileState extends State<CreateBookNoteStepTile> {
   Future<void> _saveDraft() async {
     final draft = _draft;
     if (draft == null || _saving || _saved) return;
-    final bookId = (draft['bookId'] as num?)?.toInt();
-    if (bookId == null || bookId <= 0) return;
-
     setState(() => _saving = true);
     try {
-      final now = DateTime.now();
-      final color = (draft['color']?.toString() ?? notesColors.first);
-      final note = BookNote(
-        bookId: bookId,
-        content: (draft['excerpt']?.toString() ?? '').trim(),
-        cfi: (draft['cfi']?.toString() ??
-            'ai-note:${now.millisecondsSinceEpoch}'),
-        chapter: (draft['chapter']?.toString() ?? '').trim(),
-        type: 'highlight',
-        color: notesColors.contains(color) ? color : notesColors.first,
-        readerNote: (draft['readerNote']?.toString() ?? '').trim(),
-        createTime: now,
-        updateTime: now,
-      );
-      await bookNoteDao.save(note);
-      if (!mounted) return;
+      final saved = await saveConfirmedBookNote(draft);
+      if (!mounted || draft != _draft) return;
       setState(() {
         _saving = false;
-        _saved = true;
+        _saved = saved;
       });
-      AnxToast.show(L10n.of(context).aiSavedToNote);
-    } catch (e) {
-      if (!mounted) return;
+      final l10n = L10n.of(context);
+      AnxToast.show(saved ? l10n.aiSavedToNote : l10n.commonFailed);
+    } catch (_) {
+      if (!mounted || draft != _draft) return;
       setState(() => _saving = false);
-      AnxToast.show('${L10n.of(context).commonFailed}: $e');
+      AnxToast.show(L10n.of(context).commonFailed);
     }
   }
 

@@ -883,8 +883,8 @@ class Prefs extends ChangeNotifier {
   }
 
   List<dynamic> getAiProviders() {
-    String? jsonString = prefs.getString('aiProviders');
-    if (jsonString == null) {
+    final jsonString = prefs.get('aiProviders');
+    if (jsonString is! String) {
       return [];
     }
     try {

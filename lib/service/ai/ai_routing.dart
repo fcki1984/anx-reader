@@ -1,0 +1,96 @@
+import 'dart:convert';
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/models/ai_provider.dart';
+
+enum AiScenario {
+  chat,
+  book,
+  inline,
+  summary,
+  translate,
+  ocr,
+  vision,
+  mindmap,
+  cards,
+  embedding
+}
+
+class AiRoute {
+  const AiRoute({required this.providerId, required this.model});
+
+  final String providerId;
+  final String model;
+
+  Map<String, String> toJson() => {'providerId': providerId, 'model': model};
+
+  @override
+  bool operator ==(Object other) =>
+      other is AiRoute &&
+      other.providerId == providerId &&
+      other.model == model;
+
+  @override
+  int get hashCode => Object.hash(providerId, model);
+}
+
+String _key(AiScenario scenario) => 'aiRoute_${scenario.name}';
+
+AiRoute? getAiRoute(AiScenario scenario) {
+  final raw = Prefs().prefs.get(_key(scenario));
+  if (raw == null) {
+    final legacyId = switch (scenario) {
+      AiScenario.translate => Prefs().aiTranslateProviderId,
+      AiScenario.ocr => Prefs().aiVisionProviderId,
+      _ => null,
+    };
+    if (legacyId == null) return null;
+    // Older versions only stored the service. Keep that selection even
+    // when a device hasn't received the corresponding credentials yet.
+    return AiRoute(providerId: legacyId, model: '');
+  }
+  if (raw == '') return null;
+  if (raw is String) {
+    try {
+      final value = jsonDecode(raw);
+      if (value case {'providerId': String id, 'model': String model}) {
+        if (id.isNotEmpty && model.isNotEmpty) {
+          return AiRoute(providerId: id, model: model);
+        }
+      }
+    } on FormatException {
+      // An unreadable explicit choice must not redirect a request.
+    }
+  }
+  return const AiRoute(providerId: '', model: '');
+}
+
+Future<void> setAiRoute(AiScenario scenario, AiRoute? route) async {
+  await Prefs().prefs.setString(
+        _key(scenario),
+        route == null ? '' : jsonEncode(route.toJson()),
+      );
+}
+
+AiProvider? resolveAiProvider(
+  List<AiProvider> providers,
+  AiScenario scenario, {
+  AiRoute? override,
+}) {
+  final route = override ?? getAiRoute(scenario);
+  final prefs = Prefs();
+  final id = route?.providerId ?? prefs.selectedAiService;
+  if (id.isEmpty) return null;
+  var provider = providers.where((p) => p.id == id).firstOrNull;
+  if (provider == null &&
+      route == null &&
+      !prefs.prefs.containsKey('selectedAiService')) {
+    provider = providers.where((p) => p.enabled).firstOrNull;
+  }
+  if (provider == null || !provider.enabled) return null;
+  final model = route == null || route.model.isEmpty
+      ? provider.model.trim()
+      : route.model.trim();
+  if (!provider.availableModels.contains(model)) return null;
+  return provider.copyWith(model: model, protocol: provider.protocolFor(model));
+}
