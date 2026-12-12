@@ -173,6 +173,37 @@ void main() {
   // binaries out of the repository and CI downloads.
   final fixtures = Platform.environment['ANX_TEST_MODELS'];
   if (fixtures == null) return;
+  test('a stalled 200 preserves partial data for the next Range request',
+      () async {
+    final source = File(p.join(fixtures, 'bge', 'model.onnx'));
+    final stage = Directory('${(await install.directory(bge)).path}.download');
+    await stage.create(recursive: true);
+    final partial = File(p.join(stage.path, 'model.onnx'));
+    final prefix = await source.openRead(0, 4096).first;
+    await partial.writeAsBytes(prefix);
+    final stalled = StreamController<Uint8List>();
+    addTearDown(stalled.close);
+    server.reply = (request) {
+      if (server.requests.length == 1) {
+        request.receiveTimeout = const Duration(milliseconds: 100);
+        return ResponseBody(stalled.stream, 200);
+      }
+      if (server.requests.length == 2) {
+        expect(partial.readAsBytesSync(), prefix);
+        expect(request.headers[HttpHeaders.rangeHeader], 'bytes=4096-');
+        return ResponseBody(source.openRead(4096).cast<Uint8List>(), 206,
+            headers: {
+              HttpHeaders.contentRangeHeader: ['bytes 4096-24010841/24010842']
+            });
+      }
+      final tokenizer = File(p.join(fixtures, 'bge', 'tokenizer.json'));
+      return ResponseBody(tokenizer.openRead().cast<Uint8List>(), 200);
+    };
+    await start();
+    expect(server.requests, hasLength(3));
+    expect(await install.installed(bge), isTrue);
+  });
+
   test('resume only the interrupted tokenizer, then publish the verified pair',
       () async {
     server.reply = (request) {

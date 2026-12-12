@@ -16,6 +16,10 @@ import 'package:anx_reader/page/book_player/pdf/pdf_reading_page.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart';
 import 'package:anx_reader/service/pdf/pdf_import_service.dart';
+import 'package:anx_reader/service/book_index/model_install.dart';
+import 'package:anx_reader/service/network/http_proxy_overrides.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:anx_reader/service/pdf/pdf_margin_cropper.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/service/pdf/pdf_region_thumbnail_service.dart';
@@ -164,6 +168,34 @@ void main() {
     final insertedId = await bookDao.insertBook(testBook);
     testBook.id = insertedId;
   });
+
+  if (const bool.fromEnvironment('TEST_MODEL_DOWNLOAD')) {
+    testWidgets('BGE download and verify on Android', (tester) async {
+      final directory = await Directory.systemTemp.createTemp('reader_bge_');
+      final timer = Stopwatch()..start();
+      try {
+        final installer = ModelInstall(supportDirectory: () async => directory);
+        final network = await Connectivity().checkConnectivity();
+        final wifi = network.contains(ConnectivityResult.wifi);
+        var received = 0;
+        await HttpOverrides.runWithHttpOverrides(
+          () => installer.download(LocalModel.bge, cancel: CancelToken(),
+              wifiOnly: wifi, progress: (bytes) {
+            if (received == 0) {
+              debugPrint('BGE first bytes after ${timer.elapsedMilliseconds} ms, Wi-Fi only: $wifi');
+            }
+            received = bytes;
+          }),
+          AnxHttpProxyOverrides(),
+        );
+        expect(received, LocalModel.bge.bytes);
+        expect(await installer.installed(LocalModel.bge), isTrue);
+        debugPrint('BGE verified $received bytes in ${timer.elapsedMilliseconds} ms');
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    }, timeout: const Timeout(Duration(minutes: 3)));
+  }
 
   testWidgets(
     'Native PDFium engine: cover render, structured text, 2-col reflow, margin crop & scanned region note',

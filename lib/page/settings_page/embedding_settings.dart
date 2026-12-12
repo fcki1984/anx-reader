@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -50,6 +51,8 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
   Map<LocalModel, int> _partial = {};
   LocalModel? _busy;
   CancelToken? _download;
+  final _errors = <LocalModel, String>{};
+  bool _receiving = false;
   bool _loadFailed = false;
 
   LocalModel? get _preferred =>
@@ -103,21 +106,38 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
     setState(() {
       _busy = model;
       _download = cancel;
+      _receiving = false;
+      _errors.remove(model);
     });
     String? message;
     try {
       await task();
     } on FormatException {
       message = l10n.embeddingInvalidFiles;
-    } catch (_) {
+    } catch (error) {
       if (cancel?.isCancelled == true) {
         if (cancel!.cancelError?.error == 'wifi') {
           message = l10n.embeddingWifiPaused;
         }
       } else {
-        message = cancel == null
-            ? l10n.embeddingStorageError
-            : l10n.embeddingDownloadFailed;
+        message = switch (error) {
+          FileSystemException() => l10n.embeddingStorageError,
+          TimeoutException() => l10n.embeddingTimeout,
+          DioException(
+            type: DioExceptionType.connectionTimeout ||
+                DioExceptionType.receiveTimeout
+          ) =>
+            l10n.embeddingTimeout,
+          DioException(type: DioExceptionType.badCertificate) ||
+          DioException(error: HandshakeException()) =>
+            l10n.embeddingCertificate,
+          DioException(response: Response(statusCode: final int code)) =>
+            l10n.embeddingServerError(code),
+          DioException() || SocketException() => l10n.embeddingNetwork,
+          _ => cancel == null
+              ? l10n.embeddingStorageError
+              : l10n.embeddingDownloadFailed,
+        };
       }
     } finally {
       if (mounted) await _refresh();
@@ -125,8 +145,9 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
         setState(() {
           _busy = null;
           _download = null;
+          if (cancel != null && message != null) _errors[model] = message;
         });
-        if (message != null) {
+        if (message != null && cancel == null) {
           ScaffoldMessenger.of(context)
             ..hideCurrentSnackBar()
             ..showSnackBar(SnackBar(content: Text(message)));
@@ -144,8 +165,13 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
         wifiOnly: _wifiOnly,
         progress: (bytes) {
           if (!mounted || token.isCancelled) return;
-          if (bytes == m.bytes || (bytes - (_partial[m] ?? 0)).abs() >= 65536) {
-            setState(() => _partial[m] = bytes);
+          if (!_receiving ||
+              bytes == m.bytes ||
+              (bytes - (_partial[m] ?? 0)).abs() >= 65536) {
+            setState(() {
+              _receiving = true;
+              _partial[m] = bytes;
+            });
           }
         },
       );
@@ -311,10 +337,16 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
     final active = _hybrid && _preferred == m;
     final progress = _partial[m] ?? 0;
     final downloading = _busy == m && _download != null;
+    final connecting = downloading && !_receiving;
     final language = m == LocalModel.bge
         ? l10n.embeddingChinese
         : l10n.embeddingMultilingual;
-    String size(int bytes) => '${(bytes / 1048576).toStringAsFixed(1)} MiB';
+    String size(int bytes) => bytes < 1024
+        ? '$bytes B'
+        : bytes < 1048576
+            ? '${(bytes / 1024).toStringAsFixed(1)} KiB'
+            : '${(bytes / 1048576).toStringAsFixed(1)} MiB';
+    final percent = progress * 100 ~/ m.bytes;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -323,11 +355,21 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
         if (_busy == m || progress > 0) ...[
           const SizedBox(height: 8),
           LinearProgressIndicator(
-            value: _busy == m && !downloading ? null : progress / m.bytes,
+            value: _busy == m &&
+                    (!downloading || connecting || progress == m.bytes)
+                ? null
+                : progress / m.bytes,
           ),
-          if (downloading || progress > 0)
-            Text('${size(progress)} · ${(progress * 100 / m.bytes).floor()}%'),
+          if (connecting)
+            Text(l10n.embeddingConnecting)
+          else if (downloading && progress == m.bytes)
+            Text(l10n.embeddingVerifying)
+          else if (progress > 0)
+            Text('${size(progress)} · ${percent == 0 ? '<1' : percent}%'),
         ],
+        if (_errors[m] case final error?)
+          Text(error,
+              style: TextStyle(color: Theme.of(context).colorScheme.error)),
         Wrap(
           spacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,

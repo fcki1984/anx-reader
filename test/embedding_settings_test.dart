@@ -15,6 +15,9 @@ class _Installer extends ModelInstall {
   final wifiValues = <bool>[];
   bool waitForPause = false;
   bool lostWifi = false;
+  bool stall = false;
+  void Function(int)? receive;
+  bool fail = false;
   List<File>? imported;
 
   @override
@@ -31,6 +34,15 @@ class _Installer extends ModelInstall {
     required bool wifiOnly,
   }) async {
     wifiValues.add(wifiOnly);
+    if (fail) {
+      throw DioException.receiveTimeout(
+          timeout: const Duration(seconds: 20),
+          requestOptions: RequestOptions());
+    }
+    if (stall) {
+      receive = progress;
+      throw await cancel.whenCancel;
+    }
     if (waitForPause || lostWifi) {
       partial[model] = model.bytes ~/ 2;
       progress(partial[model]!);
@@ -126,6 +138,34 @@ void main() {
     await tap(tester, find.byTooltip('Delete'));
     await tap(tester, find.text('Delete'));
     expect(await selected(), isNull);
+  });
+
+  testWidgets(
+      'waiting for the first byte and slow transfers do not show zero percent',
+      (tester) async {
+    installer.stall = true;
+    await open(tester);
+    await tester.tap(find.text('Download').first);
+    await tester.pump();
+    expect(find.textContaining('Connecting to Hugging Face'), findsOneWidget);
+    expect(find.textContaining('0%'), findsNothing);
+    installer.receive!(1024);
+    await tester.pump();
+    expect(find.text('1.0 KiB · <1%'), findsOneWidget);
+    await tap(tester, find.text('Pause'));
+    expect(find.text('Import files'), findsNWidgets(2));
+  });
+
+  testWidgets('timeout remains visible until another attempt', (tester) async {
+    installer.fail = true;
+    await open(tester);
+    await tap(tester, find.text('Download').first);
+    await tester.pump(const Duration(seconds: 10));
+    expect(find.textContaining('Download timed out'), findsOneWidget);
+    installer.fail = false;
+    await tap(tester, find.text('Download').first);
+    expect(find.textContaining('Download timed out'), findsNothing);
+    expect(await selected(), LocalModel.bge);
   });
 
   testWidgets('keyword-only preference survives another installation',

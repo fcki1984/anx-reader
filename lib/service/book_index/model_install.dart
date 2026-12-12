@@ -146,10 +146,6 @@ class ModelInstall {
           }
         }
 
-        final client = _client();
-        client.options
-          ..connectTimeout = const Duration(seconds: 20)
-          ..receiveTimeout = const Duration(seconds: 60);
         StreamSubscription<List<ConnectivityResult>>? monitor;
         try {
           if (wifiOnly) {
@@ -162,22 +158,52 @@ class ModelInstall {
               await Directory('${dir.path}.download').create(recursive: true);
           var completed = 0;
           for (final item in model._artifacts) {
-            if (wifiOnly) requireWifi(await _connectivity.checkConnectivity());
-            if (cancel.isCancelled) throw cancel.cancelError!;
-            await _fetch(client, item, File(p.join(stage.path, item.name)),
-                cancel, (bytes) => progress(completed + bytes));
+            final file = File(p.join(stage.path, item.name));
+            for (var attempt = 0; attempt < 2; attempt++) {
+              if (wifiOnly) {
+                requireWifi(await _connectivity
+                    .checkConnectivity()
+                    .timeout(const Duration(seconds: 10)));
+              }
+              if (cancel.isCancelled) throw cancel.cancelError!;
+              final client = _client();
+              client.options
+                ..connectTimeout = const Duration(seconds: 15)
+                ..receiveTimeout = const Duration(seconds: 20);
+              try {
+                await _fetch(client, item, file, cancel,
+                    (bytes) => progress(completed + bytes),
+                    retry: attempt > 0);
+                break;
+              } on DioException catch (error) {
+                if (cancel.isCancelled) throw cancel.cancelError!;
+                if (attempt > 0 || !_retryable(error)) rethrow;
+              } finally {
+                client.close(force: true);
+              }
+            }
             completed += item.bytes;
           }
           if (cancel.isCancelled) throw cancel.cancelError!;
           await _publish(model, dir, stage);
         } finally {
-          client.close(force: true);
           await monitor?.cancel();
         }
       });
 
+  bool _retryable(DioException error) => switch (error.type) {
+        DioExceptionType.connectionTimeout ||
+        DioExceptionType.receiveTimeout ||
+        DioExceptionType.connectionError =>
+          true,
+        DioExceptionType.badResponse => error.response?.statusCode == 403 ||
+            (error.response?.statusCode ?? 0) >= 500,
+        _ => false,
+      };
+
   Future<void> _fetch(Dio client, _Artifact item, File file, CancelToken cancel,
-      void Function(int) progress) async {
+      void Function(int) progress,
+      {required bool retry}) async {
     var offset = await file.exists() ? await file.length() : 0;
     if (offset >= item.bytes) {
       if (offset == item.bytes && await _digest(file.path) == item.hash) {
@@ -188,7 +214,8 @@ class ModelInstall {
       offset = 0;
     }
     final response = await client.get<ResponseBody>(
-      item.url,
+      // Resolve a fresh CDN redirect on retry, retaining the pinned revision.
+      retry ? '${item.url}?download=true' : item.url,
       cancelToken: cancel,
       options: Options(
         responseType: ResponseType.stream,
@@ -200,18 +227,32 @@ class ModelInstall {
         },
       ),
     );
-    if (response.statusCode == 200) {
-      // Servers can ignore Range. Replace the partial file in that case.
-      offset = 0;
-    } else if (response.headers.value(HttpHeaders.contentRangeHeader) !=
-        'bytes $offset-${item.bytes - 1}/${item.bytes}') {
+    if (response.statusCode == 206 &&
+        response.headers.value(HttpHeaders.contentRangeHeader) !=
+            'bytes $offset-${item.bytes - 1}/${item.bytes}') {
       throw const FormatException('Unexpected model byte range');
     }
-    final output =
-        await file.open(mode: offset == 0 ? FileMode.write : FileMode.append);
+    RandomAccessFile? output;
+    final timeout = response.requestOptions.receiveTimeout!;
     try {
-      await for (final chunk in response.data!.stream) {
+      // Dio starts its stream timer only after receiving the first chunk.
+      // A server can flush headers and then stall before sending any bytes.
+      await for (final chunk
+          in response.data!.stream.timeout(timeout, onTimeout: (sink) {
+        sink.addError(DioException.receiveTimeout(
+          timeout: timeout,
+          requestOptions: response.requestOptions,
+        ));
+        sink.close();
+      })) {
         if (cancel.isCancelled) throw cancel.cancelError!;
+        if (chunk.isEmpty) continue;
+        if (output == null) {
+          // Don't truncate a resumable partial file on a header-only 200.
+          if (response.statusCode == 200) offset = 0;
+          output = await file.open(
+              mode: offset == 0 ? FileMode.write : FileMode.append);
+        }
         if (offset + chunk.length > item.bytes) {
           throw const FormatException('Model file too large');
         }
@@ -220,7 +261,7 @@ class ModelInstall {
         progress(offset);
       }
     } finally {
-      await output.close();
+      await output?.close();
     }
     if (cancel.isCancelled) throw cancel.cancelError!;
     if (offset < item.bytes) throw const HttpException('Incomplete model file');
