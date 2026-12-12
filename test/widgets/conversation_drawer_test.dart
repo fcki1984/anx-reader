@@ -1,0 +1,355 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/hint_key.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/main.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/providers/ai_chat.dart';
+import 'package:anx_reader/providers/ai_history.dart';
+import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
+import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:langchain_core/chat_models.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+AiChatHistoryEntry _entry(
+  String id, {
+  int? bookId,
+  String? key,
+  String? bookTitle,
+  String? title,
+  String? answer,
+}) =>
+    AiChatHistoryEntry(
+      id: id,
+      updatedAt: 1,
+      createdAt: 1,
+      completed: true,
+      bookTitle: bookTitle,
+      bookKey: key,
+      bookId: bookId,
+      serviceId: 'offline',
+      model: 'model',
+      generatedTitle: title ?? id,
+      messages: [
+        ChatMessage.humanText('Question'),
+        ChatMessage.ai(answer ?? 'Reply'),
+      ],
+    );
+
+final _catalog = ConversationBooks([
+  Book.mock().copyWith(id: 1, title: 'Letters', md5: 'abc'),
+  Book.mock().copyWith(id: 2, title: 'Letters', md5: 'xyz'),
+]);
+
+final _letters = _entry(
+  'Folding the letter',
+  bookId: 2,
+  key: 'md5:abc',
+  bookTitle: 'Letters',
+  answer: 'Inside the drawer',
+);
+final _other =
+    _entry('Other edition', bookId: 1, key: 'md5:xyz', bookTitle: 'Letters');
+final _missing =
+    _entry('Missing edition', bookId: 1, key: 'md5:none', bookTitle: 'Letters');
+final _general = _entry('General question');
+
+class _History extends StateNotifier<AsyncValue<List<AiChatHistoryEntry>>>
+    implements AiHistoryNotifier {
+  _History(List<AiChatHistoryEntry> items) : super(AsyncData(items));
+
+  void _edit(
+      String id, AiChatHistoryEntry Function(AiChatHistoryEntry) change) {
+    state = AsyncData([
+      for (final entry in state.requireValue)
+        if (entry.id == id) change(entry) else entry,
+    ]);
+  }
+
+  @override
+  Future<bool> setPinned(String id, bool value) async {
+    _edit(id, (e) => e.copyWith(pinned: value));
+    return true;
+  }
+
+  @override
+  Future<bool> setArchived(String id, bool value) async {
+    _edit(id, (e) => e.copyWith(archived: value));
+    return true;
+  }
+
+  @override
+  Future<void> rename(String id, String? customTitle) async {
+    _edit(
+        id,
+        (e) => e.copyWith(
+            customTitle: customTitle,
+            clearCustomTitle: customTitle?.isEmpty == true));
+  }
+
+  @override
+  AiChatHistoryEntry? findById(String id) =>
+      state.requireValue.where((e) => e.id == id).firstOrNull;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Chat extends AiChat {
+  int calls = 0;
+  @override
+  String? titleTarget(AiChatHistoryEntry entry) => 'Provider · Model';
+  @override
+  Future<bool> generateTitle(AiChatHistoryEntry entry,
+      {String? expectedTarget}) async {
+    expect(expectedTarget, 'Provider · Model');
+    calls++;
+    return true;
+  }
+}
+
+Future<void> _show(
+  WidgetTester tester, {
+  required List<AiChatHistoryEntry> items,
+  int? bookId,
+  _Chat? chat,
+  List<String>? actions,
+}) async {
+  await tester.pumpWidget(ProviderScope(
+    overrides: [
+      aiHistoryProvider.overrideWith((ref) => _History(items)),
+      conversationBooksProvider.overrideWith((ref) async => _catalog),
+      if (chat != null) aiChatProvider.overrideWith(() => chat),
+    ],
+    child: MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      locale: const Locale('en'),
+      home: Scaffold(
+        body: SizedBox(
+          width: 360,
+          child: ConversationDrawer(
+            bookId: bookId,
+            bookTitle: bookId == null ? null : 'Letters',
+            onNewTopic: () => actions?.add('new'),
+            onClear: () async => actions?.add('clear'),
+            onDelete: (e) async => actions?.add('delete ${e.id}'),
+            onOpen: (e) async => actions?.add('open ${e.id}'),
+          ),
+        ),
+      ),
+    ),
+  ));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  final target = find.text(label);
+  await tester.ensureVisible(target);
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _options(WidgetTester tester, AiChatHistoryEntry entry) async {
+  await tester.tap(find.byKey(ValueKey('actions-${entry.id}')));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+  });
+
+  test('book keys outrank local IDs and a book name alone never binds', () {
+    expect(_catalog.resolve(_letters)?.id, 1);
+    expect(_catalog.resolve(_other)?.id, 2);
+    expect(_catalog.resolve(_missing), isNull);
+    expect(_catalog.resolve(_entry('old', bookTitle: 'Letters')), isNull);
+    expect(_catalog.resolve(_entry('old', bookTitle: 'Letters', bookId: 2))?.id,
+        2);
+    expect(_catalog.resolve(_entry('old', bookTitle: 'Another', bookId: 2)),
+        isNull);
+  });
+
+  testWidgets('group related chats and still open unlinked transcripts',
+      (tester) async {
+    final actions = <String>[];
+    final otherTopic =
+        _entry('Second topic', key: 'md5:abc', bookTitle: 'Letters');
+    await _show(tester,
+        items: [_letters, otherTopic, _general, _missing], actions: actions);
+    await _tap(tester, 'By book');
+    expect(find.text('General chats'), findsOneWidget);
+    expect(find.text('Unlinked books'), findsOneWidget);
+    expect(find.text('Letters'), findsOneWidget);
+    await _tap(tester, 'Letters');
+    expect(find.text(_letters.id), findsOneWidget);
+    expect(find.text(otherTopic.id), findsOneWidget);
+    await _tap(tester, 'Unlinked books');
+    await _tap(tester, _missing.id);
+    expect(actions, ['open Missing edition']);
+  });
+
+  testWidgets('same-name editions are distinguishable and expand separately',
+      (tester) async {
+    await _show(tester, items: [_letters, _other]);
+    await _tap(tester, 'By book');
+    expect(find.text('Letters'), findsNWidgets(2));
+    expect(find.textContaining('#2'), findsOneWidget);
+    await tester.tap(find.textContaining('#1'));
+    await tester.pumpAndSettle();
+    expect(find.text(_letters.id), findsOneWidget);
+    expect(find.text(_other.id), findsNothing);
+  });
+
+  testWidgets('search titles, answers and book names across the entire list',
+      (tester) async {
+    await _show(tester, items: [_letters, _general]);
+    for (final query in ['FoLDiNg', 'Drawer', 'Letters']) {
+      await tester.enterText(find.byType(TextField), query);
+      await tester.pumpAndSettle();
+      expect(find.text(_letters.id), findsOneWidget);
+      expect(find.text(_general.id), findsNothing);
+    }
+    await tester.enterText(find.byType(TextField), 'unknown');
+    await tester.pumpAndSettle();
+    expect(find.text('No matching chats'), findsOneWidget);
+  });
+
+  testWidgets('book view only resumes matching topics, or starts a new one',
+      (tester) async {
+    final actions = <String>[];
+    await _show(tester,
+        items: [_letters, _general, _other, _missing],
+        bookId: 1,
+        actions: actions);
+    expect(find.text('By book'), findsNothing);
+    expect(find.text(_other.id), findsNothing);
+    expect(find.text(_missing.id), findsNothing);
+    expect(find.text(_general.id), findsNothing);
+    await _tap(tester, _letters.id);
+    await _tap(tester, 'New topic');
+    expect(actions, ['open Folding the letter', 'new']);
+  });
+
+  testWidgets('pin, archive, restore, rename and confirm delete',
+      (tester) async {
+    final actions = <String>[];
+    await _show(tester, items: [_letters, _general], actions: actions);
+    await _options(tester, _general);
+    await _tap(tester, 'Pin');
+    await _tap(tester, 'Pinned');
+    expect(find.text(_letters.id), findsNothing);
+    await _options(tester, _general);
+    await _tap(tester, 'Archive');
+    expect(find.text(_general.id), findsNothing);
+    await _tap(tester, 'Archived');
+    await _options(tester, _general);
+    await _tap(tester, 'Unarchive');
+    await _tap(tester, 'Recent');
+    await _options(tester, _general);
+    await _tap(tester, 'Rename Conversation');
+    await tester.enterText(find.byType(TextFormField), 'My choice');
+    await _tap(tester, 'Save');
+    expect(find.text('My choice'), findsOneWidget);
+    await _options(tester, _general);
+    expect(find.text('Generate title with AI'), findsNothing);
+    expect(find.text('Copy as Markdown'), findsOneWidget);
+    expect(find.text('Save as Markdown'), findsOneWidget);
+    await _tap(tester, 'Delete');
+    expect(actions, isEmpty);
+    await _tap(tester, 'Confirm');
+    expect(actions, ['delete General question']);
+  });
+
+  testWidgets('title requests require confirmation with the actual destination',
+      (tester) async {
+    final chat = _Chat();
+    await _show(tester, items: [_general], chat: chat);
+    for (final action in ['Cancel', 'Confirm']) {
+      await _options(tester, _general);
+      await _tap(tester, 'Generate title with AI');
+      expect(find.textContaining('Provider · Model'), findsOneWidget);
+      expect(chat.calls, 0);
+      await _tap(tester, action);
+    }
+    expect(chat.calls, 1);
+  });
+
+  testWidgets(
+      'opening a book resumes its latest unarchived chat by fingerprint',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    testDocumentsPathOverride = '/unused';
+    addTearDown(() => testDocumentsPathOverride = null);
+    final entries = [
+      _other.copyWith(updatedAt: 22),
+      _entry('Archived', key: 'md5:abc')
+          .copyWith(archived: true, updatedAt: 14),
+      _entry('Older', key: 'md5:abc').copyWith(pinned: true),
+      _letters.copyWith(updatedAt: 5),
+    ];
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        aiHistoryProvider.overrideWith((ref) => _History(entries)),
+        conversationBooksProvider.overrideWith((ref) async => _catalog),
+      ],
+      child: MaterialApp(
+        navigatorKey: navigatorKey,
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: const AiChatStream(bookId: 1, bookTitle: 'Letters'),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final container =
+        ProviderScope.containerOf(tester.element(find.byType(AiChatStream)));
+    expect(
+        container.read(aiChatProvider.notifier).currentSessionId, _letters.id);
+    expect(container.read(aiChatProvider).requireValue.last.contentAsString,
+        'Inside the drawer');
+    expect(container.read(aiHistoryProvider).requireValue, entries);
+  });
+
+  testWidgets('open a saved chat from the toolbar, then start a new topic',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    testDocumentsPathOverride = '/unused';
+    addTearDown(() => testDocumentsPathOverride = null);
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        aiHistoryProvider.overrideWith((ref) => _History([_letters])),
+        conversationBooksProvider.overrideWith((ref) async => _catalog),
+      ],
+      child: MaterialApp(
+        navigatorKey: navigatorKey,
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: const AiChatStream(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final container =
+        ProviderScope.containerOf(tester.element(find.byType(AiChatStream)));
+    final chat = container.read(aiChatProvider.notifier);
+    await _tap(tester, 'Chats');
+    await _tap(tester, _letters.id);
+    expect(chat.currentSessionId, _letters.id);
+    expect(find.byType(ConversationDrawer), findsNothing);
+    expect(find.text(_letters.id), findsOneWidget);
+    await tester.tap(find.byTooltip('New topic'));
+    await tester.pumpAndSettle();
+    expect(chat.currentSessionId, isNull);
+    expect(container.read(aiChatProvider).requireValue, isEmpty);
+    expect(container.read(aiHistoryProvider).requireValue, [_letters]);
+  });
+}

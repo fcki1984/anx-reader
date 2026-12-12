@@ -36,6 +36,8 @@ import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:provider/provider.dart' as provider;
 
+import 'epub_page_curl.dart';
+
 /// Builds a valid 3-page PDF 1.4 binary with exact xref offsets:
 /// - Page 1: text layer with wide horizontal margins (tests search & auto-crop)
 /// - Page 2: two-column text layout (tests 2-column reflow ordering)
@@ -448,4 +450,6 @@ void main() {
       await PdfPersistenceCoordinator.instance.flushAll();
     },
   );
+
+  registerPageCurlTest();
 }

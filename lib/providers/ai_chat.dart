@@ -1,6 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/ai/conversation_title.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/ai/tools/current_notes_digest_tool.dart';
@@ -18,6 +22,42 @@ part 'ai_chat.g.dart';
 @Riverpod(keepAlive: true)
 class AiChat extends _$AiChat {
   String? _currentSessionId;
+  int _revision = 0;
+  int get revision => _revision;
+  final _naming = <String>{};
+
+  String? titleTarget(AiChatHistoryEntry entry) {
+    final target = ConversationTitle.target(entry);
+    return target == null ? null : '${target.title} · ${target.model}';
+  }
+
+  Future<bool> generateTitle(AiChatHistoryEntry entry,
+      {String? expectedTarget}) async {
+    if (entry.customTitle?.trim().isNotEmpty == true || !_naming.add(entry.id))
+      return false;
+    try {
+      final current = ref.read(aiHistoryProvider.notifier);
+      final saved = current.findById(entry.id);
+      if (saved == null ||
+          saved.customTitle?.trim().isNotEmpty == true ||
+          _deletedSessionIds.contains(entry.id)) return false;
+      final target = ConversationTitle.target(entry);
+      if (target == null ||
+          (expectedTarget != null &&
+              expectedTarget != '${target.title} · ${target.model}'))
+        return false;
+      final title = await ConversationTitle.generate(entry, target);
+      if (title.isEmpty || _deletedSessionIds.contains(entry.id)) return false;
+      return await current.setGeneratedTitle(entry.id, title,
+          expectedTitle: entry.generatedTitle);
+    } catch (_) {
+      // An optional title must never fail or retry the conversation.
+      return false;
+    } finally {
+      _naming.remove(entry.id);
+    }
+  }
+
   AiRoute? _sessionRoute;
   AiScenario _lastScenario = AiScenario.chat;
   int? _lastDigestBookId;
@@ -33,6 +73,7 @@ class AiChat extends _$AiChat {
   }
 
   void _switchSession(String? id) {
+    _revision++;
     _currentSessionId = id;
     _sessionRoute = null;
     _lastScenario = AiScenario.chat;
@@ -87,6 +128,7 @@ class AiChat extends _$AiChat {
     int? bookId,
     String? bookTitle,
   }) async* {
+    _revision++;
     final sessionId = _ensureSessionId();
     _lastScenario = scenario;
     _deletedSessionIds.remove(sessionId);
@@ -100,10 +142,12 @@ class AiChat extends _$AiChat {
       throw StateError('The current book changed.');
     }
     _lastDigestBookId = digest == null ? null : activeBook!.id;
-    final resolvedBookId = bookId ?? activeBook?.id;
+    final resolvedBookId = bookId ?? (digest == null ? null : activeBook?.id);
     final resolvedBookTitle = (bookTitle != null && bookTitle.trim().isNotEmpty)
         ? bookTitle.trim()
-        : activeBook?.title;
+        : resolvedBookId == activeBook?.id && resolvedBookId != null
+            ? activeBook?.title
+            : null;
     final historyNotifier = widgetRef.read(aiHistoryProvider.notifier);
     final entry = historyNotifier.findById(sessionId);
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -141,8 +185,21 @@ class AiChat extends _$AiChat {
       updatedAt: now,
       messages: updatedMessages,
       completed: false,
-      bookId: entry?.bookId ?? resolvedBookId,
-      bookTitle: entry?.bookTitle ?? resolvedBookTitle,
+      bookId: entry == null ? resolvedBookId : entry.bookId,
+      bookTitle: entry == null ? resolvedBookTitle : entry.bookTitle,
+      bookKey: entry?.bookKey ??
+          (entry == null &&
+                  activeBook != null &&
+                  resolvedBookId == activeBook.id &&
+                  activeBook.md5?.trim().isNotEmpty == true
+              ? SyncKeyBuilder.bookKey(
+                  fileMd5: activeBook.md5, filePath: activeBook.filePath)
+              : null),
+      generatedTitle: entry?.generatedTitle,
+      pinned: entry?.pinned ?? false,
+      archived: entry?.archived ?? false,
+      fieldUpdates: entry?.fieldUpdates ?? const {},
+      messageParents: entry?.messageParents ?? const {},
       customTitle: entry?.customTitle,
     );
 
@@ -191,22 +248,32 @@ class AiChat extends _$AiChat {
         updatedMessagesWithResponse[updatedMessagesWithResponse.length - 1] =
             assistantMessageFromDisplayContent(assistantResponse);
 
-        yield updatedMessagesWithResponse;
-
-        state = AsyncData(updatedMessagesWithResponse);
+        updatedMessages = updatedMessagesWithResponse;
+        if (_currentSessionId == sessionId) {
+          state = AsyncData(updatedMessagesWithResponse);
+          yield updatedMessagesWithResponse;
+        }
       }
       if (!_deletedSessionIds.contains(sessionId)) {
         final completedEntry = draftEntry.copyWith(
-          messages: List<ChatMessage>.from(state.value ?? updatedMessages),
+          messages: List<ChatMessage>.from(updatedMessages),
           updatedAt: DateTime.now().millisecondsSinceEpoch,
           completed: true,
         );
         await historyNotifier.upsert(completedEntry);
+        if (Prefs().autoChatTitles &&
+            !isRegenerate &&
+            entry?.generatedTitle == null &&
+            entry?.customTitle == null &&
+            (entry == null || !entry.completed) &&
+            assistantResponse.trim().isNotEmpty) {
+          unawaited(generateTitle(completedEntry));
+        }
       }
     } catch (_) {
       if (!_deletedSessionIds.contains(sessionId)) {
         final failedEntry = draftEntry.copyWith(
-          messages: List<ChatMessage>.from(state.value ?? updatedMessages),
+          messages: List<ChatMessage>.from(updatedMessages),
           updatedAt: DateTime.now().millisecondsSinceEpoch,
           completed: false,
         );

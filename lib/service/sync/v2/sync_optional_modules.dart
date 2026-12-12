@@ -76,6 +76,7 @@ class SyncOptionalModules {
     'readTheme',
     'font',
     'pageTurnStyle',
+    'pageCurlEnabled',
     'pageTurningType',
     'writingMode',
     'textAlignment',
@@ -103,6 +104,8 @@ class SyncOptionalModules {
     required String localDeviceId,
     required List<String> remoteDeviceIds,
     Set<String> expectedRemoteDeviceIds = const {},
+    void Function()? onUploaded,
+    void Function()? onApplied,
     required Map<int, String> localBookIdToKey,
     required Map<String, int> bookKeyToLocalId,
     Future<List<AiChatHistoryEntry>> Function()? readLocalHistory,
@@ -131,15 +134,27 @@ class SyncOptionalModules {
       }
     }
 
-    // Build map of merged conversations starting from local.
-    final merged = <String, _SyncedAiConversation>{};
+    // A numeric book ID belongs only to its originating installation.
+    // Once we have a stable key, never fall back to another book's local ID.
+    AiChatHistoryEntry mapBook(AiChatHistoryEntry entry,
+        {required bool local}) {
+      final key =
+          entry.bookKey ?? (local ? localBookIdToKey[entry.bookId] : null);
+      final id = key == null && local
+          ? entry.bookId
+          : key != null && !key.startsWith('title:')
+              ? bookKeyToLocalId[key]
+              : null;
+      if (key == entry.bookKey && id == entry.bookId) return entry;
+      return entry.copyWith(bookKey: key, bookId: id, clearBookId: id == null);
+    }
+
+    var remappedLocally = false;
+    final merged = <String, AiChatHistoryEntry>{};
     for (final entry in localEntries) {
-      final bookKey =
-          entry.bookId != null ? localBookIdToKey[entry.bookId!] : null;
-      merged[entry.id] = _SyncedAiConversation(
-        entry: entry,
-        bookKey: bookKey,
-      );
+      final mapped = mapBook(entry, local: true);
+      if (!identical(mapped, entry)) remappedLocally = true;
+      merged[entry.id] = mapped;
     }
 
     // Keep the only cloud copy of a conversation even when this device has
@@ -174,60 +189,35 @@ class SyncOptionalModules {
       }
 
       for (final item in remoteItems) {
-        final parsed = AiChatHistoryEntry.fromSyncJson(item);
-        final rBookKey = item['bookKey']?.toString();
-        final mappedBookId = (rBookKey != null && rBookKey.isNotEmpty)
-            ? bookKeyToLocalId[rBookKey]
-            : parsed.bookId;
-        final remapped = parsed.copyWith(bookId: mappedBookId);
+        final incoming =
+            mapBook(AiChatHistoryEntry.fromSyncJson(item), local: false);
+        final deletedAt = tombstones[incoming.id];
+        if (deletedAt != null && deletedAt >= incoming.updatedAt) continue;
 
-        final deletedAt = tombstones[remapped.id];
-        if (deletedAt != null && deletedAt >= remapped.updatedAt) {
-          continue;
-        }
-
-        final existing = merged[remapped.id];
-        if (existing == null) {
-          merged[remapped.id] = _SyncedAiConversation(
-            entry: remapped,
-            bookKey: rBookKey,
-          );
-          localChanged = true;
-        } else if (_shouldPreferIncomingAi(existing.entry, remapped)) {
-          merged[remapped.id] = _SyncedAiConversation(
-            entry: remapped,
-            bookKey: rBookKey ?? existing.bookKey,
-          );
+        final existing = merged[incoming.id];
+        final result = existing == null
+            ? incoming
+            : _mergeConversation(existing, incoming);
+        if (!identical(result, existing)) {
+          merged[incoming.id] = result;
           localChanged = true;
         }
       }
     }
 
-    // Apply tombstones to merged set.
-    final keysToRemove = <String>[];
-    for (final entry in merged.entries) {
-      final deletedAt = tombstones[entry.key];
-      if (deletedAt != null && deletedAt >= entry.value.entry.updatedAt) {
-        keysToRemove.add(entry.key);
-      }
-    }
-    if (keysToRemove.isNotEmpty) {
-      for (final k in keysToRemove) {
-        merged.remove(k);
-      }
-      localChanged = true;
-    }
-
+    final beforeDeletion = merged.length;
+    merged.removeWhere((id, entry) =>
+        tombstones.containsKey(id) && tombstones[id]! >= entry.updatedAt);
+    if (merged.length != beforeDeletion) localChanged = true;
     final sortedMerged = merged.values.toList()
-      ..sort((a, b) => b.entry.updatedAt.compareTo(a.entry.updatedAt));
+      ..sort((a, b) {
+        final time = b.updatedAt.compareTo(a.updatedAt);
+        return time != 0 ? time : a.id.compareTo(b.id);
+      });
 
-    // Build sanitized own payload and upload ONLY if hash changed.
-    final sanitizedConversations = sortedMerged.map((item) {
-      final map = _sanitizeAiEntryForSync(item.entry).toJson();
-      if (item.bookKey != null && item.bookKey!.isNotEmpty) {
-        map['bookKey'] = item.bookKey;
-      }
-      return map;
+    // Keep the legacy messages array, without exporting a device-local ID.
+    final sanitizedConversations = sortedMerged.map((entry) {
+      return _sanitizeAiEntryForSync(entry).toJson()..remove('bookId');
     }).toList(growable: false);
 
     final payload = {
@@ -245,23 +235,22 @@ class SyncOptionalModules {
         'anx/sync_v2/devices/$localDeviceId/ai_history.json',
         Uint8List.fromList(utf8.encode(encoded)),
       );
+      onUploaded?.call();
       await metaStore.setKv(_kvAiLastHash, hash);
     }
 
     await metaStore.setKv(_kvAiTombstones, jsonEncode(tombstones));
     await metaStore.setKv(
       _kvAiLastIds,
-      jsonEncode(sortedMerged.map((e) => e.entry.id).toList()),
+      jsonEncode(sortedMerged.map((e) => e.id).toList()),
     );
-    // Apply the cache limit only after all conversations are backed up.
-    final entries = localChanged
-        ? sortedMerged.map((e) => e.entry).toList(growable: false)
-        : null;
+    final entries = localChanged || remappedLocally ? sortedMerged : null;
     if (snapshot != null) {
       await AiHistoryStore.completeSync(snapshot: snapshot, entries: entries);
     } else if (entries != null) {
       await (replaceLocalHistory ?? AiHistoryStore.replaceAllHistory)(entries);
     }
+    if (localChanged) onApplied?.call();
     return hash;
   }
 
@@ -284,14 +273,105 @@ class SyncOptionalModules {
     return decoded;
   }
 
-  static bool _shouldPreferIncomingAi(
-    AiChatHistoryEntry existing,
-    AiChatHistoryEntry incoming,
+  static AiChatHistoryEntry _mergeConversation(
+    AiChatHistoryEntry local,
+    AiChatHistoryEntry remote,
   ) {
-    if (incoming.updatedAt != existing.updatedAt) {
-      return incoming.updatedAt > existing.updatedAt;
+    final updates = <String, int>{};
+    T choose<T>(String field, T a, T b) {
+      final left = local.fieldUpdates[field] ?? 0;
+      final right = remote.fieldUpdates[field] ?? 0;
+      if (left > 0 || right > 0) updates[field] = left > right ? left : right;
+      if (left != right) return left > right ? a : b;
+      // Legacy records have no field timestamps. Preserve non-empty values
+      // and use a stable tie break so peers converge regardless of read order.
+      return (a?.toString() ?? '').compareTo(b?.toString() ?? '') >= 0 ? a : b;
     }
-    return incoming.messages.length > existing.messages.length;
+
+    final title = choose('customTitle', local.customTitle, remote.customTitle);
+    final generated =
+        choose('generatedTitle', local.generatedTitle, remote.generatedTitle);
+    final pinned = choose('pinned', local.pinned, remote.pinned);
+    final archived = choose('archived', local.archived, remote.archived);
+    final latest = remote.updatedAt > local.updatedAt ||
+            (remote.updatedAt == local.updatedAt &&
+                remote.completed &&
+                !local.completed)
+        ? remote
+        : local;
+    final book =
+        local.bookKey != null || remote.bookKey == null ? local : remote;
+    final transcript = _mergeMessages(local, remote);
+    final merged = latest.copyWith(
+      customTitle: title,
+      clearCustomTitle: title == null,
+      generatedTitle: generated,
+      pinned: pinned,
+      archived: archived,
+      fieldUpdates: updates,
+      bookKey: book.bookKey,
+      bookId: book.bookId,
+      clearBookId: book.bookId == null,
+      bookTitle: book.bookTitle,
+      messages: transcript.messages,
+      messageParents: transcript.parents,
+    );
+    return jsonEncode(local.toJson()) == jsonEncode(merged.toJson())
+        ? local
+        : merged;
+  }
+
+  /// Derive stable IDs from sanitized content and parent ID, including for
+  /// old transcripts. Flatten sibling branches in deterministic depth-first
+  /// order, remembering only where the parent differs from the previous row.
+  static ({List<ChatMessage> messages, Map<int, int> parents}) _mergeMessages(
+      AiChatHistoryEntry local, AiChatHistoryEntry remote) {
+    final messages = <String, ChatMessage>{};
+    final children = <String, Set<String>>{};
+    final drafts = <String>{};
+    for (final entry in [local, remote]) {
+      final visible = _sanitizeAiEntryForSync(entry).messages;
+      final ids = <String>[];
+      for (var i = 0; i < visible.length; i++) {
+        final index = entry.messageParents[i] ?? i - 1;
+        final parent = index < 0 ? '' : ids[index];
+        final id = sha256
+            .convert(utf8.encode(parent + jsonEncode(visible[i].toMap())))
+            .toString();
+        ids.add(id);
+        // Keep local attachment references when the peer has a placeholder.
+        messages.putIfAbsent(id, () => entry.messages[i]);
+        (children[parent] ??= {}).add(id);
+        if (!entry.completed &&
+            i == visible.length - 1 &&
+            visible[i] is AIChatMessage) {
+          drafts.add(id);
+        }
+      }
+    }
+    final result = <ChatMessage>[];
+    final parents = <int, int>{};
+    final stack = <(String, int)>[('', -1)];
+    while (stack.isNotEmpty) {
+      final (id, parent) = stack.removeLast();
+      if (id.isNotEmpty) {
+        if (parent != result.length - 1) parents[result.length] = parent;
+        result.add(messages[id]!);
+      }
+      final next = children[id];
+      if (next == null) continue;
+      for (final child in (next.toList()..sort()).reversed) {
+        if (drafts.contains(child) &&
+            !children.containsKey(child) &&
+            next.any((sibling) =>
+                !drafts.contains(sibling) &&
+                messages[sibling] is AIChatMessage)) {
+          continue;
+        }
+        stack.add((child, result.length - 1));
+      }
+    }
+    return (messages: result, parents: parents);
   }
 
   static AiChatHistoryEntry _sanitizeAiEntryForSync(AiChatHistoryEntry entry) {
@@ -394,6 +474,8 @@ class SyncOptionalModules {
     required String localDeviceId,
     required List<String> remoteDeviceIds,
     Set<String> expectedRemoteDeviceIds = const {},
+    void Function()? onUploaded,
+    void Function()? onApplied,
     required bool syncGeneral,
     required bool syncApiKeys,
     required bool syncAppearance,
@@ -523,8 +605,11 @@ class SyncOptionalModules {
       }
     }
 
+    toApplyLocally.removeWhere(
+        (key, value) => jsonEncode(value) == jsonEncode(localEntries[key]));
     if (toApplyLocally.isNotEmpty) {
       await applyEntries(toApplyLocally);
+      onApplied?.call();
     }
 
     await _saveSettingsMeta(metaStore, merged);
@@ -550,6 +635,7 @@ class SyncOptionalModules {
         'anx/sync_v2/devices/$localDeviceId/settings.json',
         Uint8List.fromList(utf8.encode(encoded)),
       );
+      onUploaded?.call();
       await metaStore.setKv(_kvSettingsLastHash, hash);
     }
     return hash;
@@ -648,16 +734,6 @@ class SyncOptionalModules {
     });
     await metaStore.setKv(_kvSettingsMeta, encoded);
   }
-}
-
-class _SyncedAiConversation {
-  const _SyncedAiConversation({
-    required this.entry,
-    this.bookKey,
-  });
-
-  final AiChatHistoryEntry entry;
-  final String? bookKey;
 }
 
 class _SettingHlcEntry {

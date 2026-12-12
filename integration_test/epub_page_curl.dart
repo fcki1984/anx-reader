@@ -1,0 +1,54 @@
+import 'dart:convert';
+
+import 'package:anx_reader/service/book_player/book_player_server.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// Use the same DOM gesture fixture in desktop Chromium and Android's actual
+/// WebView. Only the test APK receives the fixture. The reader serves its own JS.
+void registerPageCurlTest() {
+  const fixture = String.fromEnvironment('EPUB_CURL_TEST');
+  if (fixture.isEmpty) return;
+  testWidgets('EPUB page turns in Android WebView', (tester) async {
+    final server = Server();
+    await server.start(portOverride: 0);
+    addTearDown(server.stop);
+    final html = utf8
+        .decode(base64Decode(fixture))
+        .replaceAll('../assets/foliate-js/', './');
+    InAppWebViewController? webView;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: InAppWebView(
+          initialData: InAppWebViewInitialData(
+            data: html,
+            baseUrl: WebUri('http://127.0.0.1:${server.port}/foliate-js/'),
+          ),
+          onWebViewCreated: (controller) => webView = controller,
+          onConsoleMessage: (_, message) =>
+              debugPrint('WebView: ${message.message}'),
+        ),
+      ),
+    ));
+    final timer = Stopwatch()..start();
+    var result = '';
+    while (timer.elapsed < const Duration(seconds: 60)) {
+      await tester.pump(const Duration(milliseconds: 250));
+      final value = await webView?.evaluateJavascript(
+        source: "document.body?.innerText || ''",
+      );
+      if (value is String &&
+          (value.startsWith('PASS') || value.startsWith('FAIL'))) {
+        result = value;
+        break;
+      }
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(result, startsWith('PASS'),
+        reason: result.isEmpty
+            ? 'Timed out waiting for the page turn fixture'
+            : result);
+    debugPrint('Android WebView: $result');
+  });
+}

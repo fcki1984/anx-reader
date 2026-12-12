@@ -3,11 +3,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_optional_modules.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -71,7 +73,8 @@ void main() {
   late Directory root;
 
   void select(String id) {
-    testCacheDirOverride = Directory('${root.path}/$id');
+    testDocumentsPathOverride = '${root.path}/$id-docs';
+    testCacheDirOverride = Directory('${root.path}/$id')..createSync();
     Prefs().prefs = prefs[id]!;
   }
 
@@ -88,6 +91,7 @@ void main() {
     }
     select('a');
     addTearDown(() async {
+      testDocumentsPathOverride = null;
       testCacheDirOverride = null;
       for (final store in stores.values) {
         await store.close();
@@ -96,7 +100,13 @@ void main() {
     });
   });
 
-  Future<String?> sync(String id, {Set<String> expected = const {}}) {
+  Future<String?> sync(
+    String id, {
+    Set<String> expected = const {},
+    Map<int, String> books = const {},
+    void Function()? applied,
+    void Function()? uploaded,
+  }) {
     select(id);
     return SyncOptionalModules.syncAiHistory(
       client: server,
@@ -104,25 +114,158 @@ void main() {
       localDeviceId: id,
       remoteDeviceIds: stores.keys.toList(),
       expectedRemoteDeviceIds: expected,
-      localBookIdToKey: const {},
-      bookKeyToLocalId: const {},
+      localBookIdToKey: books,
+      bookKeyToLocalId: {for (final e in books.entries) e.value: e.key},
+      onApplied: applied,
+      onUploaded: uploaded,
     );
   }
 
   Future<List<String>> localIds() async =>
       (await AiHistoryStore.readHistory()).map((e) => e.id).toList();
 
-  test('limit one preserves sole uploaded copy and an existing peer cache',
+  test('legacy history and local images survive migration and cache cleanup',
       () async {
+    final cache = testCacheDirOverride!;
+    final oldFile = File('${cache.path}/ai_history.json');
+    final images = Directory('${cache.path}/ai_history_images')..createSync();
+    final bytes = [123, 45, 70];
+    await File('${images.path}/img_old.png').writeAsBytes(bytes);
+    final oldEntry = _entry('legacy', 42).copyWith(messages: [
+      ChatMessage.humanText('Question'),
+      ChatMessage.human(ChatMessageContent.image(
+          data: 'anx-img-cache://img_old.png', mimeType: 'image/png')),
+    ]);
+    final original = jsonEncode([oldEntry.toJson()]);
+    await oldFile.writeAsString(original);
+    await AiHistoryStore.ensureMigrated();
+    final migrated = (await AiHistoryStore.readHistory()).single;
+    expect(migrated.toJson(), oldEntry.toJson());
+    expect(await oldFile.readAsString(), original);
+    await cache.delete(recursive: true);
+    final stored = (await AiHistoryStore.readHistory()).single;
+    final hydrated = await AiHistoryStore.hydrateEntry(stored);
+    expect(jsonEncode(hydrated.toJson()), contains(base64Encode(bytes)));
+    await oldFile.parent.create(recursive: true);
+    await oldFile.writeAsString(original);
+    await AiHistoryStore.clear();
+    expect(await AiHistoryStore.readHistory(), isEmpty,
+        reason: 'clear cannot cause the legacy cache to be imported again');
+  });
+
+  test(
+      'title compare-and-set respects manual rename, deletion and stale drafts',
+      () async {
+    final notifier = AiHistoryNotifier();
+    addTearDown(notifier.dispose);
+    final draft = _entry('chat', 10).copyWith(clearCustomTitle: true);
+    await notifier.upsert(draft);
+    expect(
+        await notifier.setGeneratedTitle('chat', 'Generated',
+            expectedTitle: null),
+        isTrue);
+    expect(
+        await notifier.setGeneratedTitle('chat', 'Stale', expectedTitle: null),
+        isFalse);
+    await notifier.rename('chat', 'Manual');
+    expect(
+        await notifier.setGeneratedTitle('chat', 'Late',
+            expectedTitle: 'Generated'),
+        isFalse);
+    await notifier.setPinned('chat', true);
+    await notifier.setArchived('chat', true);
+    expect(notifier.findById('chat')!.updatedAt, 10);
+    await notifier.upsert(draft.copyWith(updatedAt: 20));
+    final saved = notifier.findById('chat')!;
+    expect(saved.displayTitle, 'Manual');
+    expect(saved.generatedTitle, 'Generated');
+    expect(saved.pinned && saved.archived, isTrue);
+    await notifier.remove('chat');
+    expect(
+        await notifier.setGeneratedTitle('chat', 'Late',
+            expectedTitle: 'Generated'),
+        isFalse);
+    expect(await localIds(), isEmpty);
+  });
+
+  test('book key survives missing books and unrelated numeric IDs', () async {
+    await AiHistoryStore.upsertEntry(_entry('old', 1));
+    await sync('a', books: {7: 'md5:original'});
+    expect((await AiHistoryStore.readHistory()).single.bookKey, 'md5:original');
+    await sync('b', books: {7: 'md5:unrelated'});
+    final unresolved = (await AiHistoryStore.readHistory()).single;
+    expect(unresolved.bookId, isNull);
+    expect(unresolved.bookKey, 'md5:original');
+    expect(
+        server.payload('b')['conversations'].single['bookKey'], 'md5:original');
+    expect(
+        server.payload('b')['conversations'].single, isNot(contains('bookId')));
+    await sync('b', books: {9: 'md5:original'});
+    expect((await AiHistoryStore.readHistory()).single.bookId, 9);
+  });
+
+  test(
+      'independent metadata and offline branches converge once on both devices',
+      () async {
+    final shared = _entry('concurrent', 1).copyWith(
+      messages: [ChatMessage.humanText('Start'), ChatMessage.ai('Shared')],
+    );
+    await AiHistoryStore.upsertEntry(shared);
+    await sync('a');
+    await sync('b');
+    await AiHistoryStore.renameEntry('concurrent', 'Edited on B');
+    await AiHistoryStore.setArchived('concurrent', true);
+    await AiHistoryStore.upsertEntry(shared.copyWith(updatedAt: 3, messages: [
+      ...shared.messages,
+      ChatMessage.humanText('B?'),
+      ChatMessage.ai('B!'),
+    ]));
+    select('a');
+    await AiHistoryStore.setPinned('concurrent', true);
+    await AiHistoryStore.upsertEntry(shared.copyWith(updatedAt: 2, messages: [
+      ...shared.messages,
+      ChatMessage.humanText('A?'),
+      ChatMessage.ai('A!'),
+    ]));
+    await sync('a');
+    var uploads = 0;
+    var applications = 0;
+    await sync('b', uploaded: () => uploads++, applied: () => applications++);
+    final merged = (await AiHistoryStore.readHistory()).single;
+    expect(merged.messages.map((e) => e.contentAsString),
+        unorderedEquals(['Start', 'Shared', 'A?', 'A!', 'B?', 'B!']));
+    expect(merged.messageParents, {4: 1});
+    expect(merged.displayTitle, 'Edited on B');
+    expect(merged.archived && merged.pinned, isTrue);
+    expect(merged.updatedAt, 3);
+    await sync('a');
+    expect(
+        (await AiHistoryStore.readHistory()).single.toJson(), merged.toJson());
+    await sync('b', uploaded: () => uploads++, applied: () => applications++);
+    expect(
+        (await AiHistoryStore.readHistory()).single.toJson(), merged.toJson());
+    expect(uploads, 1);
+    expect(applications, 1);
+    await AiHistoryStore.renameEntry('concurrent', null);
+    await AiHistoryStore.setArchived('concurrent', false);
+    await sync('b');
+    await sync('a');
+    final reset = (await AiHistoryStore.readHistory()).single;
+    expect(reset.customTitle, isNull);
+    expect(reset.archived, isFalse);
+    expect(reset.pinned, isTrue);
+  });
+
+  test('AI answer cache limit does not trim local or remote history', () async {
     Prefs().maxAiCacheCount = 1;
     await AiHistoryStore.upsertEntry(_entry('old', 1));
     await sync('a');
     await AiHistoryStore.upsertEntry(_entry('new', 2));
-    expect(await localIds(), ['new']);
+    expect(await localIds(), ['new', 'old']);
     await sync('a');
     expect(server.payload('a')['tombstones'], isEmpty);
     expect(server.ids('a'), ['new', 'old']);
-    expect(await localIds(), ['new']);
+    expect(await localIds(), ['new', 'old']);
     await sync('b');
     expect(await localIds(), ['new', 'old']);
     expect((await AiHistoryStore.readHistory()).last.customTitle, 'Title old');
@@ -139,7 +282,7 @@ void main() {
     await AiHistoryStore.upsertEntry(_entry('keep', 1));
     await sync('a');
     final original = server.files[_path('a')];
-    final file = File('${testCacheDirOverride!.path}/ai_history.json');
+    final file = File('$testDocumentsPathOverride/ai_history.json');
     await file.delete();
     await sync('a');
     expect(await localIds(), ['keep']);
@@ -149,7 +292,7 @@ void main() {
     expect(await localIds(), ['keep']);
     expect(server.files[_path('a')], same(original));
     expect(server.payload('a')['tombstones'], isEmpty);
-    final backup = testCacheDirOverride!
+    final backup = Directory(testDocumentsPathOverride!)
         .listSync()
         .whereType<File>()
         .singleWhere((f) => f.path.contains('.corrupt.'));
@@ -160,7 +303,7 @@ void main() {
       () async {
     await AiHistoryStore.upsertEntry(_entry('old', 1));
     await sync('a');
-    final file = File('${testCacheDirOverride!.path}/ai_history.json');
+    final file = File('$testDocumentsPathOverride/ai_history.json');
     await file.writeAsString(jsonEncode([
       {'id': 'old', 'messages': []},
       _entry('unsynced', 2).toJson(),

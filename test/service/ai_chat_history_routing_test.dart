@@ -5,6 +5,7 @@ import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,8 +28,10 @@ void main() {
   test('history reflects the new service and retains the original title',
       () async {
     final directory = Directory.systemTemp.createTempSync('anx_chat_route_');
+    testDocumentsPathOverride = '${directory.path}/docs';
     testCacheDirOverride = directory;
     addTearDown(() {
+      testDocumentsPathOverride = null;
       testCacheDirOverride = null;
       directory.deleteSync(recursive: true);
     });

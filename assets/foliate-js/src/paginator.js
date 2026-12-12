@@ -1,3 +1,5 @@
+import { startPageCurl } from './page-curl.js'
+
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 const lerp = (min, max, x) => x * (max - min) + min
@@ -426,7 +428,7 @@ class View {
 // NOTE: everything here assumes the so-called "negative scroll type" for RTL
 export class Paginator extends HTMLElement {
   static observedAttributes = [
-    'flow', 'gap', 'top-margin', 'bottom-margin', 'background-color',
+    'curl', 'flow', 'gap', 'top-margin', 'bottom-margin', 'background-color',
     'max-inline-size', 'max-block-size', 'max-column-count', 'column-threshold', 'bgimg-url',
     'bgimg-blur', 'bgimg-opacity', 'bgimg-fit',
   ]
@@ -458,6 +460,7 @@ export class Paginator extends HTMLElement {
   #loadingPrev = false
   #pendingRelocate = null
   #isSnapping = false
+  #curl
   constructor() {
     super()
     this.#root.innerHTML = `<style>
@@ -590,10 +593,12 @@ export class Paginator extends HTMLElement {
     this.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
     this.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
     this.addEventListener('touchend', this.#onTouchEnd.bind(this), opts)
+    this.addEventListener('touchcancel', this.#onTouchCancel.bind(this), opts)
     this.addEventListener('load', ({ detail: { doc } }) => {
       doc.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
       doc.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
       doc.addEventListener('touchend', this.#onTouchEnd.bind(this), opts)
+      doc.addEventListener('touchcancel', this.#onTouchCancel.bind(this), opts)
     })
 
     this.#mediaQueryListener = () => {
@@ -604,6 +609,7 @@ export class Paginator extends HTMLElement {
   }
   attributeChangedCallback(name, _, value) {
     switch (name) {
+      case 'curl':
       case 'flow':
         this.render()
         break
@@ -701,7 +707,7 @@ export class Paginator extends HTMLElement {
       this.#container.style.overflowX = 'hidden'
       this.#container.style.overflowY = 'auto'
     } else {
-      this.#container.style.overflowX = 'auto'
+      this.#container.style.overflowX = this.#useCurl ? 'hidden' : 'auto'
       this.#container.style.overflowY = 'hidden'
     }
     if (flow === 'scrolled') {
@@ -745,6 +751,7 @@ export class Paginator extends HTMLElement {
     return { height, width, margin, gap, columnWidth, topMargin, bottomMargin }
   }
   render() {
+    this.#clearCurl()
     if (!this.#view) return
     this.#view.render(this.#beforeRender({
       vertical: this.#vertical,
@@ -858,19 +865,74 @@ export class Paginator extends HTMLElement {
         element.style[overflowProp] = prevOverflow
       })
   }
+  get #useCurl() {
+    return this.hasAttribute('curl') && !this.scrolled && !this.#vertical
+      && !!document.startViewTransition && CSS.supports('view-transition-name', 'foliate-fold')
+  }
+  #clearCurl() {
+    this.#curl?.destroy()
+    this.#curl = null
+  }
+  #beginCurl(dir, fromTop = false) {
+    if (dir < 0 ? this.atStart : this.atEnd) return
+    const direction = this.#rtl ? -dir : dir
+    const effect = startPageCurl(this.#top, this.#view.element, direction, fromTop)
+    this.#curl = { ...effect, dir, direction, progress: 0 }
+  }
+  async #finishCurl(commit) {
+    const curl = this.#curl
+    if (!curl) return
+    this.#locked = true
+    try {
+      const ready = await curl.ready
+      if (curl !== this.#curl) return
+      const page = this.page + curl.dir
+      const crossing = page === 0 || page === this.pages - 1
+      if (commit && crossing) await this.#goTo({
+        index: this.#adjacentIndex(curl.dir),
+        anchor: curl.dir < 0 ? 1 : 0,
+      })
+      const target = commit ? 1 : 0
+      if (curl !== this.#curl) return
+      if (ready && target !== curl.progress)
+        await animate(curl.progress, target, 120 + 220 * Math.abs(target - curl.progress),
+          easeOutSine, p => { if (curl === this.#curl) curl.paint(p) })
+      if (commit && !crossing && curl === this.#curl)
+        await this.#scrollToPage(page, 'page', false)
+    } finally {
+      if (curl === this.#curl) this.#clearCurl()
+      this.#locked = false
+    }
+  }
+  #onTouchCancel() {
+    if (!this.#locked) this.#clearCurl()
+    this.#touchState = null
+    this.#touchScrolled = false
+  }
+  #touchPosition(touch) {
+    // Embedded browsers can hide screen coordinates. In that case account
+    // for the preview translation when mapping the iframe's client position.
+    if (this.#useCurl && !touch.screenX && !touch.screenY) {
+      const frame = touch.target.ownerDocument.defaultView.frameElement
+      const rect = frame?.getBoundingClientRect()
+      return { x: touch.clientX + (rect?.left ?? 0), y: touch.clientY + (rect?.top ?? 0) }
+    }
+    return { x: touch.screenX, y: touch.screenY }
+  }
   #onTouchStart(e) {
+    if (this.#useCurl && e.touches.length > 1) {
+      this.#onTouchCancel()
+      return
+    }
     const touch = e.changedTouches[0]
     const scrollProp = this.scrollProp
     this.#touchState = {
-      x: touch?.screenX, y: touch?.screenY,
+      ...this.#touchPosition(touch),
       t: e.timeStamp,
       vx: 0, vy: 0,
       pinched: false,
       direction: 'none',
-      startTouch: {
-        x: e.touches[0].screenX,
-        y: e.touches[0].screenY,
-      },
+      startTouch: this.#touchPosition(e.touches[0]),
       delta: { x: 0, y: 0 },
       startScroll: this.#container[scrollProp],
       startPage: this.page,
@@ -893,8 +955,9 @@ export class Paginator extends HTMLElement {
     const state = this.#touchState
     if (!state) return
 
-    const deltaX = touch.screenX - state.startTouch.x
-    const deltaY = touch.screenY - state.startTouch.y
+    const { x, y } = this.#touchPosition(touch)
+    const deltaX = x - state.startTouch.x
+    const deltaY = y - state.startTouch.y
 
     const absDeltaX = Math.abs(deltaX);
     const absDeltaY = Math.abs(deltaY);
@@ -910,7 +973,7 @@ export class Paginator extends HTMLElement {
     const notVertical = state.direction === 'vertical' && absDeltaX > absDeltaY;
 
     if (state.direction !== 'none' || (notHorizontal && notVertical)) {
-      if (absDeltaX < threshold && absDeltaY < threshold) return;
+      if (!this.#curl && absDeltaX < threshold && absDeltaY < threshold) return;
     }
 
     if ((absDeltaX > threshold || absDeltaY > threshold) && state.direction === 'none') {
@@ -951,10 +1014,10 @@ export class Paginator extends HTMLElement {
     }
 
     const dt = e.timeStamp - state.t || 16.7
-    const stepX = state.x - touch.screenX
-    const stepY = state.y - touch.screenY
-    state.x = touch.screenX
-    state.y = touch.screenY
+    const stepX = state.x - x
+    const stepY = state.y - y
+    state.x = x
+    state.y = y
     state.t = e.timeStamp
     state.vx = stepX / dt
     state.vy = stepY / dt
@@ -975,6 +1038,25 @@ export class Paginator extends HTMLElement {
       return
     }
 
+    if (horizontalDrag && horizontalAxis && this.#useCurl) {
+      if (this.#locked) return
+      if (this.#view.document.getSelection()?.type === 'Range') {
+        this.#clearCurl()
+        return
+      }
+      e.preventDefault()
+      if (!this.#curl) {
+        const dir = (deltaX < 0) !== this.#rtl ? 1 : -1
+        this.#beginCurl(dir, touch.clientY < this.#top.clientHeight / 2)
+      }
+      const curl = this.#curl
+      if (curl) {
+        curl.progress = Math.max(0, Math.min(1, -deltaX * curl.direction / this.size))
+        curl.paint(curl.progress)
+      }
+      return
+    }
+
     if (horizontalDrag && horizontalAxis) {
       this.#touchScrolled = true
       // rely on native scrolling for horizontal paging
@@ -982,6 +1064,7 @@ export class Paginator extends HTMLElement {
   }
   #onTouchEnd(e) {
     const state = this.#touchState
+    if (!state) return
     this.dispatchEvent(new CustomEvent('doctouchend', {
       detail: {
         touch: e.changedTouches[0],
@@ -992,6 +1075,16 @@ export class Paginator extends HTMLElement {
     }))
 
     this.#touchScrolled = false
+    if (this.#useCurl && state.direction !== 'vertical') {
+      this.#touchState = null
+      const curl = this.#curl
+      if (curl && !this.#locked) {
+        const speed = e.timeStamp - state.t < 100 ? state.vx * curl.direction : 0
+        const commit = curl.progress >= .32 || (curl.progress >= .06 && speed > .4)
+        this.#finishCurl(commit && !state.pinched && speed > -.4)
+      }
+      return
+    }
     if (this.scrolled) {
       this.#touchState = null
       this.#touchScrolled = false
@@ -1286,6 +1379,7 @@ export class Paginator extends HTMLElement {
   }
   async goTo(target) {
     if (this.#locked) return
+    this.#clearCurl()
     const resolved = await target
     if (this.#canGoToIndex(resolved.index)) return this.#goTo(resolved)
   }
@@ -1323,7 +1417,11 @@ export class Paginator extends HTMLElement {
       if (this.sections[index]?.linear !== 'no') return index
   }
   async #turnPage(dir, distance) {
-    // if (this.#locked) return
+    if (this.#useCurl && this.#view) {
+      if (this.#locked || this.#curl) return
+      this.#beginCurl(dir)
+      return this.#finishCurl(true)
+    }
     this.#locked = true
     const prev = dir === -1
     const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
@@ -1383,6 +1481,7 @@ export class Paginator extends HTMLElement {
     return this.#view?.writingMode
   }
   destroy() {
+    this.#clearCurl()
     this.#observer.unobserve(this)
     this.#view.destroy()
     this.#view = null

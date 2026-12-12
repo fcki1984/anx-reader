@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -100,6 +102,10 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Future<void> initAnx() async {
+    unawaited(AiHistoryStore.ensureMigrated().catchError((Object error) {
+      AnxLog.warning(
+          'Could not migrate conversations (${error.runtimeType}). Will retry when opened.');
+    }));
     if (EnvVar.enableInAppPurchase) {
       ref.read(iapProvider.future);
     }
@@ -261,58 +267,102 @@ class _HomePageState extends ConsumerState<HomePage> {
           if (navBarItems[currentIndex]['identifier'] == 'ai') {
             currentIndex = 0;
           }
-          return Scaffold(
-            extendBody: true,
-            body: BottomBar(
-              width: (constraints.maxWidth - 24).clamp(0, 420).toDouble(),
-              body: (_, controller) =>
-                  pages(currentIndex, constraints, controller),
-              hideOnScroll: Prefs().autoHideBottomBar,
-              scrollOpposite: false,
-              curve: Curves.easeIn,
-              barColor: Colors.transparent,
-              iconDecoration: BoxDecoration(
-                color: Prefs().autoHideBottomBar
-                    ? Theme.of(context).colorScheme.primary
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(500),
-              ),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: colors.surfaceContainer,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: colors.outlineVariant),
-                ),
-                child: MediaQuery.removePadding(
-                  context: context,
-                  removeBottom: true,
-                  child: NavigationBar(
-                    height: 66,
-                    backgroundColor: Colors.transparent,
-                    elevation: 0,
-                    indicatorColor: colors.primaryContainer,
-                    labelTextStyle: WidgetStateProperty.resolveWith((states) =>
-                        TextStyle(
-                            fontSize: 12,
-                            color: states.contains(WidgetState.selected)
-                                ? colors.primary
-                                : colors.onSurfaceVariant,
-                            fontWeight: states.contains(WidgetState.selected)
-                                ? FontWeight.w600
-                                : FontWeight.normal)),
-                    animationDuration: Prefs().eInkMode
-                        ? Duration.zero
-                        : const Duration(milliseconds: 180),
-                    selectedIndex: currentIndex,
-                    onDestinationSelected: (index) => onBottomTap(index, false),
-                    destinations: destinations,
-                  ),
-                ),
-              ),
-            ),
+          return MobileHomeFrame(
+            autoHide: Prefs().autoHideBottomBar,
+            destinations: destinations,
+            selected: currentIndex,
+            onSelect: (index) => onBottomTap(index, false),
+            body: (controller) => pages(currentIndex, constraints, controller),
           );
         }
       },
+    );
+  }
+}
+
+/// The outer frame owns system insets. Never pass the status bar padding
+/// into NavigationBar's own SafeArea, even when floating over a scroll view.
+class MobileHomeFrame extends StatelessWidget {
+  const MobileHomeFrame(
+      {super.key,
+      required this.autoHide,
+      required this.destinations,
+      required this.selected,
+      required this.onSelect,
+      required this.body});
+  final bool autoHide;
+  final List<NavigationDestination> destinations;
+  final int selected;
+  final ValueChanged<int> onSelect;
+  final Widget Function(ScrollController?) body;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final bar = MediaQuery.removePadding(
+      context: context,
+      removeTop: true,
+      removeBottom: true,
+      removeLeft: true,
+      removeRight: true,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: colors.surfaceContainer,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: colors.outlineVariant),
+        ),
+        child: NavigationBar(
+          height: 66,
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          indicatorColor: colors.primaryContainer,
+          labelTextStyle: WidgetStateProperty.resolveWith((states) => TextStyle(
+              fontSize: 12,
+              color: states.contains(WidgetState.selected)
+                  ? colors.primary
+                  : colors.onSurfaceVariant,
+              fontWeight: states.contains(WidgetState.selected)
+                  ? FontWeight.w600
+                  : FontWeight.normal)),
+          animationDuration: Prefs().eInkMode
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
+          selectedIndex: selected,
+          onDestinationSelected: onSelect,
+          destinations: destinations,
+        ),
+      ),
+    );
+    if (!autoHide) {
+      return Scaffold(
+        body: body(null),
+        bottomNavigationBar: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+            child: Center(
+                heightFactor: 1,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: bar,
+                )),
+          ),
+        ),
+      );
+    }
+    return Scaffold(
+      body: BottomBar(
+        width: (MediaQuery.sizeOf(context).width - 24).clamp(0, 420).toDouble(),
+        body: (_, controller) => body(controller),
+        hideOnScroll: true,
+        respectSafeArea: true,
+        scrollOpposite: false,
+        curve: Curves.easeIn,
+        barColor: Colors.transparent,
+        iconDecoration:
+            BoxDecoration(color: colors.primary, shape: BoxShape.circle),
+        child: bar,
+      ),
     );
   }
 }

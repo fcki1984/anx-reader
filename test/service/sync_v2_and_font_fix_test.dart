@@ -17,6 +17,7 @@ import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/v2/calibre_db_bridge.dart';
+import 'package:anx_reader/service/sync/v2/sync_book_change.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_engine.dart';
@@ -652,6 +653,111 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       }
     });
 
+    test('History is bounded, compatible with 1.16.5 and independent of pending work',
+        () async {
+      final meta = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'history.db'));
+      addTearDown(meta.close);
+      await meta.setKv('v2_latest_report', jsonEncode({
+        'completedAt': '2026-01-01T10:00:00',
+        'modules': {'library': 'completed', 'aiHistory': 'failed'},
+        'booksMerged': 1,
+        'notesMerged': 2,
+        'readingTimeCellsUpdated': 0,
+        'remoteStateUploaded': true,
+      }));
+      final old = await SyncV2Report.load(meta);
+      expect(old!.failedModules, {SyncV2Module.aiHistory});
+      expect(old.trigger, isNull);
+      expect(old.changes, isEmpty);
+      final start = DateTime(2026, 12, 1);
+      for (var i = 0; i < 32; i++) {
+        await SyncV2Report(
+          completedAt: start.add(Duration(minutes: i)),
+          trigger: SyncTrigger.auto,
+          errors: const {SyncV2Module.aiHistory: SyncFailure.network},
+          modules: old.modules,
+          uploaded: const {SyncV2Module.library},
+          applied: const {SyncV2Module.settings},
+        ).save(meta);
+      }
+      await meta.close();
+      final history = await SyncV2Report.history(meta);
+      expect(history, hasLength(30));
+      expect(history.first.completedAt, start.add(const Duration(minutes: 31)));
+      expect(history.last.completedAt, start.add(const Duration(minutes: 2)));
+      expect(history.first.trigger, SyncTrigger.auto);
+      expect(history.first.uploaded, {SyncV2Module.library});
+      expect(history.first.applied, {SyncV2Module.settings});
+      expect(history.first.errors[SyncV2Module.aiHistory], SyncFailure.network);
+      await meta.clearReportHistory();
+      expect(await SyncV2Report.history(meta), isEmpty);
+      expect((await SyncV2Report.load(meta))?.failedModules, {SyncV2Module.aiHistory});
+    });
+
+    test('Cached peer reports actual book progress and note changes without text or paths',
+        () async {
+      final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
+      final dbB = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
+      final metaA = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
+      final metaB = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
+      addTearDown(dbA.close);
+      addTearDown(dbB.close);
+      addTearDown(metaA.close);
+      addTearDown(metaB.close);
+      const opts = SyncV2Options(enableCalibreBridge: false, computeMissingMd5: false);
+      Future<SyncV2RunResult> syncA() => SyncV2Engine(metaStore: metaA)
+          .runMetadataSync(client: server, localDb: dbA, options: opts);
+      Future<SyncV2RunResult> syncB() => SyncV2Engine(metaStore: metaB)
+          .runMetadataSync(client: server, localDb: dbB, options: opts);
+      final id = await _insertBookRow(dbA,
+          title: 'Private title', filePath: 'file/private-path.epub',
+          position: 'private-cfi', percentage: .21);
+      expect((await syncA()).success, isTrue);
+      final initial = await syncB();
+      expect(initial.report.changes.single.update, SyncBookUpdate.added);
+      expect((await syncA()).success, isTrue);
+      expect((await syncB()).report.changes, isEmpty);
+      await dbA.update('tb_books', {
+        'reading_percentage': .66,
+        'last_read_position': 'private-position',
+        'update_time': DateTime.now().toIso8601String(),
+      });
+      await dbA.insert('tb_notes', {
+        'book_id': id,
+        'content': 'private-quote',
+        'cfi': 'private-note-position',
+        'chapter': 'private-chapter',
+        'type': 'highlight',
+        'color': 'FFFF00',
+        'reader_note': 'private-thought',
+        'create_time': DateTime.now().toIso8601String(),
+        'update_time': DateTime.now().toIso8601String(),
+      });
+      expect((await syncA()).success, isTrue);
+      final merged = await syncB();
+      expect(merged.report.applied, contains(SyncV2Module.library));
+      expect(merged.report.uploaded, contains(SyncV2Module.library));
+      expect(merged.booksMerged, 1);
+      expect(merged.notesMerged, 1);
+      await merged.report.save(metaB);
+      final change = (await SyncV2Report.history(metaB)).single.changes.single;
+      expect(change.from, .21);
+      expect(change.to, .66);
+      expect(change.notes, 1);
+      expect(change.digest, SyncBookChange.digestOf('path:private-path.epub'));
+      final raw = (await metaB.reportHistory()).single;
+      expect(raw.toLowerCase(), isNot(contains('private')));
+      expect(raw, isNot(contains('.epub')));
+      expect((await syncB()).report.changes, isEmpty);
+      await dbA.delete('tb_notes');
+      expect((await syncA()).success, isTrue);
+      final deleted = await syncB();
+      expect(deleted.notesMerged, 1);
+      expect(deleted.booksMerged, 0);
+      expect(deleted.report.changes.single.notes, 1);
+      expect(deleted.report.changes.single.to, isNull);
+    });
+
     test('AI failure preserves published hash, merged library and cached peers',
         () async {
       final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
@@ -827,6 +933,10 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       tracker.markSettingsDirty();
       server.failWrites.add('/ai_history.json');
       final partial = await run(SyncTrigger.auto);
+      expect(partial.trigger, SyncTrigger.auto);
+      expect(partial.errors[SyncV2Module.aiHistory], SyncFailure.network);
+      expect(partial.uploaded, contains(SyncV2Module.settings));
+      expect(partial.uploaded, isNot(contains(SyncV2Module.aiHistory)));
       expect(partial.failedModules, {SyncV2Module.aiHistory});
       expect(partial.modules[SyncV2Module.settings], SyncV2Status.completed);
       expect(partial.modules[SyncV2Module.bookMemory], SyncV2Status.disabled);
@@ -847,6 +957,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       server.failWrites.clear();
       server.failNextManifestWrite = true;
       final unpublished = await run(SyncTrigger.manual);
+      expect(unpublished.trigger, SyncTrigger.manual);
+      expect(unpublished.uploaded, contains(SyncV2Module.aiHistory));
       expect(unpublished.failedModules, {SyncV2Module.manifest});
       expect(tracker.isAiHistoryDirty, isTrue);
       server.onManifestWrite = () => tracker.markAiHistoryDirty();

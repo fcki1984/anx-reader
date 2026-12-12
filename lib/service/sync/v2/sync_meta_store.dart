@@ -23,8 +23,8 @@ class SyncMetaStore {
     if (_db != null && _db!.isOpen) {
       return _db!;
     }
-    final dbPath = _dbPathOverride ??
-        p.join(await getAnxDataBasesPath(), 'sync_meta.db');
+    final dbPath =
+        _dbPathOverride ?? p.join(await getAnxDataBasesPath(), 'sync_meta.db');
     final parent = File(dbPath).parent;
     if (!parent.existsSync()) {
       parent.createSync(recursive: true);
@@ -137,6 +137,46 @@ class SyncMetaStore {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     }
+  }
+
+  // Keep the 1.16.5 latest result independent of history clearing. The
+  // bounded history shares the same transaction and metadata reset behavior.
+  static const latestReportKey = 'v2_latest_report';
+  static const _historyPattern = 'v2_report_history_*';
+
+  Future<void> saveReport(String encoded) async {
+    final db = await _open();
+    await db.transaction((txn) async {
+      await txn.insert('kv', {'k': latestReportKey, 'v': encoded},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.insert(
+          'kv',
+          {
+            'k': 'v2_report_history_${DateTime.now().microsecondsSinceEpoch}',
+            'v': encoded,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.rawDelete(
+        'DELETE FROM kv WHERE rowid IN (SELECT rowid FROM kv '
+        'WHERE k GLOB ? ORDER BY rowid DESC LIMIT -1 OFFSET 30)',
+        [_historyPattern],
+      );
+    });
+  }
+
+  Future<List<String>> reportHistory() async {
+    final rows = await (await _open()).query('kv',
+        columns: ['v'],
+        where: 'k GLOB ?',
+        whereArgs: [_historyPattern],
+        orderBy: 'rowid DESC',
+        limit: 30);
+    return rows.map((row) => row['v']).whereType<String>().toList();
+  }
+
+  Future<void> clearReportHistory() async {
+    await (await _open())
+        .delete('kv', where: 'k GLOB ?', whereArgs: [_historyPattern]);
   }
 
   /// Ensures a stable random device ID is persisted on this installation.

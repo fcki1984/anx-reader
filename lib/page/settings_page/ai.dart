@@ -246,6 +246,12 @@ class _AISettingsState extends ConsumerState<AISettings> {
               MaterialPageRoute(builder: (_) => const AiScenarioSettingsPage()),
             ),
           ),
+          SettingsTile.switchTile(
+            title: Text(l10n.aiTitleAuto),
+            description: Text(l10n.aiTitleAutoHint),
+            initialValue: Prefs().autoChatTitles,
+            onToggle: (value) => setState(() => Prefs().autoChatTitles = value),
+          ),
           CustomSettingsTile(
               child: _AiRpmTile(setState: () => setState(() {}))),
           // SettingsTile.navigation(
@@ -317,6 +323,10 @@ class _AISettingsState extends ConsumerState<AISettings> {
       SettingsSection(
         title: Text(L10n.of(context).settingsAiCache),
         tiles: [
+          CustomSettingsTile(
+              child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: Text(l10n.aiChatStorageHint))),
           CustomSettingsTile(
             child: ListTile(
               title: Row(
@@ -931,6 +941,7 @@ class _AiScenarioSettingsPageState
     extends ConsumerState<AiScenarioSettingsPage> {
   String _title(L10n l10n, AiScenario scenario) => switch (scenario) {
         AiScenario.chat => l10n.aiChat,
+        AiScenario.title => l10n.aiTitleScene,
         AiScenario.book => l10n.askThisBook,
         AiScenario.inline => l10n.inlineCompanionAsk,
         AiScenario.summary => l10n.aiSceneSummary,
@@ -943,9 +954,11 @@ class _AiScenarioSettingsPageState
       };
 
   String _default(L10n l10n, AiScenario scenario) =>
-      scenario == AiScenario.embedding
-          ? l10n.aiSceneRemoteDefault
-          : l10n.aiSceneGlobal;
+      scenario == AiScenario.title
+          ? l10n.aiTitleDefault
+          : scenario == AiScenario.embedding
+              ? l10n.aiSceneRemoteDefault
+              : l10n.aiSceneGlobal;
 
   String? _issue(
       L10n l10n, AiScenario scenario, AiProvider? provider, String model) {
@@ -983,7 +996,9 @@ class _AiScenarioSettingsPageState
 
   Widget _tile(L10n l10n, List<AiProvider> providers, AiScenario scenario) {
     final route = getAiRoute(scenario);
-    final remoteDefault = scenario == AiScenario.embedding && route == null;
+    final remoteDefault =
+        (scenario == AiScenario.embedding || scenario == AiScenario.title) &&
+            route == null;
     final providerId = route?.providerId ?? Prefs().selectedAiService;
     final provider = resolveAiProvider(providers, scenario) ??
         providers.where((p) => p.id == providerId).firstOrNull;

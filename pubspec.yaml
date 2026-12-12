@@ -2,7 +2,7 @@ name: anx_reader
 description: "An e-book reader."
 publish_to: 'none'
 
-version: 1.16.5+6500
+version: 1.17.0+6600
 
 environment:
   sdk: '>=3.5.2 <4.0.0'

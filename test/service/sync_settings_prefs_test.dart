@@ -103,6 +103,8 @@ void main() {
     await a.setString('aiTranslateProviderId', 'custom');
     await a.setString('aiVisionProviderId', 'vision');
     await a.setString('readStyle', '{"fontSize":18}');
+    await a.setString('pageTurnStyle', 'slide');
+    await a.setBool('pageCurlEnabled', true);
     await a.setString('aiProviders', _providers('secret'));
     await a.setString('aiConfig_openai', '{"api_key":"legacy-secret"}');
     await a.setString('translateServiceConfig_other', 'translation-secret');
@@ -118,6 +120,8 @@ void main() {
     await sync('b');
     expect(b.getString('aiRoute_translate'), route);
     expect(b.getString('readStyle'), '{"fontSize":18}');
+    expect(b.getString('pageTurnStyle'), 'slide');
+    expect(b.getBool('pageCurlEnabled'), isTrue);
     expect(b.getString('aiTranslateProviderId'), 'custom');
     expect(b.getString('aiVisionProviderId'), 'vision');
     expect(b.getString('customStoragePath'), 'local');

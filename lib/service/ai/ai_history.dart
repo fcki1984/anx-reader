@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:crypto/crypto.dart';
@@ -25,6 +26,12 @@ class AiChatHistoryEntry {
     this.bookId,
     this.bookTitle,
     this.customTitle,
+    this.generatedTitle,
+    this.bookKey,
+    this.pinned = false,
+    this.archived = false,
+    this.fieldUpdates = const {},
+    this.messageParents = const {},
   });
 
   final String id;
@@ -37,6 +44,19 @@ class AiChatHistoryEntry {
   final int? bookId;
   final String? bookTitle;
   final String? customTitle;
+  final String? generatedTitle;
+  final String? bookKey;
+  final bool pinned;
+  final bool archived;
+
+  String? get displayTitle => customTitle ?? generatedTitle;
+
+  /// Wall times in microseconds, independent of the last chat activity.
+  final Map<String, int> fieldUpdates;
+
+  /// A normal transcript is linear. Only branch points need an explicit
+  /// parent index. -1 denotes a second root.
+  final Map<int, int> messageParents;
 
   AiChatHistoryEntry copyWith({
     List<ChatMessage>? messages,
@@ -47,6 +67,13 @@ class AiChatHistoryEntry {
     String? bookTitle,
     String? customTitle,
     bool clearCustomTitle = false,
+    bool clearBookId = false,
+    String? generatedTitle,
+    String? bookKey,
+    bool? pinned,
+    bool? archived,
+    Map<String, int>? fieldUpdates,
+    Map<int, int>? messageParents,
   }) {
     return AiChatHistoryEntry(
       id: id,
@@ -56,7 +83,13 @@ class AiChatHistoryEntry {
       updatedAt: updatedAt ?? this.updatedAt,
       messages: messages ?? this.messages,
       completed: completed ?? this.completed,
-      bookId: bookId ?? this.bookId,
+      bookId: clearBookId ? null : bookId ?? this.bookId,
+      bookKey: bookKey ?? this.bookKey,
+      generatedTitle: generatedTitle ?? this.generatedTitle,
+      pinned: pinned ?? this.pinned,
+      archived: archived ?? this.archived,
+      fieldUpdates: fieldUpdates ?? this.fieldUpdates,
+      messageParents: messageParents ?? this.messageParents,
       bookTitle: bookTitle ?? this.bookTitle,
       customTitle: clearCustomTitle ? null : (customTitle ?? this.customTitle),
     );
@@ -71,6 +104,20 @@ class AiChatHistoryEntry {
       'updatedAt': updatedAt,
       'completed': completed,
       if (bookId != null) 'bookId': bookId,
+      if (bookKey != null) 'bookKey': bookKey,
+      if (generatedTitle != null) 'generatedTitle': generatedTitle,
+      if (pinned) 'pinned': true,
+      if (archived) 'archived': true,
+      if (fieldUpdates.isNotEmpty)
+        'fieldUpdates': {
+          for (final key in fieldUpdates.keys.toList()..sort())
+            key: fieldUpdates[key],
+        },
+      if (messageParents.isNotEmpty)
+        'messageParents': {
+          for (final pair in messageParents.entries)
+            pair.key.toString(): pair.value,
+        },
       if (bookTitle != null && bookTitle!.isNotEmpty) 'bookTitle': bookTitle,
       if (customTitle != null && customTitle!.isNotEmpty)
         'customTitle': customTitle,
@@ -113,6 +160,23 @@ class AiChatHistoryEntry {
 
     final rawBookTitle = json['bookTitle']?.toString().trim();
     final rawCustomTitle = json['customTitle']?.toString().trim();
+    final generated = json['generatedTitle']?.toString().trim();
+    final key = json['bookKey']?.toString().trim();
+    final parents = <int, int>{};
+    if (json['messageParents'] is Map) {
+      for (final pair in (json['messageParents'] as Map).entries) {
+        final index = int.tryParse(pair.key.toString());
+        final parent = pair.value;
+        if (index != null &&
+            index >= 0 &&
+            index < messages.length &&
+            parent is int &&
+            parent >= -1 &&
+            parent < index) {
+          parents[index] = parent;
+        }
+      }
+    }
 
     return AiChatHistoryEntry(
       id: json['id']?.toString() ?? '',
@@ -126,6 +190,16 @@ class AiChatHistoryEntry {
           : DateTime.now().millisecondsSinceEpoch,
       completed: json['completed'] == true,
       bookId: parsedBookId,
+      bookKey: key == null || key.isEmpty ? null : key,
+      generatedTitle: generated == null || generated.isEmpty ? null : generated,
+      pinned: json['pinned'] == true,
+      archived: json['archived'] == true,
+      fieldUpdates: {
+        if (json['fieldUpdates'] is Map)
+          for (final pair in (json['fieldUpdates'] as Map).entries)
+            if (pair.value is int) pair.key.toString(): pair.value as int,
+      },
+      messageParents: parents,
       bookTitle:
           (rawBookTitle == null || rawBookTitle.isEmpty) ? null : rawBookTitle,
       customTitle: (rawCustomTitle == null || rawCustomTitle.isEmpty)
@@ -206,12 +280,18 @@ class AiHistoryStore {
     }
   }
 
+  /// Protect a legacy history even if clearing cache is the first action
+  /// after upgrading.
+  static Future<void> ensureMigrated() => _serialized(() async {
+        await _resolveFile();
+      });
+
   static Future<List<AiChatHistoryEntry>> readHistory() {
     return _serialized(() => _readHistoryUnlocked(backupOnCorrupt: false));
   }
 
   // Only an explicit remove/clear may enqueue a deletion. Keep these events
-  // outside the evictable history cache until Sync v2 persists its tombstones.
+  // separate from history until Sync v2 persists its tombstones.
   static Map<String, int> _pendingDeletes() {
     final raw = Prefs().prefs.getString(pendingAiHistoryDeletesKey);
     if (raw == null) return {};
@@ -330,21 +410,27 @@ class AiHistoryStore {
         history[existingIndex] = compactEntry.copyWith(
           bookId: compactEntry.bookId ?? existing.bookId,
           bookTitle: compactEntry.bookTitle ?? existing.bookTitle,
-          customTitle: compactEntry.customTitle ?? existing.customTitle,
+          bookKey: existing.bookKey ?? compactEntry.bookKey,
+          customTitle: existing.customTitle,
+          clearCustomTitle: existing.customTitle == null,
+          generatedTitle: existing.generatedTitle,
+          pinned: existing.pinned,
+          archived: existing.archived,
+          fieldUpdates: existing.fieldUpdates,
+          messageParents: {
+            for (final pair in existing.messageParents.entries)
+              if (pair.key < compactEntry.messages.length) pair.key: pair.value,
+          },
         );
       } else {
         history.add(compactEntry);
       }
 
       history.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      final maxCount = Prefs().maxAiCacheCount;
-      final limit = maxCount <= 0 ? history.length : maxCount;
-      final limited = history.take(limit).toList(growable: false);
-
-      await _writeHistoryAtomically(file, limited);
-      await _pruneOrphanImages(limited, imageDir);
+      await _writeHistoryAtomically(file, history);
+      await _pruneOrphanImages(history, imageDir);
       SyncDirtyTracker.instance.markAiHistoryDirty();
-      return limited;
+      return history;
     });
   }
 
@@ -369,19 +455,54 @@ class AiHistoryStore {
   static Future<List<AiChatHistoryEntry>> renameEntry(
     String id,
     String? customTitle,
+  ) async {
+    final trimmed = customTitle?.trim();
+    return await _editField(
+            id,
+            'customTitle',
+            (entry) => entry.copyWith(
+                  customTitle: trimmed,
+                  clearCustomTitle: trimmed == null || trimmed.isEmpty,
+                )) ??
+        await readHistory();
+  }
+
+  static Future<List<AiChatHistoryEntry>?> setPinned(String id, bool value) =>
+      _editField(id, 'pinned', (entry) => entry.copyWith(pinned: value));
+
+  static Future<List<AiChatHistoryEntry>?> setArchived(String id, bool value) =>
+      _editField(id, 'archived', (entry) => entry.copyWith(archived: value));
+
+  static Future<List<AiChatHistoryEntry>?> setGeneratedTitle(
+          String id, String title,
+          {required String? expectedTitle}) =>
+      _editField(id, 'generatedTitle', (entry) {
+        if (entry.customTitle != null ||
+            entry.generatedTitle != expectedTitle ||
+            title.trim().isEmpty) {
+          return null;
+        }
+        return entry.copyWith(generatedTitle: title.trim());
+      });
+
+  static Future<List<AiChatHistoryEntry>?> _editField(
+    String id,
+    String field,
+    AiChatHistoryEntry? Function(AiChatHistoryEntry entry) edit,
   ) {
     return _serialized(() async {
       final file = await _resolveFile();
-      final history = List<AiChatHistoryEntry>.from(
-        await _readHistoryUnlocked(backupOnCorrupt: true),
-      );
+      final history = await _readHistoryUnlocked(backupOnCorrupt: true);
       final idx = history.indexWhere((e) => e.id == id);
-      if (idx < 0) return history;
-      final trimmed = customTitle?.trim();
-      history[idx] = history[idx].copyWith(
-        customTitle: trimmed,
-        clearCustomTitle: trimmed == null || trimmed.isEmpty,
-      );
+      if (idx < 0) return null;
+      final changed = edit(history[idx]);
+      if (changed == null) return null;
+      final before = changed.fieldUpdates[field] ?? 0;
+      final now = DateTime.now().microsecondsSinceEpoch;
+      history[idx] = changed.copyWith(fieldUpdates: {
+        ...changed.fieldUpdates,
+        field: now > before ? now : before + 1,
+      });
       await _writeHistoryAtomically(file, history);
       SyncDirtyTracker.instance.markAiHistoryDirty();
       return history;
@@ -412,12 +533,8 @@ class AiHistoryStore {
       if (_revision != snapshot.revision) {
         throw StateError('AI history changed during sync');
       }
-      if (entries != null) {
-        final limit = Prefs().maxAiCacheCount;
-        final local = limit > 0 ? entries.take(limit).toList() : entries;
-        if (!listEquals(local, snapshot.entries)) {
-          await _replaceHistoryUnlocked(local);
-        }
+      if (entries != null && !listEquals(entries, snapshot.entries)) {
+        await _replaceHistoryUnlocked(entries);
       }
       final prefs = Prefs().prefs;
       if (snapshot.deletes.isNotEmpty &&
@@ -432,8 +549,8 @@ class AiHistoryStore {
       final file = await _resolveFile();
       if (await file.exists()) {
         await _recordDeletes(await _readHistoryUnlocked(backupOnCorrupt: true));
-        await file.delete();
-        _revision++;
+        // An empty persistent list also prevents re-importing the old cache.
+        await _writeHistoryAtomically(file, const []);
       }
       final imageDir = await _resolveImageDir(create: false);
       if (await imageDir.exists()) {
@@ -471,13 +588,43 @@ class AiHistoryStore {
   }
 
   static Future<File> _resolveFile() async {
-    final cacheDir = await getAnxCacheDir();
-    return File(p.join(cacheDir.path, historyFileName));
+    final path = await getAnxDocumentsPath();
+    final target = File(p.join(path, historyFileName));
+    if (await target.exists()) return target;
+    final cache = await getAnxCacheDir();
+    final legacy = File(p.join(cache.path, historyFileName));
+    if (!await legacy.exists()) return target;
+
+    // Copy before switching, leaving legacy bytes untouched. Checking the
+    // entire payload preserves IDs, titles, message counts and unknown fields,
+    // including partially corrupt records that may still be recoverable.
+    final images = Directory(p.join(cache.path, imageCacheDirName));
+    if (await images.exists()) {
+      final destination = await _resolveImageDir(create: true);
+      await for (final image in images.list(followLinks: false)) {
+        if (image is File) {
+          await image.copy(p.join(destination.path, p.basename(image.path)));
+        }
+      }
+    }
+    await target.parent.create(recursive: true);
+    final staging = File('${target.path}.import');
+    try {
+      final bytes = await legacy.readAsBytes();
+      await staging.writeAsBytes(bytes, flush: true);
+      if (!listEquals(bytes, await staging.readAsBytes())) {
+        throw StateError('AI history import verification failed');
+      }
+      await staging.rename(target.path);
+    } finally {
+      if (await staging.exists()) await staging.delete();
+    }
+    return target;
   }
 
   static Future<Directory> _resolveImageDir({required bool create}) async {
-    final cacheDir = await getAnxCacheDir();
-    final dir = Directory(p.join(cacheDir.path, imageCacheDirName));
+    final dir =
+        Directory(p.join(await getAnxDocumentsPath(), imageCacheDirName));
     if (create && !await dir.exists()) {
       await dir.create(recursive: true);
     }

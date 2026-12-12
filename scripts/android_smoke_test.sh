@@ -245,6 +245,9 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
   adb uninstall com.anxcye.anx_reader || true
   DEVICE_ID="$(adb devices | awk '$2=="device" {print $1; exit}')"
   echo "Running integration_test/pdf_e2e_test.dart on device: ${DEVICE_ID:-emulator-5554}"
-  flutter test integration_test/pdf_e2e_test.dart -d "${DEVICE_ID:-emulator-5554}" --dart-define="TEST_MODEL_DOWNLOAD=${TEST_MODEL_DOWNLOAD:-false}"
+  flutter test integration_test/pdf_e2e_test.dart -d "${DEVICE_ID:-emulator-5554}" \
+    --dart-define="TEST_MODEL_DOWNLOAD=${TEST_MODEL_DOWNLOAD:-false}" \
+    --dart-define="EPUB_CURL_TEST=$(base64 < test/epub_page_curl_test.html | tr -d '\r\n')"
   echo "Android emulator PDF E2E integration test PASSED!"
+  echo "Android emulator EPUB page turn test PASSED!"
 fi

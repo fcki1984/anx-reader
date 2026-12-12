@@ -41,6 +41,27 @@ class AiHistoryNotifier
     state = AsyncValue.data(updated);
   }
 
+  Future<bool> setPinned(String id, bool value) =>
+      _applyEdit(AiHistoryStore.setPinned(id, value));
+
+  Future<bool> setArchived(String id, bool value) =>
+      _applyEdit(AiHistoryStore.setArchived(id, value));
+
+  Future<bool> setGeneratedTitle(String id, String title,
+          {required String? expectedTitle}) =>
+      _applyEdit(AiHistoryStore.setGeneratedTitle(
+        id,
+        title,
+        expectedTitle: expectedTitle,
+      ));
+
+  Future<bool> _applyEdit(Future<List<AiChatHistoryEntry>?> operation) async {
+    final updated = await operation;
+    if (updated == null) return false;
+    if (mounted) state = AsyncValue.data(updated);
+    return true;
+  }
+
   Future<void> clear() async {
     await AiHistoryStore.clear();
     state = const AsyncValue.data([]);

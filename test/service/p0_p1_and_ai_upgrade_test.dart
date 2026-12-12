@@ -763,10 +763,12 @@ const ttsPrevSection = window.ttsPrevSection;
       tempRoot = await Directory.systemTemp.createTemp('anx_p1_ai_hist_');
       SharedPreferences.setMockInitialValues({'maxAiCacheCount': 50});
       await Prefs().initPrefs();
+      testDocumentsPathOverride = p.join(tempRoot.path, 'docs');
       testCacheDirOverride = tempRoot;
     });
 
     tearDown(() async {
+      testDocumentsPathOverride = null;
       testCacheDirOverride = null;
       if (tempRoot.existsSync()) {
         await tempRoot.delete(recursive: true);

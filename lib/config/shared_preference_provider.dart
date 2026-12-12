@@ -53,7 +53,9 @@ const int prefsBackupSchemaVersion = 1;
 const String pendingAiHistoryDeletesKey = 'pendingAiHistoryDeletes';
 
 bool _localOnly(String key) =>
-    key == pendingAiHistoryDeletesKey || key.startsWith('localBookChapter.');
+    key == pendingAiHistoryDeletesKey ||
+    key == 'autoChatTitles' ||
+    key.startsWith('localBookChapter.');
 const String _prefsBackupEntryTypeKey = 'type';
 const String _prefsBackupEntryValueKey = 'value';
 
@@ -543,14 +545,22 @@ class Prefs extends ChangeNotifier {
   }
 
   set pageTurnStyle(PageTurn style) {
-    prefs.setString('pageTurnStyle', style.name);
+    // Older clients throw on unknown enum names when syncing appearance.
+    prefs.setString('pageTurnStyle',
+        style == PageTurn.curl ? PageTurn.slide.name : style.name);
+    prefs.setBool('pageCurlEnabled', style == PageTurn.curl);
     notifyListeners();
   }
 
   PageTurn get pageTurnStyle {
-    String? style = prefs.getString('pageTurnStyle');
-    if (style == null) return PageTurn.slide;
-    return PageTurn.values.firstWhere((element) => element.name == style);
+    final style = prefs.getString('pageTurnStyle');
+    final turn = PageTurn.values.where((e) => e.name == style).firstOrNull ??
+        PageTurn.slide;
+    if (turn == PageTurn.curl ||
+        (turn == PageTurn.slide && prefs.getBool('pageCurlEnabled') == true)) {
+      return eInkMode ? PageTurn.noAnimation : PageTurn.curl;
+    }
+    return turn;
   }
 
   set font(FontModel font) {
@@ -1032,6 +1042,14 @@ class Prefs extends ChangeNotifier {
   set userPrompts(List<UserPrompt> prompts) {
     final jsonList = prompts.map((p) => p.toJson()).toList();
     prefs.setString(_userPromptsKey, jsonEncode(jsonList));
+    notifyListeners();
+  }
+
+  // Consent for sending title excerpts is local to this installation.
+  bool get autoChatTitles => prefs.getBool('autoChatTitles') ?? false;
+
+  set autoChatTitles(bool enabled) {
+    prefs.setBool('autoChatTitles', enabled);
     notifyListeners();
   }
 

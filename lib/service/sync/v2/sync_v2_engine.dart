@@ -8,6 +8,7 @@ import 'package:anx_reader/service/sync/v2/book_memory_sync.dart';
 import 'package:anx_reader/service/sync/v2/calibre_db_bridge.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
+import 'package:anx_reader/service/sync/v2/sync_book_change.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_optional_modules.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_merger.dart';
@@ -138,6 +139,11 @@ class SyncV2Engine {
     final deviceName = await metaStore.getOrCreateDeviceName();
     final clock = await metaStore.loadClock();
     final modules = options.initialStatuses();
+    final errors = <SyncV2Module, SyncFailure>{};
+    final uploaded = <SyncV2Module>{};
+    final appliedModules = <SyncV2Module>{};
+    var changes = const <SyncBookChange>[];
+    var readingTimeCellsUpdated = 0;
     var bridgePull = const CalibreBridgePullResult();
     var calibrePushed = false;
     var remoteStateUploaded = false;
@@ -149,6 +155,7 @@ class SyncV2Engine {
 
     Future<void> failed(SyncV2Module module, Object error) async {
       modules[module] = SyncV2Status.failed;
+      errors[module] = SyncFailure.classify(error);
       errorMessage ??= error.toString();
       final summary = 'Sync v2 ${module.name} failed (${error.runtimeType})';
       AnxLog.warning(summary);
@@ -231,22 +238,26 @@ class SyncV2Engine {
       );
 
       // 6. Apply merged state to local app_database.db when needed.
+      var localRawAfter = localRawBefore;
       if (outcome.localDbChanged) {
         await SqliteSnapshotCodec.applyMergedOutcomeToLocalDb(
           localDb,
           outcome,
         );
         applied = outcome;
-        // A book or note can win several intermediate merges. Count only the
-        // final differences applied to this device.
-        booksMerged = outcome.books.entries
-            .where(
-                (e) => localState.books[e.key]?.contentEquals(e.value) != true)
+        // A tombstone or a newer clock need not change any visible row.
+        // Compare the actual database before/after, before the next request.
+        localRawAfter = await SqliteSnapshotCodec.extractRawSnapshot(localDb);
+        changes = SyncBookChange.compare(localRawBefore, localRawAfter);
+        booksMerged =
+            changes.where((e) => e.update != null || e.to != null).length;
+        notesMerged = changes.fold(0, (total, change) => total + change.notes);
+        readingTimeCellsUpdated = localRawAfter.readingTotals.entries
+            .where((e) => (localRawBefore.readingTotals[e.key] ?? 0) != e.value)
             .length;
-        notesMerged = outcome.notes.entries
-            .where(
-                (e) => localState.notes[e.key]?.contentEquals(e.value) != true)
-            .length;
+        if (changes.isNotEmpty || readingTimeCellsUpdated > 0) {
+          appliedModules.add(SyncV2Module.library);
+        }
         for (final notice in outcome.progressNotices) {
           await metaStore.saveProgressNotice(notice);
         }
@@ -299,6 +310,7 @@ class SyncV2Engine {
         );
         await metaStore.setKv(_kvLastStateHash, ownStateHash);
         remoteStateUploaded = true;
+        uploaded.add(SyncV2Module.library);
       }
 
       modules[SyncV2Module.library] = SyncV2Status.completed;
@@ -313,9 +325,6 @@ class SyncV2Engine {
       String? aiHash;
       String? settingsHash;
       Map<String, String> bookMemoryHashes = const {};
-      final localRawAfter = outcome.localDbChanged
-          ? await SqliteSnapshotCodec.extractRawSnapshot(localDb)
-          : localRawBefore;
 
       if (options.syncAiHistory) {
         try {
@@ -326,6 +335,8 @@ class SyncV2Engine {
             for (final b in localRawAfter.books.values) b.bookKey: b.localId,
           };
           aiHash = await SyncOptionalModules.syncAiHistory(
+            onUploaded: () => uploaded.add(SyncV2Module.aiHistory),
+            onApplied: () => appliedModules.add(SyncV2Module.aiHistory),
             client: client,
             metaStore: metaStore,
             localDeviceId: deviceId,
@@ -348,9 +359,10 @@ class SyncV2Engine {
 
       if (options.syncBookMemory) {
         try {
-          var incomplete = false;
+          Object? failure;
           bookMemoryHashes = await BookMemorySync.run(
-            onFailure: () => incomplete = true,
+            onFailure: (error) => failure ??= error,
+            onUploaded: () => uploaded.add(SyncV2Module.bookMemory),
             memory: bookMemory ?? BookMemory.instance,
             client: client,
             localDeviceId: deviceId,
@@ -365,9 +377,8 @@ class SyncV2Engine {
                   book.fileMd5!.trim().toLowerCase(),
             },
           );
-          if (incomplete) {
-            await failed(SyncV2Module.bookMemory,
-                StateError('Book memory transfer incomplete'));
+          if (failure != null) {
+            await failed(SyncV2Module.bookMemory, failure!);
           } else {
             modules[SyncV2Module.bookMemory] = SyncV2Status.completed;
           }
@@ -380,6 +391,8 @@ class SyncV2Engine {
       if (options.syncGeneralSettings || options.syncAppearanceSettings) {
         try {
           settingsHash = await SyncOptionalModules.syncSettings(
+            onUploaded: () => uploaded.add(SyncV2Module.settings),
+            onApplied: () => appliedModules.add(SyncV2Module.settings),
             client: client,
             metaStore: metaStore,
             clock: clock,
@@ -426,6 +439,7 @@ class SyncV2Engine {
           'anx/sync_v2/devices/$deviceId/manifest.json',
           Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
         );
+        uploaded.add(SyncV2Module.manifest);
         await metaStore.setKv(_kvLastManifest, stableManifest);
       }
 
@@ -442,6 +456,7 @@ class SyncV2Engine {
             pullResult: bridgePull,
             reportConflict: true,
           );
+          if (calibrePushed) uploaded.add(SyncV2Module.calibre);
           modules[SyncV2Module.calibre] = SyncV2Status.completed;
         } catch (e) {
           await failed(SyncV2Module.calibre, e);
@@ -460,7 +475,11 @@ class SyncV2Engine {
       remoteStateUploaded: remoteStateUploaded,
       booksMerged: booksMerged,
       notesMerged: notesMerged,
-      readingTimeCellsUpdated: applied?.readingTimeCellsUpdated ?? 0,
+      readingTimeCellsUpdated: readingTimeCellsUpdated,
+      errors: errors,
+      uploaded: uploaded,
+      applied: appliedModules,
+      changes: changes,
     );
     if (report.success) {
       await metaStore.setKv(

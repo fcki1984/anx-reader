@@ -13,7 +13,8 @@ enum AiScenario {
   vision,
   mindmap,
   cards,
-  embedding
+  embedding,
+  title
 }
 
 class AiRoute {

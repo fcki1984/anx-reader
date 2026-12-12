@@ -433,6 +433,10 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
               )
               .toList();
       final showFilters = list || filtered || _filtersExpanded;
+      final bottomSpace =
+          prefs.autoHideBottomBar && MediaQuery.sizeOf(context).width <= 600
+              ? 100.0 + MediaQuery.paddingOf(context).bottom
+              : 20.0;
 
       Widget item(BuildContext context, int index) {
         final group = visible[index];
@@ -548,8 +552,8 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
               )),
             if (visible.isNotEmpty)
               SliverPadding(
-                padding:
-                    EdgeInsets.fromLTRB(margin, list ? 0 : 10, margin, 100),
+                padding: EdgeInsets.fromLTRB(
+                    margin, list ? 0 : 10, margin, bottomSpace),
                 sliver: list
                     ? SliverList.separated(
                         itemCount: visible.length,
@@ -565,7 +569,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                       ),
               )
             else if (recent != null)
-              const SliverToBoxAdapter(child: SizedBox(height: 100)),
+              SliverToBoxAdapter(child: SizedBox(height: bottomSpace)),
           ],
         );
       });

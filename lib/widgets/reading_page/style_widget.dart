@@ -23,6 +23,7 @@ import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 enum PageTurn {
   noAnimation,
   slide,
+  curl,
   scroll;
 
   String getLabel(BuildContext context) {
@@ -31,6 +32,8 @@ enum PageTurn {
         return L10n.of(context).noAnimation;
       case PageTurn.slide:
         return L10n.of(context).slide;
+      case PageTurn.curl:
+        return L10n.of(context).pageTurnCurl;
       case PageTurn.scroll:
         return L10n.of(context).scroll;
     }
@@ -168,6 +171,7 @@ class StyleWidgetState extends State<StyleWidget> {
             }
           },
           dropdownMenuEntries: PageTurn.values
+              .where((e) => !Prefs().eInkMode || e != PageTurn.curl)
               .map((e) => DropdownMenuEntry(
                     value: e,
                     label: e.getLabel(context),

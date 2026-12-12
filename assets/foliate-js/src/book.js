@@ -1908,6 +1908,7 @@ const setStyle = (oldStyle) => {
   }
 
   switch (style.pageTurnStyle) {
+    case 'curl':
     case 'slide':
       turn.scroll = false
       turn.animated = true
@@ -1922,6 +1923,8 @@ const setStyle = (oldStyle) => {
       break
   }
 
+  if (style.pageTurnStyle === 'curl') reader.view.renderer.setAttribute('curl', '')
+  else reader.view.renderer.removeAttribute('curl')
   reader.view.renderer.setAttribute('flow', turn.scroll ? 'scrolled' : 'paginated')
   reader.view.renderer.setAttribute('top-margin', `${style.topMargin}px`)
   reader.view.renderer.setAttribute('bottom-margin', `${style.bottomMargin}px`)

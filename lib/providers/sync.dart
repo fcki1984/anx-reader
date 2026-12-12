@@ -45,6 +45,10 @@ final syncV2ReportProvider = FutureProvider<SyncV2Report?>((ref) {
   return SyncV2Report.load(Sync()._metaStore);
 });
 
+final syncV2HistoryProvider = FutureProvider.autoDispose<List<SyncV2Report>>(
+  (ref) => SyncV2Report.history(Sync()._metaStore),
+);
+
 @Riverpod(keepAlive: true)
 class Sync extends _$Sync {
   static final Sync _instance = Sync._internal();
@@ -141,9 +145,15 @@ class Sync extends _$Sync {
     await _metaStore.setDeviceName(name);
   }
 
+  Future<void> clearSyncV2History() async {
+    await _metaStore.clearReportHistory();
+    ref.invalidate(syncV2HistoryProvider);
+  }
+
   Future<void> resetSyncV2Metadata() async {
     await _metaStore.resetSyncState();
     ref.invalidate(syncV2ReportProvider);
+    ref.invalidate(syncV2HistoryProvider);
     await BookMemory.instance.resetSyncState();
     _lastAutoV2SyncAt = null;
     _hasCompletedInitialFileSyncThisSession = false;
@@ -787,6 +797,9 @@ class Sync extends _$Sync {
     );
 
     final modules = options.initialStatuses();
+    final errors = <SyncV2Module, SyncFailure>{};
+    final uploaded = <SyncV2Module>{};
+    final applied = <SyncV2Module>{};
     _lastSyncV2Result = null;
     _lastSyncError = null;
     SyncV2Report? previous;
@@ -819,6 +832,9 @@ class Sync extends _$Sync {
       _lastSyncV2Result = result;
       _lastSyncError = result.errorMessage;
       modules.addAll(result.report.modules);
+      errors.addAll(result.report.errors);
+      uploaded.addAll(result.report.uploaded);
+      applied.addAll(result.report.applied);
 
       // Peers can discover the new snapshot only after manifest publication.
       if (result.report.published) {
@@ -865,7 +881,10 @@ class Sync extends _$Sync {
       if (result.report.published &&
           shouldSyncBinaries &&
           !(await isCurrentEmpty())) {
-        await syncFiles();
+        await syncFiles(
+          onUpload: () => uploaded.add(SyncV2Module.files),
+          onDownload: () => applied.add(SyncV2Module.files),
+        );
         _hasCompletedInitialFileSyncThisSession = true;
         modules[SyncV2Module.files] = SyncV2Status.completed;
       }
@@ -873,6 +892,7 @@ class Sync extends _$Sync {
       final failedModule =
           _lastSyncV2Result == null ? SyncV2Module.library : SyncV2Module.files;
       modules[failedModule] = SyncV2Status.failed;
+      errors[failedModule] = SyncFailure.classify(e);
       _lastSyncError = e.toString();
       final summary = 'Sync v2 ${failedModule.name} failed (${e.runtimeType})';
       AnxLog.warning(summary);
@@ -885,12 +905,18 @@ class Sync extends _$Sync {
           if (modules[module] == SyncV2Status.skipped &&
               modules[SyncV2Module.manifest] != SyncV2Status.completed) {
             modules[module] = SyncV2Status.failed;
+            errors[module] = previous?.errors[module] ?? SyncFailure.unknown;
           }
         }
         final result = _lastSyncV2Result;
         final report = SyncV2Report(
           completedAt: DateTime.now(),
           modules: modules,
+          trigger: trigger,
+          uploaded: uploaded,
+          applied: applied,
+          errors: errors,
+          changes: result?.report.changes ?? const [],
           booksMerged: result?.booksMerged ?? 0,
           notesMerged: result?.notesMerged ?? 0,
           readingTimeCellsUpdated: result?.readingTimeCellsUpdated ?? 0,
@@ -899,6 +925,7 @@ class Sync extends _$Sync {
         _lastSyncV2Result = result?.withFinalReport(report, _lastSyncError);
         await report.save(_metaStore);
         ref.invalidate(syncV2ReportProvider);
+        ref.invalidate(syncV2HistoryProvider);
         if (shouldToast && navigatorKey.currentContext != null) {
           final l10n = L10n.of(navigatorKey.currentContext!);
           AnxToast.show(report.success
@@ -913,7 +940,10 @@ class Sync extends _$Sync {
     }
   }
 
-  Future<void> syncFiles() async {
+  Future<void> syncFiles({
+    VoidCallback? onUpload,
+    VoidCallback? onDownload,
+  }) async {
     final client = _syncClient;
     if (client == null) return;
 
@@ -975,10 +1005,12 @@ class Sync extends _$Sync {
     for (var file in currentCover) {
       if (!remoteCoversName.contains(file) && localCovers.contains(file)) {
         await uploadFile(getBasePath(file), 'anx/data/$file');
+        onUpload?.call();
       }
       if (!io.File(getBasePath(file)).existsSync() &&
           remoteCoversName.contains(file)) {
         await downloadFile('anx/data/$file', getBasePath(file));
+        onDownload?.call();
       }
     }
 
@@ -986,6 +1018,7 @@ class Sync extends _$Sync {
     for (var file in currentBooks) {
       if (!remoteBooksName.contains(file) && localBooks.contains(file)) {
         await uploadFile(getBasePath(file), 'anx/data/$file');
+        onUpload?.call();
       }
     }
 

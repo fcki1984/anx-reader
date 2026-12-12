@@ -18,7 +18,8 @@ class BookMemorySync {
     required String localDeviceId,
     required Map<String, Map<String, String>> remoteHashes,
     required Set<String> bookKeys,
-    void Function()? onFailure,
+    void Function(Object error)? onFailure,
+    void Function()? onUploaded,
   }) async {
     final books = bookKeys.where(_md5.hasMatch).toSet();
     if (books.isEmpty) return {};
@@ -37,13 +38,14 @@ class BookMemorySync {
           );
           // A peer may still be publishing a newer manifest. Retry next cycle.
           if (bytes == null || sha256.convert(bytes).toString() != item.value) {
-            onFailure?.call();
+            onFailure
+                ?.call(const FormatException('Missing or invalid book memory'));
             continue;
           }
           await memory.merge(key, _decode(bytes, key));
           await memory.recordTransfer(id, key, item.value);
         } catch (e) {
-          onFailure?.call();
+          onFailure?.call(e);
           AnxLog.warning(
               'SyncV2: book memory download skipped for $id/$key (${e.runtimeType})');
         }
@@ -80,6 +82,7 @@ class BookMemorySync {
           created = true;
         }
         await client.writeBytesAtomic('$directory/$key.json', bytes);
+        onUploaded?.call();
         await memory.recordTransfer(
           localDeviceId,
           key,
@@ -88,7 +91,7 @@ class BookMemorySync {
         );
         published[key] = digest;
       } catch (e) {
-        onFailure?.call();
+        onFailure?.call(e);
         AnxLog.warning(
             'SyncV2: book memory upload skipped for $key (${e.runtimeType})');
       }

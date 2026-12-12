@@ -1603,6 +1603,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
             borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
           ),
           child: AiChatStream(
+            bookId: _book.id,
+            bookTitle: _book.title,
             key: _aiChatKey,
             initialQuoteContext: effectiveQuote,
             initialImageBytes: effectiveQuote == null ? imageBytes : null,
@@ -1617,6 +1619,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
     setState(() {
       _aiChat = AiChatStream(
+        bookId: _book.id,
+        bookTitle: _book.title,
         key: _aiChatKey,
         initialQuoteContext: effectiveQuote,
         initialImageBytes: effectiveQuote == null ? imageBytes : null,

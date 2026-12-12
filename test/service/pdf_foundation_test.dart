@@ -2028,6 +2028,8 @@ trailer
 
       final tempCache =
           await Directory.systemTemp.createTemp('anx_ai_hist_img_');
+      final prevDocs = testDocumentsPathOverride;
+      testDocumentsPathOverride = p.join(tempCache.path, 'docs');
       final prevCache = testCacheDirOverride;
       testCacheDirOverride = tempCache;
       try {
@@ -2058,13 +2060,13 @@ trailer
 
         // ai_history.json stores compact anx-img-cache:// reference, NOT base64.
         final jsonFile =
-            File(p.join(tempCache.path, AiHistoryStore.historyFileName));
+            File(p.join(testDocumentsPathOverride!, AiHistoryStore.historyFileName));
         final jsonText = await jsonFile.readAsString();
         expect(jsonText, contains(AiHistoryStore.imageCacheScheme));
         expect(jsonText, isNot(contains(pngB64)));
 
         final imgDir =
-            Directory(p.join(tempCache.path, AiHistoryStore.imageCacheDirName));
+            Directory(p.join(testDocumentsPathOverride!, AiHistoryStore.imageCacheDirName));
         final cachedFiles = imgDir.listSync().whereType<File>().toList();
         expect(cachedFiles.length, 1);
         expect(cachedFiles.first.path, endsWith('.jpg'));
@@ -2090,6 +2092,7 @@ trailer
         await AiHistoryStore.removeEntry('session-vision-1');
         expect(imgDir.listSync().whereType<File>().toList(), isEmpty);
       } finally {
+        testDocumentsPathOverride = prevDocs;
         testCacheDirOverride = prevCache;
         await tempCache.delete(recursive: true);
       }

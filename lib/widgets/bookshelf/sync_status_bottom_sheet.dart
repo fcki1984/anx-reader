@@ -18,7 +18,7 @@ import 'package:anx_reader/widgets/bookshelf/sync_report_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
-import 'package:path/path.dart';
+import 'package:path/path.dart' show join;
 
 Future<void> showSyncStatusBottomSheet(BuildContext context) async {
   final dbPath = await getAnxDataBasesPath();
@@ -31,13 +31,21 @@ Future<void> showSyncStatusBottomSheet(BuildContext context) async {
   );
 }
 
-class SyncStatusBottomSheet extends ConsumerWidget {
+class SyncStatusBottomSheet extends ConsumerStatefulWidget {
   const SyncStatusBottomSheet({super.key, required this.dbPath});
 
   final String dbPath;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SyncStatusBottomSheet> createState() =>
+      _SyncStatusBottomSheetState();
+}
+
+class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
+  int tab = 0;
+
+  @override
+  Widget build(BuildContext context) {
     final syncState = ref.watch(syncProvider);
     final theme = Theme.of(context);
     final l10n = L10n.of(context);
@@ -58,102 +66,136 @@ class SyncStatusBottomSheet extends ConsumerWidget {
               data: (data) => data.nonExistent.length,
             ) ??
         0;
-    File localDb = File(join((dbPath), 'app_database.db'));
-    final DateTime localUpdateTime = localDb.lastModifiedSync();
+    final localDb = File(join(widget.dbPath, 'app_database.db'));
 
     final DateTime? lastUploadTime = Prefs().lastUploadBookDate;
-    final report = Prefs().syncV2Enabled && Prefs().webdavStatus
-        ? ref.watch(syncV2ReportProvider).valueOrNull
-        : null;
+    final v2 = Prefs().syncV2Enabled && Prefs().webdavStatus;
+    final latest = v2 ? ref.watch(syncV2ReportProvider) : null;
+    final report = latest?.valueOrNull;
+    final index = v2 ? tab : 0;
+    final labels = [
+      l10n.syncV2Recent,
+      l10n.syncV2PendingTab,
+      l10n.syncV2History
+    ];
+    void retry() => ref
+        .read(syncProvider.notifier)
+        .syncData(SyncDirection.both, ref, trigger: SyncTrigger.manual);
     final lastSyncError = ref.read(syncProvider.notifier).lastSyncError;
 
-    return Container(
-      padding: const EdgeInsets.all(16.0),
-      child: SingleChildScrollView(
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Expanded(
-                    child: report != null && !syncState.isSyncing
-                        ? Text(l10n.syncV2ResultDetails,
-                            style: theme.textTheme.titleLarge)
-                        : _buildSyncingIndicator(syncState, theme, l10n)),
-                if (Prefs().syncV2Enabled)
-                  Chip(
-                    visualDensity: VisualDensity.compact,
-                    label: const Text('Sync v2'),
-                    avatar: const Icon(Icons.hub_outlined, size: 16),
+            Row(children: [
+              Expanded(
+                  child: v2
+                      ? Text(l10n.syncV2Center,
+                          style: theme.textTheme.titleLarge)
+                      : _buildSyncingIndicator(syncState, theme, l10n)),
+              IconButton(
+                tooltip: l10n.syncV2DiagnosticsTitle,
+                icon: const Icon(Icons.monitor_heart_outlined),
+                onPressed: () => showSyncDiagnosticsSheet(context, ref),
+              ),
+            ]),
+            if (v2)
+              Wrap(spacing: 6, children: [
+                for (var i = 0; i < labels.length; i++)
+                  ChoiceChip(
+                    selected: i == index,
+                    showCheckmark: false,
+                    label: Text(labels[i]),
+                    onSelected: (_) => setState(() => tab = i),
                   ),
-                IconButton(
-                  tooltip: l10n.syncV2DiagnosticsTitle,
-                  icon: const Icon(Icons.monitor_heart_outlined),
-                  onPressed: () {
-                    showSyncDiagnosticsSheet(context, ref);
-                  },
-                ),
-              ],
-            ),
-            if (report != null)
-              SyncReportView(
-                  report: report,
-                  onRetry: syncState.isSyncing
-                      ? null
-                      : () {
-                          ref.read(syncProvider.notifier).syncData(
-                              SyncDirection.both, ref,
-                              trigger: SyncTrigger.manual);
-                        }),
-            if (report == null &&
-                lastSyncError != null &&
-                lastSyncError.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.errorContainer,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.warning_amber_rounded,
-                      size: 18,
-                      color: theme.colorScheme.onErrorContainer,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        l10n.syncV2LastErrorBanner(lastSyncError),
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onErrorContainer,
+              ]),
+            Flexible(
+                child: SingleChildScrollView(
+              key: ValueKey(index),
+              padding: const EdgeInsets.only(top: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (v2 && syncState.isSyncing)
+                    _buildSyncingIndicator(syncState, theme, l10n),
+                  if (index == 2)
+                    const SyncHistoryView()
+                  else if (latest?.hasError == true)
+                    Text(l10n.syncV2ReadError)
+                  else if (latest?.isLoading == true && report == null)
+                    const LinearProgressIndicator()
+                  else if (index == 1 && (report == null || report.success))
+                    Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Text(l10n.syncV2NoPending))
+                  else if (report != null)
+                    SyncReportView(
+                      report: report,
+                      pendingOnly: index == 1,
+                      onRetry: syncState.isSyncing ? null : retry,
+                    )
+                  else if (v2)
+                    Text(l10n.syncV2NoHistory),
+                  if (index == 0) ...[
+                    if (!v2 &&
+                        report == null &&
+                        lastSyncError != null &&
+                        lastSyncError.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.errorContainer,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.warning_amber_rounded,
+                              size: 18,
+                              color: theme.colorScheme.onErrorContainer,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                l10n.syncV2LastErrorBanner(lastSyncError),
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onErrorContainer,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
+                    ],
+                    const SizedBox(height: 10),
+                    if (report == null && localDb.existsSync())
+                      _buildUpdateTimeInfo(localDb.lastModifiedSync(),
+                          lastUploadTime, theme, l10n),
+                    if (v2)
+                      Text(l10n.syncV2FileLocations,
+                          style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 16),
+                    _buildBookDistributionChart(localOnlyBooks, remoteOnlyBooks,
+                        bothBooks, nonExistentBooks, theme),
+                    _buildBookStats(localOnlyBooks, remoteOnlyBooks, bothBooks,
+                        nonExistentBooks, theme, l10n),
+                    const SizedBox(height: 10),
+                    _buildNonExistentTip(theme, l10n),
+                    const SizedBox(height: 30),
+                    _buildActionButtons(
+                        context, ref, l10n, report?.success != false),
                   ],
-                ),
+                ],
               ),
-            ],
-            const SizedBox(height: 10),
-            if (report == null)
-              _buildUpdateTimeInfo(
-                  localUpdateTime, lastUploadTime, theme, l10n),
-            if (report != null)
-              Text(l10n.syncV2FileLocations,
-                  style: theme.textTheme.titleMedium),
-            const SizedBox(height: 16),
-            _buildBookDistributionChart(localOnlyBooks, remoteOnlyBooks,
-                bothBooks, nonExistentBooks, theme),
-            _buildBookStats(localOnlyBooks, remoteOnlyBooks, bothBooks,
-                nonExistentBooks, theme, l10n),
-            const SizedBox(height: 10),
-            _buildNonExistentTip(theme, l10n),
-            const SizedBox(height: 30),
-            _buildActionButtons(context, ref, l10n, report?.success != false),
+            )),
           ],
         ),
       ),
@@ -200,6 +242,12 @@ class SyncStatusBottomSheet extends ConsumerWidget {
       );
     }
 
+    if (syncState.direction == SyncDirection.both) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(l10n.webdavSyncing, style: theme.textTheme.titleMedium),
+        const LinearProgressIndicator(),
+      ]);
+    }
     final syncDirection = syncState.direction == SyncDirection.upload
         ? l10n.bookSyncStatusUploadingTitle
         : l10n.bookSyncStatusDownloadingTitle;

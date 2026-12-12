@@ -15,10 +15,12 @@ import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/conversation_title.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
+import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
 import 'package:anx_reader/widgets/ai/save_ai_note_dialog.dart';
 import 'package:anx_reader/widgets/ai/tool_step_tile.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/apply_book_tags_step_tile.dart';
@@ -28,7 +30,6 @@ import 'package:anx_reader/widgets/ai/tool_tiles/organize_bookshelf_step_tile.da
 import 'package:anx_reader/widgets/ai/tool_tiles/study_cards_step_tile.dart';
 import 'package:anx_reader/widgets/common/anx_button.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
-import 'package:anx_reader/widgets/delete_confirm.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -37,61 +38,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
-/// Formats an [AiChatHistoryEntry] as a clean Markdown transcript suitable for
-/// copying or archiving into external note-taking apps.
-String formatHistoryEntryAsMarkdown(AiChatHistoryEntry entry) {
-  final buf = StringBuffer();
-  final title = entry.customTitle?.trim().isNotEmpty == true
-      ? entry.customTitle!.trim()
-      : (entry.bookTitle?.trim().isNotEmpty == true
-          ? 'AI Chat — ${entry.bookTitle!.trim()}'
-          : 'AI Conversation');
-  buf.writeln('# $title');
-  if (entry.bookTitle != null && entry.bookTitle!.trim().isNotEmpty) {
-    buf.writeln('> Book: ${entry.bookTitle!.trim()}');
-  }
-  if (entry.model.trim().isNotEmpty) {
-    buf.writeln('> Model: ${entry.model.trim()}');
-  }
-  buf.writeln();
-
-  for (final msg in entry.messages) {
-    final isUser = msg is HumanChatMessage;
-    final raw = chatMessageDisplayContent(msg).trim();
-    if (isUser) {
-      final hasImg = hasChatMessageImages(msg);
-      buf.writeln('## User');
-      if (hasImg) {
-        buf.writeln('*[Attached Image]*');
-      }
-      if (raw.isNotEmpty) {
-        buf.writeln(raw);
-      }
-      buf.writeln();
-    } else {
-      final parsed = parseReasoningContent(raw);
-      final answerParts = parsed.answerTimeline
-          .where((e) =>
-              e.type == ParsedReasoningEntryType.reply &&
-              (e.text?.trim().isNotEmpty ?? false))
-          .map((e) => e.text!.trim())
-          .toList();
-      final body = answerParts.isNotEmpty
-          ? answerParts.join('\n\n')
-          : reasoningContentToPlainText(raw).trim();
-      if (body.isNotEmpty) {
-        buf.writeln('## Assistant');
-        buf.writeln(body);
-        buf.writeln();
-      }
-    }
-  }
-  return buf.toString().trimRight();
-}
+export 'conversation_drawer.dart' show formatHistoryEntryAsMarkdown;
 
 class AiChatStream extends ConsumerStatefulWidget {
   const AiChatStream({
     super.key,
+    this.bookId,
+    this.bookTitle,
     this.initialMessage,
     this.initialImageBytes,
     this.initialQuoteContext,
@@ -101,6 +54,8 @@ class AiChatStream extends ConsumerStatefulWidget {
     this.onCaptureCurrentPage,
   });
 
+  final int? bookId;
+  final String? bookTitle;
   final String? initialMessage;
   final Uint8List? initialImageBytes;
   final AiReadingQuoteContext? initialQuoteContext;
@@ -115,8 +70,6 @@ class AiChatStream extends ConsumerStatefulWidget {
 
 class AiChatStreamState extends ConsumerState<AiChatStream> {
   final TextEditingController inputController = TextEditingController();
-  final TextEditingController _historySearchController =
-      TextEditingController();
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   Stream<List<ChatMessage>>? _messageStream;
   StreamController<List<ChatMessage>>? _messageController;
@@ -127,8 +80,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   AiRoute? _sendingRoute;
   bool _isNearBottom = true;
   bool _showScrollToBottom = false;
-  bool _historyCurrentBookOnly = false;
-  String _historyQuery = '';
   AiContextScope _contextScope = AiContextScope.free;
 
   late List<String> _suggestedPrompts;
@@ -136,6 +87,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   double _fontSize = 14.0;
   Uint8List? _pendingImageBytes;
   AiReadingQuoteContext? _quoteContext;
+  int? get _scopeBookId => widget.bookId ?? widget.initialQuoteContext?.bookId;
+  String? get _scopeBookTitle =>
+      widget.bookTitle ?? widget.initialQuoteContext?.bookTitle;
+  bool _opening = false;
 
   void setPendingImage(Uint8List? bytes) {
     if (!mounted) return;
@@ -241,22 +196,61 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     _pendingImageBytes =
         widget.initialImageBytes ?? widget.initialQuoteContext?.imageBytes;
     inputController.text = widget.initialMessage ?? '';
-    if (_quoteContext != null) {
+    _opening = _scopeBookId != null || _quoteContext != null;
+    if (_opening || widget.sendImmediate) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _resumeInlineConversation();
+        if (mounted) _openConversation();
       });
     }
     _suggestedPrompts = _pickSuggestedPrompts();
 
     _scrollController.addListener(_onScrollChanged);
 
-    if (widget.sendImmediate) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _sendMessage();
+    _scrollToBottom(force: true);
+  }
+
+  Future<void> _openConversation() async {
+    final id = _scopeBookId;
+    await ref.read(aiChatProvider.future);
+    if (!mounted) return;
+    final chat = ref.read(aiChatProvider.notifier);
+    final revision = chat.revision;
+    try {
+      if (_quoteContext?.inlineTurns.isNotEmpty == true) {
+        await _resumeInlineConversation();
+      } else if (id != null) {
+        // Read the full library, independent of the current shelf filters.
+        final books = await ref.read(conversationBooksProvider.future);
+        if (!mounted) return;
+        final entries = ref.read(aiHistoryProvider).valueOrNull ??
+            await AiHistoryStore.readHistory();
+        if (!mounted || revision != chat.revision || _scopeBookId != id) return;
+        final candidates = entries
+            .where((e) => !e.archived && books.resolve(e)?.id == id)
+            .toList()
+          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        final entry = candidates.firstOrNull;
+        if (entry == null) {
+          chat.clear();
+        } else {
+          final hydrated = await AiHistoryStore.hydrateEntry(entry);
+          if (!mounted || revision != chat.revision || _scopeBookId != id)
+            return;
+          chat.loadHistoryEntry(hydrated);
         }
-      });
+        if (_quoteContext?.inlineDraft.isNotEmpty == true)
+          await _resumeInlineConversation();
+      }
+    } catch (_) {
+      if (mounted && revision == chat.revision) {
+        chat.clear();
+        AnxToast.show(L10n.of(context).failedToLoadHistoryTip);
+      }
+    } finally {
+      if (mounted) setState(() => _opening = false);
     }
+    if (!mounted) return;
+    if (widget.sendImmediate) _sendMessage();
     _scrollToBottom(force: true);
   }
 
@@ -279,7 +273,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   void dispose() {
     _scrollController.removeListener(_onScrollChanged);
     inputController.dispose();
-    _historySearchController.dispose();
     _messageSubscription?.cancel();
     _messageController?.close();
     _scrollController.dispose();
@@ -313,277 +306,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   // ==================== History Drawer ====================
 
-  Widget _buildHistoryDrawer(BuildContext context) {
-    final l10n = L10n.of(context);
-    final historyState = ref.watch(aiHistoryProvider);
-    final readingState = ref.watch(currentReadingProvider);
-    final activeBookId =
-        readingState.isReading ? readingState.book?.id : _quoteContext?.bookId;
-
-    return SafeArea(
-      child: Column(
-        children: [
-          ListTile(
-            title: Text(l10n.conversationHistory),
-            trailing: DeleteConfirm(
-              delete: () => _confirmClearHistory(context),
-              deleteIcon: const Icon(Icons.delete_sweep),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: _historySearchController,
-                  onChanged: (v) => setState(() => _historyQuery = v.trim()),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    suffixIcon: _historyQuery.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.close, size: 16),
-                            onPressed: () {
-                              _historySearchController.clear();
-                              setState(() => _historyQuery = '');
-                            },
-                          )
-                        : null,
-                    hintText: l10n.aiHistorySearchHint,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                ),
-                if (activeBookId != null) ...[
-                  const SizedBox(height: 6),
-                  FilterChip(
-                    selected: _historyCurrentBookOnly,
-                    label: Text(l10n.aiHistoryFilterCurrentBook),
-                    avatar: const Icon(Icons.menu_book_outlined, size: 16),
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (v) =>
-                        setState(() => _historyCurrentBookOnly = v),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          Expanded(
-            child: historyState.when(
-              data: (items) {
-                final filtered = items.where((entry) {
-                  if (_historyCurrentBookOnly &&
-                      activeBookId != null &&
-                      entry.bookId != activeBookId) {
-                    return false;
-                  }
-                  if (_historyQuery.isNotEmpty) {
-                    final q = _historyQuery.toLowerCase();
-                    final title = _deriveTitle(entry).toLowerCase();
-                    final bookTitle = (entry.bookTitle ?? '').toLowerCase();
-                    final matchesMeta =
-                        title.contains(q) || bookTitle.contains(q);
-                    if (!matchesMeta) {
-                      final matchesBody = entry.messages.any((m) =>
-                          chatMessageDisplayContent(m)
-                              .toLowerCase()
-                              .contains(q));
-                      if (!matchesBody) return false;
-                    }
-                  }
-                  return true;
-                }).toList(growable: false);
-
-                if (filtered.isEmpty) {
-                  return Center(
-                    child: Text(l10n.noConversationTip),
-                  );
-                }
-                return ListView.separated(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  itemCount: filtered.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 6),
-                  itemBuilder: (context, index) {
-                    return _buildHistoryTile(context, filtered[index]);
-                  },
-                );
-              },
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (error, stack) => Center(
-                child: Text(l10n.failedToLoadHistoryTip),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildHistoryTile(BuildContext context, AiChatHistoryEntry entry) {
-    final l10n = L10n.of(context);
-    final allProviders = ref.watch(aiProvidersProvider);
-    final provider = _providerById(allProviders, entry.serviceId);
-    final statusColor =
-        entry.completed ? Colors.green : Theme.of(context).colorScheme.tertiary;
-    final title = _deriveTitle(entry);
-    final subtitle = _buildHistorySubtitle(provider, entry);
-
-    return FilledContainer(
-      margin: const EdgeInsets.symmetric(horizontal: 8),
-      padding: const EdgeInsets.all(8),
-      radius: 15,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => _handleHistoryTap(context, entry),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.circle, size: 8, color: statusColor),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w500,
-                        ),
-                  ),
-                ),
-              ],
-            ),
-            if (entry.bookTitle != null &&
-                entry.bookTitle!.trim().isNotEmpty) ...[
-              const SizedBox(height: 3),
-              Row(
-                children: [
-                  Icon(
-                    Icons.menu_book_outlined,
-                    size: 12,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      entry.bookTitle!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall,
-                      ),
-                      Text(
-                        _formatTimestamp(entry.updatedAt),
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurfaceVariant,
-                            ),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  tooltip: l10n.aiHistoryRename,
-                  icon: const Icon(Icons.drive_file_rename_outline, size: 16),
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints:
-                      const BoxConstraints(minWidth: 28, minHeight: 28),
-                  onPressed: () => _showRenameHistoryDialog(context, entry),
-                ),
-                IconButton(
-                  tooltip: l10n.aiHistoryExportMarkdown,
-                  icon: const Icon(Icons.copy_outlined, size: 16),
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints:
-                      const BoxConstraints(minWidth: 28, minHeight: 28),
-                  onPressed: () {
-                    final md = formatHistoryEntryAsMarkdown(entry);
-                    Clipboard.setData(ClipboardData(text: md));
-                    AnxToast.show(l10n.notesPageCopied);
-                  },
-                ),
-                DeleteConfirm(
-                  delete: () => _confirmDeleteHistory(context, entry),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showRenameHistoryDialog(
-    BuildContext context,
-    AiChatHistoryEntry entry,
-  ) async {
-    final l10n = L10n.of(context);
-    final controller = TextEditingController(
-      text: entry.customTitle ?? _deriveTitle(entry),
-    );
-    try {
-      final result = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(l10n.aiHistoryRename),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            maxLength: 80,
-            decoration: const InputDecoration(border: OutlineInputBorder()),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text(l10n.commonCancel),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
-              child: Text(l10n.commonSave),
-            ),
-          ],
-        ),
-      );
-      if (result != null) {
-        await ref.read(aiHistoryProvider.notifier).rename(entry.id, result);
-      }
-    } finally {
-      controller.dispose();
-    }
-  }
-
-  String _buildHistorySubtitle(AiProvider? provider, AiChatHistoryEntry entry) {
-    final serviceLabel = provider?.title ?? entry.serviceId;
-    if (entry.model.isEmpty) {
-      return serviceLabel;
-    }
-    return '$serviceLabel · ${entry.model}';
-  }
-
   Widget? _providerLogo(AiProvider? provider) {
     final logo = provider?.logoAsset;
     if (logo == null || logo.isEmpty) return null;
@@ -595,41 +317,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     );
   }
 
-  String _deriveTitle(AiChatHistoryEntry entry) {
-    if (entry.customTitle != null && entry.customTitle!.trim().isNotEmpty) {
-      return entry.customTitle!.trim();
+  Future<void> _handleHistoryTap(AiChatHistoryEntry entry) async {
+    final scope = _scopeBookId;
+    if (scope != null &&
+        ref.read(conversationBooksProvider).valueOrNull?.resolve(entry)?.id !=
+            scope) {
+      return;
     }
-    for (final message in entry.messages) {
-      if (message is HumanChatMessage) {
-        final content = chatMessageDisplayContent(message).trim();
-        if (content.isNotEmpty) {
-          final firstLine = content.split('\n').first.trim();
-          return firstLine;
-        }
-        if (hasChatMessageImages(message)) {
-          return '[Image]';
-        }
-      }
-    }
-    if (entry.messages.isNotEmpty) {
-      return 'Conversation';
-    }
-    return 'Empty conversation';
-  }
-
-  String _formatTimestamp(int timestamp) {
-    final dateTime = DateTime.fromMillisecondsSinceEpoch(timestamp).toLocal();
-    String twoDigits(int value) => value.toString().padLeft(2, '0');
-    final date =
-        '${dateTime.year}-${twoDigits(dateTime.month)}-${twoDigits(dateTime.day)}';
-    final time = '${twoDigits(dateTime.hour)}:${twoDigits(dateTime.minute)}';
-    return '$date $time';
-  }
-
-  Future<void> _handleHistoryTap(
-    BuildContext context,
-    AiChatHistoryEntry entry,
-  ) async {
     if (_isStreaming) {
       _cancelStreaming();
     }
@@ -642,23 +336,23 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     _messageController = null;
 
     final hydratedEntry = await AiHistoryStore.hydrateEntry(entry);
-    if (!mounted) return;
+    if (!mounted ||
+        scope != _scopeBookId ||
+        _scaffoldKey.currentState?.isDrawerOpen != true ||
+        ref.read(aiHistoryProvider.notifier).findById(entry.id) == null) {
+      return;
+    }
     ref.read(aiChatProvider.notifier).loadHistoryEntry(hydratedEntry);
 
     setState(() {
       _messageStream = null;
     });
 
-    if (context.mounted) {
-      Navigator.of(context).pop();
-    }
+    _scaffoldKey.currentState?.closeDrawer();
     _scrollToBottom(force: true);
   }
 
-  Future<void> _confirmDeleteHistory(
-    BuildContext context,
-    AiChatHistoryEntry entry,
-  ) async {
+  Future<void> _confirmDeleteHistory(AiChatHistoryEntry entry) async {
     final aiChatNotifier = ref.read(aiChatProvider.notifier);
     final currentSessionId = aiChatNotifier.currentSessionId;
     aiChatNotifier.markSessionDeleted(entry.id);
@@ -674,13 +368,14 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     await ref.read(aiHistoryProvider.notifier).remove(entry.id);
   }
 
-  Future<void> _confirmClearHistory(BuildContext context) async {
+  Future<void> _confirmClearHistory() async {
     final aiChatNotifier = ref.read(aiChatProvider.notifier);
     aiChatNotifier.markAllSessionsDeleted();
     if (_isStreaming) {
       _cancelStreaming();
     }
     await ref.read(aiHistoryProvider.notifier).clear();
+    if (!mounted) return;
     aiChatNotifier.clear();
     setState(() {
       _messageStream = null;
@@ -721,6 +416,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       return;
     }
 
+    if (_opening) return;
     final isRegenerate = regenerateHistory != null;
     final digest = isRegenerate
         ? ref.read(aiChatProvider.notifier).lastDigestBookId != null
@@ -783,10 +479,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     _messageSubscription?.cancel();
     _messageController?.close();
 
-    final effectiveBookId =
-        activeQuote?.bookId ?? widget.initialQuoteContext?.bookId;
-    final effectiveBookTitle =
-        activeQuote?.bookTitle ?? widget.initialQuoteContext?.bookTitle;
+    final effectiveBookId = activeQuote?.bookId ?? _scopeBookId;
+    final effectiveBookTitle = activeQuote?.bookTitle ?? _scopeBookTitle;
 
     final controller = StreamController<List<ChatMessage>>();
     final stream = chat.sendMessageStream(
@@ -1595,20 +1289,51 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       );
     }
 
+    if (_opening) return const Center(child: CircularProgressIndicator());
+    final sessionId = chat.currentSessionId;
+    final active = sessionId == null
+        ? null
+        : ref.watch(
+            aiHistoryProvider.select((history) => history.valueOrNull
+                ?.where((entry) => entry.id == sessionId)
+                .firstOrNull),
+          );
+    final topic = active == null ? '' : ConversationTitle.display(active);
     return Scaffold(
       key: _scaffoldKey,
       backgroundColor: Colors.transparent,
       appBar: AppBar(
-        title: Text(l10n.aiChat),
-        leading: IconButton(
-          icon: const Icon(Icons.insert_drive_file),
-          tooltip: l10n.history,
+        automaticallyImplyLeading: false,
+        titleSpacing: 4,
+        title: TextButton.icon(
+          icon: const Icon(Icons.forum_outlined, size: 20),
+          label: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                _scopeBookId == null
+                    ? l10n.aiHistoryChats
+                    : l10n.aiHistoryContinue,
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
+              ),
+              if (topic.isNotEmpty)
+                Text(
+                  topic,
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+            ],
+          ),
           onPressed: () => _scaffoldKey.currentState?.openDrawer(),
         ),
         actions: [
           IconButton(
             icon: const Icon(Icons.edit_document),
-            onPressed: _clearMessage,
+            tooltip: l10n.aiHistoryNewTopic,
+            onPressed: _isStreaming ? null : _clearMessage,
           ),
           Builder(
             builder: (context) => IconButton(
@@ -1620,7 +1345,19 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         ],
       ),
       drawer: Drawer(
-        child: _buildHistoryDrawer(context),
+        child: ConversationDrawer(
+          bookId: _scopeBookId,
+          bookTitle: _scopeBookTitle,
+          onOpen: _handleHistoryTap,
+          onNewTopic: _isStreaming
+              ? null
+              : () {
+                  _clearMessage();
+                  _scaffoldKey.currentState?.closeDrawer();
+                },
+          onDelete: _confirmDeleteHistory,
+          onClear: _confirmClearHistory,
+        ),
       ),
       body: EnvVar.isAppStore &&
               Prefs().shouldShowHint(HintKey.aiDataSharingConsent)

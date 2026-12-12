@@ -430,6 +430,8 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
             borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
           ),
           child: AiChatStream(
+            bookId: book.id,
+            bookTitle: book.title,
             initialMessage: promptText,
             initialQuoteContext: AiReadingQuoteContext(
               bookId: book.id,

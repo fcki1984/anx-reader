@@ -1,0 +1,132 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body { margin: 0 }
+foliate-paginator { width: 360px; height: 600px }
+</style>
+<body></body>
+<script type="module">
+// Open in Chromium with --allow-file-access-from-files and wait for PASS.
+import { Paginator } from '../assets/foliate-js/src/paginator.js'
+
+const supportsCurl = !!document.startViewTransition && CSS.supports('view-transition-name', 'foliate-fold')
+const check = (condition, message) => {
+  if (!condition) throw new Error(message)
+}
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+const waitFor = async (condition, message) => {
+  for (let i = 0; i < 320; i++) {
+    if (condition()) return
+    await wait(25)
+  }
+  throw new Error(message)
+}
+const hasFold = () => document.querySelector('canvas')
+const settled = () => waitFor(() => !hasFold(), 'stale fold after gesture')
+
+async function exercise(rtl) {
+  const renderer = new Paginator()
+  for (const [name, value] of Object.entries({
+    flow: 'paginated', animated: '', curl: '', 'top-margin': '20px',
+    'bottom-margin': '20px', gap: '10%', 'max-column-count': 1,
+    'background-color': '#f6edd9',
+  })) renderer.setAttribute(name, value)
+  document.body.append(renderer)
+  const dir = rtl ? 'rtl' : 'ltr'
+  const sections = ['first', 'second'].map(title => {
+    const html = `<!doctype html><html dir="${dir}"><h1>${title}</h1>
+      ${'<p>One paragraph of the book, followed by another.</p>'.repeat(100)}</html>`
+    const src = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
+    return { load: () => src, src }
+  })
+  renderer.open({ sections, dir })
+  await renderer.goTo({ index: 0 })
+  await waitFor(() => renderer.pages > 4, 'missing text columns')
+  await wait(100)
+  const close = () => {
+    renderer.destroy()
+    renderer.remove()
+    for (const { src } of sections) URL.revokeObjectURL(src)
+  }
+  if (!supportsCurl) {
+    await renderer.next()
+    check(!hasFold() && renderer.page === 2, 'legacy next page')
+    await renderer.prev()
+    check(!hasFold() && renderer.page === 1, 'legacy previous page')
+    close()
+    return
+  }
+  let moves = 0
+  renderer.addEventListener('relocate', () => moves++)
+  const doc = renderer.getContents()[0].doc
+  const fire = (type, x) => {
+    const touch = new Touch({ target: doc.body, identifier: 1,
+      screenX: rtl ? 360 - x : x, screenY: 400, clientY: 400 })
+    doc.body.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true,
+      touches: type === 'touchstart' || type === 'touchmove' ? [touch] : [],
+      changedTouches: [touch] }))
+  }
+  const drag = async x => {
+    fire('touchstart', 310)
+    fire('touchmove', x)
+    await waitFor(hasFold, 'no curl on drag')
+    await wait(130)
+  }
+  await drag(230)
+  check(renderer.page === 1 && !moves, 'preview committed a relocation')
+  fire('touchend', 230)
+  await settled()
+  check(renderer.page === 1 && !moves, 'short drag should cancel')
+  await drag(90)
+  fire('touchmove', 310)
+  fire('touchend', 310)
+  await settled()
+  check(renderer.page === 1 && !moves, 'dragging back should cancel')
+  await drag(80)
+  fire('touchcancel', 80)
+  await settled()
+  check(renderer.page === 1 && !moves, 'system cancel should reset preview')
+  await drag(80)
+  fire('touchend', 80)
+  await settled()
+  check(renderer.page === 2, 'swipe should turn exactly one page')
+  await renderer.prev()
+  check(renderer.page === 1, 'backward page command')
+  doc.getSelection().selectAllChildren(doc.querySelector('p'))
+  fire('touchstart', 310)
+  fire('touchmove', 50)
+  fire('touchend', 50)
+  await wait(100)
+  check(!hasFold() && renderer.page === 1 && doc.getSelection().toString(),
+    'dragging a selection should preserve it')
+  doc.getSelection().removeAllRanges()
+
+  await renderer.goTo({ index: 0, anchor: 1 })
+  await renderer.next()
+  check(renderer.getContents()[0].index === 1 && renderer.page === 1, 'next chapter')
+  await renderer.prev()
+  check(renderer.getContents()[0].index === 0 && renderer.page === renderer.pages - 2,
+    'previous chapter')
+  renderer.removeAttribute('curl')
+  await renderer.prev()
+  check(!hasFold() && renderer.page === renderer.pages - 3, 'switch to slide')
+  document.startViewTransition = undefined
+  try {
+    renderer.setAttribute('curl', '')
+    await renderer.next()
+    check(!hasFold() && renderer.page === renderer.pages - 2, 'legacy fallback')
+  } finally {
+    delete document.startViewTransition
+  }
+  close()
+}
+
+try {
+  await exercise(false)
+  await exercise(true)
+  document.body.innerText = supportsCurl ? 'PASS page curl in both directions' : 'PASS legacy fallback'
+} catch (error) {
+  document.body.innerText = 'FAIL ' + error.stack
+}
+</script>

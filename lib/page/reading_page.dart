@@ -629,6 +629,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
       children: [
         Expanded(
           child: AiChatStream(
+            bookId: _book.id,
+            bookTitle: _book.title,
             key: aiChatKey,
             initialMessage: null,
             sendImmediate: false,
@@ -686,6 +688,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                   child: Padding(
                     padding: const EdgeInsets.only(top: 8.0),
                     child: AiChatStream(
+                      bookId: _book.id,
+                      bookTitle: _book.title,
                       key: aiChatKey,
                       initialMessage: content,
                       initialQuoteContext: quoteContext,
@@ -706,6 +710,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           children: [
             Expanded(
               child: AiChatStream(
+                bookId: _book.id,
+                bookTitle: _book.title,
                 key: aiChatKey,
                 initialMessage: content,
                 initialQuoteContext: quoteContext,
