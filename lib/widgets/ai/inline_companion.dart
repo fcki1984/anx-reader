@@ -39,6 +39,7 @@ class InlineCompanion extends ConsumerStatefulWidget {
     this.contextText,
     this.onNoteSaved,
     this.onCompareQuestions,
+    this.onRecall,
     this.loadNearby,
     this.generate,
   });
@@ -50,6 +51,7 @@ class InlineCompanion extends ConsumerStatefulWidget {
   final VoidCallback onClose;
   final ValueChanged<BookNote>? onNoteSaved;
   final ValueChanged<AiReadingQuoteContext>? onCompareQuestions;
+  final ValueChanged<AiReadingQuoteContext>? onRecall;
   final Future<List<String>> Function()? loadNearby;
   final Stream<String> Function(List<ChatMessage>)? generate;
 
@@ -288,16 +290,27 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
                 ),
               ],
             ),
-            if (widget.onCompareQuestions != null)
-              TextButton.icon(
-                onPressed: _busy || _saving
-                    ? null
-                    : () => widget.onCompareQuestions!(
-                          widget.quote.copyWith(existingNoteId: _savedNoteId),
-                        ),
-                icon: const Icon(Icons.compare_arrows, size: 18),
-                label: Text(l10n.readingQuestionCompareOld),
-              ),
+            Wrap(children: [
+              if (widget.onCompareQuestions != null)
+                TextButton.icon(
+                  onPressed: _busy || _saving
+                      ? null
+                      : () => widget.onCompareQuestions!(
+                            widget.quote.copyWith(existingNoteId: _savedNoteId),
+                          ),
+                  icon: const Icon(Icons.compare_arrows, size: 18),
+                  label: Text(l10n.readingQuestionCompareOld),
+                ),
+              if (widget.onRecall != null &&
+                  widget.quote.hasText &&
+                  widget.quote.selectedText!.trim().runes.length <= 80)
+                TextButton.icon(
+                    onPressed: _busy || _saving
+                        ? null
+                        : () => widget.onRecall!(widget.quote),
+                    icon: const Icon(Icons.manage_search_outlined, size: 18),
+                    label: Text(l10n.recallTitle)),
+            ]),
             if (consent) ...[
               Text(l10n.inlineCompanionConsent,
                   style: theme.textTheme.bodyMedium),

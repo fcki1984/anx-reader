@@ -5,6 +5,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/ai/reading_question.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/ai/inline_companion.dart';
 import 'package:anx_reader/widgets/ai/reading_questions.dart';
@@ -535,6 +536,14 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
         child: InlineCompanion(
           book: player.book,
           quote: widget.quote.copyWith(existingNoteId: _noteId),
+          onRecall: widget.footnote || !BookIndex.supports(player.book)
+              ? null
+              : (quote) {
+                  final reader = readingPageKey.currentState;
+                  if (reader == null) return;
+                  widget.onClose();
+                  reader.recallSelection(quote);
+                },
           onCompareQuestions: widget.footnote ? null : (quote) {
             final page = readingPageKey.currentContext;
             if (page == null) return;

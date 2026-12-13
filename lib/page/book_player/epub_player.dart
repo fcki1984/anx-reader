@@ -145,7 +145,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       ''');
   }
 
-  late final _translation = EpubTranslationSession(widget.book.id);
+  late final EpubTranslationSession _translation;
 
   TranslationModeEnum get translationMode => _translation.mode;
 
@@ -154,11 +154,17 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     _applyTranslationMode();
   }
 
-  void _applyTranslationMode() {
+  void _onTranslationSettingsChanged() {
+    if (_translation.refreshSettings() && _pageReady) {
+      _applyTranslationMode(resetCache: true);
+    }
+  }
+
+  void _applyTranslationMode({bool resetCache = false}) {
     final mode = translationMode;
     webViewController.execute('''
       if (typeof reader !== 'undefined' && typeof reader.view !== 'undefined' && reader.view.setTranslationMode) {
-        reader.view.setTranslationMode('${mode.code}');
+        reader.view.setTranslationMode('${mode.code}', $resetCache);
       }
       ''');
   }
@@ -965,6 +971,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   @override
   void initState() {
     book = widget.book;
+    _translation = EpubTranslationSession(book.id, bookKey: glossaryBookKey(book));
+    Prefs().addListener(_onTranslationSettingsChanged);
     _registeredBookHandle = Server().registerBookFile(widget.book.fileFullPath);
 
     contextMenu = ContextMenu(
@@ -1016,6 +1024,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
 
   @override
   void dispose() {
+    Prefs().removeListener(_onTranslationSettingsChanged);
     Server().unregisterBookHandle(_registeredBookHandle?.handle);
     _registeredBookHandle = null;
     _scrollDebounceTimer?.cancel();

@@ -77,18 +77,22 @@ export class Translator {
     }
   }, { rootMargin: '1280px' })
 
-  async setTranslationMode(mode) {
+  async setTranslationMode(mode, resetCache = false) {
     if (!Object.values(TranslationMode).includes(mode)) {
       console.warn(`Invalid translation mode: ${mode}`)
       return
     }
-    if (mode === this.#translationMode) return
+    if (!resetCache && mode === this.#translationMode) return
     this.#translationMode = mode
     const visible = []
     for (const [element, state] of this.#elements) {
       state.restore?.()
       state.restore = null
       state.pending = null
+      if (resetCache) {
+        delete state.paragraph
+        delete state.sentence
+      }
       if (mode === TranslationMode.OFF || mode === TranslationMode.ORIGINAL_ONLY) continue
       if (state.nearby === undefined) {
         // A mode can be set before the observer's first callback. Account

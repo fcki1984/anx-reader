@@ -6,6 +6,7 @@ import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/service/book_index/book_answer.dart';
+import 'package:anx_reader/service/book_index/recall.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/book_index/local_index.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
@@ -99,6 +100,7 @@ class BookDiscussion {
       this.previous,
       this.previousAnswer,
       this.task,
+      this.recall,
       this.highlight,
       this.selections});
 
@@ -109,6 +111,7 @@ class BookDiscussion {
   final String? previous;
   final String? previousAnswer;
   final ReadingTask? task;
+  final RecallQuery? recall;
   final String? highlight;
   final List<String>? selections;
 
@@ -148,7 +151,11 @@ class BookDiscussion {
   Future<CheckedAnswer> answer(
       String locale, CancelableLangchainRunner runner) async {
     if (sources.isEmpty) throw const NoBookText();
+    if (recall != null && scope != PassageScope.read) {
+      throw StateError('Recall requires a verified reading boundary');
+    }
     final prompt = bookQuestion(question, sources, locale,
+        recall: recall,
         task: task,
         highlight: highlight,
         previousQuestion: previous,
@@ -161,7 +168,7 @@ class BookDiscussion {
             route: AiRoute(providerId: target.id, model: target.model))
         .last;
     return checkBookAnswer(splitReasoningEnvelope(raw).answerContent, sources,
-        selections: selections);
+        selections: selections, recall: recall);
   }
 
   AiChatHistoryEntry append({

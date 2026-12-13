@@ -9,6 +9,8 @@ import 'package:anx_reader/models/reading_info.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/page/settings_page/subpage/fonts.dart';
 import 'package:anx_reader/service/translate/index.dart';
+import 'package:anx_reader/utils/env_var.dart';
+import 'package:anx_reader/widgets/ai/book_glossary.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
 import 'package:flutter/material.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
@@ -313,6 +315,15 @@ class _ReadingMoreSettingsState extends State<ReadingMoreSettings> {
                     ),
                 ],
               ),
+              if (player != null && EnvVar.enableAIFeature)
+                TextButton.icon(
+                  onPressed: () async {
+                    await showBookGlossary(context, player.book);
+                    if (context.mounted) setState(() {});
+                  },
+                  icon: const Icon(Icons.menu_book_outlined),
+                  label: Text(l10n.bookGlossary),
+                ),
             ],
           ),
         );

@@ -8,6 +8,7 @@ import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'book_passage.dart';
+import 'recall.dart';
 
 /// Rebuildable, local-only index. Open and close on the same worker isolate.
 class PassageStore {
@@ -318,6 +319,27 @@ class PassageStore {
       if (marked.length == 4) break;
     }
     return (passages: passages, marked: marked);
+  }
+
+  /// Invalid anchors and a valid start of book are different empty states.
+  RecallResult? recall(String key, String locator, RecallQuery query) {
+    final eligible = _eligibleIds(key, locator, PassageScope.read);
+    if (eligible == null) return null;
+    final statement =
+        _db.prepare('SELECT * FROM passages WHERE book_key = ? ORDER BY id');
+    try {
+      final rows = statement.selectCursor([key]);
+      Iterable<BookPassage> passages() sync* {
+        while (rows.moveNext()) {
+          final row = rows.current;
+          if (eligible.contains(row['id'])) yield _passage(row);
+        }
+      }
+
+      return query.sample(passages());
+    } finally {
+      statement.dispose();
+    }
   }
 
   List<BookPassage> recent(String key, String locator, {int limit = 8}) {

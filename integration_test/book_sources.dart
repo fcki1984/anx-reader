@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_reader/service/book_index/recall.dart';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -32,6 +33,18 @@ Future<void> verifyBookSources() async {
     final before = await index.search(book, 'letter',
         scope: PassageScope.read, locator: end.locator);
     expect(before.single.text, contains('still sealed'));
+    final earlier = await index.recall(
+        book, end.locator, RecallQuery(RecallKind.concept, 'letter'));
+    expect(earlier!.passages.single.text, contains('sealed'));
+    expect(
+        (await index.recall(book, end.locator,
+                RecallQuery(RecallKind.concept, 'midnight')))!
+            .count,
+        0);
+    expect(
+        await index.recall(
+            book, 'invalid', RecallQuery(RecallKind.person, 'letter')),
+        isNull);
     final oldMark = (locator: before.single.locator, text: 'still sealed');
     final newMark = (locator: end.locator, text: 'opened at midnight');
     final guide = await index

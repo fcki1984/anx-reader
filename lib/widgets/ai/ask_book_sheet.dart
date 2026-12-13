@@ -15,6 +15,8 @@ import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/widgets/ai/reading_questions.dart';
 import 'package:anx_reader/widgets/ai/reading_guide.dart';
+import 'package:anx_reader/widgets/ai/book_recall.dart';
+import 'package:anx_reader/service/book_index/recall.dart';
 import 'package:anx_reader/service/ai/reading_guide.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
 import 'package:anx_reader/service/book_index/local_index.dart';
@@ -34,6 +36,7 @@ typedef ReadingComparison = ({BookNote note, AiReadingQuoteContext current});
 
 Future<BookPassage?> showAskBookSheet(BuildContext context, Book book,
         {String? locator,
+        String? recallTerm,
         VoidCallback? onContinue,
         VoidCallback? onDiscussions,
         ReadingComparison? comparison}) =>
@@ -49,6 +52,7 @@ Future<BookPassage?> showAskBookSheet(BuildContext context, Book book,
             child: AskBookSheet(
                 book: book,
                 locator: locator,
+                recallTerm: recallTerm,
                 onContinue: onContinue,
                 onDiscussions: onDiscussions,
                 comparison: comparison)),
@@ -60,11 +64,13 @@ class AskBookSheet extends ConsumerStatefulWidget {
       {super.key,
       required this.book,
       this.locator,
+      this.recallTerm,
       this.onContinue,
       this.onDiscussions,
       this.comparison});
   final ReadingComparison? comparison;
   final String? locator;
+  final String? recallTerm;
   final VoidCallback? onContinue;
   final VoidCallback? onDiscussions;
   final Book book;
@@ -85,6 +91,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   String? _status;
   PassageScope? _previousScope;
   bool get _inGuide => _previousScope != null;
+  bool _recall = false;
   bool _isSummary = false;
   bool _saved = false;
   PassageScope _scope = PassageScope.whole;
@@ -102,6 +109,10 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   void initState() {
     super.initState();
     if (widget.comparison != null) return;
+    if (widget.recallTerm != null) {
+      _previousScope = _scope;
+      _recall = true;
+    }
     _job.addListener(_jobChanged);
     _refresh();
   }
@@ -290,12 +301,13 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     return _request;
   }
 
-  void _resetGuide({bool toggle = false}) {
-    FocusManager.instance.primaryFocus?.unfocus();
+  void _resetGuide({bool toggle = false, bool recall = false}) {
+    if (toggle || !_recall) FocusManager.instance.primaryFocus?.unfocus();
     _stop();
-    if (_scroll.hasClients) _scroll.jumpTo(0);
+    if ((toggle || !_recall) && _scroll.hasClients) _scroll.jumpTo(0);
     setState(() {
       if (toggle) {
+        _recall = recall;
         if (_inGuide) {
           _scope = _previousScope!;
           _previousScope = null;
@@ -311,6 +323,33 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       _isSummary = false;
       _saved = false;
     });
+  }
+
+  void _revealResult(int id) {
+    if (_active(id) && (_notice != null || _answer.isNotEmpty)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final result = _guideResult.currentContext;
+        if (_active(id) && result != null) {
+          Scrollable.ensureVisible(result,
+              alignment: .2, duration: const Duration(milliseconds: 200));
+        }
+      });
+    }
+  }
+
+  Future<void> _askRecall(RecallQuery query, List<BookPassage> passages) async {
+    if (passages.isEmpty) return;
+    final l = L10n.of(context);
+    final prompt = query.kind == RecallKind.person
+        ? l.recallPersonPrompt
+        : l.recallIdeaPrompt;
+    final id = _begin(l.bookSearching);
+    setState(() {
+      _scope = PassageScope.read;
+      _sources = passages;
+    });
+    await _question(id, '${query.names.join(' / ')}\n$prompt', recall: query);
+    _revealResult(id);
   }
 
   Future<void> _askGuide(GuideRequest request) async {
@@ -333,15 +372,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       });
       await _question(id, request.question,
           task: request.task, highlight: request.highlight);
-      if (_active(id) && (_notice != null || _answer.isNotEmpty)) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          final result = _guideResult.currentContext;
-          if (_active(id) && result != null) {
-            Scrollable.ensureVisible(result,
-                alignment: .2, duration: const Duration(milliseconds: 200));
-          }
-        });
-      }
+      _revealResult(id);
     } catch (_) {
       if (_active(id))
         setState(() {
@@ -492,7 +523,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   }
 
   Future<void> _question(int id, String query,
-      {ReadingTask? task, String? highlight}) async {
+      {ReadingTask? task, String? highlight, RecallQuery? recall}) async {
     final l = L10n.of(context);
     final locale = Localizations.localeOf(context).toLanguageTag();
     final target = resolveAiProvider(loadAiProviders(), AiScenario.book);
@@ -505,6 +536,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     }
     final turn = BookDiscussion(
         task: task,
+        recall: recall,
         highlight: highlight,
         question: query,
         sources: _sources,
@@ -733,7 +765,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                         children: [
                       Text(
                           _inGuide
-                              ? l.guideTitle
+                              ? (_recall ? l.recallTitle : l.guideTitle)
                               : pair == null
                                   ? l.askThisBook
                                   : l.bookCompare,
@@ -751,12 +783,21 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
               ]),
               const SizedBox(height: 16),
               if (_inGuide) ...[
-                ReadingGuidePanel(
-                    book: widget.book,
-                    locator: widget.locator ?? '',
-                    busy: busy,
-                    onAsk: _askGuide,
-                    onReset: _resetGuide),
+                if (_recall)
+                  BookRecallPanel(
+                      book: widget.book,
+                      locator: widget.locator ?? '',
+                      initialTerm: widget.recallTerm ?? _query.text,
+                      busy: busy,
+                      onAsk: _askRecall,
+                      onReset: _resetGuide)
+                else
+                  ReadingGuidePanel(
+                      book: widget.book,
+                      locator: widget.locator ?? '',
+                      busy: busy,
+                      onAsk: _askGuide,
+                      onReset: _resetGuide),
                 if (busy)
                   TextButton.icon(
                       onPressed: () => setState(_stop),
@@ -826,6 +867,12 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                           onPressed:
                               busy ? null : () => _resetGuide(toggle: true),
                           label: Text(l.guideTitle)),
+                      TextButton.icon(
+                          icon: const Icon(Icons.manage_search_outlined),
+                          onPressed: busy
+                              ? null
+                              : () => _resetGuide(toggle: true, recall: true),
+                          label: Text(l.recallTitle)),
                       if (!widget.book.isPdf)
                         ReadingQuestionsButton(book: widget.book),
                       if (widget.onDiscussions != null)
@@ -967,7 +1014,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                           reflectOn: pair.note,
                           onOpenSource: () => Navigator.pop(context)),
                     )),
-              if (_sources.isNotEmpty) ...[
+              if (_sources.isNotEmpty && (!_recall || _answer.isNotEmpty)) ...[
                 const Divider(),
                 Text(l.bookSources, style: theme.textTheme.titleSmall),
                 for (final (i, p) in _sources.indexed)

@@ -14,6 +14,7 @@ import 'book_passage.dart';
 import 'embedding_client.dart';
 import 'epub_extractor.dart';
 import 'passage_store.dart';
+import 'recall.dart';
 
 export 'book_passage.dart';
 
@@ -143,6 +144,13 @@ class BookIndex {
 
   Future<List<BookPassage>> chapter(String key, String locator) =>
       _withStore((store) => store.chapter(key, locator));
+
+  Future<RecallResult?> recall(
+      Book book, String locator, RecallQuery query) async {
+    if (locator.isEmpty) return null;
+    final key = await ensure(book);
+    return _withStore((store) => store.recall(key, locator, query));
+  }
 
   Future<GuideContext> guideContext(
       Book book, String locator, PassageScope scope,

@@ -755,10 +755,20 @@ class ReadingPageState extends ConsumerState<ReadingPage>
 
   Future<void> askThisBook({
     ({BookNote note, AiReadingQuoteContext current})? comparison,
-  }) async {
+  }) =>
+      _openBookQuestion(comparison: comparison);
+
+  Future<void> recallSelection(AiReadingQuoteContext quote) async {
+    if (quote.bookId != _book.id || !quote.hasText || quote.cfi == null) return;
+    await _openBookQuestion(recall: quote);
+  }
+
+  Future<void> _openBookQuestion(
+      {ReadingComparison? comparison, AiReadingQuoteContext? recall}) async {
     final passage = await showAskBookSheet(context, _book,
         comparison: comparison,
-        locator: epubPlayerKey.currentState?.cfi,
+        recallTerm: recall?.selectedText,
+        locator: recall?.cfi ?? epubPlayerKey.currentState?.cfi,
         onDiscussions: () {
           if (!mounted) return;
           final existing = aiChatKey.currentState;

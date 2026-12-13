@@ -66,6 +66,12 @@ TranslateService getTranslateService(String name) {
 /// Base class for all translation service providers.
 /// Subclasses must implement [service], [label], [translate], and [translateStream].
 abstract class TranslateServiceProvider {
+  TranslateServiceProvider({this.isCurrent});
+
+  /// Check before a fallback or retry so a superseded request cannot send
+  /// old glossary entries after the user has edited them.
+  final bool Function()? isCurrent;
+
   /// The service enum value this provider corresponds to.
   TranslateService get service;
 
@@ -101,7 +107,7 @@ abstract class TranslateServiceProvider {
   /// EPUB accepts either a complete, aligned list or a single paragraph.
   /// Only retry as a paragraph on an alignment failure. A transport error
   /// must not fan out into more requests for the same text.
-  Future<Object> translateParagraph(
+  Future<Object?> translateParagraph(
     String text,
     LangListEnum from,
     LangListEnum to, {
@@ -114,6 +120,7 @@ abstract class TranslateServiceProvider {
         to,
         contextText: text,
       );
+      if (isCurrent?.call() == false) return null;
       if (result != null &&
           result.length == sentences.length &&
           result.every((s) => s.trim().isNotEmpty)) {
@@ -143,6 +150,7 @@ abstract class TranslateServiceProvider {
     const int maxRetries = 2;
 
     for (int attempt = 0; attempt <= maxRetries; attempt++) {
+      if (isCurrent?.call() == false) return '';
       try {
         String? lastResult;
         await for (String result in translateStream(

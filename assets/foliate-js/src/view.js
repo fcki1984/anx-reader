@@ -648,8 +648,8 @@ export class View extends HTMLElement {
   }
   
   // Translation control methods
-  setTranslationMode(mode) {
-    return this.#translator.setTranslationMode(mode)
+  setTranslationMode(mode, resetCache) {
+    return this.#translator.setTranslationMode(mode, resetCache)
   }
   
   getTranslationMode() {

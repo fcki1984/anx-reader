@@ -6,6 +6,7 @@ import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
 import 'package:anx_reader/service/translate/index.dart';
@@ -149,6 +150,41 @@ void main() {
     expect(requests, hasLength(4));
   });
 
+  test('glossary is local, scoped to a book and target, and edits pause AI',
+      () async {
+    final prefs = Prefs();
+    prefs.fullTextTranslateService = TranslateService.ai;
+    prefs.fullTextTranslateTo = _to;
+    final book = Book.mock().copyWith(md5: 'a1');
+    final key = glossaryBookKey(book);
+    final session = EpubTranslationSession(book.id, bookKey: key);
+    session.mode = TranslationModeEnum.sentence;
+    await prefs.saveBookGlossary(key, _to, {'One': '壹'});
+    expect(session.refreshSettings(), isTrue);
+    expect(session.mode, TranslationModeEnum.off);
+    expect(await session.translate(_paragraph), isNull);
+    expect(
+        (await prefs.buildPrefsBackupMap()).toString(), isNot(contains('壹')));
+    await prefs.prefs.reload();
+    expect(decodeBookGlossary(prefs.bookGlossary(key, _to)), {'One': '壹'});
+    expect(prefs.bookGlossary(glossaryBookKey(book.copyWith(md5: 'b2')), _to),
+        isNull);
+    expect(prefs.bookGlossary(key, _from), isNull);
+    session.mode = TranslationModeEnum.bilingual;
+    await prefs.saveBookGlossary(key, _from, {'One': 'English'});
+    expect(session.refreshSettings(), isFalse);
+    expect(session.mode, TranslationModeEnum.bilingual);
+    prefs.fullTextTranslateTo = _from;
+    expect(session.refreshSettings(), isTrue);
+    expect(session.mode, TranslationModeEnum.off);
+    prefs.fullTextTranslateService = TranslateService.deepl;
+    session.refreshSettings();
+    session.mode = TranslationModeEnum.bilingual;
+    await prefs.saveBookGlossary(key, _from, {});
+    expect(session.refreshSettings(), isFalse);
+    expect(session.mode, TranslationModeEnum.bilingual);
+  });
+
   test(
       'AI uses the translation route, validates IDs and falls back only for the affected paragraph',
       () async {
@@ -185,8 +221,10 @@ void main() {
       '一。二！',
       valid
     ];
+    Future<void> Function()? beforeReply;
     server.listen((request) async {
       requests.add(jsonDecode(await utf8.decoder.bind(request).join()));
+      await beforeReply?.call();
       request.response.headers.contentType = ContentType.json;
       request.response.write(jsonEncode({
         'status': 'completed',
@@ -199,6 +237,17 @@ void main() {
     final session = EpubTranslationSession(7);
     session.mode = TranslationModeEnum.bilingual;
     Prefs().fullTextTranslateService = TranslateService.ai;
+    await Prefs().saveBookGlossary(session.bookKey, _to, {
+      'One': '壹',
+      'Two': '贰',
+      '1': 'private batch ID',
+      'On': 'private partial match',
+      'unseen': 'private unrelated',
+    });
+    await Prefs()
+        .saveBookGlossary(session.bookKey, _from, {'One': 'private language'});
+    await Prefs().saveBookGlossary('8:', _to, {'One': 'private book'});
+    session.refreshSettings();
     Future<Object?> translate() =>
         session.translate(_paragraph, sentences: _sentences);
     expect(session.mode, TranslationModeEnum.off);
@@ -221,6 +270,28 @@ void main() {
     session.mode = TranslationModeEnum.off;
     expect(await translate(), isNull);
     expect(requests, hasLength(8));
+    for (final request in requests) {
+      final prompt = request['input'].toString();
+      expect(prompt, contains('{"One":"壹","Two":"贰"}'));
+      expect(prompt, isNot(contains('private')));
+    }
+    await Prefs().saveBookGlossary(session.bookKey, _to, {'One': '一'});
+    expect(session.refreshSettings(), isTrue);
+    expect(await translate(), isNull);
+    expect(requests, hasLength(8));
+    answers.add('一。二！');
+    session.mode = TranslationModeEnum.bilingual;
+    expect(await translate(), '一。二！');
+    expect(requests.last['input'].toString(), contains('{"One":"一"}'));
+    expect(requests.last['input'].toString(), isNot(contains('壹')));
+    session.mode = TranslationModeEnum.sentence;
+    answers.addAll(['invalid', 'obsolete paragraph fallback']);
+    beforeReply = () async {
+      await Prefs().saveBookGlossary(session.bookKey, _to, {});
+      session.refreshSettings();
+    };
+    expect(await translate(), isNull);
+    expect(answers, ['obsolete paragraph fallback']);
     expect(requests.map((r) => r['model']), everyElement('translator'));
     expect(requests.map((r) => r['reasoning']['effort']), everyElement('low'));
   });

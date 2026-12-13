@@ -61,6 +61,7 @@ bool _localOnly(String key) =>
     key == 'autoChatTitles' ||
     key.startsWith(localChatSummaryPrefix) ||
     key.startsWith(localChatBudgetPrefix) ||
+    key.startsWith('localBookGlossary.') ||
     key.startsWith('localBookChapter.');
 const String _prefsBackupEntryTypeKey = 'type';
 const String _prefsBackupEntryValueKey = 'value';
@@ -1821,6 +1822,19 @@ class Prefs extends ChangeNotifier {
 
   String get customCSS {
     return prefs.getString('customCSS') ?? '';
+  }
+
+  String? bookGlossary(String bookKey, LangListEnum to) =>
+      prefs.getString('localBookGlossary.$bookKey.${to.code}');
+
+  Future<bool> saveBookGlossary(
+      String bookKey, LangListEnum to, Map<String, String> entries) {
+    final key = 'localBookGlossary.$bookKey.${to.code}';
+    final saved = entries.isEmpty
+        ? prefs.remove(key)
+        : prefs.setString(key, jsonEncode(entries));
+    notifyListeners();
+    return saved;
   }
 
   Map<String, TranslationModeEnum> get bookTranslationModes {
