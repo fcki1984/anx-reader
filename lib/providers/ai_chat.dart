@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/ai/conversation_title.dart';
+import 'package:anx_reader/service/ai/conversation_compaction.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/book_discussion.dart';
 import 'package:anx_reader/service/book_index/book_answer.dart';
@@ -28,6 +30,11 @@ class AiChat extends _$AiChat {
   int _revision = 0;
   int get revision => _revision;
   final _naming = <String>{};
+  ConversationCompaction? _organizing;
+  void cancelCompaction() {
+    _organizing?.cancel();
+    _organizing = null;
+  }
 
   String? titleTarget(AiChatHistoryEntry entry) {
     final target = ConversationTitle.target(entry);
@@ -76,6 +83,7 @@ class AiChat extends _$AiChat {
   }
 
   void _switchSession(String? id) {
+    cancelCompaction();
     _revision++;
     _currentSessionId = id;
     _sessionRoute = null;
@@ -156,6 +164,7 @@ class AiChat extends _$AiChat {
     required AiScenario scenario,
     required AiRoute route,
     bool organizeCurrentNotes = false,
+    bool allowCompaction = false,
     Uint8List? imageBytes,
     int? bookId,
     String? bookTitle,
@@ -254,6 +263,37 @@ class AiChat extends _$AiChat {
     try {
       Stream<String> generate() async* {
         var input = messages;
+        if (allowCompaction &&
+            digest == null &&
+            scenario == AiScenario.chat &&
+            imageBytes == null &&
+            entry != null &&
+            entry.messageParents.isEmpty) {
+          final provider =
+              resolveAiProvider(loadAiProviders(), scenario, override: route);
+          if (provider != null) {
+            final earlier = messages.sublist(0, messages.length - 1);
+            final compact =
+                ConversationCompaction(sessionId, provider, earlier);
+            final turn = revision;
+            bool current() =>
+                turn == revision &&
+                identical(_organizing, compact) &&
+                sessionId == _currentSessionId &&
+                !_deletedSessionIds.contains(sessionId);
+            if (!isRegenerate && compact.shouldCompact(message)) {
+              _organizing = compact;
+              try {
+                await compact.compact(current: current);
+              } catch (_) {
+                // Optional summarization must not lose the question or history.
+              }
+              if (!current()) return;
+              _organizing = null;
+            }
+            input = [...compact.context, humanMessage];
+          }
+        }
         if (digest != null) {
           final data = await digest.run({});
           if ((data['chapters'] as List).isEmpty) {

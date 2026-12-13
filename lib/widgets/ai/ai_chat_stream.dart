@@ -9,6 +9,8 @@ import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/book_discussion.dart';
+import 'package:anx_reader/service/ai/conversation_compaction.dart';
+import 'package:anx_reader/widgets/ai/chat_compaction_dialog.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/book_index/book_answer.dart';
@@ -644,6 +646,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       isRegenerate,
       scenario: effectiveScenario,
       organizeCurrentNotes: digest,
+      allowCompaction: _contextScope == AiContextScope.free,
       route: route,
       imageBytes: pendingImage,
       bookId: effectiveBookId,
@@ -852,6 +855,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   void _cancelStreaming() {
     if (!_isStreaming) return;
+    ref.read(aiChatProvider.notifier).cancelCompaction();
     if (_bookRunner != null) {
       _bookRunner!.cancel();
       _bookRunner = null;
@@ -953,6 +957,19 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final reader = widget.readerBook;
     final indexed = reader != null && BookIndex.supports(reader);
     final Enum selected = _range ?? _contextScope;
+    final entry = _activeHistory;
+    final chat = ref.read(aiChatProvider.notifier);
+    final target = selected == AiContextScope.free &&
+            entry != null &&
+            entry.completed &&
+            entry.messageParents.isEmpty &&
+            !_isStreaming
+        ? resolveAiProvider(ref.watch(aiProvidersProvider), AiScenario.chat,
+            override: chat.sessionRoute)
+        : null;
+    final compact = target != null && entry != null && target.hasValidKey
+        ? ConversationCompaction(entry.id, target, entry.messages)
+        : null;
     final options = <Enum, String>{
       AiContextScope.free: l10n.aiScopeFree,
       for (final scope in [
@@ -1014,6 +1031,30 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                       onSelected: _isStreaming
                           ? null
                           : (v) => setState(() => _keywords = v))),
+          ],
+          if (compact != null && compact.supported) ...[
+            const SizedBox(width: 6),
+            ActionChip(
+              avatar: const Icon(Icons.compress, size: 16),
+              label: Text(
+                  compact.saved == null ? l10n.chatCompact : l10n.chatCompacted,
+                  style: theme.textTheme.labelSmall),
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onPressed: () async {
+                final revision = chat.revision;
+                await showDialog<void>(
+                  context: context,
+                  builder: (_) => ChatCompactionDialog(
+                      chat: compact,
+                      current: () =>
+                          mounted &&
+                          revision == chat.revision &&
+                          identical(_activeHistory, entry)),
+                );
+                if (mounted) setState(() {});
+              },
+            ),
           ],
           const SizedBox(width: 6),
           PopupMenuButton<AiReadingPersona>(

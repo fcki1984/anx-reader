@@ -44,10 +44,11 @@ void main() {
     for (final choice in [
       ('Low', AiReasoningEffort.low),
       ('Auto', AiReasoningEffort.auto),
-      ('Use provider setting', null)
+      ('Medium', AiReasoningEffort.medium),
     ]) {
       await tester.tap(button);
       await tester.pumpAndSettle();
+      expect(find.text('Use provider setting'), findsNothing);
       await tester.tap(find.text(choice.$1));
       await tester.pumpAndSettle();
       expect(getScenarioEffort(AiScenario.translate), choice.$2);
@@ -56,11 +57,12 @@ void main() {
           AiReasoningEffort.high);
       expect(
           resolveAiProvider([provider], AiScenario.translate)?.reasoningEffort,
-          choice.$2 ?? AiReasoningEffort.high);
+          choice.$2);
     }
     await tester.scrollUntilVisible(
         find.byKey(const ValueKey(AiScenario.embedding)), 180);
     expect(find.byKey(const ValueKey('effort-embedding')), findsNothing);
+    expect(find.textContaining('does not apply to embeddings'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -47,6 +47,7 @@ class _RecordingChat extends AiChat {
     required AiScenario scenario,
     required AiRoute route,
     bool organizeCurrentNotes = false,
+    bool allowCompaction = false,
     Uint8List? imageBytes,
     int? bookId,
     String? bookTitle,

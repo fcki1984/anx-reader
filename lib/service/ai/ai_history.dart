@@ -459,9 +459,11 @@ class AiHistoryStore {
             for (final pair in existing.evidence.entries)
               if (pair.key < compactEntry.messages.length &&
                   pair.key < existing.messages.length &&
-                  existing.messages[pair.key] == compactEntry.messages[pair.key] &&
+                  existing.messages[pair.key] ==
+                      compactEntry.messages[pair.key] &&
                   pair.key > 0 &&
-                  existing.messages[pair.key - 1] == compactEntry.messages[pair.key - 1])
+                  existing.messages[pair.key - 1] ==
+                      compactEntry.messages[pair.key - 1])
                 pair.key: pair.value,
             ...compactEntry.evidence,
           },
@@ -621,6 +623,14 @@ class AiHistoryStore {
       await tmpFile.writeAsString(payload, flush: true);
       await tmpFile.rename(targetFile.path);
       _revision++;
+      // A local summary must not outlive a removed or synced-away chat.
+      final retained = {
+        for (final entry in entries) '$localChatSummaryPrefix${entry.id}'
+      };
+      for (final key in Prefs().prefs.getKeys().where((k) =>
+          k.startsWith(localChatSummaryPrefix) && !retained.contains(k))) {
+        await Prefs().prefs.remove(key);
+      }
     } catch (_) {
       try {
         if (await tmpFile.exists()) {

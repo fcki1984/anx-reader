@@ -247,12 +247,6 @@ class _AISettingsState extends ConsumerState<AISettings> {
               MaterialPageRoute(builder: (_) => const AiScenarioSettingsPage()),
             ),
           ),
-          SettingsTile.switchTile(
-            title: Text(l10n.aiTitleAuto),
-            description: Text(l10n.aiTitleAutoHint),
-            initialValue: Prefs().autoChatTitles,
-            onToggle: (value) => setState(() => Prefs().autoChatTitles = value),
-          ),
           CustomSettingsTile(
               child: _AiRpmTile(setState: () => setState(() {}))),
           // SettingsTile.navigation(
@@ -273,6 +267,12 @@ class _AISettingsState extends ConsumerState<AISettings> {
         title: Text(l10n.aiPersonaSectionTitle),
         tiles: [
           _personaTile(l10n),
+          SettingsTile.switchTile(
+            title: Text(l10n.aiTitleAuto),
+            description: Text(l10n.aiTitleAutoHint),
+            initialValue: Prefs().autoChatTitles,
+            onToggle: (value) => setState(() => Prefs().autoChatTitles = value),
+          ),
           SettingsTile.navigation(
             title: Text(l10n.aiCustomSystemPrompt),
             description: Text(
@@ -1008,6 +1008,16 @@ class _AiScenarioSettingsPageState
         : provider?.model.trim() ?? '';
     final issue =
         remoteDefault ? null : _issue(l10n, scenario, provider, model);
+    final canSetEffort = remoteDefault
+        ? scenario == AiScenario.title &&
+            providers.any((p) =>
+                p.enabled &&
+                p.availableModels
+                    .any((id) => supportsScenarioEffort(scenario, p, id)))
+        : provider != null &&
+            provider.enabled &&
+            provider.availableModels.contains(model) &&
+            supportsScenarioEffort(scenario, provider, model);
     final details = [
       if (route == null) _default(l10n, scenario),
       if (!remoteDefault && provider != null) provider.title,
@@ -1030,51 +1040,44 @@ class _AiScenarioSettingsPageState
         trailing: const Icon(Icons.chevron_right),
         onTap: () => _choose(l10n, providers, scenario, route),
       ),
-      if (scenario != AiScenario.embedding &&
-          (remoteDefault ||
-              provider == null ||
-              provider.protocolFor(model) == AiProtocol.openai ||
-              provider.protocolFor(model) == AiProtocol.responses))
+      if (canSetEffort)
         Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child:
-                _effortButton(l10n, scenario, remoteDefault ? null : provider)),
+            child: _effortButton(l10n, scenario,
+                remoteDefault ? null : provider?.reasoningEffort)),
     ]);
   }
 
-  Widget _effortButton(L10n l10n, AiScenario scenario, AiProvider? provider) {
-    final current = getScenarioEffort(scenario);
-    String label(AiReasoningEffort? effort) => switch (effort) {
-          null => l10n.aiEffortInherit,
+  Widget _effortButton(
+      L10n l10n, AiScenario scenario, AiReasoningEffort? effective) {
+    final current = getScenarioEffort(scenario) ?? effective;
+    String label(AiReasoningEffort effort) => switch (effort) {
           AiReasoningEffort.auto => l10n.settingsAiProviderReasoningEffortAuto,
           AiReasoningEffort.low => l10n.settingsAiProviderReasoningEffortLow,
           AiReasoningEffort.medium =>
             l10n.settingsAiProviderReasoningEffortMedium,
           AiReasoningEffort.high => l10n.settingsAiProviderReasoningEffortHigh,
         };
-    final inherited = current == null && provider != null
-        ? ' (${label(provider.reasoningEffort)})'
-        : '';
+    final display = current == null ? l10n.aiTitleDefault : label(current);
     return TextButton.icon(
       key: ValueKey('effort-${scenario.name}'),
       style: TextButton.styleFrom(
           padding: EdgeInsets.zero, alignment: Alignment.centerLeft),
       icon: const Icon(Icons.tune, size: 16),
-      label: Text(
-          '${l10n.settingsAiProviderReasoningEffort} · ${label(current)}$inherited'),
+      label: Text('${l10n.settingsAiProviderReasoningEffort} · $display'),
       onPressed: () async {
-        final selected = await showDialog<({AiReasoningEffort? effort})>(
+        final selected = await showDialog<AiReasoningEffort>(
           context: context,
           builder: (context) => SimpleDialog(
             title: Text(
                 '${_title(l10n, scenario)} · ${l10n.settingsAiProviderReasoningEffort}'),
             children: [
-              for (final option in [null, ...AiReasoningEffort.values])
+              for (final option in AiReasoningEffort.values)
                 ListTile(
                   title: Text(label(option)),
                   selected: current == option,
                   trailing: current == option ? const Icon(Icons.check) : null,
-                  onTap: () => Navigator.pop(context, (effort: option)),
+                  onTap: () => Navigator.pop(context, option),
                 ),
               Padding(
                 padding:
@@ -1086,7 +1089,7 @@ class _AiScenarioSettingsPageState
           ),
         );
         if (selected == null) return;
-        await setScenarioEffort(scenario, selected.effort);
+        await setScenarioEffort(scenario, selected);
         if (mounted) setState(() {});
       },
     );

@@ -52,11 +52,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const String prefsBackupVersionKey = '__prefsBackupVersion';
 const int prefsBackupSchemaVersion = 1;
+const String localChatSummaryPrefix = 'localChatSummary.';
+const String localChatBudgetPrefix = 'localChatBudget.';
 const String pendingAiHistoryDeletesKey = 'pendingAiHistoryDeletes';
 
 bool _localOnly(String key) =>
     key == pendingAiHistoryDeletesKey ||
     key == 'autoChatTitles' ||
+    key.startsWith(localChatSummaryPrefix) ||
+    key.startsWith(localChatBudgetPrefix) ||
     key.startsWith('localBookChapter.');
 const String _prefsBackupEntryTypeKey = 'type';
 const String _prefsBackupEntryValueKey = 'value';

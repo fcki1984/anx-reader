@@ -3,6 +3,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/tts_providers.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
 import 'package:anx_reader/service/tts/online_tts.dart';
+import 'package:anx_reader/service/tts/openai_tts_backend.dart';
 import 'package:anx_reader/service/tts/system_tts.dart';
 import 'package:anx_reader/service/tts/tts_factory.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
@@ -89,7 +90,9 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
                 Text(L10n.of(dialogContext).commonError),
               ],
             ),
-            content: Text(e.toString()),
+            content: Text(e is OpenAiTtsException
+                ? e.message(L10n.of(dialogContext))
+                : e.toString()),
             actions: [
               TextButton(
                 onPressed: () => SmartDialog.dismiss(),
@@ -371,6 +374,8 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
         SettingsSection(
           title: Text(L10n.of(context).settingsNarrateTtsVoiceModels),
           tiles: [
+            if (ttsServiceId == 'openai')
+              CustomSettingsTile(child: _buildVoiceTest()),
             CustomSettingsTile(
               child: Padding(
                 padding: const EdgeInsets.all(8.0),
@@ -477,6 +482,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
     return Padding(
       padding: const EdgeInsets.fromLTRB(16.0, 8.0, 16.0, 16.0),
       child: ServiceConfigForm(
+        key: ValueKey(serviceId),
         configItems: configItems,
         initialConfig: config,
         onConfigChanged: (newConfig) {
@@ -490,6 +496,28 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
       ),
     );
   }
+
+  Widget _buildVoiceTest() => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16.0),
+        child: TextField(
+          controller: _testTextController,
+          decoration: InputDecoration(
+            labelText: L10n.of(context).settingsNarrateTestText,
+            suffixIcon: Padding(
+              padding: const EdgeInsets.all(5.0),
+              child: AnxButton.icon(
+                type: AnxButtonType.text,
+                isLoading: _mainTestLoading,
+                icon: Icon(Icons.play_arrow),
+                label: Text(L10n.of(context).commonTest),
+                onPressed: () => _testSpeak(
+                    _testTextController.text, selectedVoiceModel,
+                    isMainButton: true),
+              ),
+            ),
+          ),
+        ),
+      );
 
   List<Widget> _buildVoiceListContent() {
     final voicesAsync = ref.watch(ttsVoicesProvider);
@@ -506,27 +534,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
         _updateCurrentModelDetails(voices);
 
         return [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16.0),
-            child: TextField(
-              controller: _testTextController,
-              decoration: InputDecoration(
-                labelText: L10n.of(context).settingsNarrateTestText,
-                suffixIcon: Padding(
-                  padding: const EdgeInsets.all(5.0),
-                  child: AnxButton.icon(
-                    type: AnxButtonType.text,
-                    isLoading: _mainTestLoading,
-                    icon: Icon(Icons.play_arrow),
-                    label: Text(L10n.of(context).commonTest),
-                    onPressed: () => _testSpeak(
-                        _testTextController.text, selectedVoiceModel,
-                        isMainButton: true),
-                  ),
-                ),
-              ),
-            ),
-          ),
+          if (ref.watch(ttsServiceProvider) != 'openai') _buildVoiceTest(),
           _buildCurrentModelSection(),
           Divider(thickness: 4, color: Theme.of(context).colorScheme.surface),
           ..._buildVoiceModelList(),

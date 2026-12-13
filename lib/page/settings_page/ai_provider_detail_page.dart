@@ -24,17 +24,22 @@ Stream<String> testAiProviderModel(
 ) =>
     aiGenerateStream(
       [ChatMessage.humanText('Reply with OK.')],
-      explicitProvider:
-          draft.copyWith(model: model, protocol: draft.protocolFor(model)),
+      explicitProvider: draft.copyWith(
+        model: model,
+        protocol: draft.protocolFor(model),
+        reasoningEffort: AiReasoningEffort.auto,
+      ),
       runner: runner,
     ).timeout(const Duration(seconds: 30));
 
 class AiProviderDetailPage extends ConsumerStatefulWidget {
   final String? providerId; // null for new provider
+  final AiProvider? preset;
 
   const AiProviderDetailPage({
     super.key,
     required this.providerId,
+    this.preset,
   });
 
   @override
@@ -51,7 +56,6 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
   late String _defaultModel;
 
   AiProtocol _selectedProtocol = AiProtocol.openai;
-  AiReasoningEffort _reasoningEffort = AiReasoningEffort.auto;
   List<AiApiKey> _apiKeys = [];
   final _visibleKeyIds = <String>{};
   bool _isModified = false;
@@ -64,11 +68,12 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
     super.initState();
 
     _original = widget.providerId == null
-        ? AiProvider(
-            id: const Uuid().v4(),
-            title: '',
-            url: '',
-            protocol: AiProtocol.openai)
+        ? widget.preset ??
+            AiProvider(
+                id: const Uuid().v4(),
+                title: '',
+                url: '',
+                protocol: AiProtocol.openai)
         : ref
             .read(aiProvidersProvider)
             .firstWhere((p) => p.id == widget.providerId);
@@ -78,7 +83,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
     _modelProtocols = Map.of(_original.modelProtocols);
     _defaultModel = _models.firstOrNull ?? '';
     _selectedProtocol = _original.protocol;
-    _reasoningEffort = _original.reasoningEffort;
+    _isModified = widget.preset != null;
     _apiKeys = _original.apiKeys.toList();
 
     _nameController.addListener(() => setState(() => _isModified = true));
@@ -200,7 +205,6 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
             ),
             for (final model in _models) _buildModelTile(model),
             const SizedBox(height: 24),
-            if (_isOpenAi) _buildAdvancedSettingsCard(context),
           ],
         ),
       ),
@@ -337,109 +341,6 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
       if (_defaultModel == model) _defaultModel = next ?? '';
       _isModified = true;
     });
-  }
-
-  Widget _buildAdvancedSettingsCard(BuildContext context) {
-    final l10n = L10n.of(context);
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final accent = colorScheme.secondary;
-    return FilledContainer(
-      child: ExpansionTile(
-        tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        childrenPadding: const EdgeInsets.all(16),
-        shape: const Border(),
-        collapsedShape: const Border(),
-        iconColor: accent,
-        collapsedIconColor: accent.withValues(alpha: 0.82),
-        title: Row(
-          children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: accent.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(
-                Icons.tune_rounded,
-                size: 18,
-                color: accent,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    l10n.settingsAdvanced,
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        children: [
-          DropdownButtonFormField<AiReasoningEffort>(
-            initialValue: _reasoningEffort,
-            decoration: InputDecoration(
-              labelText: l10n.settingsAiProviderReasoningEffort,
-              border: const OutlineInputBorder(),
-            ),
-            items: [
-              DropdownMenuItem(
-                value: AiReasoningEffort.auto,
-                child: Text(l10n.settingsAiProviderReasoningEffortAuto),
-              ),
-              DropdownMenuItem(
-                value: AiReasoningEffort.low,
-                child: Text(l10n.settingsAiProviderReasoningEffortLow),
-              ),
-              DropdownMenuItem(
-                value: AiReasoningEffort.medium,
-                child: Text(l10n.settingsAiProviderReasoningEffortMedium),
-              ),
-              DropdownMenuItem(
-                value: AiReasoningEffort.high,
-                child: Text(l10n.settingsAiProviderReasoningEffortHigh),
-              ),
-            ],
-            onChanged: (value) {
-              if (value == null) return;
-              setState(() {
-                _reasoningEffort = value;
-                _isModified = true;
-              });
-            },
-          ),
-          const SizedBox(height: 10),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                Icons.info_outline_rounded,
-                size: 16,
-                color: colorScheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  l10n.settingsAiProviderReasoningEffortHelp,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                    height: 1.35,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
   }
 
   Widget _buildApiKeyTile(AiApiKey apiKey, int index) {
@@ -621,7 +522,6 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
       model: _defaultModel,
       models: List.of(_models),
       modelProtocols: _isOpenAi ? Map.of(_modelProtocols) : const {},
-      reasoningEffort: _reasoningEffort,
     );
   }
 

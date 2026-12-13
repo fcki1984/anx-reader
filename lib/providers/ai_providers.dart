@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_services.dart';
@@ -20,23 +21,50 @@ AiProvider? _decodeProvider(Object? entry) {
 
 /// Both background tasks and the settings screen use the same migration.
 List<AiProvider> loadAiProviders() {
-  if (!Prefs().prefs.containsKey('aiProviders')) {
-    return _initializeDefaultProviders();
-  }
-  final providers = Prefs()
-      .getAiProviders()
-      .map(_decodeProvider)
-      .whereType<AiProvider>()
-      .toList();
+  final prefs = Prefs();
+  final defaults = buildDefaultAiServices();
+  final legacy = !prefs.prefs.containsKey('aiProviders');
+  final providers = legacy
+      ? _readLegacyProviders(defaults)
+      : prefs
+          .getAiProviders()
+          .map(_decodeProvider)
+          .whereType<AiProvider>()
+          .toList();
+  if (providers.isEmpty) return providers;
+  final referenced = {
+    prefs.prefs.get('selectedAiService'),
+    for (final scenario in AiScenario.values) getAiRoute(scenario)?.providerId,
+  };
+  providers.removeWhere((provider) {
+    if (!provider.isBuiltin || referenced.contains(provider.id)) return false;
+    final option =
+        defaults.where((o) => o.identifier == provider.id).firstOrNull;
+    if (option == null) return false;
+    // A changed URL, title, model, key, enable switch or edit date counts as
+    // configuration. Only hide exact copies of the old automatic placeholders.
+    return provider ==
+        option.template.copyWith(
+          isBuiltin: true,
+          createdAt: provider.createdAt,
+          updatedAt: provider.createdAt,
+          logoAsset: provider.logoAsset,
+        );
+  });
+  // An empty local list blocks credential bootstrap during sync. Only persist
+  // a migration when there was actually something to migrate.
+  if (legacy && providers.isNotEmpty) prefs.saveAiProviders(providers);
   _pinLegacyRoutes(providers);
+  migrateScenarioEfforts(providers);
   return providers;
 }
 
 void _pinLegacyRoutes(List<AiProvider> providers) {
   for (final scenario in [AiScenario.ocr, AiScenario.translate]) {
     final route = getAiRoute(scenario);
-    if (route == null || route.providerId.isEmpty || route.model.isNotEmpty)
+    if (route == null || route.providerId.isEmpty || route.model.isNotEmpty) {
       continue;
+    }
     final provider =
         providers.where((p) => p.id == route.providerId).firstOrNull;
     if (provider != null && provider.model.trim().isNotEmpty) {
@@ -46,64 +74,31 @@ void _pinLegacyRoutes(List<AiProvider> providers) {
   }
 }
 
-List<AiProvider> _initializeDefaultProviders() {
-  final defaultServices = buildDefaultAiServices();
+List<AiProvider> _readLegacyProviders(List<AiServiceOption> defaults) {
+  final providers = <AiProvider>[];
   final now = DateTime.now();
-
-  final providers = defaultServices.map((option) {
-    // Try to migrate from old config
-    Map<String, String> oldConfig;
+  for (final option in defaults) {
+    Map<String, String> old;
     try {
-      oldConfig = Prefs().getAiConfig(option.identifier);
+      old = Prefs().getAiConfig(option.identifier);
     } catch (_) {
-      oldConfig = {};
+      continue;
     }
-    final url = oldConfig['url'] ?? option.defaultUrl;
-    final model = oldConfig['model'] ?? option.defaultModel;
-    final apiKey = oldConfig['api_key'] ?? option.defaultApiKey;
-
-    // Determine protocol from identifier
-    AiProtocol protocol;
-    switch (option.identifier) {
-      case 'claude':
-        protocol = AiProtocol.claude;
-        break;
-      case 'gemini':
-        protocol = AiProtocol.gemini;
-        break;
-      default:
-        protocol = AiProtocol.openai;
-    }
-
-    return AiProvider(
-      id: option.identifier,
-      title: option.title,
-      logoAsset: option.logo,
-      url: url,
-      protocol: protocol,
-      enabled: true,
+    if (old.isEmpty) continue;
+    final key = old['api_key']?.trim() ?? '';
+    providers.add(option.template.copyWith(
       isBuiltin: true,
-      apiKeys: apiKey.isNotEmpty && apiKey != 'YOUR_API_KEY'
-          ? [
-              AiApiKey(
-                id: const Uuid().v4(),
-                key: apiKey,
-                enabled: true,
-                createdAt: now,
-              )
-            ]
-          : [],
-      model: model,
-      keyIndex: 0,
+      url: old['url'] ?? option.defaultUrl,
+      model: old['model'] ?? option.defaultModel,
+      reasoningEffort: AiReasoningEffort.fromCode(old['reasoning_effort']),
+      apiKeys: [
+        if (key.isNotEmpty && key != option.defaultApiKey)
+          AiApiKey(id: const Uuid().v4(), key: key, createdAt: now),
+      ],
       createdAt: now,
       updatedAt: now,
-    );
-  }).toList();
-
-  // Save to storage
-  Prefs().saveAiProviders(providers);
-
-  _pinLegacyRoutes(providers);
+    ));
+  }
   return providers;
 }
 
@@ -193,6 +188,8 @@ class AiProviders extends _$AiProviders {
       final enabled = state.where((p) => p.enabled).toList();
       if (enabled.isNotEmpty) {
         setSelectedProvider(enabled.first.id);
+      } else {
+        Prefs().prefs.remove('selectedAiService');
       }
     }
   }

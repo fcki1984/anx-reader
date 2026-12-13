@@ -1,9 +1,12 @@
 import 'dart:async';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
+import 'package:anx_reader/service/tts/openai_tts_backend.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/service/tts/tts_service.dart';
 import 'package:anx_reader/service/tts/tts_service_provider.dart';
@@ -11,6 +14,7 @@ import 'package:anx_reader/service/tts/models/tts_segment.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:anx_reader/utils/toast/common.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 
@@ -172,11 +176,14 @@ class OnlineTts extends BaseTts {
   /// Clear audio for all pending segments (not currently playing)
   /// so they will be re-fetched with new settings
   void _clearPendingAudio() {
+    // A failed batch has already stopped prefetching. Keep earlier audio ready.
+    if (_buffer.any((segment) => segment.error != null)) return;
     _audioFetchVersion++; // Increment version to invalidate in-flight fetches
     for (final segment in _buffer) {
       // Clear audio so it will be re-fetched
       segment.audio = null;
       segment.isSilent = false;
+      segment.error = null;
       segment.fetchVersion = _audioFetchVersion; // Mark with current version
     }
     AnxLog.info(
@@ -204,6 +211,7 @@ class OnlineTts extends BaseTts {
             final futures =
                 batch.map((segment) => _fetchAudioForSegment(segment));
             await Future.wait(futures);
+            if (batch.any((segment) => segment.error != null)) return;
           }
         }
 
@@ -256,6 +264,7 @@ class OnlineTts extends BaseTts {
           final futures =
               batch.map((segment) => _fetchAudioForSegment(segment));
           await Future.wait(futures);
+          if (batch.any((segment) => segment.error != null)) return;
         }
       }
     } catch (e) {
@@ -315,14 +324,14 @@ class OnlineTts extends BaseTts {
       if (segment.isReady) return;
 
       try {
-        final bytes = await backend
-            .speak(
-              segment.sentence.text,
-              null,
-              rate,
-              pitch,
-            )
-            .timeout(Duration(seconds: _fetchTimeoutSeconds));
+        final provider = backend;
+        final request =
+            provider.speak(segment.sentence.text, null, rate, pitch);
+        // OpenAI closes its client on timeout, including during a voice test.
+        final bytes = provider is OpenAiTtsProvider
+            ? await request
+            : await request
+                .timeout(const Duration(seconds: _fetchTimeoutSeconds));
 
         // Check if version is still valid (settings haven't changed during fetch)
         if (segment.fetchVersion != targetVersion) {
@@ -337,6 +346,10 @@ class OnlineTts extends BaseTts {
           segment.audio = bytes;
         }
         return; // Success, exit retry loop
+      } on OpenAiTtsException catch (error) {
+        // Leave the failed sentence in order so playback stops at that point.
+        if (segment.fetchVersion == targetVersion) segment.error = error;
+        return;
       } on TimeoutException {
         AnxLog.severe(
             'Fetch timeout (attempt ${attempt + 1}/$_maxRetries): "${segment.sentence.text.substring(0, segment.sentence.text.length.clamp(0, 20))}..."');
@@ -364,8 +377,7 @@ class OnlineTts extends BaseTts {
     _isPlayerRunning = true;
     _playerCompleter = Completer<void>();
 
-    final audioPlayer = await _ensurePlayer();
-
+    OpenAiTtsException? failure;
     try {
       while (!_shouldStop) {
         // Wait for buffer to have a segment
@@ -382,6 +394,11 @@ class OnlineTts extends BaseTts {
           await Future.delayed(const Duration(milliseconds: 30));
         }
         if (_shouldStop) break;
+
+        if (segment.error case OpenAiTtsException error) {
+          failure = error;
+          break;
+        }
 
         // Now remove it from buffer
         _buffer.removeAt(0);
@@ -411,13 +428,19 @@ class OnlineTts extends BaseTts {
         final source = BytesSource(segment.audio!, mimeType: 'audio/mp3');
 
         try {
+          final audioPlayer = await _ensurePlayer();
+          if (_shouldStop) break;
           await audioPlayer.play(source);
           await _playbackCompleter!.future;
         } catch (e) {
+          if (backend is OpenAiTtsProvider) {
+            failure = const OpenAiTtsException.audio();
+            break;
+          }
           AnxLog.severe('Playback error: $e');
+        } finally {
+          _playbackCompleter = null;
         }
-
-        _playbackCompleter = null;
         _currentSegment = null;
 
         // Advance reader position
@@ -436,18 +459,27 @@ class OnlineTts extends BaseTts {
       AnxLog.severe('Player loop error: $e');
     } finally {
       final endedNaturally = _reachedEndOfBook;
+      if (failure != null) {
+        _shouldStop = true;
+        OpenAiTtsProvider().cancelPending();
+        await _prefetcherCompleter?.future;
+      }
       _isPlayerRunning = false;
       if (_playerCompleter != null && !_playerCompleter!.isCompleted) {
         _playerCompleter?.complete();
       }
       _playerCompleter = null;
-      if (endedNaturally) {
+      if (endedNaturally || failure != null) {
         _shouldStop = true;
         updateTtsState(TtsStateEnum.stopped);
         _resetBuffer();
         try {
           TtsHandler().notifyPlaybackEnded();
         } catch (_) {}
+        final context = navigatorKey.currentContext;
+        if (failure != null && context != null && context.mounted) {
+          AnxToast.show(failure.message(L10n.of(context)), duration: 5000);
+        }
       }
     }
   }
@@ -497,6 +529,9 @@ class OnlineTts extends BaseTts {
     }
 
     // Wait for loops to finish
+    if (_currentBackend is OpenAiTtsProvider) {
+      OpenAiTtsProvider().cancelPending();
+    }
     await _prefetcherCompleter?.future;
     await _playerCompleter?.future;
 
@@ -540,10 +575,9 @@ class OnlineTts extends BaseTts {
   /// For testing a specific voice in settings
   Future<void> speakWithVoice(String content, String voice) async {
     await stop();
-    final audioPlayer = await _ensurePlayer();
-
     final bytes = await backend.speak(content, voice, rate, pitch);
     if (bytes.isNotEmpty) {
+      final audioPlayer = await _ensurePlayer();
       final source = BytesSource(bytes, mimeType: 'audio/mp3');
       await audioPlayer.play(source);
     }

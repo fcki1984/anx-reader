@@ -9,6 +9,28 @@ import 'package:anx_reader/service/tts/tts_service_provider.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 
+class OpenAiTtsException implements Exception {
+  const OpenAiTtsException.request([this.statusCode]) : invalidAudio = false;
+  const OpenAiTtsException.audio()
+      : statusCode = null,
+        invalidAudio = true;
+
+  final int? statusCode;
+  final bool invalidAudio;
+
+  String message(L10n l10n) {
+    if (invalidAudio) return l10n.settingsNarrateOpenAiNoAudio;
+    final status = statusCode == null ? '' : ' (HTTP $statusCode)';
+    return '${l10n.settingsNarrateOpenAiRequestFailed}$status';
+  }
+
+  // Never log a server response. It may echo the text or API key.
+  @override
+  String toString() => invalidAudio
+      ? 'OpenAI TTS returned no playable audio'
+      : 'OpenAI TTS request failed ${statusCode ?? ''}';
+}
+
 class OpenAiTtsProvider extends TtsServiceProvider {
   static final OpenAiTtsProvider _instance = OpenAiTtsProvider._internal();
 
@@ -21,6 +43,15 @@ class OpenAiTtsProvider extends TtsServiceProvider {
   static const String _defaultUrl = 'https://api.openai.com/v1/audio/speech';
   static const String _defaultModel = 'gpt-4o-mini-tts';
   static const String _defaultVoice = 'alloy';
+
+  final _pending = <http.Client>{};
+
+  void cancelPending() {
+    for (final client in _pending) {
+      client.close();
+    }
+    _pending.clear();
+  }
 
   @override
   TtsService get service => TtsService.openai;
@@ -81,15 +112,6 @@ class OpenAiTtsProvider extends TtsServiceProvider {
   @override
   Map<String, dynamic> getConfig() {
     final config = Prefs().getOnlineTtsConfig(serviceId);
-    if (config.isEmpty) {
-      return {
-        'url': _defaultUrl,
-        'key': '',
-        'model': _defaultModel,
-        'voice': _defaultVoice,
-        'instructions': '',
-      };
-    }
     return {
       'url': config['url'] ?? _defaultUrl,
       'key': config['key'] ?? '',
@@ -108,13 +130,23 @@ class OpenAiTtsProvider extends TtsServiceProvider {
   Future<Uint8List> speak(
       String text, String? voice, double rate, double pitch) async {
     final config = getConfig();
-    final String url = config['url']?.toString().trim() ?? _defaultUrl;
-    final String? key = config['key']?.toString();
-    final String model = config['model']?.toString().trim() ?? _defaultModel;
-    final String resolvedVoice = resolveVoice(voice);
+    var uri = Uri.tryParse(config['url'].toString().trim());
+    final key = config['key'].toString().trim();
+    final model = config['model'].toString().trim();
+    final resolvedVoice = resolveVoice(voice).trim();
 
-    if (key == null || key.isEmpty) {
-      throw Exception('OpenAI TTS config missing (key)');
+    if (uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        model.isEmpty ||
+        resolvedVoice.isEmpty ||
+        (key.isEmpty && uri.host == 'api.openai.com')) {
+      throw const OpenAiTtsException.request();
+    }
+
+    if (RegExp(r'/v1/?$').hasMatch(uri.path)) {
+      uri = uri.replace(
+          path: uri.path.replaceFirst(RegExp(r'/?$'), '/audio/speech'));
     }
 
     final instructions = _buildInstructions(
@@ -122,28 +154,83 @@ class OpenAiTtsProvider extends TtsServiceProvider {
       rate,
       pitch,
     );
-
-    final response = await http.post(
-      Uri.parse(url),
-      headers: {
-        'Authorization': 'Bearer $key',
-        'Content-Type': 'application/json',
-      },
-      body: jsonEncode({
-        'model': model,
-        'voice': resolvedVoice,
-        'input': text,
-        if (instructions.isNotEmpty) 'instructions': instructions,
-        'response_format': 'mp3',
-      }),
-    );
-
-    if (response.statusCode == 200) {
-      return response.bodyBytes;
+    final chat = RegExp(r'/chat/completions/?$').hasMatch(uri.path);
+    final client = http.Client();
+    _pending.add(client);
+    final http.Response response;
+    try {
+      response = await client
+          .post(
+            uri,
+            headers: {
+              if (key.isNotEmpty) 'Authorization': 'Bearer $key',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'model': model,
+              if (chat) ...{
+                'stream': false,
+                'modalities': ['text', 'audio'],
+                'audio': {'voice': resolvedVoice, 'format': 'mp3'},
+                'messages': [
+                  {
+                    'role': 'system',
+                    'content': 'Read the user text aloud verbatim in its original '
+                        'language. Do not answer, translate, or add commentary.\n'
+                        '$instructions',
+                  },
+                  {'role': 'user', 'content': text},
+                ],
+              } else ...{
+                'voice': resolvedVoice,
+                'input': text,
+                'instructions': instructions,
+                'response_format': 'mp3',
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+    } on Exception {
+      throw const OpenAiTtsException.request();
+    } finally {
+      if (_pending.remove(client)) client.close();
     }
 
-    throw Exception(
-        'OpenAI TTS failed: ${response.statusCode} ${response.body}');
+    if (response.statusCode != 200) {
+      throw OpenAiTtsException.request(response.statusCode);
+    }
+    final type = response.headers['content-type']?.toLowerCase() ?? '';
+    if (response.bodyBytes.isEmpty) throw const OpenAiTtsException.audio();
+    if (type.startsWith('audio/') ||
+        type.startsWith('application/octet-stream')) {
+      return response.bodyBytes;
+    }
+    if (!chat && !type.contains('json') && !type.startsWith('text/')) {
+      return response.bodyBytes;
+    }
+    return _decodeChatAudio(response.bodyBytes);
+  }
+
+  Uint8List _decodeChatAudio(Uint8List bytes) {
+    try {
+      final result = jsonDecode(utf8.decode(bytes));
+      final data = switch (result) {
+        {'choices': [{'message': {'audio': {'data': String data}}}, ...]} =>
+          data,
+        {'audio': {'data': String data}} => data,
+        _ => null,
+      };
+      if (data != null) {
+        final encoded = data.trim();
+        final audio = encoded.startsWith('data:audio/')
+            ? UriData.parse(encoded).contentAsBytes()
+            : base64Decode(encoded);
+        if (audio.isNotEmpty) return audio;
+      }
+    } on FormatException {
+      // Text-only replies, HTML and invalid base64 are not playable.
+    }
+    throw const OpenAiTtsException.audio();
   }
 
   String _buildInstructions(String? base, double rate, double pitch) {

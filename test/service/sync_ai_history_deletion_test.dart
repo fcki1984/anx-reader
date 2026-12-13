@@ -125,6 +125,20 @@ void main() {
   Future<List<String>> localIds() async =>
       (await AiHistoryStore.readHistory()).map((e) => e.id).toList();
 
+  test('a local summary never syncs and is pruned with a removed chat', () async {
+    await AiHistoryStore.upsertEntry(_entry('old', 1));
+    await AiHistoryStore.upsertEntry(_entry('keep', 2));
+    await Prefs().prefs.setString('${localChatSummaryPrefix}old', 'private summary');
+    await Prefs().prefs.setString('${localChatSummaryPrefix}keep', 'other summary');
+    await sync('a');
+    expect(utf8.decode(server.files[_path('a')]!), isNot(contains('private summary')));
+    await AiHistoryStore.removeEntry('old');
+    expect(Prefs().prefs.getString('${localChatSummaryPrefix}old'), isNull);
+    expect(Prefs().prefs.getString('${localChatSummaryPrefix}keep'), 'other summary');
+    await AiHistoryStore.clear();
+    expect(Prefs().prefs.getString('${localChatSummaryPrefix}keep'), isNull);
+  });
+
   test('legacy history and local images survive migration and cache cleanup',
       () async {
     final cache = testCacheDirOverride!;

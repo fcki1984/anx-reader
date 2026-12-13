@@ -2,6 +2,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/page/settings_page/ai_provider_detail_page.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/ai_services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -22,83 +23,90 @@ class AiProviderListPage extends ConsumerWidget {
         actions: [
           IconButton(
             icon: const Icon(Icons.add),
-            onPressed: () => _addProvider(context, ref),
+            onPressed: () => _addProvider(context),
             tooltip: l10n.settingsAiProvidersAdd,
           ),
         ],
       ),
-      body: ListView.builder(
-        itemCount: providers.length,
-        itemBuilder: (context, index) {
-          final provider = providers[index];
-          final isSelected = provider.id == selectedId;
-          final hasValidKey = provider.hasValidKey;
+      body: providers.isEmpty
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(l10n.aiProviderEmpty, textAlign: TextAlign.center),
+              ),
+            )
+          : ListView.builder(
+              itemCount: providers.length,
+              itemBuilder: (context, index) {
+                final provider = providers[index];
+                final isSelected = provider.id == selectedId;
+                final hasValidKey = provider.hasValidKey;
 
-          return ListTile(
-            leading: _buildProviderLogo(provider),
-            title: Text(provider.title),
-            subtitle: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  provider.url,
-                  style: Theme.of(context).textTheme.bodySmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (!hasValidKey)
-                  Text(
-                    l10n.settingsAiProviderNoValidKeys,
-                    style: TextTheme.of(context).bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.error,
+                return ListTile(
+                  leading: _buildProviderLogo(provider),
+                  title: Text(provider.title),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        provider.url,
+                        style: Theme.of(context).textTheme.bodySmall,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (!hasValidKey)
+                        Text(
+                          l10n.settingsAiProviderNoValidKeys,
+                          style: TextTheme.of(context).bodySmall?.copyWith(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
                         ),
+                    ],
                   ),
-              ],
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (isSelected)
-                  Chip(
-                    label: Text(l10n.settingsAiProviderDefault),
-                    labelStyle: TextTheme.of(context).labelSmall,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  )
-                else
-                  TextButton(
-                    onPressed: () {
-                      ref
-                          .read(aiProvidersProvider.notifier)
-                          .setSelectedProvider(provider.id);
-                    },
-                    child: Text(l10n.settingsAiProviderSetDefault),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isSelected)
+                        Chip(
+                          label: Text(l10n.settingsAiProviderDefault),
+                          labelStyle: TextTheme.of(context).labelSmall,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        )
+                      else
+                        TextButton(
+                          onPressed: () {
+                            ref
+                                .read(aiProvidersProvider.notifier)
+                                .setSelectedProvider(provider.id);
+                          },
+                          child: Text(l10n.settingsAiProviderSetDefault),
+                        ),
+                      const SizedBox(width: 8),
+                      Switch(
+                        value: provider.enabled,
+                        onChanged: (value) {
+                          ref
+                              .read(aiProvidersProvider.notifier)
+                              .toggleProvider(provider.id, value);
+                        },
+                      ),
+                    ],
                   ),
-                const SizedBox(width: 8),
-                Switch(
-                  value: provider.enabled,
-                  onChanged: (value) {
-                    ref
-                        .read(aiProvidersProvider.notifier)
-                        .toggleProvider(provider.id, value);
+                  onTap: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) =>
+                            AiProviderDetailPage(providerId: provider.id),
+                      ),
+                    );
                   },
-                ),
-              ],
+                  onLongPress: provider.isBuiltin
+                      ? null
+                      : () => _deleteProvider(context, ref, provider),
+                );
+              },
             ),
-            onTap: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) =>
-                      AiProviderDetailPage(providerId: provider.id),
-                ),
-              );
-            },
-            onLongPress: provider.isBuiltin
-                ? null
-                : () => _deleteProvider(context, ref, provider),
-          );
-        },
-      ),
     );
   }
 
@@ -123,11 +131,43 @@ class AiProviderListPage extends ConsumerWidget {
     );
   }
 
-  Future<void> _addProvider(BuildContext context, WidgetRef ref) async {
+  Future<void> _addProvider(BuildContext context) async {
+    final l10n = L10n.of(context);
+    final choice = await showDialog<AiProvider>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(l10n.settingsAiProvidersAdd),
+        children: [
+          for (final preset in aiProviderPresets())
+            ListTile(
+              leading: _buildProviderLogo(preset),
+              title: Text(preset.title),
+              onTap: () => Navigator.pop(context, preset),
+            ),
+          const Divider(),
+          ListTile(
+            leading: const Icon(Icons.tune),
+            title: Text(l10n.aiProviderCustom),
+            subtitle:
+                const Text('Chat Completions · Responses · Claude · Gemini'),
+            onTap: () => Navigator.pop(
+                context,
+                const AiProvider(
+                  id: '',
+                  title: '',
+                  url: '',
+                  protocol: AiProtocol.openai,
+                )),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !context.mounted) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => const AiProviderDetailPage(providerId: null),
+        builder: (context) =>
+            AiProviderDetailPage(providerId: null, preset: choice),
       ),
     );
   }

@@ -90,6 +90,41 @@ Future<void> setAiRoute(AiScenario scenario, AiRoute? route) async {
       );
 }
 
+// Compatible gateways can expose arbitrary model aliases. Hide the control
+// for known non-reasoning families, and let unknown aliases opt in explicitly.
+final _withoutEffort = RegExp(
+  r'^(?:openai/)?(?:gpt-3\.5|gpt-4(?:o|\.1|\.5)?|text-embedding|o1-(?:mini|preview))(?:-|$)',
+  caseSensitive: false,
+);
+
+bool supportsScenarioEffort(
+    AiScenario scenario, AiProvider provider, String model) {
+  if (scenario == AiScenario.embedding || model.trim().isEmpty) return false;
+  final protocol = provider.protocolFor(model);
+  return (protocol == AiProtocol.openai || protocol == AiProtocol.responses) &&
+      !_withoutEffort.hasMatch(model.trim());
+}
+
+/// Pin the old effective effort before a later model or default change can
+/// alter it. Explicit Auto is a real choice. A title following the current
+/// conversation has no single legacy provider to pin until a model is chosen.
+void migrateScenarioEfforts(List<AiProvider> providers) {
+  if (!providers.any((p) => p.reasoningEffort != AiReasoningEffort.auto)) {
+    return;
+  }
+  for (final scenario in AiScenario.values) {
+    if (scenario == AiScenario.embedding ||
+        getScenarioEffort(scenario) != null ||
+        (scenario == AiScenario.title && getAiRoute(scenario) == null)) {
+      continue;
+    }
+    final provider = resolveAiProvider(providers, scenario);
+    if (provider != null) {
+      setScenarioEffort(scenario, provider.reasoningEffort);
+    }
+  }
+}
+
 AiProvider? resolveAiProvider(
   List<AiProvider> providers,
   AiScenario scenario, {
@@ -111,12 +146,12 @@ AiProvider? resolveAiProvider(
       : route.model.trim();
   if (!provider.availableModels.contains(model)) return null;
   final protocol = provider.protocolFor(model);
-  final supportsEffort =
-      protocol == AiProtocol.openai || protocol == AiProtocol.responses;
+  final supportsEffort = supportsScenarioEffort(scenario, provider, model);
   return provider.copyWith(
     model: model,
     protocol: protocol,
-    reasoningEffort: (supportsEffort ? getScenarioEffort(scenario) : null) ??
-        provider.reasoningEffort,
+    reasoningEffort: supportsEffort
+        ? getScenarioEffort(scenario) ?? provider.reasoningEffort
+        : AiReasoningEffort.auto,
   );
 }

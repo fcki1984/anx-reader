@@ -1,3 +1,4 @@
+import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/utils/env_var.dart';
 
 class AiServiceOption {
@@ -16,8 +17,22 @@ class AiServiceOption {
   final String defaultUrl;
   final String defaultApiKey;
   final String defaultModel;
+
+  AiProvider get template => AiProvider(
+        id: identifier,
+        title: title,
+        logoAsset: logo,
+        url: defaultUrl,
+        protocol: switch (identifier) {
+          'claude' => AiProtocol.claude,
+          'gemini' => AiProtocol.gemini,
+          _ => AiProtocol.openai,
+        },
+        model: defaultModel,
+      );
 }
 
+// Keep historical defaults stable for identifying untouched legacy entries.
 List<AiServiceOption> buildDefaultAiServices() {
   return [
     !EnvVar.enableOpenAiConfig
@@ -79,4 +94,20 @@ List<AiServiceOption> buildDefaultAiServices() {
       defaultModel: 'openai/gpt-4o-mini',
     ),
   ];
+}
+
+/// Presets are drafts. Saving creates an independent connection, even if an
+/// older connection from the same vendor already exists on this device.
+Iterable<AiProvider> aiProviderPresets() sync* {
+  for (final option in buildDefaultAiServices()) {
+    if (option.identifier == 'requesty') continue;
+    yield option.template.copyWith(
+      id: '',
+      model: switch (option.identifier) {
+        'claude' => 'claude-sonnet-4-6',
+        'openrouter' => 'openai/gpt-4o-mini',
+        _ => option.defaultModel,
+      },
+    );
+  }
 }
