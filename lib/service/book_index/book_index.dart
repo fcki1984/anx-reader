@@ -114,13 +114,38 @@ class BookIndex {
   Future<List<BookPassage>> chapter(String key, String locator) =>
       _withStore((store) => store.chapter(key, locator));
 
+  Future<List<BookPassage>> recent(Book book, String locator,
+      {int limit = 8}) async {
+    if (!supports(book) || limit <= 0) return const [];
+    try {
+      final key = await ensure(book);
+      return await _withStore(
+          (store) => store.recent(key, locator, limit: limit));
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<BookPassage?> resolve(Book book, String locator, String digest,
+      {PassageScope scope = PassageScope.whole, String? boundary}) async {
+    if (!supports(book)) return null;
+    try {
+      final key = await ensure(book);
+      return await _withStore((store) => store.resolve(key, locator, digest,
+          scope: scope, boundary: boundary));
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<({int total, int done, int bytes})> stats(String key, String model) =>
       _withStore((store) => store.stats(key, model));
 
   Future<List<BookPassage>> searchLocal(
-          String key, String query, String model, List<double> vector) =>
-      _withStore(
-          (store) => store.search(key, query, model: model, vector: vector));
+          String key, String query, String model, List<double> vector,
+          {PassageScope scope = PassageScope.whole, String? locator}) =>
+      _withStore((store) => store.search(key, query,
+          model: model, vector: vector, scope: scope, locator: locator));
 
   Future<List<BookPassage>> pending(String key, String model) =>
       _withStore((store) => store.missingVectors(key, model, limit: 4));
@@ -131,12 +156,14 @@ class BookIndex {
 
   Future<List<BookPassage>> search(Book book, String query,
       {int limit = 8,
+      PassageScope scope = PassageScope.whole,
+      String? locator,
       EmbeddingClient? semantic,
       void Function(int)? onProgress}) async {
     final key = await ensure(book);
     final model = semantic?.key;
     List<double>? probe;
-    if (semantic != null && model != null) {
+    if (scope == PassageScope.whole && semantic != null && model != null) {
       probe = (await semantic.embed([query])).single;
       var count = 0;
       while (true) {
@@ -152,8 +179,12 @@ class BookIndex {
         onProgress?.call(count);
       }
     }
-    return _withStore((store) =>
-        store.search(key, query, limit: limit, vector: probe, model: model));
+    return _withStore((store) => store.search(key, query,
+        limit: limit,
+        vector: probe,
+        model: model,
+        scope: scope,
+        locator: locator));
   }
 }
 

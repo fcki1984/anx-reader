@@ -1529,8 +1529,21 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }
 
   Future<void> _askThisBook() async {
-    final passage = await showAskBookSheet(context, _book);
-    if (!mounted || passage == null) return;
+    final passage = await showAskBookSheet(context, _book,
+        locator: PdfLocator.encodePageCfi(_currentPage),
+        onContinue: () {
+          if (!mounted) return;
+          final existing = _aiChatKey.currentState;
+          if (existing != null) {
+            existing.resumeBookChat();
+          } else {
+            _showAiChat();
+          }
+        });
+    if (mounted && passage != null) await _openBookSource(passage);
+  }
+
+  Future<void> _openBookSource(BookPassage passage) async {
     _toggleChrome(false);
     await _jumpToSelectionLocation(
       passage.locator,
@@ -1606,6 +1619,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
             bookId: _book.id,
             bookTitle: _book.title,
             key: _aiChatKey,
+            readerBook: _book,
+            currentLocator: () => PdfLocator.encodePageCfi(_currentPage),
+            onOpenPassage: (passage) {
+              Navigator.pop(ctx);
+              _openBookSource(passage);
+            },
             initialQuoteContext: effectiveQuote,
             initialImageBytes: effectiveQuote == null ? imageBytes : null,
             sendImmediate: false,
@@ -1622,6 +1641,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         bookId: _book.id,
         bookTitle: _book.title,
         key: _aiChatKey,
+        readerBook: _book,
+        currentLocator: () => PdfLocator.encodePageCfi(_currentPage),
+        onOpenPassage: (passage) {
+          setState(() => _aiChat = null);
+          _openBookSource(passage);
+        },
         initialQuoteContext: effectiveQuote,
         initialImageBytes: effectiveQuote == null ? imageBytes : null,
         sendImmediate: false,

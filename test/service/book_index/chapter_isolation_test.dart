@@ -88,6 +88,59 @@ void main() {
     expect(store.chapter(key, all.last.locator), hasLength(2));
   });
 
+  test('generated EPUB CFIs keep read scope inside known completed passages',
+      () async {
+    final archive = Archive();
+    final long = 'crossingNeedle ' * 120;
+    for (final entry in {
+      'META-INF/container.xml': '<container><rootfiles>'
+          '<rootfile full-path="package.opf"/></rootfiles></container>',
+      'package.opf': '''
+        <package><metadata/><manifest>
+          <item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+          <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+        </manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>
+      ''',
+      'a.xhtml':
+          '<html><head><title>A</title></head><body><p>$long</p></body></html>',
+      'b.xhtml':
+          '<html><head><title>B</title></head><body><p>crossingNeedle current</p></body></html>',
+    }.entries) {
+      archive.addFile(ArchiveFile.string(entry.key, entry.value));
+    }
+    File(path).writeAsBytesSync(ZipEncoder().encode(archive));
+    final passages = await extractEpub(path);
+    final store = PassageStore(database);
+    addTearDown(store.close);
+    store.replace(key, passages);
+    final lastSpinePassage = passages.last;
+    final previous = store.search(key, 'crossingNeedle',
+        scope: PassageScope.read, locator: lastSpinePassage.locator);
+    expect(previous.map((p) => p.chapter), everyElement('A'));
+    expect(previous, isNotEmpty);
+    expect(
+        store.search(key, 'crossingNeedle',
+            scope: PassageScope.read, locator: 'epubcfi(/6/999!/4/2/1:0)'),
+        isEmpty);
+    expect(
+        store.search(key, 'crossingNeedle',
+            scope: PassageScope.read, locator: 'epubcfi(/6/2!/4/not-a-step)'),
+        isEmpty);
+    expect(
+        store.search(key, 'crossingNeedle',
+            scope: PassageScope.read, locator: 'epubcfi(/6/2!/4/999999/1:0)'),
+        isEmpty);
+
+    final withinFirst = store.search(key, 'crossingNeedle',
+        scope: PassageScope.read, locator: 'epubcfi(/6/2!/4/2/1:300)');
+    expect(withinFirst, isEmpty);
+    final afterFirst = store.search(key, 'crossingNeedle',
+        scope: PassageScope.read, locator: 'epubcfi(/6/2!/4/2/1:650)');
+    expect(afterFirst.map((p) => p.locator), contains(passages.first.locator));
+    expect(
+        afterFirst.map((p) => p.locator), isNot(contains(passages[1].locator)));
+  });
+
   test('opening a v1 index restores chapter IDs, cached vectors and PDF pages',
       () async {
     final oldPath = documentPath;

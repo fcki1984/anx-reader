@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -193,31 +196,167 @@ class PassageStore {
         text: row['body'],
       );
 
-  List<BookPassage> chapter(String key, String locator) {
+  List<BookPassage> recent(String key, String locator, {int limit = 8}) {
+    if (limit <= 0) return [];
+    final ids = _eligibleIds(key, locator, PassageScope.read);
+    if (ids == null || ids.isEmpty) return [];
+    final recentIds = ids.toList()..sort();
+    return _passagesByIds(key, recentIds.reversed.take(limit).toList());
+  }
+
+  BookPassage? resolve(String key, String locator, String digest,
+      {PassageScope scope = PassageScope.whole, String? boundary}) {
+    Set<int>? eligible;
+    if (scope != PassageScope.whole) {
+      if (boundary == null || boundary.isEmpty) return null;
+      eligible = _eligibleIds(key, boundary, scope);
+      if (eligible == null || eligible.isEmpty) return null;
+    }
+    final row = _db.select('''SELECT * FROM passages
+      WHERE book_key = ? AND locator = ? ORDER BY id''', [key, locator]);
+    for (final item in row) {
+      final passage = _passage(item);
+      if ((eligible == null || eligible.contains(passage.id)) &&
+          sha256.convert(utf8.encode(passage.text)).toString() == digest)
+        return passage;
+    }
+    return null;
+  }
+
+  Set<int>? _eligibleIds(String key, String locator, PassageScope scope) {
+    if (scope == PassageScope.chapter) {
+      final ids = _chapterIds(key, locator);
+      return ids?.toSet();
+    }
+    final isEpub = _isEpubBook(key);
+    final isPdf = !isEpub;
+    if (isPdf) {
+      final page = PdfLocator.extractPageNumber(locator);
+      if (page == null || page < 1) return null;
+      final rows = _db
+          .select('SELECT id, locator FROM passages WHERE book_key = ?', [key]);
+      final passages =
+          rows.map((r) => (r['id'] as int, r['locator'] as String)).toList();
+      final pages = passages
+          .map((p) => PdfLocator.extractPageNumber(p.$2))
+          .whereType<int>();
+      if (pages.isEmpty || page > pages.reduce(math.max)) return null;
+      return {
+        for (final (id, value) in passages)
+          if (_pdfPassageEndsBefore(value, page)) id,
+      };
+    }
+    final target = _epubBounds(locator);
+    if (target == null || !_hasEpubLocation(key, locator, target.$1))
+      return null;
+    final rows = _db
+        .select('SELECT id, locator FROM passages WHERE book_key = ?', [key]);
+    return {
+      for (final row in rows)
+        if (_epubBounds(row['locator'] as String) case final bounds?)
+          if (_comparePosition(bounds.$2, target.$1) <= 0) row['id'] as int,
+    };
+  }
+
+  bool _pdfPassageEndsBefore(String locator, int page) {
+    final range = PdfLocator.decodeSelectionAnchor(locator);
+    if (range != null) {
+      return range.endPage < page;
+    }
+    final passagePage = PdfLocator.extractPageNumber(locator);
+    if (passagePage == null) return false;
+    return passagePage < page;
+  }
+
+  List<BookPassage> _passagesByIds(String key, List<int> ids) {
+    if (ids.isEmpty) return [];
+    final rows = _db.select('''SELECT * FROM passages WHERE book_key = ?
+      AND id IN (${ids.join(',')})''', [key]);
+    final byId = {for (final row in rows) row['id'] as int: _passage(row)};
+    return ids.map((id) => byId[id]).whereType<BookPassage>().toList();
+  }
+
+  bool _hasEpubLocation(String key, String locator, List<int> target) {
     final section = _section(locator);
+    final sectionSteps = _parseCfiPath(section);
+    final rows = _db.select('''SELECT locator, chapter_id FROM passages
+      WHERE book_key = ? AND section = ?''', [key, section]);
+    if (rows.isEmpty) return false;
+    if (sectionSteps != null && _comparePosition(target, sectionSteps) == 0) {
+      return true;
+    }
+    List<int>? minStart;
+    List<int>? maxEnd;
+    for (final row in rows) {
+      for (final value in [
+        row['locator'] as String,
+        row['chapter_id'] as String?
+      ]) {
+        if (value == null) continue;
+        final bounds = _epubBounds(value);
+        if (bounds == null) continue;
+        if (minStart == null || _comparePosition(bounds.$1, minStart) < 0) {
+          minStart = bounds.$1;
+        }
+        if (maxEnd == null || _comparePosition(bounds.$2, maxEnd) > 0) {
+          maxEnd = bounds.$2;
+        }
+      }
+    }
+    return minStart != null &&
+        maxEnd != null &&
+        _comparePosition(target, minStart) >= 0 &&
+        _comparePosition(target, maxEnd) <= 0;
+  }
+
+  bool _isEpubBook(String key) => _db.select('''
+    SELECT 1 FROM passages WHERE book_key = ? AND instr(locator, '!') > 0 LIMIT 1
+  ''', [key]).isNotEmpty;
+
+  List<BookPassage> chapter(String key, String locator) {
+    final ids = _chapterIds(key, locator);
+    return ids == null ? [] : _passagesByIds(key, ids);
+  }
+
+  List<int>? _chapterIds(String key, String locator) {
+    final section = _section(locator);
+    if (!_isEpubBook(key)) {
+      final page = PdfLocator.extractPageNumber(locator);
+      if (page == null) return null;
+      final rows =
+          _db.select('SELECT locator FROM passages WHERE book_key = ?', [key]);
+      final pages = rows
+          .map((r) => PdfLocator.extractPageNumber(r['locator'] as String))
+          .whereType<int>();
+      if (pages.isEmpty || page > pages.reduce(math.max)) return null;
+    } else {
+      final target = _epubBounds(locator);
+      if (target == null || !_hasEpubLocation(key, locator, target.$1))
+        return null;
+    }
     final chapters = _db.select('''
       SELECT chapter_id, max(locator = ?) AS exact
       FROM passages WHERE book_key = ? AND section = ?
       AND chapter_id IS NOT NULL GROUP BY chapter_id ORDER BY min(id)
     ''', [locator, key, section]);
-    if (chapters.isEmpty) return [];
+    if (chapters.isEmpty) return null;
     final exact = chapters.where((row) => row['exact'] == 1).firstOrNull;
     var chapterId = (exact ?? chapters.first)['chapter_id'] as String;
     // A live selection can start between indexed ranges or on an empty
     // anchor. Use the actual chapter boundaries in document order.
-    final target = exact == null ? _position(locator) : null;
+    final target = exact == null ? _epubBounds(locator)?.$1 : null;
     if (target != null) {
       for (final row in chapters.skip(1)) {
         final id = row['chapter_id'] as String;
-        final boundary = _position(id);
-        if (boundary != null && boundary.compareTo(target) > 0) break;
+        final boundary = _epubBounds(id)?.$1;
+        if (boundary != null && _comparePosition(boundary, target) > 0) break;
         if (boundary != null) chapterId = id;
       }
     }
     return _db.select('''
-      SELECT * FROM passages WHERE book_key = ? AND section = ?
+      SELECT id FROM passages WHERE book_key = ? AND section = ?
         AND chapter_id = ? ORDER BY id
-    ''', [key, section, chapterId]).map(_passage).toList();
+    ''', [key, section, chapterId]).map((row) => row['id'] as int).toList();
   }
 
   // PDF progress uses the same legacy /6/<page * 2> step as Foliate.
@@ -271,6 +410,86 @@ class PassageStore {
         .allMatches(path.split(',').take(2).join())
         .map((m) => m[0]!.padLeft(10, '0'))
         .join('/');
+  }
+
+  static (List<int>, List<int>)? _epubBounds(String locator) {
+    if (!locator.startsWith('epubcfi(') || !locator.endsWith(')')) return null;
+    final value = _stripCfiAssertions(locator.substring(8, locator.length - 1));
+    final separator = value.lastIndexOf('!');
+    if (separator < 0) {
+      final steps = _parseCfiPath(value);
+      return steps == null ? null : (steps, steps);
+    }
+    if (separator == 0 || separator == value.length - 1) return null;
+    final package = value.substring(0, separator);
+    final content = value.substring(separator + 1);
+    final packageSteps = _parseCfiPath(package);
+    if (packageSteps == null) return null;
+    final comma = content.split(',');
+    if (comma.length == 1) {
+      final steps = _parseCfiPath(content);
+      if (steps == null) return null;
+      final position = <int>[...packageSteps, ...steps];
+      return (position, position);
+    }
+    if (comma.length != 3) return null;
+    final parent = _parseCfiPath(comma[0]);
+    final start = _parseCfiPath(comma[1]);
+    final end = _parseCfiPath(comma[2]);
+    if (parent == null || start == null || end == null) return null;
+    final prefix = <int>[...packageSteps, ...parent];
+    return (<int>[...prefix, ...start], <int>[...prefix, ...end]);
+  }
+
+  static String _stripCfiAssertions(String value) {
+    final result = StringBuffer();
+    var assertion = false;
+    var escaped = false;
+    for (final char in value.split('')) {
+      if (assertion) {
+        if (escaped) {
+          escaped = false;
+        } else if (char == '^') {
+          escaped = true;
+        } else if (char == ']') {
+          assertion = false;
+        }
+      } else if (char == '[') {
+        assertion = true;
+      } else {
+        result.write(char);
+      }
+    }
+    if (assertion || escaped) return '';
+    return result.toString();
+  }
+
+  static List<int>? _parseCfiPath(String path) {
+    if (path.isEmpty) return null;
+    final result = <int>[];
+    var offset = 0;
+    final pattern = RegExp(r'/([0-9]+)(?::([0-9]+))?');
+    while (offset < path.length) {
+      final match = pattern.matchAsPrefix(path, offset);
+      if (match == null) return null;
+      final stepValue = int.parse(match[1]!);
+      result.add(stepValue);
+      if (match[2] != null) {
+        if (stepValue.isEven) return null;
+        if (offset + match[0]!.length != path.length) return null;
+        result.add(int.parse(match[2]!));
+      }
+      offset += match[0]!.length;
+    }
+    return result.isEmpty ? null : result;
+  }
+
+  static int _comparePosition(List<int> a, List<int> b) {
+    for (var i = 0; i < math.min(a.length, b.length); i++) {
+      final c = a[i].compareTo(b[i]);
+      if (c != 0) return c;
+    }
+    return a.length.compareTo(b.length);
   }
 
   List<BookPassage> missingVectors(String key, String model, {int limit = 32}) {
@@ -328,15 +547,28 @@ class PassageStore {
     int limit = 8,
     List<double>? vector,
     String? model,
+    PassageScope scope = PassageScope.whole,
+    String? locator,
   }) {
     final phrase = query.trim().toLowerCase().replaceAll('\x00', '');
     if (limit <= 0 || phrase.isEmpty) return [];
     final terms = _terms(phrase);
     final scores = <int, double>{};
+    Set<int>? eligible;
+    if (scope != PassageScope.whole) {
+      if (locator == null || locator.isEmpty) return [];
+      eligible = _eligibleIds(key, locator, scope);
+      if (eligible == null || eligible.isEmpty) return [];
+    }
+    final candidateLimit = eligible == null
+        ? limit * 3
+        : (_db.select('SELECT count(*) AS n FROM passages WHERE book_key = ?',
+            [key]).single['n'] as int);
     // Reciprocal rank fusion avoids comparing BM25 values with cosine scores.
     void addRanks(Iterable<int> ids) {
       var rank = 0;
-      for (final id in ids.take(limit * 3)) {
+      for (final id in ids.take(candidateLimit)) {
+        if (eligible != null && !eligible.contains(id)) continue;
         scores[id] = (scores[id] ?? 0) + 1 / (60 + ++rank);
       }
     }
@@ -349,7 +581,7 @@ class PassageStore {
         SELECT p.id FROM passage_fts JOIN passages p ON p.id = passage_fts.rowid
         WHERE passage_fts MATCH ? AND p.book_key = ?
         ORDER BY instr(lower(p.body), ?) > 0 DESC, rank, p.id LIMIT ?
-      ''', [match, key, phrase, limit * 3]);
+      ''', [match, key, phrase, candidateLimit]);
       addRanks(hits.map((r) => r['id'] as int));
     }
     final short = terms.difference(indexed.toSet());
@@ -372,12 +604,14 @@ class PassageStore {
         SELECT id, $count AS hits FROM passages
         WHERE book_key = ? AND hits > 0
         ORDER BY instr(lower(body), ?) > 0 DESC, hits DESC, id LIMIT ?
-      ''', [...short, key, phrase, limit * 3]);
+      ''', [...short, key, phrase, candidateLimit]);
       addRanks(hits.map((r) => r['id'] as int));
     }
     if (model != null && vector != null) {
       final probe = _normalized(vector);
-      if (probe != null) addRanks(_semantic(key, model, probe));
+      if (probe != null) {
+        addRanks(_semantic(key, model, probe, eligible: eligible));
+      }
     }
     final ranked = scores.keys.toList()
       ..sort((a, b) {
@@ -425,7 +659,8 @@ class PassageStore {
     return terms;
   }
 
-  Iterable<int> _semantic(String key, String model, Float32List probe) {
+  Iterable<int> _semantic(String key, String model, Float32List probe,
+      {Set<int>? eligible}) {
     final statement = _db.prepare('''
       SELECT v.passage_id, v.embedding FROM passages p JOIN vectors v
       ON p.id = v.passage_id WHERE p.book_key = ? AND v.model = ?
@@ -436,12 +671,14 @@ class PassageStore {
       final cursor = statement.selectCursor([key, model, probe.lengthInBytes]);
       while (cursor.moveNext()) {
         final row = cursor.current;
+        final passageId = row['passage_id'] as int;
+        if (eligible != null && !eligible.contains(passageId)) continue;
         final stored = Float32List.sublistView(row['embedding'] as Uint8List);
         var cosine = 0.0;
         for (var i = 0; i < probe.length; i++) {
           cosine += stored[i] * probe[i];
         }
-        if (cosine > 0) matches.add((row['passage_id'] as int, cosine));
+        if (cosine > 0) matches.add((passageId, cosine));
       }
     } finally {
       statement.dispose();

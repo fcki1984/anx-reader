@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/service/book_index/passage_store.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -129,6 +131,8 @@ void main() {
       _passage('after', 'pdf-sel:v1:p=2&s=300&e=400'),
     ]);
     expect(store.chapter(key, 'epubcfi(/6/4)'), hasLength(4));
+    expect(store.chapter(key, 'pdf-sel:v1:p=2&s=350&e=360'), hasLength(4));
+    expect(store.chapter(key, 'epubcfi(/6/200)'), isEmpty);
     for (final selected in ['echo', 'end after']) {
       final hits =
           store.nearby(key, selected, locator: 'pdf-sel:v1:p=2&s=210&e=304');
@@ -183,5 +187,61 @@ void main() {
       [1.0]
     ]);
     expect(store.missingVectors(key, model).single.text, 'new');
+  });
+
+  test(
+      'scopes search to chapter and completed reading passages, resolves by digest',
+      () {
+    final old = _passage('needle earlier', 'epubcfi(/6/2!/4/2/1:0)');
+    final crossing =
+        _passage('needle crossing', 'epubcfi(/6/2!/4/4,/1:0,/1:20)');
+    final current = _passage('needle current', 'epubcfi(/6/2!/4/6/1:0)');
+    final otherChapter = BookPassage(
+        text: 'needle other',
+        chapter: 'Two',
+        chapterId: 'epubcfi(/6/2!/4/10)',
+        locator: 'epubcfi(/6/2!/4/10/1:0)');
+    store.replace(key, [old, crossing, current, otherChapter]);
+    expect(
+        store
+            .search(key, 'needle',
+                scope: PassageScope.read,
+                locator: 'epubcfi(/6/2!/4/4,/1:8,/1:9)')
+            .map((p) => p.text),
+        ['needle earlier']);
+    expect(
+        store.search(key, 'needle', scope: PassageScope.read, locator: 'bad'),
+        isEmpty);
+    expect(
+        store
+            .search(key, 'needle',
+                scope: PassageScope.chapter, locator: current.locator)
+            .map((p) => p.text),
+        containsAll(['needle earlier', 'needle crossing', 'needle current']));
+    final digest = sha256.convert(utf8.encode(crossing.text)).toString();
+    expect(store.resolve(key, crossing.locator, digest)?.text, crossing.text);
+    expect(store.resolve(key, crossing.locator, 'wrong'), isNull);
+    expect(
+        store.resolve(key, crossing.locator, digest,
+            scope: PassageScope.read, boundary: 'epubcfi(/6/2!/4/4,/1:8,/1:9)'),
+        isNull);
+    expect(
+        store
+            .resolve(key, crossing.locator, digest,
+                scope: PassageScope.read, boundary: 'epubcfi(/6/2!/4/6/1:0)')
+            ?.text,
+        crossing.text);
+  });
+
+  test('recent returns only passages before the current PDF page', () {
+    store.replace(key, [
+      _passage('prior one', 'pdf-sel:v1:p=1&s=0&e=10'),
+      _passage('prior two', 'pdf-sel:v1:p=2&s=0&e=10'),
+      _passage('current', 'pdf-sel:v1:p=3&s=0&e=10'),
+      _passage('future', 'pdf-sel:v1:p=4&s=0&e=10'),
+    ]);
+    expect(store.recent(key, 'pdf-sel:v1:p=3&s=1&e=2').map((p) => p.text),
+        ['prior two', 'prior one']);
+    expect(store.recent(key, 'unrecognized'), isEmpty);
   });
 }

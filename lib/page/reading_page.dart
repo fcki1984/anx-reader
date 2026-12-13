@@ -632,6 +632,12 @@ class ReadingPageState extends ConsumerState<ReadingPage>
             bookId: _book.id,
             bookTitle: _book.title,
             key: aiChatKey,
+            readerBook: _book,
+            currentLocator: () => epubPlayerKey.currentState?.cfi,
+            onOpenPassage: (passage) {
+              setState(() => _aiChat = null);
+              _openBookSource(passage);
+            },
             initialMessage: null,
             sendImmediate: false,
             quickPromptChips: _getAiQuickPromptChips(),
@@ -691,6 +697,12 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                       bookId: _book.id,
                       bookTitle: _book.title,
                       key: aiChatKey,
+                      readerBook: _book,
+                      currentLocator: () => epubPlayerKey.currentState?.cfi,
+                      onOpenPassage: (passage) {
+                        Navigator.pop(context);
+                        _openBookSource(passage);
+                      },
                       initialMessage: content,
                       initialQuoteContext: quoteContext,
                       sendImmediate: sendImmediate,
@@ -713,6 +725,12 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                 bookId: _book.id,
                 bookTitle: _book.title,
                 key: aiChatKey,
+                readerBook: _book,
+                currentLocator: () => epubPlayerKey.currentState?.cfi,
+                onOpenPassage: (passage) {
+                  setState(() => _aiChat = null);
+                  _openBookSource(passage);
+                },
                 initialMessage: content,
                 initialQuoteContext: quoteContext,
                 sendImmediate: sendImmediate,
@@ -732,8 +750,21 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   Future<void> _askThisBook() async {
-    final passage = await showAskBookSheet(context, _book);
-    if (!mounted || passage == null) return;
+    final passage = await showAskBookSheet(context, _book,
+        locator: epubPlayerKey.currentState?.cfi,
+        onContinue: () {
+          if (!mounted) return;
+          final existing = aiChatKey.currentState;
+          if (existing != null) {
+            existing.resumeBookChat();
+          } else {
+            showAiChat();
+          }
+        });
+    if (mounted && passage != null) await _openBookSource(passage);
+  }
+
+  Future<void> _openBookSource(BookPassage passage) async {
     hideBottomBar();
     final found = await epubPlayerKey.currentState?.showBookPassage(passage);
     if (mounted && found != true) {

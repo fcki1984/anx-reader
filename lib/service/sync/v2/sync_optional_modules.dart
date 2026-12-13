@@ -6,6 +6,7 @@ import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
@@ -304,6 +305,28 @@ class SyncOptionalModules {
     final book =
         local.bookKey != null || remote.bookKey == null ? local : remote;
     final transcript = _mergeMessages(local, remote);
+    final evidenceByMessage = <String, BookEvidence>{};
+    for (final entry in [local, remote]) {
+      final ids = _messageIds(entry);
+      for (final item in entry.evidence.entries) {
+        if (item.key < 0 || item.key >= ids.length) continue;
+        final id = ids[item.key];
+        final candidate = item.value;
+        final previous = evidenceByMessage[id];
+        if (previous == null ||
+            jsonEncode(candidate.toJson()).compareTo(
+                  jsonEncode(previous.toJson()),
+                ) <
+                0) {
+          evidenceByMessage[id] = candidate;
+        }
+      }
+    }
+    final evidence = <int, BookEvidence>{};
+    for (var i = 0; i < transcript.ids.length; i++) {
+      final citation = evidenceByMessage[transcript.ids[i]];
+      if (citation != null) evidence[i] = citation;
+    }
     final merged = latest.copyWith(
       customTitle: title,
       clearCustomTitle: title == null,
@@ -317,6 +340,7 @@ class SyncOptionalModules {
       bookTitle: book.bookTitle,
       messages: transcript.messages,
       messageParents: transcript.parents,
+      evidence: evidence,
     );
     return jsonEncode(local.toJson()) == jsonEncode(merged.toJson())
         ? local
@@ -326,8 +350,8 @@ class SyncOptionalModules {
   /// Derive stable IDs from sanitized content and parent ID, including for
   /// old transcripts. Flatten sibling branches in deterministic depth-first
   /// order, remembering only where the parent differs from the previous row.
-  static ({List<ChatMessage> messages, Map<int, int> parents}) _mergeMessages(
-      AiChatHistoryEntry local, AiChatHistoryEntry remote) {
+  static ({List<ChatMessage> messages, Map<int, int> parents, List<String> ids})
+      _mergeMessages(AiChatHistoryEntry local, AiChatHistoryEntry remote) {
     final messages = <String, ChatMessage>{};
     final children = <String, Set<String>>{};
     final drafts = <String>{};
@@ -353,12 +377,14 @@ class SyncOptionalModules {
     }
     final result = <ChatMessage>[];
     final parents = <int, int>{};
+    final resultIds = <String>[];
     final stack = <(String, int)>[('', -1)];
     while (stack.isNotEmpty) {
       final (id, parent) = stack.removeLast();
       if (id.isNotEmpty) {
         if (parent != result.length - 1) parents[result.length] = parent;
         result.add(messages[id]!);
+        resultIds.add(id);
       }
       final next = children[id];
       if (next == null) continue;
@@ -373,7 +399,20 @@ class SyncOptionalModules {
         stack.add((child, result.length - 1));
       }
     }
-    return (messages: result, parents: parents);
+    return (messages: result, parents: parents, ids: resultIds);
+  }
+
+  static List<String> _messageIds(AiChatHistoryEntry entry) {
+    final visible = _sanitizeAiEntryForSync(entry).messages;
+    final ids = <String>[];
+    for (var i = 0; i < visible.length; i++) {
+      final parentIndex = entry.messageParents[i] ?? i - 1;
+      final parent = parentIndex < 0 ? '' : ids[parentIndex];
+      ids.add(sha256
+          .convert(utf8.encode(parent + jsonEncode(visible[i].toMap())))
+          .toString());
+    }
+    return ids;
   }
 
   static AiChatHistoryEntry _sanitizeAiEntryForSync(AiChatHistoryEntry entry) {

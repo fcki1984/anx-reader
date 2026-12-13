@@ -3,6 +3,9 @@ import 'dart:async';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/book_discussion.dart';
+import 'package:anx_reader/providers/ai_chat.dart';
+import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
@@ -21,7 +24,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:langchain_core/chat_models.dart';
 
-Future<BookPassage?> showAskBookSheet(BuildContext context, Book book) =>
+Future<BookPassage?> showAskBookSheet(BuildContext context, Book book,
+        {String? locator, VoidCallback? onContinue}) =>
     showModalBottomSheet<BookPassage>(
       context: context,
       isScrollControlled: true,
@@ -30,12 +34,17 @@ Future<BookPassage?> showAskBookSheet(BuildContext context, Book book) =>
       builder: (ctx) => Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
         child: FractionallySizedBox(
-            heightFactor: .89, child: AskBookSheet(book: book)),
+            heightFactor: .89,
+            child: AskBookSheet(
+                book: book, locator: locator, onContinue: onContinue)),
       ),
     );
 
 class AskBookSheet extends ConsumerStatefulWidget {
-  const AskBookSheet({super.key, required this.book});
+  const AskBookSheet(
+      {super.key, required this.book, this.locator, this.onContinue});
+  final String? locator;
+  final VoidCallback? onContinue;
   final Book book;
   @override
   ConsumerState<AskBookSheet> createState() => _AskBookSheetState();
@@ -51,6 +60,8 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   String? _notice;
   String? _status;
   bool _isSummary = false;
+  bool _saved = false;
+  PassageScope _scope = PassageScope.whole;
   AiProvider? _provider;
   String _model = 'text-embedding-3-small';
   EmbeddingClient? _client;
@@ -222,6 +233,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     if (_scroll.hasClients) _scroll.jumpTo(0);
     setState(() {
       _isSummary = summary;
+      _saved = false;
       _status = label;
       _answer = '';
       _notice = null;
@@ -238,7 +250,6 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     final query = _query.text.trim();
     if (query.isEmpty) return;
     final l = L10n.of(context);
-    final locale = Localizations.localeOf(context).toLanguageTag();
     final id = _begin(l.bookSearching);
     try {
       if (semantic && _provider != null) {
@@ -275,9 +286,12 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
         }
       }
       final passages = local != null
-          ? await _job.search(widget.book, local, query)
-          : await _index.search(widget.book, query, semantic: _client,
-              onProgress: (count) {
+          ? await _job.search(widget.book, local, query,
+              scope: _scope, locator: widget.locator)
+          : await _index.search(widget.book, query,
+              semantic: _client,
+              scope: _scope,
+              locator: widget.locator, onProgress: (count) {
               if (_active(id))
                 setState(() => _status = '${l.bookVectors} · $count');
             });
@@ -287,10 +301,12 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       setState(() {
         _sources = passages;
         _status = null;
-        if (passages.isEmpty) _notice = l.bookNoMatches;
+        if (passages.isEmpty)
+          _notice =
+              _scope == PassageScope.whole ? l.bookNoMatches : l.bookScopeEmpty;
       });
       if (ask && passages.isNotEmpty) {
-        _generate(id, bookQuestion(query, passages, locale));
+        await _question(id, query);
       }
     } catch (e) {
       if (_active(id))
@@ -302,6 +318,78 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                   ? l.bookEmbedError
                   : l.bookIndexError;
         });
+    }
+  }
+
+  Future<void> _recap() async {
+    final l = L10n.of(context);
+    _scope = PassageScope.read;
+    _provider = null;
+    final id = _begin(l.bookSearching);
+    try {
+      final recent = await _index.recent(widget.book, widget.locator ?? '');
+      if (!_active(id)) return;
+      setState(() {
+        _sources = recent.reversed.toList();
+        if (recent.isEmpty) {
+          _status = null;
+          _notice = l.bookReadEmpty;
+        }
+      });
+      if (recent.isNotEmpty) await _question(id, l.bookRecapPrompt);
+    } catch (_) {
+      if (_active(id))
+        setState(() {
+          _status = null;
+          _notice = l.bookIndexError;
+        });
+    }
+  }
+
+  Future<void> _question(int id, String query) async {
+    final l = L10n.of(context);
+    final locale = Localizations.localeOf(context).toLanguageTag();
+    final target = resolveAiProvider(loadAiProviders(), AiScenario.book);
+    if (target == null || !target.hasValidKey || target.url.trim().isEmpty) {
+      setState(() {
+        _status = null;
+        _notice = l.aiSessionChooseModel;
+      });
+      return;
+    }
+    final turn = BookDiscussion(
+        question: query, sources: _sources, scope: _scope, target: target);
+    setState(() => _status = l.bookThinking);
+    try {
+      if (!await confirmBookQuestion(context, turn, widget.book.isPdf) ||
+          !_active(id)) return;
+      _runner = CancelableLangchainRunner();
+      final response = await turn.answer(locale, _runner!);
+      if (!_active(id)) return;
+      setState(() {
+        _answer = response.text;
+        _quotes = response.quotes;
+        _notice = switch (response.status) {
+          EvidenceStatus.insufficient => l.bookInsufficientEvidence,
+          EvidenceStatus.invalid => l.bookUnverifiedAnswer,
+          EvidenceStatus.supported => null,
+        };
+      });
+      if (response.status != EvidenceStatus.supported) return;
+      try {
+        await ref.read(aiChatProvider.future);
+        if (!_active(id)) return;
+        final saved = await ref
+            .read(aiChatProvider.notifier)
+            .saveBookAnswer(widget.book, turn, response, newTopic: true);
+        if (_active(id)) setState(() => _saved = saved != null);
+      } catch (_) {
+        if (_active(id)) setState(() => _notice = l.bookEvidenceFailed);
+      }
+    } catch (_) {
+      if (_active(id)) setState(() => _notice = l.bookAiError);
+    } finally {
+      if (_active(id)) setState(() => _status = null);
     }
   }
 
@@ -372,9 +460,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     _runner = CancelableLangchainRunner();
     var pending = '';
     _stream = aiGenerateStream([ChatMessage.humanText(prompt)],
-            ref: ref,
-            runner: _runner,
-            scenario: _isSummary ? AiScenario.summary : AiScenario.book)
+            ref: ref, runner: _runner, scenario: AiScenario.summary)
         .listen(
             (value) {
               if (!_active(id)) return;
@@ -401,19 +487,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                 });
                 return;
               }
-              setState(() {
-                _status = null;
-                if (!_isSummary) {
-                  final result = checkBookAnswer(pending, _sources);
-                  _answer = result.text;
-                  _quotes = result.quotes;
-                  _notice = switch (result.status) {
-                    EvidenceStatus.insufficient => l.bookInsufficientEvidence,
-                    EvidenceStatus.invalid => l.bookUnverifiedAnswer,
-                    EvidenceStatus.supported => null,
-                  };
-                }
-              });
+              setState(() => _status = null);
               if (onAnswer != null) {
                 try {
                   await onAnswer(_answer);
@@ -500,6 +574,43 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                     icon: const Icon(Icons.close)),
               ]),
               const SizedBox(height: 16),
+              Wrap(
+                  spacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    for (final scope in [
+                      PassageScope.whole,
+                      PassageScope.chapter,
+                      PassageScope.read
+                    ])
+                      ChoiceChip(
+                          label: Text(scopeName(l, scope, widget.book.isPdf)),
+                          selected: _scope == scope,
+                          onSelected: busy
+                              ? null
+                              : (_) {
+                                  if (scope == _scope) return;
+                                  setState(() {
+                                    _scope = scope;
+                                    if (scope != PassageScope.whole)
+                                      _provider = null;
+                                    _sources = [];
+                                    _quotes = const {};
+                                    _answer = '';
+                                    _notice = null;
+                                    _saved = false;
+                                  });
+                                }),
+                    TextButton.icon(
+                        icon: const Icon(Icons.history),
+                        label: Text(l.bookRecap),
+                        onPressed: busy ? null : _recap),
+                  ]),
+              if (_scope == PassageScope.read)
+                Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child:
+                        Text(l.bookReadHint, style: theme.textTheme.bodySmall)),
               TextField(
                   controller: _query,
                   minLines: 1,
@@ -541,12 +652,13 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                           icon: const Icon(Icons.stop_circle_outlined)),
                   ]),
               _indexControls(l, busy),
-              SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(l.bookRemoteSearch),
-                  subtitle: _provider == null ? null : Text(_provider!.title),
-                  value: _provider != null,
-                  onChanged: busy ? null : (_) => _configure()),
+              if (_scope == PassageScope.whole)
+                SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(l.bookRemoteSearch),
+                    subtitle: _provider == null ? null : Text(_provider!.title),
+                    value: _provider != null,
+                    onChanged: busy ? null : (_) => _configure()),
               if (_provider != null)
                 Align(
                     alignment: AlignmentDirectional.centerStart,
@@ -565,6 +677,18 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                 Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Text(_notice!)),
+              if (_saved)
+                Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  Text(l.bookEvidenceSaved, style: theme.textTheme.bodySmall),
+                  if (widget.onContinue != null)
+                    TextButton.icon(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          widget.onContinue!.call();
+                        },
+                        icon: const Icon(Icons.forum_outlined),
+                        label: Text(l.aiHistoryContinue)),
+                ]),
               if (_answer.isNotEmpty)
                 Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
@@ -605,12 +729,14 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                     subtitle: Text(_quotes[i] ?? p.text,
                         maxLines: 3, overflow: TextOverflow.ellipsis),
                     onTap: () => _open(p),
-                    trailing: IconButton(
-                        tooltip: widget.book.isPdf
-                            ? l.bookPageSummary
-                            : l.bookSummary,
-                        onPressed: busy ? null : () => _summarize(p),
-                        icon: const Icon(Icons.summarize_outlined)),
+                    trailing: _scope == PassageScope.read
+                        ? null
+                        : IconButton(
+                            tooltip: widget.book.isPdf
+                                ? l.bookPageSummary
+                                : l.bookSummary,
+                            onPressed: busy ? null : () => _summarize(p),
+                            icon: const Icon(Icons.summarize_outlined)),
                   ),
               ]
             ]));

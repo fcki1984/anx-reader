@@ -36,6 +36,7 @@ import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:provider/provider.dart' as provider;
 
+import 'book_sources.dart';
 import 'epub_page_curl.dart';
 
 /// Builds a valid 3-page PDF 1.4 binary with exact xref offsets:
@@ -451,5 +452,9 @@ void main() {
     },
   );
 
+  testWidgets('EPUB reading boundary and citation rebuild', (tester) async {
+    await verifyBookSources();
+    debugPrint('EPUB scoped references: PASS');
+  });
   registerPageCurlTest();
 }

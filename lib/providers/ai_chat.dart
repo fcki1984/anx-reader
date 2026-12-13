@@ -4,6 +4,9 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/ai/conversation_title.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/service/ai/book_discussion.dart';
+import 'package:anx_reader/service/book_index/book_answer.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -117,6 +120,35 @@ class AiChat extends _$AiChat {
     state = AsyncData(history);
   }
 
+  /// Only commit checked answers. Cancelled or empty lookups do not create
+  /// topics, and the retrieval prompt never becomes a user message.
+  Future<AiChatHistoryEntry?> saveBookAnswer(
+      Book book, BookDiscussion turn, CheckedAnswer answer,
+      {required bool newTopic, List<ChatMessage>? prior}) async {
+    final history = ref.read(aiHistoryProvider.notifier);
+    final sessionId = newTopic ? null : _currentSessionId;
+    final entry = sessionId == null ? null : history.findById(sessionId);
+    if (sessionId != null &&
+        (entry == null || _deletedSessionIds.contains(sessionId))) return null;
+    final saved = turn.append(
+        book: book,
+        answer: answer,
+        entry: entry,
+        history: newTopic ? const [] : prior ?? state.requireValue);
+    final before = revision;
+    await history.upsert(saved);
+    if (!newTopic &&
+        revision == before &&
+        !_deletedSessionIds.contains(saved.id)) {
+      loadHistoryEntry(saved);
+      _lastScenario = AiScenario.book;
+      _revision++;
+    }
+    if (entry == null && Prefs().autoChatTitles)
+      unawaited(generateTitle(saved));
+    return saved;
+  }
+
   Stream<List<ChatMessage>> sendMessageStream(
     String message,
     WidgetRef widgetRef,
@@ -199,7 +231,16 @@ class AiChat extends _$AiChat {
       pinned: entry?.pinned ?? false,
       archived: entry?.archived ?? false,
       fieldUpdates: entry?.fieldUpdates ?? const {},
-      messageParents: entry?.messageParents ?? const {},
+      evidence: {
+        if (entry != null)
+          for (final pair in entry.evidence.entries)
+            if (pair.key < messages.length - 1) pair.key: pair.value,
+      },
+      messageParents: {
+        if (entry != null)
+          for (final pair in entry.messageParents.entries)
+            if (pair.key < messages.length - 1) pair.key: pair.value,
+      },
       customTitle: entry?.customTitle,
     );
 

@@ -6,6 +6,9 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/service/book_index/book_passage.dart';
+import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
@@ -315,6 +318,63 @@ void main() {
     expect(container.read(aiChatProvider).requireValue.last.contentAsString,
         'Inside the drawer');
     expect(container.read(aiHistoryProvider).requireValue, entries);
+  });
+
+  testWidgets(
+      'a narrow reader reopens the last scope and keeps each source with its answer',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    testDocumentsPathOverride = '/unused';
+    addTearDown(() => testDocumentsPathOverride = null);
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final book = _catalog.resolve(_letters)!.copyWith(filePath: 'letters.epub');
+    final entry = _letters.copyWith(evidence: {
+      1: BookEvidence(scope: 'read', citations: [
+        BookCitation.match(
+            1,
+            const BookPassage(
+                text: 'Inside the drawer',
+                chapter: 'First letter',
+                locator: 'epubcfi(/6/2!/4/2/1:0)'),
+            'Inside the drawer'),
+      ]),
+    });
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        aiHistoryProvider.overrideWith((ref) => _History([entry])),
+        conversationBooksProvider.overrideWith((ref) async => _catalog),
+      ],
+      child: MaterialApp(
+        navigatorKey: navigatorKey,
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: AiChatStream(bookId: 1, bookTitle: book.title, readerBook: book),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('[1] First letter'), findsOneWidget);
+    final selector = find.byKey(const ValueKey('ai-scope'));
+    expect(find.descendant(of: selector, matching: find.text('Before here')),
+        findsOneWidget);
+    await tester.tap(selector);
+    await tester.pumpAndSettle();
+    await tester
+        .tap(find.widgetWithText(CheckedPopupMenuItem<Enum>, 'This chapter'));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: selector, matching: find.text('This chapter')),
+        findsOneWidget);
+    expect(
+        tester
+            .widget<BookEvidenceView>(find.byType(BookEvidenceView))
+            .evidence
+            .scope,
+        'read');
+    await tester.tap(find.byTooltip('New topic'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BookEvidenceView), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('open a saved chat from the toolbar, then start a new topic',

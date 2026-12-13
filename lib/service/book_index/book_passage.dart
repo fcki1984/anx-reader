@@ -1,3 +1,5 @@
+enum PassageScope { whole, chapter, read }
+
 class BookPassage {
   const BookPassage({
     required this.text,

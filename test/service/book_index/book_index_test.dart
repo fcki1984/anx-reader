@@ -69,6 +69,15 @@ void main() {
       final key = await index.ensure(book);
       final source = (await index.search(book, '燕子')).single;
       expect(
+          (await index.search(book, '燕子',
+                  scope: PassageScope.chapter,
+                  locator: source.locator,
+                  semantic: client))
+              .single
+              .text,
+          source.text);
+      expect(requests, isEmpty);
+      expect(
           (await index.chapter(key, source.locator)).first.text, source.text);
       expect(
           (await index.nearby(book, '燕子', locator: source.locator)).first.text,

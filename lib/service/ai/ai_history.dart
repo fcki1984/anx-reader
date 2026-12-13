@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -32,6 +33,7 @@ class AiChatHistoryEntry {
     this.archived = false,
     this.fieldUpdates = const {},
     this.messageParents = const {},
+    this.evidence = const {},
   });
 
   final String id;
@@ -58,6 +60,9 @@ class AiChatHistoryEntry {
   /// parent index. -1 denotes a second root.
   final Map<int, int> messageParents;
 
+  /// Citations attached to assistant messages by their transcript index.
+  final Map<int, BookEvidence> evidence;
+
   AiChatHistoryEntry copyWith({
     List<ChatMessage>? messages,
     int? updatedAt,
@@ -74,6 +79,7 @@ class AiChatHistoryEntry {
     bool? archived,
     Map<String, int>? fieldUpdates,
     Map<int, int>? messageParents,
+    Map<int, BookEvidence>? evidence,
   }) {
     return AiChatHistoryEntry(
       id: id,
@@ -90,6 +96,7 @@ class AiChatHistoryEntry {
       archived: archived ?? this.archived,
       fieldUpdates: fieldUpdates ?? this.fieldUpdates,
       messageParents: messageParents ?? this.messageParents,
+      evidence: evidence ?? this.evidence,
       bookTitle: bookTitle ?? this.bookTitle,
       customTitle: clearCustomTitle ? null : (customTitle ?? this.customTitle),
     );
@@ -117,6 +124,11 @@ class AiChatHistoryEntry {
         'messageParents': {
           for (final pair in messageParents.entries)
             pair.key.toString(): pair.value,
+        },
+      if (evidence.isNotEmpty)
+        'evidence': {
+          for (final pair in evidence.entries)
+            pair.key.toString(): pair.value.toJson(),
         },
       if (bookTitle != null && bookTitle!.isNotEmpty) 'bookTitle': bookTitle,
       if (customTitle != null && customTitle!.isNotEmpty)
@@ -163,6 +175,7 @@ class AiChatHistoryEntry {
     final generated = json['generatedTitle']?.toString().trim();
     final key = json['bookKey']?.toString().trim();
     final parents = <int, int>{};
+    final evidence = <int, BookEvidence>{};
     if (json['messageParents'] is Map) {
       for (final pair in (json['messageParents'] as Map).entries) {
         final index = int.tryParse(pair.key.toString());
@@ -174,6 +187,26 @@ class AiChatHistoryEntry {
             parent >= -1 &&
             parent < index) {
           parents[index] = parent;
+        }
+      }
+    }
+    if (json['evidence'] is Map) {
+      for (final pair in (json['evidence'] as Map).entries) {
+        final index = int.tryParse(pair.key.toString());
+        if (index == null ||
+            index < 0 ||
+            index >= messages.length ||
+            messages[index] is! AIChatMessage ||
+            pair.value is! Map) {
+          continue;
+        }
+        try {
+          final raw = (pair.value as Map).map(
+            (key, value) => MapEntry(key.toString(), value),
+          );
+          evidence[index] = BookEvidence.fromJson(raw);
+        } catch (_) {
+          // Ignore malformed citation metadata while retaining the transcript.
         }
       }
     }
@@ -200,6 +233,7 @@ class AiChatHistoryEntry {
             if (pair.value is int) pair.key.toString(): pair.value as int,
       },
       messageParents: parents,
+      evidence: evidence,
       bookTitle:
           (rawBookTitle == null || rawBookTitle.isEmpty) ? null : rawBookTitle,
       customTitle: (rawCustomTitle == null || rawCustomTitle.isEmpty)
@@ -420,6 +454,16 @@ class AiHistoryStore {
           messageParents: {
             for (final pair in existing.messageParents.entries)
               if (pair.key < compactEntry.messages.length) pair.key: pair.value,
+          },
+          evidence: {
+            for (final pair in existing.evidence.entries)
+              if (pair.key < compactEntry.messages.length &&
+                  pair.key < existing.messages.length &&
+                  existing.messages[pair.key] == compactEntry.messages[pair.key] &&
+                  pair.key > 0 &&
+                  existing.messages[pair.key - 1] == compactEntry.messages[pair.key - 1])
+                pair.key: pair.value,
+            ...compactEntry.evidence,
           },
         );
       } else {

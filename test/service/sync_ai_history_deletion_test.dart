@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
@@ -254,6 +255,93 @@ void main() {
     expect(reset.customTitle, isNull);
     expect(reset.archived, isFalse);
     expect(reset.pinned, isTrue);
+  });
+
+  test('citations stay attached to their assistant messages across branches',
+      () async {
+    final citationA = BookEvidence(scope: 'chapter', citations: [
+      BookCitation(
+          number: 1,
+          locator: 'epubcfi(/6/2)',
+          digest: List.filled(64, 'a').join(),
+          chapter: 'A',
+          start: 4,
+          end: 9),
+    ]);
+    final citationB = BookEvidence(scope: 'read', citations: [
+      BookCitation(
+          number: 1,
+          locator: 'epubcfi(/6/4)',
+          digest: List.filled(64, 'b').join(),
+          chapter: 'B',
+          start: 10,
+          end: 14),
+    ]);
+    final shared = _entry('cited', 1).copyWith(messages: [
+      ChatMessage.humanText('Start'),
+      ChatMessage.ai('Shared'),
+    ]);
+    await AiHistoryStore.upsertEntry(shared);
+    await sync('a');
+    await sync('b');
+    select('a');
+    await AiHistoryStore.upsertEntry(shared.copyWith(updatedAt: 2, messages: [
+      ...shared.messages,
+      ChatMessage.humanText('A?'),
+      ChatMessage.ai('A!')
+    ], evidence: {
+      3: citationA
+    }));
+    select('b');
+    await AiHistoryStore.upsertEntry(shared.copyWith(updatedAt: 3, messages: [
+      ...shared.messages,
+      ChatMessage.humanText('B?'),
+      ChatMessage.ai('B!')
+    ], evidence: {
+      3: citationB
+    }));
+    await sync('a');
+    server.failUpload = true;
+    await expectLater(sync('b'), throwsA(isA<SocketException>()));
+    server.failUpload = false;
+    await sync('b');
+    final merged = (await AiHistoryStore.readHistory()).single;
+    final positions = <String, int>{
+      for (var i = 0; i < merged.messages.length; i++)
+        merged.messages[i].contentAsString: i,
+    };
+    expect(merged.evidence[positions['A!']]?.toJson(), citationA.toJson(),
+        reason:
+            '${merged.messages.map((m) => m.contentAsString)} ${merged.evidence}');
+    expect(merged.evidence[positions['B!']]?.toJson(), citationB.toJson(),
+        reason:
+            '${merged.messages.map((m) => m.contentAsString)} ${merged.evidence}');
+    final encoded = jsonEncode(server.payload('b'));
+    expect(encoded, contains('epubcfi(/6/2)'));
+    expect(encoded, contains('epubcfi(/6/4)'));
+    expect(encoded, isNot(contains('source passage text')));
+    await sync('a');
+    await sync('b');
+    expect(
+      (await AiHistoryStore.readHistory())
+          .single
+          .evidence
+          .map((key, value) => MapEntry(key, value.toJson())),
+      merged.evidence.map((key, value) => MapEntry(key, value.toJson())),
+    );
+  });
+
+  test('legacy and malformed evidence cannot damage a history entry', () {
+    final current = _entry('evidence-json', 5);
+    final legacy = AiChatHistoryEntry.fromSyncJson(current.toJson());
+    expect(legacy.evidence, isEmpty);
+    final raw = current.toJson()
+      ..['messages'] = [ChatMessage.humanText('q').toMap()]
+      ..['evidence'] = {
+        '0': {'scope': 'unknown', 'citations': []},
+        '8': {}
+      };
+    expect(AiChatHistoryEntry.fromSyncJson(raw).evidence, isEmpty);
   });
 
   test('AI answer cache limit does not trim local or remote history', () async {
