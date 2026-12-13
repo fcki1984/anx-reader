@@ -100,6 +100,7 @@ class BookDiscussion {
       this.previous,
       this.previousAnswer,
       this.task,
+      this.retelling,
       this.recall,
       this.highlight,
       this.selections});
@@ -111,6 +112,7 @@ class BookDiscussion {
   final String? previous;
   final String? previousAnswer;
   final ReadingTask? task;
+  final String? retelling;
   final RecallQuery? recall;
   final String? highlight;
   final List<String>? selections;
@@ -148,8 +150,8 @@ class BookDiscussion {
     return hits;
   }
 
-  Future<CheckedAnswer> answer(
-      String locale, CancelableLangchainRunner runner) async {
+  Future<CheckedAnswer> answer(String locale, CancelableLangchainRunner runner,
+      {String Function(FeedbackKind)? feedbackLabel}) async {
     if (sources.isEmpty) throw const NoBookText();
     if (recall != null && scope != PassageScope.read) {
       throw StateError('Recall requires a verified reading boundary');
@@ -157,6 +159,7 @@ class BookDiscussion {
     final prompt = bookQuestion(question, sources, locale,
         recall: recall,
         task: task,
+        retelling: retelling,
         highlight: highlight,
         previousQuestion: previous,
         previousAnswer: previousAnswer,
@@ -168,7 +171,11 @@ class BookDiscussion {
             route: AiRoute(providerId: target.id, model: target.model))
         .last;
     return checkBookAnswer(splitReasoningEnvelope(raw).answerContent, sources,
-        selections: selections, recall: recall);
+        selections: selections,
+        recall: recall,
+        task: task,
+        retelling: retelling,
+        feedbackLabel: feedbackLabel);
   }
 
   AiChatHistoryEntry append({

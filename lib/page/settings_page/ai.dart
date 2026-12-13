@@ -304,7 +304,25 @@ class _AISettingsState extends ConsumerState<AISettings> {
         ],
       ),
       SettingsSection(
-        title: Text(L10n.of(context).settingsAiPrompt),
+        title: Row(children: [
+          Flexible(child: Text(l10n.settingsAiPrompt)),
+          IconButton(
+              tooltip: l10n.guideHelp,
+              icon: const Icon(Icons.info_outline, size: 19),
+              onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: Text(l10n.guideHelp),
+                      content: SingleChildScrollView(
+                          child: Text('${l10n.guideTips}\n\n${l10n.guideExample}')),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: Text(MaterialLocalizations.of(ctx).okButtonLabel))
+                      ],
+                    ),
+                  ))
+        ]),
         tiles: [
           promptTile,
         ],

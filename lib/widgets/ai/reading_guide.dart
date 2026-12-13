@@ -1,4 +1,6 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/page/reading_page.dart' show epubPlayerKey;
@@ -17,11 +19,17 @@ class ReadingGuidePanel extends ConsumerStatefulWidget {
       required this.book,
       required this.locator,
       required this.busy,
+      this.selection,
+      this.retellFocus,
+      this.onEdit,
       required this.onAsk,
       required this.onReset});
   final Book book;
   final String locator;
   final bool busy;
+  final AiReadingQuoteContext? selection;
+  final FocusNode? retellFocus;
+  final VoidCallback? onEdit;
   final ValueChanged<GuideRequest> onAsk;
   final VoidCallback onReset;
 
@@ -31,11 +39,13 @@ class ReadingGuidePanel extends ConsumerStatefulWidget {
 
 class _ReadingGuidePanelState extends ConsumerState<ReadingGuidePanel>
     with AutomaticKeepAliveClientMixin {
-  late ReadingTask _task =
-      widget.locator.isEmpty || widget.book.readingPercentage == 0
-          ? ReadingTask.plan
-          : ReadingTask.explain;
-  PassageScope _range = PassageScope.read;
+  late ReadingTask _task = widget.selection == null &&
+          (widget.locator.isEmpty || widget.book.readingPercentage == 0)
+      ? ReadingTask.plan
+      : ReadingTask.explain;
+  late PassageScope _range =
+      widget.selection == null ? PassageScope.read : PassageScope.chapter;
+  bool get _reading => _task != ReadingTask.retell && _task != ReadingTask.plan;
   PassageScope get _scope =>
       _task == ReadingTask.plan ? PassageScope.whole : _range;
   late Future<GuideMaterial> _material = _load();
@@ -51,7 +61,8 @@ class _ReadingGuidePanelState extends ConsumerState<ReadingGuidePanel>
   bool get wantKeepAlive => true;
 
   Future<GuideMaterial> _load() =>
-      loadGuide(widget.book, widget.locator, _scope);
+      loadGuide(widget.book, widget.locator, _scope,
+          selection: widget.selection?.selectedText);
 
   @override
   void dispose() {
@@ -85,7 +96,8 @@ class _ReadingGuidePanelState extends ConsumerState<ReadingGuidePanel>
       _failed = false;
     });
     try {
-      final saved = await saveRetelling(widget.book, p, note, draft);
+      final saved = await saveRetelling(widget.book, p, note, draft,
+          selection: widget.selection);
       if (!mounted) return;
       ref.invalidate(bookNotesControllerProvider(widget.book));
       final player = epubPlayerKey.currentState;
@@ -107,13 +119,16 @@ class _ReadingGuidePanelState extends ConsumerState<ReadingGuidePanel>
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Wrap(spacing: 6, children: [
         for (final (task, label) in [
-          (ReadingTask.plan, l.guidePlan),
-          (ReadingTask.explain, l.guideResume),
+          if (widget.selection == null) (ReadingTask.plan, l.guidePlan),
+          (
+            ReadingTask.explain,
+            widget.selection == null ? l.guideResume : l.guideSelection
+          ),
           (ReadingTask.retell, l.guideReflect)
         ])
           ChoiceChip(
               label: Text(label),
-              selected: _task == task,
+              selected: task == ReadingTask.explain ? _reading : _task == task,
               showCheckmark: false,
               onSelected: _locked
                   ? null
@@ -122,7 +137,9 @@ class _ReadingGuidePanelState extends ConsumerState<ReadingGuidePanel>
                     }),
       ]),
       const SizedBox(height: 8),
-      if (_task == ReadingTask.plan) ...[
+      if (widget.selection != null)
+        Text(l.guideSelectionHint, style: style.bodySmall)
+      else if (_task == ReadingTask.plan) ...[
         Text(l.guidePlanLocal, style: style.bodyLarge),
         const SizedBox(height: 6),
         Text(l.guidePlanScope, style: style.bodySmall),
@@ -163,9 +180,11 @@ class _ReadingGuidePanelState extends ConsumerState<ReadingGuidePanel>
                       : l.bookIndexError));
             final data = snapshot.data!;
             if (data.passages.isEmpty)
-              return Text(_scope == PassageScope.read
-                  ? l.bookReadEmpty
-                  : l.bookScopeEmpty);
+              return Text(widget.selection != null
+                  ? l.guideSelectionMissing
+                  : _scope == PassageScope.read
+                      ? l.bookReadEmpty
+                      : l.bookScopeEmpty);
             return _content(data, l);
           })
     ]);
@@ -185,8 +204,28 @@ class _ReadingGuidePanelState extends ConsumerState<ReadingGuidePanel>
     final passages = focus == null ? data.passages : [data.notes[focus]!];
     final anchor = _scope == PassageScope.read ? passages.last : passages.first;
     final draft = _drafts[_task]!;
+    final selected = widget.selection?.selectedText ?? focus?.content;
+    final templates = Prefs()
+        .userPrompts
+        .where((p) => p.enabled && p.content.trim().isNotEmpty)
+        .toList();
     final (hint, action, prompt) = switch (_task) {
       ReadingTask.plan => (l.guidePlanHint, l.guidePlanAsk, l.guidePlanPrompt),
+      ReadingTask.concept => (
+          l.guideConceptHint,
+          l.guideConcept,
+          l.guideConceptPrompt
+        ),
+      ReadingTask.argument => (
+          l.guideArgumentHint,
+          l.guideArgument,
+          l.guideArgumentPrompt
+        ),
+      ReadingTask.challenge => (
+          l.guideChallengeHint,
+          l.guideChallenge,
+          l.guideChallengePrompt
+        ),
       ReadingTask.explain => (
           l.guideExplainHint,
           l.guideExplainAsk,
@@ -226,15 +265,22 @@ class _ReadingGuidePanelState extends ConsumerState<ReadingGuidePanel>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                          '${focus != null ? l.guideExcerpt : _scope == PassageScope.read ? l.guideBefore : l.guideNear} · ${anchor.chapter}',
+                          '${selected != null ? l.guideExcerpt : _scope == PassageScope.read ? l.guideBefore : l.guideNear} · ${anchor.chapter}',
                           style: theme.textTheme.titleSmall
                               ?.copyWith(color: theme.colorScheme.primary)),
                       const SizedBox(height: 6),
-                      Text(focus?.content ?? _preview(anchor.text),
-                          maxLines: 5,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium
-                              ?.copyWith(height: 1.55)),
+                      if (_task == ReadingTask.retell)
+                        ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          title: Text(l.bookSources),
+                          children: [SelectableText(selected ?? anchor.text)],
+                        )
+                      else
+                        Text(selected ?? _preview(anchor.text),
+                            maxLines: 5,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium
+                                ?.copyWith(height: 1.55)),
                       TextButton(
                           onPressed: _locked
                               ? null
@@ -277,18 +323,87 @@ class _ReadingGuidePanelState extends ConsumerState<ReadingGuidePanel>
               ]),
       ],
       const SizedBox(height: 12),
+      if (_reading) ...[
+        Wrap(spacing: 6, children: [
+          for (final (task, name) in [
+            (ReadingTask.explain, l.guidePlain),
+            (ReadingTask.concept, l.guideConcept),
+            (ReadingTask.argument, l.guideArgument),
+            (ReadingTask.challenge, l.guideChallenge)
+          ])
+            ChoiceChip(
+              label: Text(name),
+              selected: _task == task,
+              showCheckmark: false,
+              onSelected: _locked
+                  ? null
+                  : (value) {
+                      if (value) _switch(task: task);
+                    },
+            ),
+          if (templates.isNotEmpty)
+            ActionChip(
+              avatar: const Icon(Icons.add, size: 17),
+              label: Text(l.guideTemplates),
+              onPressed: _locked
+                  ? null
+                  : () async {
+                      final value = await showModalBottomSheet<String>(
+                        context: context,
+                        useSafeArea: true,
+                        builder: (ctx) => SafeArea(
+                            child: ListView(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.all(16),
+                          children: [
+                            Text(l.guideTemplates,
+                                style: theme.textTheme.titleLarge),
+                            Text(l.guideTips, style: theme.textTheme.bodySmall),
+                            for (final p in templates)
+                              ListTile(
+                                title: Text(p.name),
+                                subtitle: Text(p.content,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis),
+                                onTap: () => Navigator.pop(ctx, p.content),
+                              )
+                          ],
+                        )),
+                      );
+                      if (!mounted || value == null) return;
+                      widget.onEdit?.call();
+                      setState(() {
+                        draft.text = [draft.text.trimRight(), value.trim()]
+                            .where((s) => s.isNotEmpty)
+                            .join('\n');
+                        draft.selection =
+                            TextSelection.collapsed(offset: draft.text.length);
+                      });
+                    },
+            ),
+        ]),
+        const SizedBox(height: 8),
+      ],
+      if (_task == ReadingTask.retell)
+        Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(l.guideFeedbackHint, style: theme.textTheme.bodySmall)),
       TextField(
           key: ValueKey(_task),
+          focusNode: _task == ReadingTask.retell ? widget.retellFocus : null,
           controller: draft,
           enabled: !_locked,
           minLines: _task == ReadingTask.retell ? 3 : 1,
           maxLines: 6,
           decoration: InputDecoration(
               hintText: hint, border: const OutlineInputBorder()),
-          onChanged: (_) => setState(() {
-                _saved = false;
-                _failed = false;
-              })),
+          onChanged: (_) {
+            widget.onEdit?.call();
+            setState(() {
+              _saved = false;
+              _failed = false;
+            });
+          }),
       const SizedBox(height: 10),
       Wrap(spacing: 8, children: [
         FilledButton.icon(
@@ -304,7 +419,7 @@ class _ReadingGuidePanelState extends ConsumerState<ReadingGuidePanel>
                       question: input.isEmpty ? prompt : '$prompt\n$input',
                       input: input,
                       passages: passages,
-                      highlight: focus?.content
+                      highlight: selected
                     ));
                   }),
         if (_task == ReadingTask.retell && !widget.book.isPdf)

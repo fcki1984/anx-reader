@@ -37,6 +37,7 @@ typedef ReadingComparison = ({BookNote note, AiReadingQuoteContext current});
 Future<BookPassage?> showAskBookSheet(BuildContext context, Book book,
         {String? locator,
         String? recallTerm,
+        AiReadingQuoteContext? selection,
         VoidCallback? onContinue,
         VoidCallback? onDiscussions,
         ReadingComparison? comparison}) =>
@@ -53,6 +54,7 @@ Future<BookPassage?> showAskBookSheet(BuildContext context, Book book,
                 book: book,
                 locator: locator,
                 recallTerm: recallTerm,
+                selection: selection,
                 onContinue: onContinue,
                 onDiscussions: onDiscussions,
                 comparison: comparison)),
@@ -65,12 +67,14 @@ class AskBookSheet extends ConsumerStatefulWidget {
       required this.book,
       this.locator,
       this.recallTerm,
+      this.selection,
       this.onContinue,
       this.onDiscussions,
       this.comparison});
   final ReadingComparison? comparison;
   final String? locator;
   final String? recallTerm;
+  final AiReadingQuoteContext? selection;
   final VoidCallback? onContinue;
   final VoidCallback? onDiscussions;
   final Book book;
@@ -80,6 +84,7 @@ class AskBookSheet extends ConsumerStatefulWidget {
 
 class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   final _query = TextEditingController();
+  final _retellFocus = FocusNode();
   final _guideResult = GlobalKey();
   final _scroll = ScrollController();
   final _index = BookIndex.instance;
@@ -109,6 +114,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   void initState() {
     super.initState();
     if (widget.comparison != null) return;
+    if (widget.selection != null) _previousScope = _scope;
     if (widget.recallTerm != null) {
       _previousScope = _scope;
       _recall = true;
@@ -203,6 +209,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     _job.removeListener(_jobChanged);
     _stop();
     _query.dispose();
+    _retellFocus.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -371,7 +378,9 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
         _sources = sources;
       });
       await _question(id, request.question,
-          task: request.task, highlight: request.highlight);
+          task: request.task,
+          highlight: request.highlight,
+          retelling: request.task == ReadingTask.retell ? request.input : null);
       _revealResult(id);
     } catch (_) {
       if (_active(id))
@@ -523,7 +532,10 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   }
 
   Future<void> _question(int id, String query,
-      {ReadingTask? task, String? highlight, RecallQuery? recall}) async {
+      {ReadingTask? task,
+      String? highlight,
+      RecallQuery? recall,
+      String? retelling}) async {
     final l = L10n.of(context);
     final locale = Localizations.localeOf(context).toLanguageTag();
     final target = resolveAiProvider(loadAiProviders(), AiScenario.book);
@@ -536,6 +548,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     }
     final turn = BookDiscussion(
         task: task,
+        retelling: retelling,
         recall: recall,
         highlight: highlight,
         question: query,
@@ -553,7 +566,13 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       if (!await confirmBookQuestion(context, turn, widget.book.isPdf) ||
           !_active(id)) return;
       _runner = CancelableLangchainRunner();
-      final response = await turn.answer(locale, _runner!);
+      final response = await turn.answer(locale, _runner!,
+          feedbackLabel: (kind) => switch (kind) {
+                FeedbackKind.match => l.guideMatch,
+                FeedbackKind.revise => l.guideRevise,
+                FeedbackKind.missing => l.guideMissing,
+                FeedbackKind.question => l.guideQuestion,
+              });
       if (!_active(id)) return;
       setState(() {
         _answer = response.text;
@@ -689,8 +708,10 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
             });
   }
 
-  void _open(int index) {
-    final citation = _citations.where((c) => c.number == index + 1).firstOrNull;
+  void _open(int index, {int? claim}) {
+    final citation = claim != null && claim < _citations.length
+        ? _citations[claim]
+        : _citations.where((c) => c.number == index + 1).firstOrNull;
     if (citation == null) {
       Navigator.pop(context, _sources[index]);
       return;
@@ -794,6 +815,21 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                 else
                   ReadingGuidePanel(
                       book: widget.book,
+                      selection: widget.selection,
+                      retellFocus: _retellFocus,
+                      onEdit: () {
+                        if (_answer.isEmpty &&
+                            _sources.isEmpty &&
+                            _notice == null) return;
+                        setState(() {
+                          _answer = '';
+                          _sources = [];
+                          _quotes = const {};
+                          _citations = const [];
+                          _saved = false;
+                          _notice = null;
+                        });
+                      },
                       locator: widget.locator ?? '',
                       busy: busy,
                       onAsk: _askGuide,
@@ -990,7 +1026,8 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                                   WidgetSpan(
                                       alignment: PlaceholderAlignment.middle,
                                       child: InkWell(
-                                        onTap: () => _open(part.index!),
+                                        onTap: () => _open(part.index!,
+                                            claim: part.claim),
                                         child: Padding(
                                             padding: const EdgeInsets.symmetric(
                                                 horizontal: 4, vertical: 2),
@@ -1003,6 +1040,22 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                                       )),
                             ]),
                             style: theme.textTheme.bodyLarge)),
+              if (_inGuide &&
+                  _answer.isNotEmpty &&
+                  _retellFocus.context != null)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.edit_outlined),
+                    label: Text(l.guideRetry),
+                    onPressed: () {
+                      _retellFocus.requestFocus();
+                      final field = _retellFocus.context;
+                      if (field != null)
+                        Scrollable.ensureVisible(field, alignment: .4);
+                    },
+                  ),
+                ),
               if (pair != null && !busy)
                 Align(
                     alignment: AlignmentDirectional.centerStart,

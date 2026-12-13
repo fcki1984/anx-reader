@@ -129,6 +129,11 @@ class BookIndex {
     }
   }
 
+  Future<BookPassage?> selection(Book book, String locator, String text) async {
+    final key = await ensure(book);
+    return _withStore((store) => store.selection(key, locator, text));
+  }
+
   Future<List<BookPassage>> comparison(
       Book book,
       ({String locator, String text}) earlier,

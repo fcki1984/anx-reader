@@ -536,6 +536,14 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
         child: InlineCompanion(
           book: player.book,
           quote: widget.quote.copyWith(existingNoteId: _noteId),
+          onReadSelection: widget.footnote || !BookIndex.supports(player.book)
+              ? null
+              : (quote) {
+                  final reader = readingPageKey.currentState;
+                  if (reader == null) return;
+                  widget.onClose();
+                  reader.readSelection(quote);
+                },
           onRecall: widget.footnote || !BookIndex.supports(player.book)
               ? null
               : (quote) {

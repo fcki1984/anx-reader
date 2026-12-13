@@ -23,8 +23,16 @@ typedef GuideRequest = ({
   String? highlight,
 });
 
-Future<GuideMaterial> loadGuide(
-    Book book, String locator, PassageScope scope) async {
+Future<GuideMaterial> loadGuide(Book book, String locator, PassageScope scope,
+    {String? selection}) async {
+  if (selection != null) {
+    final p = await BookIndex.instance.selection(book, locator, selection);
+    return (
+      passages: [if (p != null) p],
+      notes: <BookNote, BookPassage>{},
+      notesUnavailable: false
+    );
+  }
   final notes = <int, BookNote>{};
   var unavailable = false;
   if (scope != PassageScope.whole && !book.isPdf) {
@@ -70,21 +78,26 @@ Future<List<BookPassage>> guideSources(
 }
 
 Future<BookNote> saveRetelling(
-    Book book, BookPassage passage, BookNote? focus, String draft) async {
+    Book book, BookPassage passage, BookNote? focus, String draft,
+    {AiReadingQuoteContext? selection}) async {
   final text = draft.trim();
-  if (book.isPdf || text.isEmpty || focus != null && focus.bookId != book.id) {
+  if (book.isPdf ||
+      text.isEmpty ||
+      focus != null && focus.bookId != book.id ||
+      selection != null && selection.bookId != book.id) {
     throw ArgumentError('An EPUB passage and a retelling are required');
   }
   if (focus != null && ReadingQuestion.isQuestion(focus)) {
     return ReadingQuestion.reflect(focus, text);
   }
   return editSelectionNote(
-      AiReadingQuoteContext(
-        bookId: book.id,
-        cfi: focus?.cfi ?? passage.locator,
-        selectedText: focus?.content ?? passage.text,
-        chapterTitle: focus?.chapter ?? passage.chapter,
-      ), (latest) {
+      selection ??
+          AiReadingQuoteContext(
+            bookId: book.id,
+            cfi: focus?.cfi ?? passage.locator,
+            selectedText: focus?.content ?? passage.text,
+            chapterTitle: focus?.chapter ?? passage.chapter,
+          ), (latest) {
     if (focus != null && latest.id != focus.id) {
       throw StateError('Note changed');
     }

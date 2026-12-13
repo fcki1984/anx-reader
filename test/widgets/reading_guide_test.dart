@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:anx_reader/models/user_prompt.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/dao/book_note.dart';
@@ -159,6 +160,86 @@ void main() {
     await wait(t);
   }
 
+  test('a highlighted excerpt must match this location with no fallback',
+      () async {
+    final missing = await loadGuide(book, before.locator, PassageScope.chapter,
+        selection: later.text);
+    expect(missing.passages, isEmpty);
+    final data = await loadGuide(book, before.locator, PassageScope.chapter,
+        selection: 'old letter');
+    expect(data.passages.single.locator, before.locator);
+    expect(data.notes, isEmpty);
+    final result = await guideSources(book, before.locator, (
+      task: ReadingTask.argument,
+      scope: PassageScope.chapter,
+      question: 'Midnight?',
+      input: 'midnight',
+      passages: data.passages,
+      highlight: 'old letter'
+    ));
+    expect(result.single.text, isNot(contains('midnight')));
+  });
+
+  testWidgets(
+      'close reading offers editable templates, no tools and distinct drafts',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(320, 680));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final now = DateTime.now();
+    Prefs().userPrompts = [
+      for (final enabled in [true, false])
+        UserPrompt(
+            id: enabled.toString(),
+            name: enabled ? 'Find a limit' : 'Disabled action',
+            content: 'Which condition matters?',
+            enabled: enabled,
+            allowTool: true,
+            order: 0,
+            createdAt: now,
+            updatedAt: now)
+    ];
+    final calls = <GuideRequest>[];
+    final selection = AiReadingQuoteContext(
+        bookId: book.id, cfi: before.locator, selectedText: 'old letter');
+    await t.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('en'),
+            home: Scaffold(
+                body: SingleChildScrollView(
+                    child: ReadingGuidePanel(
+                        book: book,
+                        locator: before.locator,
+                        selection: selection,
+                        busy: false,
+                        onAsk: calls.add,
+                        onReset: () {}))))));
+    await wait(t);
+    expect(find.text('old letter'), findsOneWidget);
+    expect(find.text('Before reading'), findsNothing);
+    await tap(t, 'Trace the argument');
+    await t.enterText(find.byType(TextField), 'How?');
+    await tap(t, 'Insert a template');
+    expect(find.text('Disabled action'), findsNothing);
+    await tap(t, 'Find a limit');
+    await tap(t, 'Explain a concept');
+    expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    await tap(t, 'Trace the argument');
+    expect(calls, isEmpty);
+    final run = find.widgetWithText(FilledButton, 'Trace the argument');
+    await t.ensureVisible(run);
+    await t.pumpAndSettle();
+    await t.tap(run);
+    expect(calls.single.input, 'How?\nWhich condition matters?');
+    expect(calls.single.task, ReadingTask.argument);
+    expect(calls.single.highlight, 'old letter');
+    expect(calls.single.passages.single.locator, before.locator);
+    await tap(t, 'Retell');
+    expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+  });
   testWidgets(
       'a narrow screen supports offline planning, return, retelling and saving',
       (t) async {

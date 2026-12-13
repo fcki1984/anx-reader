@@ -40,6 +40,7 @@ class InlineCompanion extends ConsumerStatefulWidget {
     this.onNoteSaved,
     this.onCompareQuestions,
     this.onRecall,
+    this.onReadSelection,
     this.loadNearby,
     this.generate,
   });
@@ -52,6 +53,7 @@ class InlineCompanion extends ConsumerStatefulWidget {
   final ValueChanged<BookNote>? onNoteSaved;
   final ValueChanged<AiReadingQuoteContext>? onCompareQuestions;
   final ValueChanged<AiReadingQuoteContext>? onRecall;
+  final ValueChanged<AiReadingQuoteContext>? onReadSelection;
   final Future<List<String>> Function()? loadNearby;
   final Stream<String> Function(List<ChatMessage>)? generate;
 
@@ -291,6 +293,14 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
               ],
             ),
             Wrap(children: [
+              if (widget.onReadSelection != null && widget.quote.hasText)
+                TextButton.icon(
+                    onPressed: _busy || _saving
+                        ? null
+                        : () => widget.onReadSelection!(widget.quote
+                            .copyWith(existingNoteId: _savedNoteId)),
+                    icon: const Icon(Icons.menu_book_outlined, size: 18),
+                    label: Text(l10n.guideSelection)),
               if (widget.onCompareQuestions != null)
                 TextButton.icon(
                   onPressed: _busy || _saving
