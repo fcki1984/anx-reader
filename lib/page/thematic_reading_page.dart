@@ -19,9 +19,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class ThematicReadingPage extends ConsumerStatefulWidget {
-  const ThematicReadingPage({super.key, this.record, this.fromChat = false});
+  const ThematicReadingPage(
+      {super.key,
+      this.record,
+      this.fromChat = false,
+      this.fromLibrary = false});
   final TopicRecord? record;
   final bool fromChat;
+  final bool fromLibrary;
   @override
   ConsumerState<ThematicReadingPage> createState() =>
       _ThematicReadingPageState();
@@ -64,6 +69,7 @@ class _ThematicReadingPageState extends ConsumerState<ThematicReadingPage> {
   String? _restoreInfo;
   String? _chatId;
   AiChatHistoryEntry? _previous;
+  bool get _canSave => _hasPair && _question.text.trim().isNotEmpty;
   bool get _hasPair => _sides.every((s) => s.found != null);
   final _result = GlobalKey();
   final _passages = GlobalKey();
@@ -150,12 +156,15 @@ class _ThematicReadingPageState extends ConsumerState<ThematicReadingPage> {
         side.missingTitle = selection.book.title;
         partial = true;
       }
-      _onDevice = !citedOnly;
+      _onDevice = !citedOnly && !widget.fromLibrary;
+      _edited = widget.fromLibrary && _hasPair;
       _restoreInfo = partial
           ? l.topicPartial
           : citedOnly
               ? l.topicCitedOnly
-              : l.topicRestored;
+              : widget.fromLibrary
+                  ? l.libraryImported
+                  : l.topicRestored;
       if (_chatId != null) {
         final history = await AiHistoryStore.readHistory();
         if (!mounted) return;
@@ -173,7 +182,7 @@ class _ThematicReadingPageState extends ConsumerState<ThematicReadingPage> {
   }
 
   Future<bool> _saveRound() async {
-    if (!_hasPair || _saving) return false;
+    if (!_canSave || _saving) return false;
     final l = L10n.of(context);
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _saving = true);
@@ -221,7 +230,7 @@ class _ThematicReadingPageState extends ConsumerState<ThematicReadingPage> {
               TextButton(
                   onPressed: () => Navigator.pop(ctx, 'discard'),
                   child: Text(l.topicDiscard)),
-              if (_hasPair && !_busy)
+              if (_canSave && !_busy)
                 FilledButton(
                     onPressed: () => Navigator.pop(ctx, 'save'),
                     child: Text(l.topicSaveRound)),
@@ -419,7 +428,8 @@ class _ThematicReadingPageState extends ConsumerState<ThematicReadingPage> {
         _sides.every((s) => s.book != null) && _question.text.trim().isNotEmpty;
     final results =
         !_searching && _sides.any((s) => s.found != null || s.error != null);
-    final compare = _hasPair && _sides.every((s) => s.selected.isNotEmpty);
+    final compare =
+        ready && _hasPair && _sides.every((s) => s.selected.isNotEmpty);
     return PopScope<void>(
         canPop: !_edited && !_saving,
         onPopInvokedWithResult: (popped, _) {
@@ -459,7 +469,15 @@ class _ThematicReadingPageState extends ConsumerState<ThematicReadingPage> {
                                           labelText: l.topicQuestion,
                                           hintText: l.topicExample,
                                           border: const OutlineInputBorder()),
-                                      onChanged: (_) => setState(_reset)),
+                                      onChanged: (_) => setState(() {
+                                            final keep = _hasPair &&
+                                                _terms &&
+                                                _sides.every((s) => s.term.text
+                                                    .trim()
+                                                    .isNotEmpty);
+                                            _reset(search: !keep);
+                                            if (keep) _edited = true;
+                                          })),
                                   const SizedBox(height: 12),
                                   for (final side in _sides)
                                     Card.filled(
@@ -640,7 +658,7 @@ class _ThematicReadingPageState extends ConsumerState<ThematicReadingPage> {
                 ?.copyWith(color: theme.colorScheme.primary))
       else
         OutlinedButton.icon(
-            onPressed: !_busy && _hasPair
+            onPressed: !_busy && _canSave
                 ? () async {
                     if (!await _saveRound()) _reveal(_result);
                   }

@@ -16,6 +16,7 @@ import 'package:anx_reader/page/book_player/pdf/pdf_reading_page.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart';
 import 'package:anx_reader/service/pdf/pdf_import_service.dart';
+import 'package:anx_reader/service/book_index/library_search.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:anx_reader/service/network/http_proxy_overrides.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -451,6 +452,19 @@ void main() {
       await PdfPersistenceCoordinator.instance.flushAll();
     },
   );
+
+  testWidgets('Shelf search returns a verified native PDF page', (tester) async {
+    final search = LibrarySearch('LEFT_COL_SECOND_LINE');
+    await search.run(() {});
+    expect(search.failed, isFalse);
+    final hit = search.results.singleWhere((r) => r.book.id == testBook.id);
+    final excerpt = hit.shown.single;
+    expect(excerpt.passage.text, contains('LEFT_COL_SECOND_LINE'));
+    expect(PdfLocator.decodeSelectionAnchor(excerpt.passage.locator)?.startPage, 2);
+    expect((await excerpt.currentBook())?.id, testBook.id);
+    expect(search.semanticBooks, 0);
+    debugPrint('Library PDF search: PASS');
+  });
 
   testWidgets('EPUB reading boundary and citation rebuild', (tester) async {
     await verifyBookSources();

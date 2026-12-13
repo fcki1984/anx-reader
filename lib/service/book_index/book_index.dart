@@ -192,6 +192,16 @@ class BookIndex {
   Future<({int total, int done, int bytes})> stats(String key, String model) =>
       _withStore((store) => store.stats(key, model));
 
+  Future<LiteralMatches> literal(String key, String query) =>
+      _withStore((store) => store.literal(key, query));
+
+  Future<List<BookPassage>> byIds(String key, List<int> ids) =>
+      _withStore((store) => store.byIds(key, ids));
+
+  Future<List<SimilarPassage>> related(
+          String key, String model, List<double> vector, List<int> exact) =>
+      _withStore((store) => store.related(key, model, vector, exact));
+
   Future<List<BookPassage>> searchLocal(
           String key, String query, String model, List<double> vector,
           {PassageScope scope = PassageScope.whole, String? locator}) =>

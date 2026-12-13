@@ -31,3 +31,6 @@ class BookPassage {
   final String locator;
   final int? id;
 }
+
+typedef LiteralMatches = ({List<int> ids, BookPassage? first});
+typedef SimilarPassage = ({BookPassage passage, double score});

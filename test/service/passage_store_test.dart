@@ -27,6 +27,27 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
+  test('shelf lookup preserves literal phrases, quotes, case and book scope',
+      () {
+    store.replace(key, [
+      _passage('自由意味着选择，He said "Yes!" at 10%_。'),
+      _passage('自由与个人选择有关。Éléphant', 'epubcfi(/6/4)'),
+    ]);
+    store.replace('2:abc', [_passage('自由意味着选择')]);
+    expect(store.literal(key, '自由意味着选择').ids, hasLength(1));
+    expect(store.literal(key, '自由选择').ids, isEmpty);
+    expect(store.literal(key, '自由').ids, hasLength(2));
+    expect(store.literal(key, '"yes!"').ids, hasLength(1));
+    expect(store.literal(key, '10%_').ids, hasLength(1));
+    expect(store.literal(key, 'él').ids, hasLength(1));
+    expect(store.literal(key, '  ').first, isNull);
+    final ids = store.literal(key, '自由').ids;
+    expect(() => store.byIds('2:abc', ids), throwsStateError);
+    expect(store.byIds(key, ids).last.locator, 'epubcfi(/6/4)');
+    store.replace('1:new', [_passage('自由')]);
+    expect(() => store.byIds(key, ids), throwsStateError);
+  });
+
   test('persists, replaces fingerprints and removes only the target book', () {
     store.replace(key, [_passage('星际航行')]);
     store.replace('10:abc', [_passage('星际移民')]);

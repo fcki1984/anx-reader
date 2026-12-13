@@ -311,7 +311,12 @@ void main() {
     expect(calls.single, contains('fair hearing'));
     expect(calls.single, isNot(contains('Liberty.epub')));
     expect(calls.single, isNot(contains(privateNote)));
-    await wait(10);
+    // Chat persistence completes before the separate local topic snapshot.
+    final localSaved = find.text('Saved on this device');
+    for (int i = 0; i < 30 && localSaved.evaluate().isEmpty; i++) {
+      await wait();
+    }
+    expect(localSaved, findsOneWidget);
     final records = await t.runAsync(TopicRecordStore.load);
     final round = records!.items.single;
     expect(round.thoughts, privateNote);

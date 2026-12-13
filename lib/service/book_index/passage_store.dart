@@ -705,6 +705,76 @@ class PassageStore {
     return result;
   }
 
+  /// A shelf query is literal. In particular, keep punctuation, short words,
+  /// and quotes instead of applying the question expansion used in search().
+  LiteralMatches literal(String key, String query) {
+    final term = query.trim().toLowerCase();
+    if (term.isEmpty || term.contains('\x00')) {
+      return (ids: <int>[], first: null);
+    }
+    final ids = <int>[];
+    if (_hasFts && term.runes.length >= 3) {
+      final match = '"${term.replaceAll('"', '""')}"';
+      final rows = _db.select('''
+        SELECT p.id FROM passage_fts JOIN passages p ON p.id=passage_fts.rowid
+        WHERE passage_fts MATCH ? AND p.book_key=?
+        AND passage_fts.rowid BETWEEN (SELECT min(id) FROM passages WHERE book_key=?)
+          AND (SELECT max(id) FROM passages WHERE book_key=?)
+        ORDER BY p.id
+      ''', [match, key, key, key]);
+      ids.addAll(rows.map((r) => r['id'] as int));
+    } else if (term.codeUnits.every((c) => c < 128) ||
+        term.toUpperCase() == term) {
+      final rows = _db.select('''
+        SELECT id FROM passages WHERE book_key=? AND instr(lower(body), ?)>0 ORDER BY id
+      ''', [key, term]);
+      ids.addAll(rows.map((r) => r['id'] as int));
+    } else {
+      // SQLite lower() only folds ASCII without ICU.
+      final statement = _db
+          .prepare('SELECT id,body FROM passages WHERE book_key=? ORDER BY id');
+      try {
+        final cursor = statement.selectCursor([key]);
+        while (cursor.moveNext()) {
+          final row = cursor.current;
+          if ((row['body'] as String).toLowerCase().contains(term)) {
+            ids.add(row['id'] as int);
+          }
+        }
+      } finally {
+        statement.dispose();
+      }
+    }
+    return (
+      ids: ids,
+      first: ids.isEmpty ? null : byIds(key, [ids.first]).single
+    );
+  }
+
+  List<BookPassage> byIds(String key, List<int> ids) {
+    if (ids.isEmpty) return [];
+    final rows = _db.select(
+        'SELECT * FROM passages WHERE book_key=? AND id IN (${ids.join(',')}) ORDER BY id',
+        [key]);
+    if (rows.length != ids.length) throw StateError('Index changed');
+    return rows.map(_passage).toList();
+  }
+
+  List<SimilarPassage> related(
+      String key, String model, List<double> vector, List<int> exact) {
+    final probe = _normalized(vector);
+    if (probe == null) throw StateError('Invalid query vector');
+    final exclude = exact.toSet();
+    final scores = Map.fromEntries(_semantic(key, model, probe)
+        .where((m) => !exclude.contains(m.$1))
+        .take(3)
+        .map((m) => MapEntry(m.$1, m.$2)));
+    return [
+      for (final p in byIds(key, scores.keys.toList()))
+        (passage: p, score: scores[p.id]!)
+    ];
+  }
+
   List<BookPassage> search(
     String key,
     String query, {
@@ -774,7 +844,8 @@ class PassageStore {
     if (model != null && vector != null) {
       final probe = _normalized(vector);
       if (probe != null) {
-        addRanks(_semantic(key, model, probe, eligible: eligible));
+        addRanks(
+            _semantic(key, model, probe, eligible: eligible).map((m) => m.$1));
       }
     }
     final ranked = scores.keys.toList()
@@ -823,7 +894,7 @@ class PassageStore {
     return terms;
   }
 
-  Iterable<int> _semantic(String key, String model, Float32List probe,
+  List<(int, double)> _semantic(String key, String model, Float32List probe,
       {Set<int>? eligible}) {
     final statement = _db.prepare('''
       SELECT v.passage_id, v.embedding FROM passages p JOIN vectors v
@@ -848,6 +919,6 @@ class PassageStore {
       statement.dispose();
     }
     matches.sort((a, b) => b.$2.compareTo(a.$2));
-    return matches.map((m) => m.$1);
+    return matches;
   }
 }

@@ -648,7 +648,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
             Icon(Icons.search, size: 21, color: colors.onSurfaceVariant),
             const SizedBox(width: 10),
             Expanded(
-                child: Text(l10n.searchBooksOrNotes,
+                child: Text(l10n.librarySearch,
                     style:
                         TextStyle(fontSize: 14, color: colors.onSurfaceVariant),
                     maxLines: 1,
@@ -694,7 +694,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                 if (!wide && !list)
                   IconButton(
                       icon: const Icon(Icons.search),
-                      tooltip: l10n.searchBooksOrNotes,
+                      tooltip: l10n.librarySearch,
                       onPressed: search),
                 IconButton(
                   icon: Icon(list

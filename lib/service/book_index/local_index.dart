@@ -83,12 +83,16 @@ class LocalIndex extends ChangeNotifier {
   Future<List<BookPassage>> search(Book book, LocalModel model, String query,
       {PassageScope scope = PassageScope.whole, String? locator}) async {
     final key = await _index.ensure(book);
+    final vector = await encodeQuery(model, query);
+    return _index.searchLocal(key, query, model.key, vector,
+        scope: scope, locator: locator);
+  }
+
+  Future<List<double>> encodeQuery(LocalModel model, String query) async {
     if (!await _installer.installed(model)) throw StateError('Missing model');
     final worker = LocalEncoder(model, await _installer.directory(model));
     try {
-      final vector = (await worker.encode([query], query: true)).single;
-      return await _index.searchLocal(key, query, model.key, vector,
-          scope: scope, locator: locator);
+      return (await worker.encode([query], query: true)).single;
     } finally {
       worker.close();
     }
