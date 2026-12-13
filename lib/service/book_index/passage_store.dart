@@ -239,6 +239,87 @@ class PassageStore {
         text: row['body'],
       );
 
+  /// Bounded samples of chapter openings, biased toward introductions. Avoid
+  /// reading the whole body into the UI isolate just to show a reading plan.
+  List<BookPassage> openings(String key) {
+    final rows = _db.select('''
+      SELECT min(id) AS first_id, chapter_id, chapter
+      FROM passages WHERE book_key = ?
+      GROUP BY chapter_id ORDER BY first_id
+    ''', [key]);
+    if (rows.isEmpty) return [];
+    final skip = RegExp(
+        r'copyright|版权|版權|封面|^cover$|^目录$|^目錄$|^contents$|^内文$|^內文$',
+        caseSensitive: false);
+    final intro = RegExp(
+        r'序言|前言|导读|導讀|绪论|緒論|^[译譯原自]?\s*序$|preface|introduction',
+        caseSensitive: false);
+    final chapters = rows
+        .where((r) => !skip.hasMatch((r['chapter'] as String).trim()))
+        .toList();
+    if (chapters.isEmpty) chapters.addAll(rows);
+    final chosen = <int>{
+      0,
+      for (final (i, row) in chapters.indexed)
+        if (intro.hasMatch(row['chapter'] as String)) i,
+      if (chapters.length > 1) 1,
+      for (int i = 1; i < 6; i++) i * chapters.length ~/ 6,
+      for (int i = 0; i < math.min(chapters.length, 6); i++) i,
+    }.take(6).toList()
+      ..sort();
+    final ids = <int>[];
+    for (final i in chosen) {
+      final chapter = chapters[i];
+      final start = chapter['first_id'] as int;
+      final samples = _db.select('''
+        SELECT id, length(body) AS size FROM passages
+        WHERE id >= ? AND book_key = ? AND chapter_id = ?
+        ORDER BY id LIMIT 3
+      ''', [start, key, chapter['chapter_id']]);
+      if (samples.isEmpty) continue;
+      ids.add((samples.where((s) => (s['size'] as int) >= 48).firstOrNull ??
+          samples.first)['id'] as int);
+    }
+    return _passagesByIds(key, ids);
+  }
+
+  /// Material for the reading guide never expands a failed reading boundary.
+  /// Only note anchors are inspected. Private comments do not enter the index.
+  GuideContext guideContext(String key, String locator, PassageScope scope,
+      List<GuideAnchor> anchors) {
+    if (scope == PassageScope.whole) {
+      return (passages: openings(key), marked: <int, BookPassage>{});
+    }
+    final eligible = _eligibleIds(key, locator, scope);
+    if (eligible == null || eligible.isEmpty) {
+      return (passages: <BookPassage>[], marked: <int, BookPassage>{});
+    }
+    final ordered = eligible.toList()..sort();
+    final List<BookPassage> passages;
+    if (scope == PassageScope.read) {
+      passages = _passagesByIds(key, ordered.reversed.take(4).toList())
+          .reversed
+          .toList();
+    } else {
+      final chapter = _passagesByIds(key, ordered);
+      final pos = _epubBounds(locator)?.$1;
+      final start = pos == null
+          ? 0
+          : chapter.lastIndexWhere((p) {
+              final bounds = _epubBounds(p.locator);
+              return bounds != null && _comparePosition(bounds.$1, pos) <= 0;
+            });
+      passages = chapter.skip(math.max(start, 0)).take(4).toList();
+    }
+    final marked = <int, BookPassage>{};
+    for (final anchor in anchors) {
+      final p = selection(key, anchor.locator, anchor.text);
+      if (p != null && eligible.contains(p.id)) marked[anchor.id] = p;
+      if (marked.length == 4) break;
+    }
+    return (passages: passages, marked: marked);
+  }
+
   List<BookPassage> recent(String key, String locator, {int limit = 8}) {
     if (limit <= 0) return [];
     final ids = _eligibleIds(key, locator, PassageScope.read);

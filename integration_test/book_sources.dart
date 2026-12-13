@@ -34,6 +34,25 @@ Future<void> verifyBookSources() async {
     expect(before.single.text, contains('still sealed'));
     final oldMark = (locator: before.single.locator, text: 'still sealed');
     final newMark = (locator: end.locator, text: 'opened at midnight');
+    final guide = await index
+        .guideContext(book, end.locator, PassageScope.read, anchors: [
+      (id: 1, locator: oldMark.locator, text: oldMark.text),
+      (id: 2, locator: newMark.locator, text: newMark.text),
+      (id: 3, locator: oldMark.locator, text: 'different text')
+    ]);
+    expect(guide.passages.single.locator, oldMark.locator);
+    expect(guide.marked.keys, [1]);
+    expect(
+        (await index.guideContext(book, 'invalid', PassageScope.read)).passages,
+        isEmpty);
+    expect(
+        (await index.guideContext(book, end.locator, PassageScope.chapter))
+            .passages
+            .single
+            .locator,
+        newMark.locator);
+    expect((await index.guideContext(book, '', PassageScope.whole)).passages,
+        hasLength(2));
     final pair = await index.comparison(book, oldMark, newMark);
     expect(pair.map((p) => p.locator), [oldMark.locator, newMark.locator]);
     expect(

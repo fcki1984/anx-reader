@@ -14,6 +14,8 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/widgets/ai/reading_questions.dart';
+import 'package:anx_reader/widgets/ai/reading_guide.dart';
+import 'package:anx_reader/service/ai/reading_guide.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
 import 'package:anx_reader/service/book_index/local_index.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
@@ -72,6 +74,7 @@ class AskBookSheet extends ConsumerStatefulWidget {
 
 class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   final _query = TextEditingController();
+  final _guideResult = GlobalKey();
   final _scroll = ScrollController();
   final _index = BookIndex.instance;
   List<BookPassage> _sources = [];
@@ -80,6 +83,8 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   String _answer = '';
   String? _notice;
   String? _status;
+  PassageScope? _previousScope;
+  bool get _inGuide => _previousScope != null;
   bool _isSummary = false;
   bool _saved = false;
   PassageScope _scope = PassageScope.whole;
@@ -269,7 +274,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   int _begin(String label, {bool summary = false}) {
     FocusManager.instance.primaryFocus?.unfocus();
     _stop();
-    if (_scroll.hasClients) _scroll.jumpTo(0);
+    if (!_inGuide && _scroll.hasClients) _scroll.jumpTo(0);
     setState(() {
       _isSummary = summary;
       _saved = false;
@@ -283,6 +288,67 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       }
     });
     return _request;
+  }
+
+  void _resetGuide({bool toggle = false}) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    _stop();
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() {
+      if (toggle) {
+        if (_inGuide) {
+          _scope = _previousScope!;
+          _previousScope = null;
+        } else {
+          _previousScope = _scope;
+        }
+      }
+      _sources = [];
+      _citations = const [];
+      _quotes = const {};
+      _notice = null;
+      _answer = '';
+      _isSummary = false;
+      _saved = false;
+    });
+  }
+
+  Future<void> _askGuide(GuideRequest request) async {
+    final l = L10n.of(context);
+    final id = _begin(l.bookSearching);
+    try {
+      final sources =
+          await guideSources(widget.book, widget.locator ?? '', request);
+      if (!_active(id)) return;
+      if (sources.isEmpty) {
+        setState(() {
+          _status = null;
+          _notice = l.bookScopeEmpty;
+        });
+        return;
+      }
+      setState(() {
+        _scope = request.scope;
+        _sources = sources;
+      });
+      await _question(id, request.question,
+          task: request.task, highlight: request.highlight);
+      if (_active(id) && (_notice != null || _answer.isNotEmpty)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final result = _guideResult.currentContext;
+          if (_active(id) && result != null) {
+            Scrollable.ensureVisible(result,
+                alignment: .2, duration: const Duration(milliseconds: 200));
+          }
+        });
+      }
+    } catch (_) {
+      if (_active(id))
+        setState(() {
+          _status = null;
+          _notice = l.bookIndexError;
+        });
+    }
   }
 
   Future<void> _compare(ReadingComparison pair) async {
@@ -425,7 +491,8 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     }
   }
 
-  Future<void> _question(int id, String query) async {
+  Future<void> _question(int id, String query,
+      {ReadingTask? task, String? highlight}) async {
     final l = L10n.of(context);
     final locale = Localizations.localeOf(context).toLanguageTag();
     final target = resolveAiProvider(loadAiProviders(), AiScenario.book);
@@ -437,6 +504,8 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       return;
     }
     final turn = BookDiscussion(
+        task: task,
+        highlight: highlight,
         question: query,
         sources: _sources,
         scope: _scope,
@@ -656,11 +725,18 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
             children: [
               Row(children: [
+                if (_inGuide)
+                  BackButton(onPressed: () => _resetGuide(toggle: true)),
                 Expanded(
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                      Text(pair == null ? l.askThisBook : l.bookCompare,
+                      Text(
+                          _inGuide
+                              ? l.guideTitle
+                              : pair == null
+                                  ? l.askThisBook
+                                  : l.bookCompare,
                           style: theme.textTheme.titleLarge),
                       Text(widget.book.title,
                           maxLines: 1,
@@ -674,7 +750,19 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                     icon: const Icon(Icons.close)),
               ]),
               const SizedBox(height: 16),
-              if (pair != null) ...[
+              if (_inGuide) ...[
+                ReadingGuidePanel(
+                    book: widget.book,
+                    locator: widget.locator ?? '',
+                    busy: busy,
+                    onAsk: _askGuide,
+                    onReset: _resetGuide),
+                if (busy)
+                  TextButton.icon(
+                      onPressed: () => setState(_stop),
+                      icon: const Icon(Icons.stop_circle_outlined),
+                      label: Text(l.commonCancel)),
+              ] else if (pair != null) ...[
                 for (final (chapter, text) in [
                   (pair.note.chapter, pair.note.content),
                   (
@@ -733,6 +821,11 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                                       _saved = false;
                                     });
                                   }),
+                      TextButton.icon(
+                          icon: const Icon(Icons.explore_outlined),
+                          onPressed:
+                              busy ? null : () => _resetGuide(toggle: true),
+                          label: Text(l.guideTitle)),
                       if (!widget.book.isPdf)
                         ReadingQuestionsButton(book: widget.book),
                       if (widget.onDiscussions != null)
@@ -818,6 +911,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                 const SizedBox(height: 8),
                 Text(_status!, style: theme.textTheme.bodySmall),
               ],
+              if (_inGuide) SizedBox(key: _guideResult, height: 8),
               if (_notice != null)
                 Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
@@ -884,14 +978,15 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                     subtitle: Text(_quotes[i] ?? p.text,
                         maxLines: 3, overflow: TextOverflow.ellipsis),
                     onTap: () => _open(i),
-                    trailing: pair != null || _scope == PassageScope.read
-                        ? null
-                        : IconButton(
-                            tooltip: widget.book.isPdf
-                                ? l.bookPageSummary
-                                : l.bookSummary,
-                            onPressed: busy ? null : () => _summarize(p),
-                            icon: const Icon(Icons.summarize_outlined)),
+                    trailing:
+                        _inGuide || pair != null || _scope == PassageScope.read
+                            ? null
+                            : IconButton(
+                                tooltip: widget.book.isPdf
+                                    ? l.bookPageSummary
+                                    : l.bookSummary,
+                                onPressed: busy ? null : () => _summarize(p),
+                                icon: const Icon(Icons.summarize_outlined)),
                   ),
               ]
             ]));

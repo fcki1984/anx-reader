@@ -98,6 +98,8 @@ class BookDiscussion {
       required this.target,
       this.previous,
       this.previousAnswer,
+      this.task,
+      this.highlight,
       this.selections});
 
   final String question;
@@ -106,6 +108,8 @@ class BookDiscussion {
   final AiProvider target;
   final String? previous;
   final String? previousAnswer;
+  final ReadingTask? task;
+  final String? highlight;
   final List<String>? selections;
 
   static Future<List<BookPassage>> search(Book book, PassageScope scope,
@@ -145,6 +149,8 @@ class BookDiscussion {
       String locale, CancelableLangchainRunner runner) async {
     if (sources.isEmpty) throw const NoBookText();
     final prompt = bookQuestion(question, sources, locale,
+        task: task,
+        highlight: highlight,
         previousQuestion: previous,
         previousAnswer: previousAnswer,
         selections: selections);
