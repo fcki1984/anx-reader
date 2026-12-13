@@ -34,6 +34,7 @@ import 'package:anx_reader/widgets/reading_page/notes_widget.dart';
 import 'package:anx_reader/models/reading_time.dart';
 import 'package:anx_reader/widgets/reading_page/progress_widget.dart';
 import 'package:anx_reader/widgets/reading_page/tts_fab.dart';
+import 'package:anx_reader/widgets/reading_page/translation_button.dart';
 import 'package:anx_reader/widgets/reading_page/tts_widget.dart';
 import 'package:anx_reader/widgets/reading_page/style_widget.dart';
 import 'package:anx_reader/widgets/reading_page/toc_widget.dart';
@@ -90,6 +91,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   late double _aiChatHeight;
   bool _isResizingAiChat = false;
   bool bookmarkExists = false;
+  bool _progressDetails = false;
 
   late final FocusNode _readerFocusNode;
   // late final VolumeKeyBoard _volumeKeyBoard;
@@ -408,6 +410,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   void hideBottomBar() {
     setState(() {
       _currentPage = empty;
+      _progressDetails = false;
       bottomBarOffstage = true;
       if (Prefs().hideStatusBar) {
         hideStatusBar();
@@ -437,10 +440,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
 
   void progressHandler() {
     setState(() {
-      _currentPage = ProgressWidget(
-        epubPlayerKey: epubPlayerKey,
-        showOrHideAppBarAndBottomBar: showOrHideAppBarAndBottomBar,
-      );
+      _progressDetails = !identical(_currentPage, empty) || !_progressDetails;
+      _currentPage = empty;
     });
   }
 
@@ -699,7 +700,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                       bookId: _book.id,
                       bookTitle: _book.title,
                       key: aiChatKey,
-                openDiscussions: openDiscussions,
+                      openDiscussions: openDiscussions,
                       readerBook: _book,
                       currentLocator: () => epubPlayerKey.currentState?.cfi,
                       onOpenPassage: (passage) {
@@ -769,31 +770,32 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   Future<void> _openBookQuestion(
-      {ReadingComparison? comparison, AiReadingQuoteContext? recall,
-        AiReadingQuoteContext? selection}) async {
+      {ReadingComparison? comparison,
+      AiReadingQuoteContext? recall,
+      AiReadingQuoteContext? selection}) async {
     final passage = await showAskBookSheet(context, _book,
         comparison: comparison,
         recallTerm: recall?.selectedText,
         selection: selection,
-        locator: selection?.cfi ?? recall?.cfi ?? epubPlayerKey.currentState?.cfi,
-        onDiscussions: () {
-          if (!mounted) return;
-          final existing = aiChatKey.currentState;
-          if (existing != null) {
-            existing.showDiscussions();
-          } else {
-            showAiChat(openDiscussions: true);
-          }
-        },
-        onContinue: () {
-          if (!mounted) return;
-          final existing = aiChatKey.currentState;
-          if (existing != null) {
-            existing.resumeBookChat();
-          } else {
-            showAiChat();
-          }
-        });
+        locator: selection?.cfi ??
+            recall?.cfi ??
+            epubPlayerKey.currentState?.cfi, onDiscussions: () {
+      if (!mounted) return;
+      final existing = aiChatKey.currentState;
+      if (existing != null) {
+        existing.showDiscussions();
+      } else {
+        showAiChat(openDiscussions: true);
+      }
+    }, onContinue: () {
+      if (!mounted) return;
+      final existing = aiChatKey.currentState;
+      if (existing != null) {
+        existing.resumeBookChat();
+      } else {
+        showAiChat();
+      }
+    });
     if (mounted && passage != null) await _openBookSource(passage);
   }
 
@@ -818,40 +820,81 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     }
   }
 
+  void _toggleChat() {
+    // Determine if should show as split based on display mode
+    final displayMode = Prefs().aiChatDisplayMode;
+    final screenWidth = MediaQuery.of(context).size.width;
+
+    bool shouldShowAsSplit = false;
+    switch (displayMode) {
+      case AiChatDisplayMode.adaptive:
+        shouldShowAsSplit = screenWidth >= 600;
+        break;
+      case AiChatDisplayMode.split:
+        shouldShowAsSplit = true;
+        break;
+      case AiChatDisplayMode.popup:
+        shouldShowAsSplit = false;
+        break;
+    }
+
+    if (shouldShowAsSplit && _aiChat != null) {
+      setState(() {
+        _aiChat = null;
+      });
+      return;
+    }
+
+    showOrHideAppBarAndBottomBar(false);
+    showAiChat();
+  }
+
+  Future<void> _copyChapter() async {
+    final l = L10n.of(context);
+    try {
+      var content = await epubPlayerKey.currentState?.theChapterContent();
+      var len = content?.length ?? 0;
+      if (len > 0) {
+        await Clipboard.setData(ClipboardData(text: content!));
+      }
+      AnxToast.show(l.readingPageCopiedCharacters(len));
+    } catch (e) {
+      AnxToast.show(l.readingPageErrorCopyingContent);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    var aiButton = IconButton(
-      tooltip: L10n.of(context).aiChat,
-      icon: const Icon(Icons.auto_awesome),
-      onPressed: () async {
-        // Determine if should show as split based on display mode
-        final displayMode = Prefs().aiChatDisplayMode;
-        final screenWidth = MediaQuery.of(context).size.width;
+    final l = L10n.of(context);
+    final player = epubPlayerKey.currentState;
+    final canAsk = EnvVar.enableAIFeature && BookIndex.supports(_book);
+    final compact = MediaQuery.sizeOf(context).width < 365;
+    final bookmarkIcon =
+        Icon(bookmarkExists ? Icons.bookmark : Icons.bookmark_border);
+    void bookmark() {
+      if (player == null) return;
+      if (bookmarkExists) {
+        player.removeAnnotation(player.bookmarkCfi);
+      } else {
+        player.addBookmarkHere();
+      }
+    }
 
-        bool shouldShowAsSplit = false;
-        switch (displayMode) {
-          case AiChatDisplayMode.adaptive:
-            shouldShowAsSplit = screenWidth >= 600;
-            break;
-          case AiChatDisplayMode.split:
-            shouldShowAsSplit = true;
-            break;
-          case AiChatDisplayMode.popup:
-            shouldShowAsSplit = false;
-            break;
-        }
-
-        if (shouldShowAsSplit && _aiChat != null) {
-          setState(() {
-            _aiChat = null;
-          });
-          return;
-        }
-
-        showOrHideAppBarAndBottomBar(false);
-        showAiChat();
-      },
-    );
+    Widget tool(IconData icon, String label, VoidCallback action) => Expanded(
+          child: TextButton(
+            onPressed: action,
+            style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 6)),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, size: 22),
+              const SizedBox(height: 3),
+              Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall),
+            ]),
+          ),
+        );
     Offstage controller = Offstage(
       offstage: bottomBarOffstage,
       child: PointerInterceptor(
@@ -872,7 +915,31 @@ class ReadingPageState extends ConsumerState<ReadingPage>
             Column(
               children: [
                 AppBar(
-                  title: Text(_book.title, overflow: TextOverflow.ellipsis),
+                  title: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_book.title,
+                          maxLines: 1, overflow: TextOverflow.ellipsis),
+                      if (player != null &&
+                          (player.translation.active ||
+                              player.translation.canContinue))
+                        Text(
+                          player.translation.running
+                              ? ReaderTranslationButton.label(
+                                  l, player.translation)
+                              : l.readerTranslateContinue,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelSmall
+                              ?.copyWith(
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                        ),
+                    ],
+                  ),
                   leading: IconButton(
                     icon: const Icon(Icons.arrow_back),
                     onPressed: () {
@@ -880,59 +947,72 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                       Navigator.pop(context);
                     },
                   ),
+                  titleSpacing: 4,
                   actions: [
-                    if (EnvVar.enableAIFeature && BookIndex.supports(_book))
+                    if (player != null)
+                      ReaderTranslationButton(
+                          book: _book,
+                          session: player.translation,
+                          onChanged: player.applyTranslation),
+                    if (EnvVar.enableAIFeature)
+                      if (canAsk)
+                        PopupMenuButton<String>(
+                          tooltip: l.readerCompanion,
+                          icon: const Icon(Icons.auto_awesome_outlined),
+                          onSelected: (action) {
+                            if (action == 'book') {
+                              askThisBook();
+                            } else {
+                              _toggleChat();
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            PopupMenuItem(
+                                value: 'book', child: Text(l.askThisBook)),
+                            PopupMenuItem(value: 'chat', child: Text(l.aiChat)),
+                          ],
+                        )
+                      else
+                        IconButton(
+                            tooltip: l.aiChat,
+                            icon: const Icon(Icons.auto_awesome_outlined),
+                            onPressed: _toggleChat),
+                    if (!compact)
                       IconButton(
-                        tooltip: L10n.of(context).askThisBook,
-                        icon: const Icon(Icons.question_answer_outlined),
-                        onPressed: askThisBook,
-                      ),
-                    if (EnvVar.enableAIFeature) aiButton,
-                    IconButton(
-                      icon: const Icon(Icons.copy),
-                      tooltip: L10n.of(context).readingPageCopyChapterContent,
-                      onPressed: () async {
-                        try {
-                          var content = await epubPlayerKey.currentState
-                              ?.theChapterContent();
-                          var len = content?.length ?? 0;
-                          if (len > 0) {
-                            await Clipboard.setData(
-                                ClipboardData(text: content!));
-                          }
-                          AnxToast.show(L10n.of(context)
-                              .readingPageCopiedCharacters(len));
-                        } catch (e) {
-                          AnxToast.show(
-                              L10n.of(context).readingPageErrorCopyingContent);
+                          tooltip: l.readingPageBookmark,
+                          icon: bookmarkIcon,
+                          onPressed: bookmark),
+                    PopupMenuButton<String>(
+                      tooltip: l.more,
+                      icon: const Icon(EvaIcons.more_vertical),
+                      onSelected: (action) {
+                        switch (action) {
+                          case 'copy':
+                            _copyChapter();
+                          case 'bookmark':
+                            bookmark();
+                          case 'details':
+                            Navigator.push(
+                                context,
+                                CupertinoPageRoute(
+                                    builder: (_) =>
+                                        BookDetail(book: widget.book)));
                         }
                       },
-                    ),
-                    IconButton(
-                        tooltip: L10n.of(context).readingPageBookmark,
-                        onPressed: () {
-                          if (bookmarkExists) {
-                            epubPlayerKey.currentState!.removeAnnotation(
-                              epubPlayerKey.currentState!.bookmarkCfi,
-                            );
-                          } else {
-                            epubPlayerKey.currentState!.addBookmarkHere();
-                          }
-                        },
-                        icon: bookmarkExists
-                            ? const Icon(Icons.bookmark)
-                            : const Icon(Icons.bookmark_border)),
-                    IconButton(
-                      tooltip: L10n.of(context).readingPageBookDetails,
-                      icon: const Icon(EvaIcons.more_vertical),
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          CupertinoPageRoute(
-                            builder: (context) => BookDetail(book: widget.book),
-                          ),
-                        );
-                      },
+                      itemBuilder: (_) => [
+                        if (compact)
+                          PopupMenuItem(
+                              value: 'bookmark',
+                              child: ListTile(
+                                  leading: bookmarkIcon,
+                                  title: Text(l.readingPageBookmark))),
+                        PopupMenuItem(
+                            value: 'copy',
+                            child: Text(l.readingPageCopyChapterContent)),
+                        PopupMenuItem(
+                            value: 'details',
+                            child: Text(l.readingPageBookDetails)),
+                      ],
                     ),
                   ],
                 ),
@@ -955,34 +1035,34 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                                   Expanded(
                                     child: _currentPage,
                                   ),
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceAround,
-                                  children: [
-                                    IconButton(
-                                      icon: const Icon(Icons.toc),
-                                      onPressed: tocHandler,
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(EvaIcons.edit),
-                                      onPressed: noteHandler,
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(Icons.data_usage),
-                                      onPressed: progressHandler,
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(Icons.color_lens),
-                                      onPressed: () {
-                                        styleHandler(setState);
-                                      },
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(EvaIcons.headphones),
-                                      onPressed: ttsHandler,
-                                    ),
-                                  ],
-                                ),
+                                if (!hasContent &&
+                                    player != null &&
+                                    !bottomBarOffstage)
+                                  ReaderProgressBar(
+                                    pages: _progressDetails
+                                        ? (
+                                            player.chapterCurrentPage,
+                                            player.chapterTotalPages
+                                          )
+                                        : null,
+                                    chapter: player.chapterTitle,
+                                    progress: player.percentage,
+                                    onPrevious: player.prevChapter,
+                                    onNext: player.nextChapter,
+                                    onSeek: player.goToPercentage,
+                                  ),
+                                Row(children: [
+                                  tool(
+                                      Icons.toc, l.readingContents, tocHandler),
+                                  tool(EvaIcons.edit, l.navBarNotes,
+                                      noteHandler),
+                                  tool(Icons.data_usage, l.readerProgress,
+                                      progressHandler),
+                                  tool(Icons.color_lens, l.readingPageStyle,
+                                      () => styleHandler(setState)),
+                                  tool(EvaIcons.headphones,
+                                      l.contextMenuNarrate, ttsHandler),
+                                ]),
                               ],
                             ),
                           );

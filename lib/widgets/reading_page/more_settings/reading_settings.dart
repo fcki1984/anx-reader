@@ -1,16 +1,12 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/convert_chinese_mode.dart';
 import 'package:anx_reader/enums/reading_info.dart';
-import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/enums/writing_mode.dart';
 import 'package:anx_reader/enums/code_highlight_theme.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/reading_info.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/page/settings_page/subpage/fonts.dart';
-import 'package:anx_reader/service/translate/index.dart';
-import 'package:anx_reader/utils/env_var.dart';
-import 'package:anx_reader/widgets/ai/book_glossary.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
 import 'package:flutter/material.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
@@ -270,64 +266,6 @@ class _ReadingMoreSettingsState extends State<ReadingMoreSettings> {
           ],
         ),
       );
-    }
-
-    Widget translationMode() {
-      final l10n = L10n.of(context);
-      final modes = {
-        TranslationModeEnum.off: l10n.readingPageOriginal,
-        TranslationModeEnum.translationOnly: l10n.translationOnly,
-        TranslationModeEnum.bilingual: l10n.bilingual,
-        TranslationModeEnum.sentence: l10n.sentenceBilingual,
-      };
-      return StatefulBuilder(builder: (context, setState) {
-        final player = epubPlayerKey.currentState;
-        final mode = player?.translationMode ?? TranslationModeEnum.off;
-        return Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(l10n.translationMode,
-                  style: Theme.of(context).textTheme.titleMedium),
-              if (player == null)
-                Text(l10n.readingPageTranslationModeTip,
-                    style: Theme.of(context).textTheme.bodySmall),
-              if (Prefs().fullTextTranslateService == TranslateService.ai)
-                Text(l10n.aiTranslationSessionTip,
-                    style: Theme.of(context).textTheme.bodySmall),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final entry in modes.entries)
-                    ChoiceChip(
-                      label: Text(entry.value),
-                      selected: entry.key == mode ||
-                          (mode == TranslationModeEnum.originalOnly &&
-                              entry.key == TranslationModeEnum.off),
-                      onSelected: player == null
-                          ? null
-                          : (selected) {
-                              if (!selected) return;
-                              setState(
-                                  () => player.setTranslationMode(entry.key));
-                            },
-                    ),
-                ],
-              ),
-              if (player != null && EnvVar.enableAIFeature)
-                TextButton.icon(
-                  onPressed: () async {
-                    await showBookGlossary(context, player.book);
-                    if (context.mounted) setState(() {});
-                  },
-                  icon: const Icon(Icons.menu_book_outlined),
-                  label: Text(l10n.bookGlossary),
-                ),
-            ],
-          ),
-        );
-      });
     }
 
     Widget buildInfoDropdown(
@@ -690,7 +628,6 @@ class _ReadingMoreSettingsState extends State<ReadingMoreSettings> {
           downloadFonts(),
           const Divider(height: 20),
           writingMode(),
-          translationMode(),
           columnCount(),
           columnThreshold(),
           convertChinese(),

@@ -1,116 +1,70 @@
-import 'dart:async';
-
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/page/book_player/epub_player.dart';
-import 'package:anx_reader/page/reading_page.dart';
 import 'package:flutter/material.dart';
 
-class ProgressWidget extends StatefulWidget {
-  final GlobalKey<EpubPlayerState> epubPlayerKey;
-  final Function(bool) showOrHideAppBarAndBottomBar;
-
-  const ProgressWidget({
+class ReaderProgressBar extends StatefulWidget {
+  const ReaderProgressBar({
     super.key,
-    required this.epubPlayerKey,
-    required this.showOrHideAppBarAndBottomBar,
+    required this.chapter,
+    required this.progress,
+    required this.onPrevious,
+    required this.onNext,
+    required this.onSeek,
+    this.pages,
   });
 
+  final String chapter;
+  final double progress;
+  final VoidCallback onPrevious;
+  final VoidCallback onNext;
+  final ValueChanged<double> onSeek;
+  final (int, int)? pages;
+
   @override
-  State<ProgressWidget> createState() => _ProgressWidgetState();
+  State<ReaderProgressBar> createState() => _ReaderProgressBarState();
 }
 
-class _ProgressWidgetState extends State<ProgressWidget> {
-  Timer? _sliderTimer;
-  double _readProgress = 0.0;
-
-  @override
-  void initState() {
-    super.initState();
-    _readProgress = epubPlayerKey.currentState!.percentage;
-  }
-
+class _ReaderProgressBarState extends State<ReaderProgressBar> {
+  double? _drag;
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16.0),
-      child: Column(
-        children: [
-          const SizedBox(height: 10),
-          Text(
-            widget.epubPlayerKey.currentState!.chapterTitle,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 20,
-              fontFamily: 'SourceHanSerif',
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const Divider(),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_back),
-                onPressed: () {
-                  setState(() {
-                    widget.epubPlayerKey.currentState!.prevChapter();
-                  });
-                },
-              ),
-              Expanded(
-                child: Slider(
-                  inactiveColor: Colors.grey.shade300,
-                  value: _readProgress,
-                  onChanged: (value) {
-                    setState(() {
-                      _readProgress = value;
-                    });
-                    _sliderTimer?.cancel();
-                    _sliderTimer = Timer(
-                      const Duration(milliseconds: 100),
-                      () async {
-                        await widget.epubPlayerKey.currentState!
-                            .goToPercentage(value);
-                        Timer(const Duration(milliseconds: 300), () {
-                          setState(() {});
-                        });
-                      },
-                    );
-                  },
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.arrow_forward),
-                onPressed: () {
-                  setState(() {
-                    widget.epubPlayerKey.currentState!.nextChapter();
-                  });
-                },
-              ),
-            ],
-          ),
-          Row(
-            children: [
-              ProgressDisplay(
-                mainText: widget.epubPlayerKey.currentState!.chapterCurrentPage
-                    .toString(),
-                subText: L10n.of(context).readingPageCurrentPage,
-              ),
-              ProgressDisplay(
-                mainText: widget.epubPlayerKey.currentState!.chapterTotalPages
-                    .toString(),
-                subText: L10n.of(context).readingPageChapterPages,
-              ),
-              ProgressDisplay(
-                mainText: (widget.epubPlayerKey.currentState!.percentage * 100)
-                    .toStringAsFixed(2),
-                subText: '%',
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-        ],
-      ),
+    final l = L10n.of(context);
+    final value = _drag ?? widget.progress.clamp(0.0, 1.0);
+    final percent = (value * 100).toStringAsFixed(1);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [
+          Expanded(
+              child: Text(widget.chapter,
+                  maxLines: 1, overflow: TextOverflow.ellipsis)),
+          Text('$percent%'),
+        ]),
+        Row(children: [
+          IconButton(
+              tooltip: l.readerPreviousChapter,
+              icon: const Icon(Icons.skip_previous_outlined),
+              onPressed: widget.onPrevious),
+          Expanded(
+              child: Slider(
+                  value: value,
+                  onChanged: (v) => setState(() => _drag = v),
+                  onChangeEnd: (v) {
+                    setState(() => _drag = null);
+                    widget.onSeek(v);
+                  })),
+          IconButton(
+              tooltip: l.readerNextChapter,
+              icon: const Icon(Icons.skip_next_outlined),
+              onPressed: widget.onNext),
+        ]),
+        if (widget.pages case (int page, int count))
+          Row(children: [
+            ProgressDisplay(
+                mainText: '$page', subText: l.readingPageCurrentPage),
+            ProgressDisplay(
+                mainText: '$count', subText: l.readingPageChapterPages),
+          ])
+      ]),
     );
   }
 }

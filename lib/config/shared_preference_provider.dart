@@ -62,6 +62,7 @@ bool _localOnly(String key) =>
     key.startsWith(localChatSummaryPrefix) ||
     key.startsWith(localChatBudgetPrefix) ||
     key.startsWith('localBookGlossary.') ||
+    key.startsWith('localEpubTranslation.') ||
     key.startsWith('localBookChapter.');
 const String _prefsBackupEntryTypeKey = 'type';
 const String _prefsBackupEntryValueKey = 'value';

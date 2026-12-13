@@ -113,6 +113,7 @@ class AiTranslateProvider extends TranslateServiceProvider {
         messages,
         scenario: AiScenario.translate,
         regenerate: false,
+        isCurrent: isCurrent,
       )) {
         yield isFullText
             ? splitReasoningEnvelope(result).answerContent
@@ -143,7 +144,7 @@ class AiTranslateProvider extends TranslateServiceProvider {
         'Return only a JSON array of [id, translation] pairs. Keep all '
         '${sentences.length} integer IDs in order, one translation per ID.',
       ),
-    ], scenario: AiScenario.translate)
+    ], scenario: AiScenario.translate, isCurrent: isCurrent)
         .last;
     final answer = splitReasoningEnvelope(response).answerContent.trim();
     final fenced =

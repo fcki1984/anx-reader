@@ -50,12 +50,15 @@ Stream<String> aiGenerateStream(
   AiRoute? route,
   AiProvider? explicitProvider,
   bool regenerate = false,
+  bool Function()? isCurrent,
   bool useAgent = false,
   WidgetRef? ref,
   CancelableLangchainRunner? runner,
 }) async* {
   assert(!useAgent || ref != null);
   await _throttleIfNeeded();
+  // The reader can be paused or closed while waiting for the rate limit.
+  if (isCurrent?.call() == false) return;
   final registry = LangchainAiRegistry(ref);
   final provider = explicitProvider ??
       resolveAiProvider(

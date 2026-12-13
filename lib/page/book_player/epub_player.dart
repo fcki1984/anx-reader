@@ -1,13 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui';
+import 'package:anx_reader/utils/toast/common.dart';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/enums/page_turn_mode.dart';
 import 'package:anx_reader/enums/reading_info.dart';
-import 'package:anx_reader/enums/translation_mode.dart';
+import 'package:anx_reader/service/translate/epub_translation_cache.dart';
 import 'package:anx_reader/enums/writing_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
@@ -147,21 +148,24 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
 
   late final EpubTranslationSession _translation;
 
-  TranslationModeEnum get translationMode => _translation.mode;
+  EpubTranslationSession get translation => _translation;
+  bool _translationErrorShown = false;
 
-  void setTranslationMode(TranslationModeEnum mode) {
-    _translation.mode = mode;
-    _applyTranslationMode();
+  void applyTranslation({bool resetCache = false}) {
+    if (!mounted) return;
+    _translationErrorShown = false;
+    if (_pageReady) _applyTranslationMode(resetCache: resetCache);
+    widget.updateParent();
   }
 
   void _onTranslationSettingsChanged() {
     if (_translation.refreshSettings() && _pageReady) {
-      _applyTranslationMode(resetCache: true);
+      applyTranslation(resetCache: true);
     }
   }
 
   void _applyTranslationMode({bool resetCache = false}) {
-    final mode = translationMode;
+    final mode = _translation.mode;
     webViewController.execute('''
       if (typeof reader !== 'undefined' && typeof reader.view !== 'undefined' && reader.view.setTranslationMode) {
         reader.view.setTranslationMode('${mode.code}', $resetCache);
@@ -917,8 +921,11 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
             args[0] as String,
             sentences: sentences is List ? sentences.cast<String>() : null,
           );
-        } catch (e) {
-          AnxLog.severe('Translation error: $e');
+        } catch (_) {
+          if (mounted && !_translationErrorShown && _translation.running) {
+            _translationErrorShown = true;
+            AnxToast.show(L10n.of(context).readerTranslationMissing);
+          }
           return null;
         }
       },
@@ -971,7 +978,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   @override
   void initState() {
     book = widget.book;
-    _translation = EpubTranslationSession(book.id, bookKey: glossaryBookKey(book));
+    _translation = EpubTranslationSession(book.id,
+        bookKey: glossaryBookKey(book), cache: EpubTranslationCache.instance);
     Prefs().addListener(_onTranslationSettingsChanged);
     _registeredBookHandle = Server().registerBookFile(widget.book.fileFullPath);
 
@@ -1025,6 +1033,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   @override
   void dispose() {
     Prefs().removeListener(_onTranslationSettingsChanged);
+    _translation.close();
     Server().unregisterBookHandle(_registeredBookHandle?.handle);
     _registeredBookHandle = null;
     _scrollDebounceTimer?.cancel();
