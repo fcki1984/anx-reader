@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/book_indexes.dart';
+import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
@@ -314,6 +315,14 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
                     BookIndexesPage(model: _hybrid ? _preferred : null))),
           ),
           const SizedBox(height: 24),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.cloud_sync_outlined),
+            title: Text(l10n.vectorCloud),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => const CloudIndexesPage())),
+          ),
           Text(l10n.embeddingModels, style: theme.textTheme.titleMedium),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,

@@ -84,6 +84,7 @@ class SyncReportView extends StatelessWidget {
       SyncV2Module.files: t.syncV2ReportFiles,
       SyncV2Module.aiHistory: t.syncV2ReportAi,
       SyncV2Module.bookMemory: t.syncV2ReportMem,
+      SyncV2Module.vectors: t.vectorCloud,
       SyncV2Module.settings: t.syncV2ReportSettings,
       SyncV2Module.calibre: 'Calibre',
       SyncV2Module.manifest: t.syncV2ReportManifest,
@@ -143,6 +144,11 @@ class SyncReportView extends StatelessWidget {
                 child: Text(direction,
                     style: theme.textTheme.bodySmall
                         ?.copyWith(color: colors.primary))),
+          if (module == SyncV2Module.vectors && report.vectors != null)
+            Padding(
+                padding: const EdgeInsetsDirectional.only(start: 27, top: 4),
+                child: Text(vectorSummary(t, report.vectors!),
+                    style: theme.textTheme.bodySmall)),
           if (status == SyncV2Status.failed)
             Padding(
                 padding: const EdgeInsetsDirectional.only(start: 27, top: 4),

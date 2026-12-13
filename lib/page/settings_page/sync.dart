@@ -1,3 +1,4 @@
+import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -174,6 +175,13 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                   Prefs().syncAiHistory = value;
                 });
               },
+            ),
+            SettingsTile.navigation(
+              title: Text(L10n.of(context).vectorCloud),
+              leading: const Icon(Icons.cloud_sync_outlined),
+              onPressed: (context) => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                      builder: (_) => const CloudIndexesPage())),
             ),
             SettingsTile.switchTile(
               title: Text(L10n.of(context).syncV2BookMemoryTitle),

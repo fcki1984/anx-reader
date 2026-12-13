@@ -10,6 +10,8 @@ import 'package:sqlite3/sqlite3.dart';
 import 'book_passage.dart';
 import 'recall.dart';
 
+part 'vector_archive.dart';
+
 /// Rebuildable, local-only index. Open and close on the same worker isolate.
 class PassageStore {
   PassageStore(String dbPath) : _db = sqlite3.open(dbPath) {

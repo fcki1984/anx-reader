@@ -61,6 +61,7 @@ bool _localOnly(String key) =>
     key == 'autoChatTitles' ||
     key.startsWith(localChatSummaryPrefix) ||
     key.startsWith(localChatBudgetPrefix) ||
+    key.startsWith('localVectorCloud.') ||
     key.startsWith('localBookGlossary.') ||
     key.startsWith('localEpubTranslation.') ||
     key.startsWith('localBookChapter.');

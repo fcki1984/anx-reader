@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
@@ -75,7 +76,7 @@ class BookIndex {
             }));
   }
 
-  Future<String> _prepare(Book book, {bool rebuild = false}) async {
+  Future<String> fileKey(Book book) async {
     if (!supports(book)) throw UnsupportedError('Book format');
     final file = File(book.fileFullPath);
     final stat = await file.stat();
@@ -91,7 +92,12 @@ class BookIndex {
       );
       _fingerprints[book.id] = cached;
     }
-    final key = '${book.id}:${cached.digest}';
+    return '${book.id}:${cached.digest}';
+  }
+
+  Future<String> _prepare(Book book, {bool rebuild = false}) async {
+    final key = await fileKey(book);
+    final file = File(book.fileFullPath);
     if (rebuild || !await _withStore((store) => store.hasBook(key))) {
       final passages = book.isPdf
           ? await _extractPdf(file.path)
@@ -191,6 +197,13 @@ class BookIndex {
 
   Future<({int total, int done, int bytes})> stats(String key, String model) =>
       _withStore((store) => store.stats(key, model));
+
+  Future<Uint8List> packVectors(String key, String model, int width) =>
+      _withStore((store) => store.packVectors(key, model, width));
+
+  Future<int> unpackVectors(
+          String key, String model, int width, Uint8List data) =>
+      _withStore((store) => store.unpackVectors(key, model, width, data));
 
   Future<LiteralMatches> literal(String key, String query) =>
       _withStore((store) => store.literal(key, query));

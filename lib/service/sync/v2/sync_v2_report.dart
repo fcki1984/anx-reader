@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/enums/sync_trigger.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/sync_book_change.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
@@ -11,6 +12,7 @@ enum SyncV2Module {
   library,
   aiHistory,
   bookMemory,
+  vectors,
   settings,
   calibre,
   manifest,
@@ -46,12 +48,57 @@ enum SyncFailure {
   }
 }
 
+class VectorSummary {
+  int sent = 0,
+      received = 0,
+      skipped = 0,
+      failed = 0,
+      bytes = 0,
+      built = 0,
+      removed = 0;
+  bool blocked = false, paused = false;
+  Map<String, Object> toJson() => {
+        'sent': sent,
+        'received': received,
+        'skipped': skipped,
+        'failed': failed,
+        'bytes': bytes,
+        'blocked': blocked,
+        'paused': paused,
+      };
+  static VectorSummary? decode(Object? value) {
+    if (value is! Map) return null;
+    return VectorSummary()
+      ..sent = value['sent'] as int
+      ..received = value['received'] as int
+      ..skipped = value['skipped'] as int
+      ..failed = value['failed'] as int
+      ..bytes = value['bytes'] as int
+      ..blocked = value['blocked'] == true
+      ..paused = value['paused'] == true;
+  }
+}
+
+String indexSize(int bytes) => bytes < 1024
+    ? '$bytes B'
+    : bytes < 1048576
+        ? '${(bytes / 1024).toStringAsFixed(1)} KiB'
+        : '${(bytes / 1048576).toStringAsFixed(2)} MiB';
+
+String vectorSummary(L10n l, VectorSummary stats) => [
+      if (stats.blocked) l.vectorWaiting,
+      if (stats.paused) l.vectorPaused,
+      l.vectorSummary(stats.failed, stats.received, stats.sent,
+          indexSize(stats.bytes), stats.skipped),
+    ].join('\n');
+
 /// Only categorized errors and verified changes are kept locally.
 class SyncV2Report {
   const SyncV2Report({
     required this.completedAt,
     required this.modules,
     this.trigger,
+    this.vectors,
     this.errors = const {},
     this.uploaded = const {},
     this.applied = const {},
@@ -65,6 +112,7 @@ class SyncV2Report {
   final DateTime completedAt;
   final Map<SyncV2Module, SyncV2Status> modules;
   final SyncTrigger? trigger;
+  final VectorSummary? vectors;
   final Map<SyncV2Module, SyncFailure> errors;
   final Set<SyncV2Module> uploaded;
   final Set<SyncV2Module> applied;
@@ -91,6 +139,7 @@ class SyncV2Report {
         'uploaded': [for (final module in uploaded) module.name],
         'applied': [for (final module in applied) module.name],
         'changes': changes,
+        if (vectors != null) 'vectors': vectors!.toJson(),
         'booksMerged': booksMerged,
         'notesMerged': notesMerged,
         'readingTimeCellsUpdated': readingTimeCellsUpdated,
@@ -131,6 +180,7 @@ class SyncV2Report {
             if (errors[m.name] != null)
               m: SyncFailure.values.byName(errors[m.name]),
         },
+        vectors: VectorSummary.decode(json['vectors']),
         uploaded: directions('uploaded'),
         applied: directions('applied'),
         changes: [

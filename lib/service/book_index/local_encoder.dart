@@ -87,7 +87,7 @@ class LocalEncoder {
 
   static List<double> _embed(
       OrtSession session, List<List<int>> chunks, bool e5) {
-    final sum = Float64List(e5 ? 384 : 512);
+    final sum = Float64List((e5 ? LocalModel.e5 : LocalModel.bge).dimensions);
     for (final ids in chunks) {
       final inputs = <String, OrtValue>{};
       final run = OrtRunOptions();

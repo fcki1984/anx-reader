@@ -38,6 +38,7 @@ enum LocalModel {
   final int _modelBytes, _tokenizerBytes;
 
   String get key => '$_repo-${_revision.substring(0, 8)}';
+  int get dimensions => this == LocalModel.bge ? 512 : 384;
   int get bytes => _modelBytes + _tokenizerBytes;
   String get _base => 'https://huggingface.co/Xenova/$_repo/resolve/$_revision';
   String get modelUrl => '$_base/onnx/model_quantized.onnx';

@@ -79,6 +79,29 @@ Future<void> verifyBookSources() async {
     final restored =
         await index.resolve(book, citation.locator, citation.digest);
     expect(citation.quote(restored!), 'still sealed');
+
+    // A receiving library has unrelated database IDs for the same file.
+    final peer = book.copyWith(id: -1794);
+    final sourceKey = await index.ensure(book);
+    const model = 'fixture-local';
+    final batch = await index.pending(sourceKey, model);
+    expect(batch.length, 2);
+    await index.cacheVectors(sourceKey, model, batch, [
+      [1, 0],
+      [0, 1]
+    ]);
+    final data = await index.packVectors(sourceKey, model, 2);
+    try {
+      final targetKey = await index.ensure(peer);
+      expect(await index.unpackVectors(targetKey, model, 2, data), 2);
+      expect(await index.unpackVectors(targetKey, model, 2, data), 0);
+      final matches = await index.related(targetKey, model, [1, 0], []);
+      expect(matches.single.passage.locator, before.single.locator);
+      // ignore: avoid_print
+      print('EPUB vector import: PASS');
+    } finally {
+      await index.remove(peer.id);
+    }
   } finally {
     await index.remove(book.id);
     await file.delete();

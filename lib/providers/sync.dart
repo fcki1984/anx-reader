@@ -16,6 +16,9 @@ import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_reader/page/settings_page/embedding_settings.dart';
+import 'package:anx_reader/service/book_index/vector_jobs.dart';
+import 'package:anx_reader/service/sync/v2/vector_cloud.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_engine.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
@@ -803,6 +806,10 @@ class Sync extends _$Sync {
     _lastSyncV2Result = null;
     _lastSyncError = null;
     SyncV2Report? previous;
+    VectorSummary? vectors;
+    const vectorModule = SyncV2Module.vectors;
+    modules[vectorModule] =
+        VectorSettings.enabled ? SyncV2Status.skipped : SyncV2Status.disabled;
     try {
       previous = await SyncV2Report.load(_metaStore);
       await client.ping();
@@ -888,6 +895,28 @@ class Sync extends _$Sync {
         _hasCompletedInitialFileSyncThisSession = true;
         modules[SyncV2Module.files] = SyncV2Status.completed;
       }
+      // Optional, independently recoverable cache. Never mark the library
+      // or file sync as failed if the local encoder or its transfer fails.
+      if (result.report.published && VectorSettings.enabled) {
+        try {
+          final jobs = VectorJobs.instance;
+          vectors =
+              await jobs.sync(VectorCloud(client), await selectedLocalModel());
+          if (vectors != null) {
+            if (vectors.sent > 0) uploaded.add(vectorModule);
+            if (vectors.received > 0) applied.add(vectorModule);
+            if (vectors.failed > 0) {
+              modules[vectorModule] = SyncV2Status.failed;
+              errors[vectorModule] = jobs.error ?? SyncFailure.unknown;
+            } else if (!vectors.blocked && !vectors.paused) {
+              modules[vectorModule] = SyncV2Status.completed;
+            }
+          }
+        } catch (e) {
+          modules[vectorModule] = SyncV2Status.failed;
+          errors[vectorModule] = SyncFailure.classify(e);
+        }
+      }
     } catch (e) {
       final failedModule =
           _lastSyncV2Result == null ? SyncV2Module.library : SyncV2Module.files;
@@ -916,6 +945,7 @@ class Sync extends _$Sync {
           uploaded: uploaded,
           applied: applied,
           errors: errors,
+          vectors: vectors,
           changes: result?.report.changes ?? const [],
           booksMerged: result?.booksMerged ?? 0,
           notesMerged: result?.notesMerged ?? 0,

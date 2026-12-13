@@ -1,3 +1,4 @@
+import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -122,6 +123,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                 children: [
                   if (v2 && syncState.isSyncing)
                     _buildSyncingIndicator(syncState, theme, l10n),
+                  if (v2 && index == 0) const IndexTaskCard(inSyncCenter: true),
                   if (index == 2)
                     const SyncHistoryView()
                   else if (latest?.hasError == true)
