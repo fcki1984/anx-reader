@@ -2,7 +2,6 @@ import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/config/config_item.dart';
 import 'package:anx_reader/service/translate/index.dart';
-import 'package:anx_reader/utils/log/common.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -10,7 +9,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 const _urlMicrosoftApi =
     'https://api.cognitive.microsofttranslator.com/translate';
 
-class MicrosoftApiTranslateProvider extends TranslateServiceProvider {
+class MicrosoftApiTranslateProvider extends ApiTranslateProvider {
   @override
   TranslateService get service => TranslateService.microsoftApi;
 
@@ -19,71 +18,40 @@ class MicrosoftApiTranslateProvider extends TranslateServiceProvider {
       L10n.of(context).translateMicrosoftAzure;
 
   @override
-  Widget translate(
-    String text,
+  Future<List<String>?> translateSentences(
+    List<String> sentences,
     LangListEnum from,
     LangListEnum to, {
     String? contextText,
-    bool isFullText = false,
-  }) {
-    return convertStreamToWidget(
-      translateStream(text, from, to, contextText: contextText),
-    );
-  }
-
-  @override
-  Stream<String> translateStream(
-    String text,
-    LangListEnum from,
-    LangListEnum to, {
-    String? contextText,
-    bool isFullText = false,
-  }) async* {
-    try {
-      final config = getConfig();
-      final apiKey = config['api_key']?.toString() ?? '';
-      final region = config['region']?.toString() ?? '';
-
-      if (apiKey.isEmpty) {
-        yield* Stream.error(
-            Exception('Please set Microsoft API Key in settings'));
-        return;
-      }
-
-      yield "...";
-
-      final params = {
+  }) async {
+    if (sentences.length > 1000) return null;
+    final config = getConfig();
+    final apiKey = config['api_key']?.toString() ?? '';
+    final region = config['region']?.toString() ?? '';
+    if (apiKey.isEmpty) {
+      throw Exception('Please set Microsoft API Key in settings');
+    }
+    final response = await client.post(
+      _urlMicrosoftApi,
+      queryParameters: {
         'api-version': '3.0',
-        'from': from == LangListEnum.auto ? '' : mapLanguageCode(from),
+        if (from != LangListEnum.auto) 'from': mapLanguageCode(from),
         'to': mapLanguageCode(to),
-      };
-      final body = [
-        {'Text': text},
-      ];
-      final uri = Uri.parse(_urlMicrosoftApi).replace(queryParameters: params);
-      final headers = {
-        'Content-Type': 'application/json',
+      },
+      data: [
+        for (final sentence in sentences) {'Text': sentence}
+      ],
+      options: Options(headers: {
         'Ocp-Apim-Subscription-Key': apiKey,
         if (region.isNotEmpty) 'Ocp-Apim-Subscription-Region': region,
-      };
-
-      final response = await Dio().post(
-        uri.toString(),
-        data: body,
-        options: Options(headers: headers),
-      );
-
-      if (response.statusCode == 200 &&
-          response.data is List &&
-          response.data.isNotEmpty) {
-        yield response.data[0]['translations'][0]['text'];
-      } else {
-        yield* Stream.error(Exception('Microsoft API Error: ${response.data}'));
-      }
-    } catch (e) {
-      AnxLog.severe("Translate Microsoft API Error: error=$e");
-      yield* Stream.error(Exception(e));
-    }
+      }),
+    );
+    final rows = response.data;
+    if (rows is! List) return null;
+    return [
+      for (final row in rows)
+        if (row case {'translations': [{'text': String text}]}) text else '',
+    ];
   }
 
   @override

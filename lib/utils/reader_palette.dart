@@ -1,3 +1,4 @@
+import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:flutter/material.dart';
 
 /// Presets use the same persistent ARGB seed as the existing custom picker.
@@ -49,7 +50,55 @@ enum ReaderPalette {
       0xFFF4E7E0,
       0xFFCEB8AE,
       0xFF493027,
-      0xFF58443D);
+      0xFF58443D),
+  violet(
+      0xFF6D488E,
+      0xFFDABBF4,
+      0xFF34154D,
+      0xFFF9F6FB,
+      0xFFFFFDFF,
+      0xFF302636,
+      0xFF695E72,
+      0xFFEEE5F6,
+      0xFFE2DBE6,
+      0xFF1D1923,
+      0xFF272230,
+      0xFFF1E7F7,
+      0xFFCABAD4,
+      0xFF453052,
+      0xFF514257),
+  sea(
+      0xFF126676,
+      0xFF90D9E5,
+      0xFF003842,
+      0xFFF3F9F9,
+      0xFFFCFFFF,
+      0xFF182F33,
+      0xFF52676B,
+      0xFFD8EEF1,
+      0xFFD4E3E4,
+      0xFF122022,
+      0xFF1C2A2D,
+      0xFFE0F0F1,
+      0xFFAEC7CB,
+      0xFF1E4249,
+      0xFF354D53),
+  amber(
+      0xFF81570E,
+      0xFFECC37F,
+      0xFF422B00,
+      0xFFFBF7ED,
+      0xFFFFFDF7,
+      0xFF352C1D,
+      0xFF6E624F,
+      0xFFF5E8CA,
+      0xFFE6DFCD,
+      0xFF211D15,
+      0xFF2D271C,
+      0xFFF4EBD5,
+      0xFFCEC0A6,
+      0xFF493816,
+      0xFF594D36);
 
   const ReaderPalette(
       this.seed,
@@ -77,10 +126,22 @@ enum ReaderPalette {
       nightTint,
       nightLine;
 
+  String label(L10n l) => switch (this) {
+        pine => l.uiPine,
+        indigo => l.uiIndigo,
+        clay => l.uiClay,
+        violet => l.uiViolet,
+        sea => l.uiSea,
+        amber => l.uiAmber,
+      };
+
+  static ReaderPalette? fromSeed(Color color) =>
+      values.where((p) => p.seed == color.toARGB32()).firstOrNull;
+
   static ColorScheme scheme(Color color, Brightness brightness,
       {required bool oled}) {
     final dark = brightness == Brightness.dark;
-    final palette = values.where((p) => p.seed == color.toARGB32()).firstOrNull;
+    final palette = fromSeed(color);
     final generated = ColorScheme.fromSeed(
       seedColor: color,
       brightness: brightness,

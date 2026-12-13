@@ -474,6 +474,7 @@ export class View extends HTMLElement {
     if (!range || range.collapsed) return false
     // The local index skips hidden elements between the two CFI endpoints.
     const fragment = range.cloneContents()
+    for (const el of fragment.querySelectorAll('[data-translation-mark="sentence"]')) el.remove()
     for (const el of fragment.querySelectorAll('script, style, template, noscript, nav, [hidden], [style]'))
       if (el.matches('script, style, template, noscript, nav, [hidden]')
         || el.style?.display === 'none' || el.style?.visibility === 'hidden') el.remove()
@@ -648,7 +649,7 @@ export class View extends HTMLElement {
   
   // Translation control methods
   setTranslationMode(mode) {
-    this.#translator.setTranslationMode(mode)
+    return this.#translator.setTranslationMode(mode)
   }
   
   getTranslationMode() {

@@ -8,6 +8,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/reading_info.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/page/settings_page/subpage/fonts.dart';
+import 'package:anx_reader/service/translate/index.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
 import 'package:flutter/material.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
@@ -20,9 +21,6 @@ class ReadingMoreSettings extends StatefulWidget {
 }
 
 class _ReadingMoreSettingsState extends State<ReadingMoreSettings> {
-  final isReading =
-      epubPlayerKey.currentState != null && epubPlayerKey.currentState!.mounted;
-
   @override
   Widget build(BuildContext context) {
     Widget convertChinese() {
@@ -273,65 +271,52 @@ class _ReadingMoreSettingsState extends State<ReadingMoreSettings> {
     }
 
     Widget translationMode() {
-      return StatefulBuilder(
-        builder: (context, setState) => Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(L10n.of(context).translationMode,
-                style: Theme.of(context).textTheme.titleMedium),
-            if (!isReading)
-              Text(L10n.of(context).readingPageTranslationModeTip,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: Colors.grey)),
-            Row(
-              children: [
-                Expanded(
-                  child: AnxSegmentedButton<TranslationModeEnum>(
-                    enabled: isReading,
-                    segments: [
-                      SegmentButtonItem(
-                        label: L10n.of(context).readingPageOriginal,
-                        value: TranslationModeEnum.off,
-                        icon: const Icon(Icons.translate_outlined),
-                      ),
-                      SegmentButtonItem(
-                        label: L10n.of(context).translationOnly,
-                        value: TranslationModeEnum.translationOnly,
-                        icon: const Icon(Icons.g_translate),
-                      ),
-                      SegmentButtonItem(
-                        label: L10n.of(context).bilingual,
-                        value: TranslationModeEnum.bilingual,
-                        icon: const Icon(Icons.compare),
-                      ),
-                    ],
-                    selected: {
-                      epubPlayerKey.currentState != null
-                          ? Prefs().getBookTranslationMode(
-                              epubPlayerKey.currentState!.widget.book.id)
-                          : TranslationModeEnum.off
-                    },
-                    onSelectionChanged: (value) {
-                      setState(() {
-                        final currentBookId =
-                            epubPlayerKey.currentState!.widget.book.id;
-                        final newMode = value.first;
-
-                        Prefs().setBookTranslationMode(currentBookId, newMode);
-
-                        epubPlayerKey.currentState?.setTranslationMode(newMode);
-                      });
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      );
+      final l10n = L10n.of(context);
+      final modes = {
+        TranslationModeEnum.off: l10n.readingPageOriginal,
+        TranslationModeEnum.translationOnly: l10n.translationOnly,
+        TranslationModeEnum.bilingual: l10n.bilingual,
+        TranslationModeEnum.sentence: l10n.sentenceBilingual,
+      };
+      return StatefulBuilder(builder: (context, setState) {
+        final player = epubPlayerKey.currentState;
+        final mode = player?.translationMode ?? TranslationModeEnum.off;
+        return Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(l10n.translationMode,
+                  style: Theme.of(context).textTheme.titleMedium),
+              if (player == null)
+                Text(l10n.readingPageTranslationModeTip,
+                    style: Theme.of(context).textTheme.bodySmall),
+              if (Prefs().fullTextTranslateService == TranslateService.ai)
+                Text(l10n.aiTranslationSessionTip,
+                    style: Theme.of(context).textTheme.bodySmall),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final entry in modes.entries)
+                    ChoiceChip(
+                      label: Text(entry.value),
+                      selected: entry.key == mode ||
+                          (mode == TranslationModeEnum.originalOnly &&
+                              entry.key == TranslationModeEnum.off),
+                      onSelected: player == null
+                          ? null
+                          : (selected) {
+                              if (!selected) return;
+                              setState(
+                                  () => player.setTranslationMode(entry.key));
+                            },
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      });
     }
 
     Widget buildInfoDropdown(

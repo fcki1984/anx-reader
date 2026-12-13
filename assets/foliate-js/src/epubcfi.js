@@ -191,7 +191,7 @@ const isElementNode = ({ nodeType }) => nodeType === 1
 const getChildNodes = (node, filter) => {
     const nodes = Array.from(node.childNodes)
         // "content other than element and character data is ignored"
-        .filter(node => isTextNode(node) || isElementNode(node))
+        .filter(node => isTextNode(node) || (isElementNode(node) && node.getAttribute('data-translation-mark') !== 'sentence'))
     return filter ? nodes.map(node => {
         const accept = filter(node)
         if (accept === NodeFilter.FILTER_REJECT) return null
@@ -231,7 +231,7 @@ const indexChildNodes = (node, filter) => {
     return nodes
 }
 
-const partsToNode = (node, parts, filter) => {
+const partsToNode = (node, parts, filter, start = false) => {
     const { id } = parts[parts.length - 1]
     if (id) {
         const el = node.ownerDocument.getElementById(id)
@@ -252,7 +252,10 @@ const partsToNode = (node, parts, filter) => {
     let sum = 0
     for (const n of node) {
         const { length } = n.nodeValue
-        if (sum + length >= offset) return { node: n, offset: offset - sum }
+        // A translation may split one CFI text chunk into several siblings.
+        // At the exact split, start after the translation and end before it.
+        if (sum + length > offset || (sum + length === offset && (!start || n === node.at(-1))))
+            return { node: n, offset: offset - sum }
         sum += length
     }
 }
@@ -294,8 +297,8 @@ export const toRange = (doc, parts, filter) => {
     const endParts = collapse(parts, true)
 
     const root = doc.documentElement
-    const start = partsToNode(root, startParts[0], filter)
-    const end = partsToNode(root, endParts[0], filter)
+    const start = partsToNode(root, startParts[0], filter, true)
+    const end = parts.parent ? partsToNode(root, endParts[0], filter) : start
 
     const range = doc.createRange()
 

@@ -2233,14 +2233,16 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final bookmarks = bookmarksAsync.valueOrNull ?? const <BookmarkModel>[];
     final currentBookmarkExists = _findCurrentPageBookmark(bookmarks) != null;
 
+    final readTheme = Prefs().effectiveReadTheme(
+        Theme.of(context).brightness == Brightness.dark, widget.initialThemes);
     final colorFilter = PdfColorFilters.buildPageImageColorFilter(
       mode: _pdfConfig.colorMode,
-      readTheme: Prefs().readTheme,
+      readTheme: readTheme,
     );
     final viewerBg = PdfColorFilters.viewerBackgroundColor(
       mode: _pdfConfig.colorMode,
       theme: Theme.of(context),
-      readTheme: Prefs().readTheme,
+      readTheme: readTheme,
     );
 
     final readerWidget = Focus(

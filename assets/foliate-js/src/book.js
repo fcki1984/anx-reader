@@ -2,6 +2,7 @@ console.log('book.js')
 console.log('AnxUA', navigator.userAgent)
 
 import './view.js'
+import { selectionText as getSelectionText } from './sentence.js'
 import { FootnoteHandler } from './footnotes.js'
 import { Overlayer } from './overlayer.js'
 import { collapse, compare, fromRange, toRange } from './epubcfi.js'
@@ -87,7 +88,7 @@ const _sliceWithWindow = (text, start, end) => {
 const buildRangeContextText = (range) => {
   if (!range) return '';
 
-  const selectionText = range.toString().trim();
+  const selectionText = getSelectionText(range).trim();
   const startNode = range.startContainer;
   const endNode = range.endContainer;
   const startText = startNode?.textContent ?? '';
@@ -275,7 +276,7 @@ const handleSelection = (view, doc, index) => {
   const cfi = view.getCFI(index, range);
   const lang = 'en-US'
 
-  let text = range.toString();
+  let text = getSelectionText(range);
   if (!text) {
     text = selection.toString();
   }
@@ -2313,7 +2314,15 @@ window.closeFootNote = () => {
 
 window.readingFeatures = (rules) => {
   readingRules = { ...readingRules, ...rules }
-  reader.readingFeatures()
+  // Reading rules restore the original chapter by text-node index.
+  // Rejoin split sentences before applying them, then reuse cached translations.
+  const mode = reader.view.getTranslationMode()
+  reader.view.setTranslationMode('off')
+  try {
+    reader.readingFeatures()
+  } finally {
+    reader.view.setTranslationMode(mode)
+  }
 }
 
 window.pullUp = () => {

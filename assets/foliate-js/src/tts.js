@@ -23,6 +23,7 @@ const isLocalLink = href => {
 const shouldSkipTextNode = node => {
     const parent = node.parentElement
     if (!parent) return false
+    if (parent.closest('[data-translation-mark="sentence"]')) return true
     const anchor = parent.closest('a')
     if (!anchor) return false
     return isLocalLink(anchor.getAttribute('href'))
@@ -103,17 +104,24 @@ function* getBlocks(doc) {
             currentBlock = block
         }
 
-        const text = node.textContent
+        let text = node.textContent
         let index = 0
         while (index < text.length) {
             const char = text[index]
             const nextChar = text[index + 1]
             if (isSentenceTerminator(char, nextChar)) {
-                const endOffset = advancePastQuotes(text, index + 1)
+                let endOffset = advancePastQuotes(text, index + 1)
                 const range = doc.createRange()
                 range.setStart(startNode, startOffset)
                 range.setEnd(node, endOffset)
-                if (!rangeIsEmpty(range)) yield range
+                if (!rangeIsEmpty(range)) {
+                    yield range
+                    // Sentence translation can split or rejoin this text
+                    // while narration is paused. Resume at the live endpoint.
+                    node = walker.currentNode = range.endContainer
+                    text = node.textContent
+                    endOffset = range.endOffset
+                }
                 startNode = node
                 startOffset = endOffset
                 lastNode = node

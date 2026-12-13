@@ -31,6 +31,7 @@ import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/book_player/local_book_chapter.dart';
 import 'package:anx_reader/providers/toc_search.dart';
+import 'package:anx_reader/service/translate/epub_translation.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
@@ -144,7 +145,17 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       ''');
   }
 
+  late final _translation = EpubTranslationSession(widget.book.id);
+
+  TranslationModeEnum get translationMode => _translation.mode;
+
   void setTranslationMode(TranslationModeEnum mode) {
+    _translation.mode = mode;
+    _applyTranslationMode();
+  }
+
+  void _applyTranslationMode() {
+    final mode = translationMode;
     webViewController.execute('''
       if (typeof reader !== 'undefined' && typeof reader.view !== 'undefined' && reader.view.setTranslationMode) {
         reader.view.setTranslationMode('${mode.code}');
@@ -178,30 +189,24 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     readingPageKey.currentState?.requestReaderFocus();
   }
 
-  void changeTheme(ReadTheme readTheme) {
-    textColor = readTheme.textColor;
-    backgroundColor = readTheme.backgroundColor;
+  bool _pageReady = false;
 
-    String bc = convertDartColorToJs(readTheme.backgroundColor);
-    String tc = convertDartColorToJs(readTheme.textColor);
-
-    webViewController.execute('''
-      changeStyle({
-        backgroundColor: '#$bc',
-        fontColor: '#$tc',
-      })
-      ''');
+  void refreshReadingBackground() {
+    if (!mounted) return;
+    final colors = Prefs().effectiveReadTheme(isDarkMode, widget.initialThemes);
+    setState(() {
+      textColor = colors.textColor;
+      backgroundColor = colors.backgroundColor;
+    });
+    if (_pageReady) changeBgimgEffect();
   }
 
   void changeStyle(BookStyle? bookStyle) {
     styleTimer?.cancel();
-    String bgimgUrl = Prefs().bgimg.getEffectiveUrl(
-          isDarkMode: isDarkMode,
-          autoAdjust: Prefs().autoAdjustReadingTheme,
-        );
-
     styleTimer = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
+      final bgimgUrl = Prefs().bgimg.getEffectiveUrl(
+          isDarkMode: isDarkMode, autoAdjust: Prefs().autoAdjustReadingTheme);
       BookStyle style = bookStyle ?? Prefs().bookStyle;
       webViewController.execute('''
       changeStyle({
@@ -218,7 +223,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
         columnThreshold: ${style.columnThreshold},
         writingMode: '${Prefs().writingMode.code}',
         textAlign: '${Prefs().textAlignment.code}',
-        backgroundImage: '$bgimgUrl',
+        backgroundImage: ${jsonEncode(bgimgUrl)},
         bgimgBlur: ${Prefs().bgimg.blur},
         bgimgOpacity: ${Prefs().bgimg.opacity},
         bgimgFit: '${Prefs().bgimgFit.code}',
@@ -241,7 +246,9 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     );
     webViewController.execute('''
       changeStyle({
-        backgroundImage: '$bgimgUrl',
+        backgroundImage: ${jsonEncode(bgimgUrl)},
+        backgroundColor: '#${convertDartColorToJs(backgroundColor!)}',
+        fontColor: '#${convertDartColorToJs(textColor!)}',
         bgimgBlur: ${bgimg.blur},
         bgimgOpacity: ${bgimg.opacity},
         bgimgFit: '${Prefs().bgimgFit.code}',
@@ -654,24 +661,12 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     ''');
   }
 
-  void getThemeColor() {
-    if (Prefs().autoAdjustReadingTheme) {
-      List<ReadTheme> themes = widget.initialThemes;
-      final isDayMode =
-          Theme.of(navigatorKey.currentContext!).brightness == Brightness.light;
-      backgroundColor =
-          isDayMode ? themes[0].backgroundColor : themes[1].backgroundColor;
-      textColor = isDayMode ? themes[0].textColor : themes[1].textColor;
-    } else {
-      backgroundColor = Prefs().readTheme.backgroundColor;
-      textColor = Prefs().readTheme.textColor;
-    }
-  }
-
   Future<void> setHandler(EpubWebViewController controller) async {
     controller.addJavaScriptHandler(
         handlerName: 'onLoadEnd',
         callback: (args) {
+          _applyTranslationMode();
+          _pageReady = true;
           widget.onLoadEnd();
         });
 
@@ -910,16 +905,15 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       handlerName: 'translateText',
       callback: (args) async {
         try {
-          String text = args[0];
-          final service = Prefs().fullTextTranslateService;
-          final from = Prefs().fullTextTranslateFrom;
-          final to = Prefs().fullTextTranslateTo;
-
-          return await service.provider
-              .translateTextOnly(text, from, to, isFullText: true);
+          if (!mounted) return null;
+          final sentences = args.length > 1 ? args[1] : null;
+          return await _translation.translate(
+            args[0] as String,
+            sentences: sentences is List ? sentences.cast<String>() : null,
+          );
         } catch (e) {
           AnxLog.severe('Translation error: $e');
-          return 'Translation error: $e';
+          return null;
         }
       },
     );
@@ -929,14 +923,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     if (AnxPlatform.isAndroid) {
       await InAppWebViewController.setWebContentsDebuggingEnabled(true);
     }
+    _pageReady = false;
     webViewController = controller;
     setHandler(controller);
     _registerChapterContentBridge();
-
-    // Initialize translation mode based on book-specific settings
-    Future.delayed(const Duration(milliseconds: 300), () {
-      setTranslationMode(Prefs().getBookTranslationMode(widget.book.id));
-    });
   }
 
   void removeOverlay() {
@@ -976,7 +966,6 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   void initState() {
     book = widget.book;
     _registeredBookHandle = Server().registerBookFile(widget.book.fileFullPath);
-    getThemeColor();
 
     contextMenu = ContextMenu(
       settings: ContextMenuSettings(hideDefaultSystemContextMenuItems: true),
@@ -1004,6 +993,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final colors = Prefs().effectiveReadTheme(dark, widget.initialThemes);
+    if (backgroundColor == colors.backgroundColor &&
+        textColor == colors.textColor) return;
+    backgroundColor = colors.backgroundColor;
+    textColor = colors.textColor;
+    if (_pageReady) changeBgimgEffect();
   }
 
   Future<void> saveReadingProgress({bool cacheChapter = true}) async {
@@ -1023,6 +1019,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     Server().unregisterBookHandle(_registeredBookHandle?.handle);
     _registeredBookHandle = null;
     _scrollDebounceTimer?.cancel();
+    styleTimer?.cancel();
     _animationController?.dispose();
     saveReadingProgress();
     removeOverlay();
@@ -1036,8 +1033,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     useHybridComposition: true,
   );
 
-  bool get isDarkMode =>
-      Theme.of(navigatorKey.currentContext!).brightness == Brightness.dark;
+  bool get isDarkMode => Theme.of(context).brightness == Brightness.dark;
 
   void changeReadingInfo() {
     setState(() {});

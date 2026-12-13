@@ -4,13 +4,12 @@ import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/service/config/config_item.dart';
 import 'package:anx_reader/service/translate/index.dart';
-import 'package:anx_reader/utils/log/common.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
 const _deeplApiUrl = 'https://api-free.deepl.com/v2/translate';
 
-class DeepLTranslateProvider extends TranslateServiceProvider {
+class DeepLTranslateProvider extends ApiTranslateProvider {
   @override
   TranslateService get service => TranslateService.deepl;
 
@@ -38,77 +37,33 @@ class DeepLTranslateProvider extends TranslateServiceProvider {
   String getLabel(BuildContext context) => L10n.of(context).translateDeepL;
 
   @override
-  Widget translate(
-    String text,
+  Future<List<String>?> translateSentences(
+    List<String> sentences,
     LangListEnum from,
     LangListEnum to, {
     String? contextText,
-    bool isFullText = false,
-  }) {
-    return convertStreamToWidget(
-      translateStream(text, from, to, contextText: contextText),
-    );
-  }
-
-  @override
-  Stream<String> translateStream(
-    String text,
-    LangListEnum from,
-    LangListEnum to, {
-    String? contextText,
-    bool isFullText = false,
-  }) async* {
-    try {
-      final config = getConfig();
-
-      if (config['api_key'].toString().isEmpty) {
-        yield* Stream.error(Exception('Invalid DeepL API key'));
-        return;
-      }
-
-      yield "...";
-
-      final Map<String, dynamic> params = {
-        'text': [text],
+  }) async {
+    if (sentences.length > 50) return null;
+    final config = getConfig();
+    final apiKey = config['api_key']?.toString() ?? '';
+    if (apiKey.isEmpty) throw Exception('Invalid DeepL API key');
+    final response = await client.post(
+      config['api_url'] ?? _deeplApiUrl,
+      data: {
+        'text': sentences,
+        if (contextText != null) 'context': contextText,
         'target_lang': mapLanguageCode(to),
-      };
-
-      if (from != LangListEnum.auto) {
-        params['source_lang'] = mapLanguageCode(from);
-      }
-
-      final headers = {
-        'Authorization': 'DeepL-Auth-Key ${config['api_key']}',
-        'Content-Type': 'application/json',
-      };
-
-      final response = await Dio().post(
-        config['api_url'] ?? _deeplApiUrl,
-        data: params,
-        options: Options(
-          headers: headers,
-          validateStatus: (status) => true,
-        ),
-      );
-
-      if (response.statusCode != 200) {
-        yield* Stream.error(Exception('DeepL API error: ${response.data}'));
-        return;
-      }
-
-      final responseData = response.data;
-      if (responseData['translations'] != null &&
-          responseData['translations'].isNotEmpty) {
-        yield responseData['translations'][0]['text'];
-      } else {
-        yield* Stream.error(
-            Exception('Deepl returned unexpected data: ${response.data}'));
-      }
-    } catch (e) {
-      AnxLog.severe(
-          "Deepl ${L10n.of(navigatorKey.currentContext!).translateError}: $e");
-      yield* Stream.error(Exception(e));
+        if (from != LangListEnum.auto) 'source_lang': mapLanguageCode(from),
+      },
+      options: Options(headers: {'Authorization': 'DeepL-Auth-Key $apiKey'}),
+    );
+    if (response.data case {'translations': List rows}) {
+      return [
+        for (final row in rows)
+          if (row case {'text': String text}) text else '',
+      ];
     }
+    return null;
   }
 
   @override

@@ -5,6 +5,8 @@ import 'package:anx_reader/enums/ai_prompts.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/enums/bgimg_alignment.dart';
 import 'package:anx_reader/enums/bgimg_type.dart';
+import 'package:anx_reader/enums/bgimg_theme_mode.dart';
+import 'package:anx_reader/models/reading_paper.dart';
 import 'package:anx_reader/enums/bookshelf_folder_style.dart';
 import 'package:anx_reader/enums/convert_chinese_mode.dart';
 import 'package:anx_reader/enums/excerpt_share_template.dart';
@@ -264,6 +266,47 @@ class Prefs extends ChangeNotifier {
           backgroundImagePath: '');
     }
     return ReadTheme.fromJson(readThemeJson);
+  }
+
+  ReadingPaper? get readingPaper =>
+      ReadingPaper.resolve(readTheme.paper, themeColor);
+
+  bool paperIsDark(bool dark) => autoAdjustReadingTheme
+      ? dark
+      : bgimg.selectedMode == BgimgThemeMode.night;
+
+  ReadTheme effectiveReadTheme(bool dark, List<ReadTheme> themes) {
+    final paper = readingPaper;
+    if (paper != null) return paper.colors(paperIsDark(dark));
+    if (autoAdjustReadingTheme && themes.length >= 2) {
+      return themes[dark ? 1 : 0];
+    }
+    return readTheme;
+  }
+
+  // Keep the existing sync keys. Notify the player only once for a complete
+  // color/image pair to avoid a light frame between two dark backgrounds.
+  void selectReadingBackground(ReadTheme colors, BgimgModel image,
+      {required bool automatic}) {
+    prefs.setString('readTheme', colors.toJson());
+    prefs.setString('bgimg', jsonEncode(image.toJson()));
+    prefs.setBool('autoAdjustReadingTheme', automatic);
+    notifyListeners();
+  }
+
+  void selectPaper(ReadingPaper paper,
+      {required bool dark, required bool automatic, BgimgModel? image}) {
+    final selected = (image ?? paper.texture).copyWith(
+      selectedMode: dark ? BgimgThemeMode.night : BgimgThemeMode.day,
+    );
+    selectReadingBackground(paper.colors(dark), selected, automatic: automatic);
+  }
+
+  void selectCustomColors(ReadTheme colors) {
+    final image = bgimg;
+    selectReadingBackground(
+        colors, ReadingPaper.isTexture(image) ? ReadingPaper.plain : image,
+        automatic: false);
   }
 
   void saveBeginDate() {
@@ -1673,7 +1716,14 @@ class Prefs extends ChangeNotifier {
       return BgimgModel(
           type: BgimgType.none, path: 'none', alignment: BgimgAlignment.center);
     }
-    return BgimgModel.fromJson(jsonDecode(bgimgJson));
+    final image = BgimgModel.fromJson(jsonDecode(bgimgJson));
+    if (!ReadingPaper.isTexture(image)) return image;
+    final paper = readingPaper;
+    if (paper == null) return image;
+    return paper.texture.copyWith(
+        selectedMode: image.selectedMode,
+        blur: image.blur,
+        opacity: image.opacity);
   }
 
   set bgimg(BgimgModel bgimg) {

@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:core';
 
 class ReadTheme {
+  // Optional preset on the selected preference only. Old clients can still
+  // render the concrete color pair, and custom database rows stay unchanged.
+  final String? paper;
   int? id;
   String backgroundColor;
   String textColor;
@@ -9,6 +12,7 @@ class ReadTheme {
 
   ReadTheme(
       {this.id,
+      this.paper,
       required this.backgroundColor,
       required this.textColor,
       required this.backgroundImagePath});
@@ -21,21 +25,19 @@ class ReadTheme {
     };
   }
 
-  String toJson() {
-    return '''
-    {
-      "id": $id,
-      "backgroundColor": "$backgroundColor",
-      "textColor": "$textColor",
-      "backgroundImagePath": "$backgroundImagePath"
-    }
-    ''';
-  }
+  String toJson() => jsonEncode({
+        'id': id,
+        if (paper != null) 'paper': paper,
+        'backgroundColor': backgroundColor,
+        'textColor': textColor,
+        'backgroundImagePath': backgroundImagePath,
+      });
 
   factory ReadTheme.fromJson(String json) {
     Map<String, dynamic> data = jsonDecode(json);
     return ReadTheme(
         id: data['id'],
+        paper: data['paper'] as String?,
         backgroundColor: data['backgroundColor'],
         textColor: data['textColor'],
         backgroundImagePath: data['backgroundImagePath']);

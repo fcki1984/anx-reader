@@ -5,12 +5,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Use the same DOM gesture fixture in desktop Chromium and Android's actual
-/// WebView. Only the test APK receives the fixture. The reader serves its own JS.
+/// Run the same DOM fixtures in desktop Chromium and Android's actual
+/// WebView. Only the test APK receives fixtures. The reader serves its own JS.
 void registerPageCurlTest() {
-  const fixture = String.fromEnvironment('EPUB_CURL_TEST');
+  _registerFixture(
+      'page turns', const String.fromEnvironment('EPUB_CURL_TEST'));
+  _registerFixture('sentence translation',
+      const String.fromEnvironment('EPUB_SENTENCE_TEST'));
+}
+
+void _registerFixture(String name, String fixture) {
   if (fixture.isEmpty) return;
-  testWidgets('EPUB page turns in Android WebView', (tester) async {
+  testWidgets('EPUB $name in Android WebView', (tester) async {
     final server = Server();
     await server.start(portOverride: 0);
     addTearDown(server.stop);
@@ -23,7 +29,8 @@ void registerPageCurlTest() {
         body: InAppWebView(
           initialData: InAppWebViewInitialData(
             data: html,
-            baseUrl: WebUri('http://127.0.0.1:${server.port}/foliate-js/'),
+            baseUrl: WebUri(
+                'http://127.0.0.1:${server.port}/foliate-js/?style=%7B%7D'),
           ),
           onWebViewCreated: (controller) => webView = controller,
           onConsoleMessage: (_, message) =>
@@ -47,7 +54,7 @@ void registerPageCurlTest() {
     await tester.pumpWidget(const SizedBox.shrink());
     expect(result, startsWith('PASS'),
         reason: result.isEmpty
-            ? 'Timed out waiting for the page turn fixture'
+            ? 'Timed out waiting for the $name fixture'
             : result);
     debugPrint('Android WebView: $result');
   });

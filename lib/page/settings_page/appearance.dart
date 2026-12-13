@@ -391,11 +391,7 @@ class PalettePicker extends StatelessWidget {
                             size: 14, color: theme.colorScheme.onPrimary)
                         : null,
                   ),
-                  label: Text(switch (preset) {
-                    ReaderPalette.pine => l10n.uiPine,
-                    ReaderPalette.indigo => l10n.uiIndigo,
-                    ReaderPalette.clay => l10n.uiClay,
-                  }),
+                  label: Text(preset.label(l10n)),
                   onSelected: (_) => prefs.saveThemeToPrefs(preset.seed),
                 ),
               ChoiceChip(

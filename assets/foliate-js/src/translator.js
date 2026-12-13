@@ -1,90 +1,110 @@
-// Translation modes
+import { insertSentences, readParagraph } from './sentence.js'
+
 export const TranslationMode = {
   OFF: 'off',
-  TRANSLATION_ONLY: 'translation-only', 
+  TRANSLATION_ONLY: 'translation-only',
   ORIGINAL_ONLY: 'original-only',
-  BILINGUAL: 'bilingual'
+  BILINGUAL: 'bilingual',
+  SENTENCE: 'sentence'
 }
 
-// Make TranslationMode globally available for debugging
-if (typeof window !== 'undefined') {
-  window.TranslationMode = TranslationMode
-}
+if (typeof window !== 'undefined') window.TranslationMode = TranslationMode
 
-// Translation function that calls Flutter's translation service
-const translate = async (text) => {
-  try {
-    // Call Flutter's translation handler
-      const result = await window.flutter_inappwebview.callHandler('translateText', text)
-      return result || `Translation failed: ${text}`
-  } catch (error) {
-    console.error('Translation failed:', error)
-    return `Translation error: ${text}`
+const hasText = value => typeof value === 'string' && value.trim().length > 0
+
+async function translate(text, sentences, isCurrent) {
+  const bridge = window.flutter_inappwebview
+  if (sentences?.length > 1) {
+    // The bridge translates a paragraph in one batch. It can return a single
+    // paragraph instead if the service couldn't preserve sentence alignment.
+    const result = await bridge.callHandler('translateText', text, sentences)
+    if (!isCurrent() || hasText(result) || result == null) return result
+    if (Array.isArray(result) && result.length === sentences.length && result.every(hasText))
+      return result
   }
+  return bridge.callHandler('translateText', text)
+}
+
+function* paragraphs(root) {
+  for (const child of root.children) {
+    if (child.matches('pre, code, math, style, script, svg, [hidden], [data-translation-mark]')) continue
+    // A paragraph composed entirely of inline markup is still one request.
+    if (child.matches('p, h1, h2, h3, h4, h5, h6, figcaption, dt')
+        || (!child.querySelector('p, div, section, li, dd, tr') &&
+          Array.from(child.childNodes).some(node =>
+            node.nodeType === Node.TEXT_NODE && node.data.trim() ||
+            node.matches?.('span, a, em, b, strong, i')))) {
+      yield child
+    } else yield* paragraphs(child)
+  }
+}
+
+function translationSpan(doc, text, bySentence) {
+  const span = doc.createElement('span')
+  span.className = 'translated-text'
+  span.setAttribute('data-translation-mark', bySentence ? 'sentence' : '1')
+  span.style.display = 'block'
+  span.style.marginTop = '0.2em'
+  span.textContent = text
+  return span
+}
+
+function hideOriginal(element) {
+  const restore = []
+  for (const node of element.childNodes) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const style = node.getAttribute('style')
+      restore.push(() => style == null ? node.removeAttribute('style') : node.setAttribute('style', style))
+      node.setAttribute('style', 'display: none !important')
+    } else if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.data
+      restore.push(() => { node.data = text })
+      node.data = ''
+    }
+  }
+  return () => restore.forEach(fn => fn())
 }
 
 export class Translator {
   #translationMode = TranslationMode.OFF
-  observedElements = new Set()
-  #translatedElements = new WeakMap()
-  #observer = null
-  
-  constructor() {
-    this.#initializeObserver()
-  }
-
-  #initializeObserver() {
-    this.#observer = new IntersectionObserver(
-      (entries) => {
-        // console.log(`IntersectionObserver triggered with ${entries.length} entries`)
-        entries.forEach(entry => {
-          if (entry.isIntersecting) {
-            // console.log('Element intersecting, translating:', entry.target.tagName, entry.target.textContent?.substring(0, 30))
-            this.#translateElement(entry.target).catch(error => 
-              console.warn('Translation failed in observer:', error)
-            )
-          }
-        })
-      },
-      {
-        rootMargin: '1280px',
-        threshold: 0
-      }
-    )
-  }
+  #elements = new Map()
+  #observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      const state = this.#elements.get(target)
+      if (!state) continue
+      state.nearby = isIntersecting
+      if (isIntersecting) this.#translateElement(target, state)
+    }
+  }, { rootMargin: '1280px' })
 
   async setTranslationMode(mode) {
     if (!Object.values(TranslationMode).includes(mode)) {
       console.warn(`Invalid translation mode: ${mode}`)
       return
     }
-    
-    const oldMode = this.#translationMode
+    if (mode === this.#translationMode) return
     this.#translationMode = mode
-    
-    if (oldMode !== mode) {
-      // console.log(`Translation mode changed from ${oldMode} to ${mode}`)
-      
-      if (mode === TranslationMode.OFF) {
-        // Turn off translation
-        this.#updateTranslationDisplay()
-      } else if (oldMode === TranslationMode.OFF) {
-        // Turn on translation - force translate visible elements and wait for completion
-        await this.#forceTranslateVisibleElements()
-      } else {
-        // Just update display mode
-        this.#updateTranslationDisplay()
-      }
+    const visible = []
+    for (const [element, state] of this.#elements) {
+      state.restore?.()
+      state.restore = null
+      state.pending = null
+      if (mode === TranslationMode.OFF || mode === TranslationMode.ORIGINAL_ONLY) continue
+      if (state.nearby === undefined) {
+        // A mode can be set before the observer's first callback. Account
+        // for the offset of a horizontally paginated chapter in its iframe.
+        const rect = element.getBoundingClientRect()
+        const frame = element.ownerDocument.defaultView?.frameElement?.getBoundingClientRect()
+        const x = frame?.left ?? 0, y = frame?.top ?? 0
+        if (rect.left + x >= window.innerWidth || rect.right + x <= 0 ||
+            rect.top + y >= window.innerHeight || rect.bottom + y <= 0) continue
+      } else if (!state.nearby) continue
+      visible.push(this.#translateElement(element, state))
     }
-
-    // Re-render annotations after translation mode change (and after translation completion)
-    if (window.reader && window.reader.annotationsByValue) {
-      const existingAnnotations = Array.from(window.reader.annotationsByValue.values())
-      if (existingAnnotations.length > 0) {
-        // console.log('Re-rendering annotations after translation mode change:', existingAnnotations.length)
-        window.renderAnnotations(existingAnnotations)
-      }
-    }
+    await Promise.all(visible)
+    if (this.#translationMode !== mode) return
+    const annotations = window.reader?.annotationsByValue
+    if (annotations?.size) window.renderAnnotations(Array.from(annotations.values()))
   }
 
   getTranslationMode() {
@@ -92,268 +112,67 @@ export class Translator {
   }
 
   observeDocument(doc) {
-    // console.log('Observing document for translation, doc:', doc)
-    if (!doc) {
-      console.warn('No document provided to observeDocument')
-      return
+    if (!doc) return
+    const elements = Array.from(paragraphs(doc.body || doc.documentElement))
+    for (const element of elements) {
+      if (this.#elements.has(element)) continue
+      this.#elements.set(element, {})
+      this.#observer.observe(element)
     }
-        
-    const textElements = this.#walkTextNodes(doc.body || doc.documentElement)
-    // console.log(`Found ${textElements.length} text elements to observe`)
-    
-    textElements.forEach(element => {
-      if (!this.observedElements.has(element)) {
-        this.#observer.observe(element)
-        this.observedElements.add(element)
-        // console.log('Added element to observer:', element.tagName, element.textContent?.substring(0, 50))
+    doc.defaultView?.addEventListener('pagehide', () => {
+      for (const element of elements) {
+        this.#observer.unobserve(element)
+        this.#elements.delete(element)
       }
-    })
-    
-    // console.log(`Total observed elements: ${this.observedElements.size}`)
+    }, { once: true })
+  }
+
+  async #translateElement(element, state) {
+    const mode = this.#translationMode
+    if (mode === TranslationMode.OFF || mode === TranslationMode.ORIGINAL_ONLY ||
+        state.pending || state.restore) return
+    const bySentence = mode === TranslationMode.SENTENCE
+    const { text, sentences, boundaries } = bySentence
+      ? readParagraph(element) : { text: element.innerText?.trim() }
+    if (!text) return
+    const key = sentences?.length > 1 ? 'sentence' : 'paragraph'
+    const request = {}
+    state.pending = request
+    const isCurrent = () => state.pending === request && this.#elements.get(element) === state &&
+      element.isConnected
+    try {
+      const cached = state[key]
+      const result = cached?.text === text ? cached.result : await translate(text, sentences, isCurrent)
+      if (!isCurrent() || (!Array.isArray(result) && !hasText(result))) return
+      state[key] = { text, result }
+      if (hasText(result)) state.paragraph = state[key]
+      const lines = Array.isArray(result) ? result : [result]
+      const wrappers = lines.map(line => translationSpan(element.ownerDocument, line, bySentence))
+      const restore = mode === TranslationMode.TRANSLATION_ONLY ? hideOriginal(element) : null
+      state.restore = () => {
+        for (const wrapper of wrappers) wrapper.remove()
+        if (wrappers.length > 1) element.normalize()
+        restore?.()
+      }
+      if (Array.isArray(result)) insertSentences(element, boundaries, wrappers)
+      else element.append(wrappers[0])
+    } catch (error) {
+      if (!isCurrent()) return
+      state.restore?.()
+      state.restore = null
+      console.warn('Translation failed:', error)
+    } finally {
+      if (state.pending === request) state.pending = null
+    }
   }
 
   clearTranslations() {
-    // Remove all translation elements and restore original content
-    this.observedElements.forEach(element => {
-      const translationElements = element.querySelectorAll('.translated-text')
-      translationElements.forEach(trans => trans.remove())
-      
-      // Restore original text if hidden
-      this.#restoreOriginalText(element)
-    })
-    
-    // Clear observer
     this.#observer.disconnect()
-    this.observedElements.clear()
-    this.#translatedElements = new WeakMap()
-    
-    // Reinitialize observer
-    this.#initializeObserver()
-  }
-
-  #walkTextNodes(root, rejectTags = ['pre', 'code', 'math', 'style', 'script']) {
-    const elements = []
-    
-    const walk = (node, depth = 0) => {
-      if (depth > 15) return
-      
-      const children = Array.from(node.children || [])
-      for (const child of children) {
-        if (rejectTags.includes(child.tagName.toLowerCase())) {
-          continue
-        }
-        
-        // Skip translation elements
-        if (child.classList.contains('translated-text')) {
-          continue
-        }
-        
-        const hasDirectText = Array.from(child.childNodes).some(node => {
-          if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
-            return true
-          }
-          if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'SPAN') {
-            return true
-          }
-          return false
-        })
-        
-        if (child.children.length === 0 && child.textContent?.trim()) {
-          elements.push(child)
-        } else if (hasDirectText) {
-          elements.push(child)
-        } else if (child.children.length > 0) {
-          walk(child, depth + 1)
-        }
-      }
-    }
-    
-    walk(root)
-    return elements
-  }
-
-  async #translateElement(element) {
-    if (this.#translationMode === TranslationMode.OFF) return
-    if (this.#translatedElements.has(element)) return
-    
-    const text = element.innerText?.trim()
-    if (!text) return
-    
-    try {
-      const translatedText = await translate(text)
-      
-      // Mark as translated to prevent re-processing
-      this.#translatedElements.set(element, {
-        originalText: text,
-        translatedText: translatedText
-      })
-      
-      this.#applyTranslation(element, translatedText)
-    } catch (error) {
-      console.warn('Translation failed:', error)
-    }
-  }
-
-  #applyTranslation(element, translatedText) {
-    // Remove existing translation if any
-    const existingTranslation = element.querySelector('.translated-text')
-    if (existingTranslation) {
-      existingTranslation.remove()
-    }
-    
-    // Create translation wrapper
-    const wrapper = document.createElement('span')
-    wrapper.className = 'translated-text'
-    wrapper.setAttribute('data-translation-mark', '1')
-    wrapper.style.display = 'block'
-    // wrapper.style.fontSize = '0.9em'
-    // wrapper.style.color = '#666'
-    // wrapper.style.fontStyle = 'italic'
-    wrapper.style.marginTop = '0.2em'
-    wrapper.textContent = translatedText
-    
-    // Apply based on current mode
-    this.#updateElementDisplay(element, wrapper)
-    
-    element.appendChild(wrapper)
-  }
-
-  #updateElementDisplay(element, translationWrapper) {
-    const data = this.#translatedElements.get(element)
-    if (!data) return
-    
-    switch (this.#translationMode) {
-      case TranslationMode.TRANSLATION_ONLY:
-        this.#hideOriginalText(element)
-        translationWrapper.style.display = 'block'
-        break
-        
-      case TranslationMode.ORIGINAL_ONLY:
-        this.#restoreOriginalText(element)
-        translationWrapper.style.display = 'none'
-        break
-        
-      case TranslationMode.BILINGUAL:
-        this.#restoreOriginalText(element)
-        translationWrapper.style.display = 'block'
-        break
-        
-      case TranslationMode.OFF:
-      default:
-        this.#restoreOriginalText(element)
-        translationWrapper.style.display = 'none'
-        break
-    }
-  }
-
-  #hideOriginalText(element) {
-    // Use CSS to hide original content instead of removing DOM nodes
-    if (!element.hasAttribute('data-original-visibility')) {
-      element.setAttribute('data-original-visibility', 'hidden')
-      
-      // Hide all child nodes except translation elements using CSS
-      Array.from(element.childNodes).forEach(node => {
-        if (node.nodeType === Node.ELEMENT_NODE) {
-          const el = node
-          if (!el.classList || !el.classList.contains('translated-text')) {
-            // Store and hide using CSS
-            if (!el.hasAttribute('data-original-display')) {
-              el.setAttribute('data-original-display', el.style.display || 'initial')
-              el.style.display = 'none'
-            }
-          }
-        } else if (node.nodeType === Node.TEXT_NODE) {
-          // For text nodes, store content and make invisible
-          if (!node.__originalContent) {
-            node.__originalContent = node.textContent
-            node.textContent = ''
-          }
-        }
-      })
-    }
-    
-    // Mark element as having hidden text
-    element.classList.add('translation-source-hidden')
-  }
-
-  #restoreOriginalText(element) {
-    // Restore visibility by reversing the hide operations
-    if (element.hasAttribute('data-original-visibility')) {
-      // Restore all child nodes
-      Array.from(element.childNodes).forEach(node => {
-        if (node.nodeType === Node.ELEMENT_NODE) {
-          const el = node
-          if (!el.classList || !el.classList.contains('translated-text')) {
-            // Restore original display
-            if (el.hasAttribute('data-original-display')) {
-              const originalDisplay = el.getAttribute('data-original-display')
-              el.style.display = originalDisplay === 'initial' ? '' : originalDisplay
-              el.removeAttribute('data-original-display')
-            }
-          }
-        } else if (node.nodeType === Node.TEXT_NODE) {
-          // Restore text content
-          if (node.__originalContent !== undefined) {
-            node.textContent = node.__originalContent
-            delete node.__originalContent
-          }
-        }
-      })
-      
-      element.removeAttribute('data-original-visibility')
-    }
-    
-    element.classList.remove('translation-source-hidden')
-  }
-
-  async #forceTranslateVisibleElements() {
-    // console.log('Force translating visible elements')
-    
-    const translationPromises = []
-    
-    // Find elements in viewport and translate them immediately
-    this.observedElements.forEach(element => {
-      const rect = element.getBoundingClientRect()
-      const isVisible = rect.top < window.innerHeight && rect.bottom > 0
-      
-      if (isVisible && !this.#translatedElements.has(element)) {
-        // console.log('Force translating visible element:', element)
-        const translationPromise = this.#translateElement(element).catch(error => {
-          console.warn('Force translation failed:', error)
-        })
-        translationPromises.push(translationPromise)
-      } else if (isVisible && this.#translatedElements.has(element)) {
-        // Element already translated, just update display
-        const translationWrapper = element.querySelector('.translated-text')
-        if (translationWrapper) {
-          this.#updateElementDisplay(element, translationWrapper)
-        }
-      }
-    })
-    
-    // Wait for all visible translations to complete
-    if (translationPromises.length > 0) {
-      // console.log(`Waiting for ${translationPromises.length} translations to complete`)
-      await Promise.allSettled(translationPromises)
-      // console.log('All visible translations completed')
-    }
-  }
-
-  #updateTranslationDisplay() {
-    // console.log('Updating translation display for mode:', this.#translationMode, 'Elements:', this.observedElements.size)
-    this.observedElements.forEach(element => {
-      const translationWrapper = element.querySelector('.translated-text')
-      if (translationWrapper) {
-        // console.log('Updating display for element with translation:', element)
-        this.#updateElementDisplay(element, translationWrapper)
-      } else {
-        // console.log('No translation wrapper found for element:', element)
-      }
-    })
+    for (const state of this.#elements.values()) state.restore?.()
+    this.#elements.clear()
   }
 
   destroy() {
     this.clearTranslations()
-    this.#observer = null
   }
 }

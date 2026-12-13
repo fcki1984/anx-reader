@@ -60,6 +60,7 @@ const getVisibleRange = (doc, start, end, mapRect) => {
     // ignore all scripts, styles, and their children
     if (name === 'script' || name === 'style') return FILTER_REJECT
     if (node.nodeType === 1) {
+      if (node.getAttribute('data-translation-mark') === 'sentence') return FILTER_REJECT
       const { left, right } = mapRect(node.getBoundingClientRect())
       // no need to check child nodes if it's completely out of view
       if (right < start || left > end) return FILTER_REJECT

@@ -41,7 +41,23 @@ export class Overlayer {
                 splitRanges.push(pRange)
             }
         })
-        return splitRanges.length === 0 ? [range] : splitRanges
+        // A source highlight can cross several interleaved translations.
+        return (splitRanges.length ? splitRanges : [range]).flatMap(part => {
+            const root = part.commonAncestorContainer
+            const marks = root.querySelectorAll?.('[data-translation-mark="sentence"]') ?? []
+            if (!marks.length) return [part]
+            const pieces = []
+            const rest = part.cloneRange()
+            for (const mark of marks) {
+                if (!rest.intersectsNode(mark)) continue
+                const before = rest.cloneRange()
+                before.setEndBefore(mark)
+                if (!before.collapsed) pieces.push(before)
+                rest.setStartAfter(mark)
+            }
+            if (!rest.collapsed) pieces.push(rest)
+            return pieces
+        })
     }
     add(key, range, draw, options) {
         if (this.#map.has(key)) this.remove(key)

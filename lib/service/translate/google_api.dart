@@ -2,15 +2,13 @@ import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/config/config_item.dart';
 import 'package:anx_reader/service/translate/index.dart';
-import 'package:anx_reader/utils/log/common.dart';
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 
 const _urlGoogleApi =
     'https://translation.googleapis.com/language/translate/v2';
 
-class GoogleApiTranslateProvider extends TranslateServiceProvider {
+class GoogleApiTranslateProvider extends ApiTranslateProvider {
   @override
   TranslateService get service => TranslateService.googleApi;
 
@@ -19,68 +17,34 @@ class GoogleApiTranslateProvider extends TranslateServiceProvider {
       L10n.of(context).translateGoogleCloud;
 
   @override
-  Widget translate(
-    String text,
+  Future<List<String>?> translateSentences(
+    List<String> sentences,
     LangListEnum from,
     LangListEnum to, {
     String? contextText,
-    bool isFullText = false,
-  }) {
-    return convertStreamToWidget(
-      translateStream(text, from, to, contextText: contextText),
-    );
-  }
-
-  @override
-  Stream<String> translateStream(
-    String text,
-    LangListEnum from,
-    LangListEnum to, {
-    String? contextText,
-    bool isFullText = false,
-  }) async* {
-    try {
-      final config = getConfig();
-      final apiKey = config['api_key']?.toString() ?? '';
-
-      if (apiKey.isEmpty) {
-        yield* Stream.error(Exception('Please set Google API Key in settings'));
-        return;
-      }
-
-      yield "...";
-
-      final params = {
-        'key': apiKey,
-        'q': text,
+  }) async {
+    if (sentences.length > 128) return null;
+    final apiKey = getConfig()['api_key']?.toString() ?? '';
+    if (apiKey.isEmpty) {
+      throw Exception('Please set Google API Key in settings');
+    }
+    final response = await client.post(
+      _urlGoogleApi,
+      queryParameters: {'key': apiKey},
+      data: {
+        'q': sentences,
         'target': mapLanguageCode(to),
         'format': 'text',
-      };
-
-      if (from != LangListEnum.auto) {
-        params['source'] = mapLanguageCode(from);
-      }
-
-      final uri = Uri.parse(_urlGoogleApi).replace(queryParameters: params);
-
-      final response = await Dio().post(uri.toString());
-
-      if (response.statusCode == 200) {
-        final data = response.data;
-        if (data['data'] != null &&
-            data['data']['translations'] != null &&
-            (data['data']['translations'] as List).isNotEmpty) {
-          yield data['data']['translations'][0]['translatedText'];
-        } else {
-          yield* Stream.error(Exception('Google API returned unexpected data'));
-        }
-      } else {
-        yield* Stream.error(Exception('Google API Error: ${response.data}'));
-      }
-    } catch (e) {
-      AnxLog.severe("Translate Google API Error: error=$e");
-      yield* Stream.error(Exception(e));
+        if (from != LangListEnum.auto) 'source': mapLanguageCode(from),
+      },
+    );
+    if (response.data case {'data': {'translations': List rows}}) {
+      return [
+        for (final row in rows)
+          if (row case {'translatedText': String text}) text else '',
+      ];
     }
+    return null;
   }
 
   @override

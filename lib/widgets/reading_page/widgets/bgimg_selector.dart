@@ -6,6 +6,9 @@ import 'package:anx_reader/enums/bgimg_theme_mode.dart';
 import 'package:anx_reader/enums/bgimg_type.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/bgimg.dart';
+import 'package:anx_reader/models/read_theme.dart';
+import 'package:anx_reader/models/reading_paper.dart';
+import 'package:anx_reader/widgets/reading_page/widgets/paper_picker.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/providers/bgimg.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
@@ -15,13 +18,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 
 class BgimgSelector extends ConsumerStatefulWidget {
-  const BgimgSelector({super.key});
+  const BgimgSelector({super.key, required this.themes});
+
+  final List<ReadTheme> themes;
 
   @override
   ConsumerState<ConsumerStatefulWidget> createState() => _BgimgSelectorState();
 }
 
 class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
+  (BgimgModel, BgimgFitEnum)? _undo;
+
+  void _refresh() {
+    epubPlayerKey.currentState?.refreshReadingBackground();
+  }
+
   static const double _itemHeight = 120.0;
   // Diagonal offset: controls the diagonal angle, smaller value implies larger angle (closer to vertical)
   static const double _diagonalOffset = 32.0; // pixel value
@@ -39,7 +50,10 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
   }
 
   void _onPrefsChanged() {
-    if (mounted) setState(() {});
+    if (mounted)
+      setState(() {
+        if (_undo?.$1.path != Prefs().bgimg.path) _undo = null;
+      });
   }
 
   void applyBgimg(BgimgModel bgimgModel, {bool useNight = false}) {
@@ -52,8 +66,15 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
           ? current.opacity
           : bgimgModel.opacity,
     );
-    Prefs().bgimg = updatedBgimg;
-    epubPlayerKey.currentState?.changeStyle(null);
+    final prefs = Prefs();
+    final paper = prefs.readingPaper;
+    if (paper == null) {
+      prefs.bgimg = updatedBgimg;
+    } else {
+      prefs.selectPaper(paper,
+          dark: useNight, automatic: false, image: updatedBgimg);
+    }
+    _refresh();
   }
 
   Widget buildImportBgimgItem() {
@@ -90,8 +111,9 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
         ],
       ),
       onTap: () {
-        Prefs().bgimg = bgimgModel;
-        epubPlayerKey.currentState?.changeStyle(null);
+        Prefs().bgimg =
+            bgimgModel.copyWith(selectedMode: Prefs().bgimg.selectedMode);
+        _refresh();
       },
     );
   }
@@ -325,6 +347,11 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
       final List<Widget> actions = [
         SlidableAction(
           onPressed: (context) {
+            if (Prefs().bgimg.path == bgimgModel.path) {
+              Prefs().bgimg = ReadingPaper.plain
+                  .copyWith(selectedMode: Prefs().bgimg.selectedMode);
+              _refresh();
+            }
             ref.read(bgimgProvider.notifier).deleteBgimg(bgimgModel);
           },
           icon: Icons.delete,
@@ -341,6 +368,9 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
           SlidableAction(
             onPressed: (context) {
               ref.read(bgimgProvider.notifier).removeNightImg(bgimgModel.path);
+              if (Prefs().bgimg.path == bgimgModel.path) {
+                applyBgimg(bgimgModel.copyWith(nightPath: null));
+              }
             },
             icon: Icons.nightlight_outlined,
             label: L10n.of(context).readingPageStyleDeleteNightImage,
@@ -435,46 +465,82 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
 
   @override
   Widget build(BuildContext context) {
-    final bgimgList = ref.watch(bgimgProvider);
-    final currentBgimg = Prefs().bgimg;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10.0),
-      child: Column(
+    final images = ref.watch(bgimgProvider);
+    final image = Prefs().bgimg;
+    final l = L10n.of(context);
+    return SizedBox(
+      height: MediaQuery.sizeOf(context).height * .53,
+      child: ListView(
+        padding: const EdgeInsets.symmetric(vertical: 10),
         children: [
-          _buildBgimgFitSelector(context),
-          SizedBox(
-            height: MediaQuery.of(context).size.height * 0.5,
-            child: ListView.builder(
-              itemCount: bgimgList.length + 1,
-              itemBuilder: (context, index) {
-                if (index == 0) {
-                  return buildImportBgimgItem();
-                }
-                final model = bgimgList[index - 1];
-                final isSelected = model.type != BgimgType.none &&
-                    currentBgimg.type != BgimgType.none &&
-                    currentBgimg.path == model.path;
-                final item = switch (model.type) {
-                  BgimgType.none => buildNoneBgimgItem(model),
-                  BgimgType.assets => buildAssetBgimgItem(model),
-                  BgimgType.localFile => buildLocalFileBgimgItem(model),
-                };
-                if (isSelected) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      item,
-                      _buildBlurOpacityControls(context),
-                    ],
-                  );
-                }
-                return item;
-              },
+          PaperPicker(themes: widget.themes, onChanged: _refresh),
+          if (image.type != BgimgType.none) ...[
+            const Divider(),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(children: [
+                Expanded(
+                    child: Text(l.paperEffects,
+                        style: Theme.of(context).textTheme.titleSmall)),
+                if (_undo != null)
+                  TextButton.icon(
+                      onPressed: () {
+                        final old = _undo!;
+                        _undo = null;
+                        Prefs().bgimgFit = old.$2;
+                        _changeEffect(image.copyWith(
+                            blur: old.$1.blur, opacity: old.$1.opacity));
+                      },
+                      icon: const Icon(Icons.undo),
+                      label: Text(l.commonUndo)),
+                IconButton(
+                    tooltip: l.paperResetEffects,
+                    icon: const Icon(Icons.restart_alt),
+                    onPressed: image.blur == 0 &&
+                            image.opacity == 1 &&
+                            Prefs().bgimgFit == BgimgFitEnum.cover
+                        ? null
+                        : () {
+                            _undo = (image, Prefs().bgimgFit);
+                            Prefs().bgimgFit = BgimgFitEnum.cover;
+                            _changeEffect(image.copyWith(blur: 0, opacity: 1),
+                                keepUndo: true);
+                          }),
+              ]),
             ),
-          ),
+            _buildBgimgFitSelector(context),
+            _buildBlurOpacityControls(context),
+          ],
+          const Divider(),
+          Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: Text(l.paperImages,
+                  style: Theme.of(context).textTheme.titleSmall)),
+          buildImportBgimgItem(),
+          for (final model in images)
+            Stack(children: [
+              switch (model.type) {
+                BgimgType.none => buildNoneBgimgItem(model),
+                BgimgType.assets => buildAssetBgimgItem(model),
+                BgimgType.localFile => buildLocalFileBgimgItem(model),
+              },
+              if (image.type == model.type && image.path == model.path)
+                Positioned(
+                    top: 10,
+                    left: 18,
+                    child: IgnorePointer(
+                        child: Icon(Icons.check_circle,
+                            color: Theme.of(context).colorScheme.primary))),
+            ]),
         ],
       ),
     );
+  }
+
+  void _changeEffect(BgimgModel image, {bool keepUndo = false}) {
+    if (!keepUndo) _undo = null;
+    Prefs().bgimg = image;
+    epubPlayerKey.currentState?.changeBgimgEffect();
   }
 
   Widget _buildBgimgFitSelector(BuildContext context) {
@@ -507,6 +573,7 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
               selected: {Prefs().bgimgFit},
               showSelectedIcon: false,
               onSelectionChanged: (value) {
+                _undo = null;
                 final fit = value.first;
                 Prefs().bgimgFit = fit;
                 epubPlayerKey.currentState?.changeBgimgEffect();
@@ -541,8 +608,7 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
                   divisions: 40,
                   label: bgimg.blur.toStringAsFixed(1),
                   onChanged: (value) {
-                    Prefs().bgimg = Prefs().bgimg.copyWith(blur: value);
-                    epubPlayerKey.currentState?.changeBgimgEffect();
+                    _changeEffect(Prefs().bgimg.copyWith(blur: value));
                   },
                 ),
               ),
@@ -553,6 +619,14 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
                   style: TextStyle(fontSize: 12),
                   textAlign: TextAlign.end,
                 ),
+              ),
+              IconButton(
+                tooltip:
+                    '${L10n.of(context).commonReset} · ${L10n.of(context).readingPageStyleBgimgBlur}',
+                icon: const Icon(Icons.restart_alt, size: 19),
+                onPressed: bgimg.blur == 0
+                    ? null
+                    : () => _changeEffect(bgimg.copyWith(blur: 0)),
               ),
             ],
           ),
@@ -573,8 +647,7 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
                   divisions: 18,
                   label: '${(bgimg.opacity * 100).round()}%',
                   onChanged: (value) {
-                    Prefs().bgimg = Prefs().bgimg.copyWith(opacity: value);
-                    epubPlayerKey.currentState?.changeBgimgEffect();
+                    _changeEffect(Prefs().bgimg.copyWith(opacity: value));
                   },
                 ),
               ),
@@ -585,6 +658,14 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
                   style: TextStyle(fontSize: 12),
                   textAlign: TextAlign.end,
                 ),
+              ),
+              IconButton(
+                tooltip:
+                    '${L10n.of(context).commonReset} · ${L10n.of(context).readingPageStyleBgimgOpacity}',
+                icon: const Icon(Icons.restart_alt, size: 19),
+                onPressed: bgimg.opacity == 1
+                    ? null
+                    : () => _changeEffect(bgimg.copyWith(opacity: 1)),
               ),
             ],
           ),

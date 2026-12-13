@@ -11,6 +11,7 @@ import 'package:anx_reader/service/translate/microsoft_api.dart';
 import 'package:anx_reader/service/translate/web_view.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -96,6 +97,40 @@ abstract class TranslateServiceProvider {
     String? contextText,
     bool isFullText = false,
   });
+
+  /// EPUB accepts either a complete, aligned list or a single paragraph.
+  /// Only retry as a paragraph on an alignment failure. A transport error
+  /// must not fan out into more requests for the same text.
+  Future<Object> translateParagraph(
+    String text,
+    LangListEnum from,
+    LangListEnum to, {
+    List<String>? sentences,
+  }) async {
+    if (sentences != null && sentences.length > 1) {
+      final result = await translateSentences(
+        sentences,
+        from,
+        to,
+        contextText: text,
+      );
+      if (result != null &&
+          result.length == sentences.length &&
+          result.every((s) => s.trim().isNotEmpty)) {
+        return result;
+      }
+    }
+    return translateTextOnly(text, from, to, isFullText: true);
+  }
+
+  /// Return null if this batch cannot be aligned to the original sentences.
+  Future<List<String>?> translateSentences(
+    List<String> sentences,
+    LangListEnum from,
+    LangListEnum to, {
+    String? contextText,
+  }) async =>
+      null;
 
   /// Translate text only (no widget), with retry logic.
   Future<String> translateTextOnly(
@@ -185,6 +220,37 @@ abstract class TranslateServiceProvider {
         );
       },
     );
+  }
+}
+
+/// Cloud translation APIs accept an ordered array for both single and
+/// multi-sentence requests.
+abstract class ApiTranslateProvider extends TranslateServiceProvider {
+  late final Dio client = Dio();
+
+  @override
+  Widget translate(
+    String text,
+    LangListEnum from,
+    LangListEnum to, {
+    String? contextText,
+  }) =>
+      convertStreamToWidget(translateStream(text, from, to));
+
+  @override
+  Stream<String> translateStream(
+    String text,
+    LangListEnum from,
+    LangListEnum to, {
+    String? contextText,
+    bool isFullText = false,
+  }) async* {
+    yield '...';
+    final result = await translateSentences([text], from, to);
+    if (result == null || result.length != 1) {
+      throw const FormatException('Unexpected translation response');
+    }
+    yield result.single;
   }
 }
 
