@@ -255,8 +255,9 @@ class NoBookText implements Exception {
 
 Future<List<BookPassage>> _extractPdf(String path) async {
   await pdfrxFlutterInitialize();
-  final document =
-      await PdfDocument.openFile(path, useProgressiveLoading: true);
+  // This document has no viewer to drive progressive loading. Waiting for
+  // an unloaded page would otherwise block every lookup after the first page.
+  final document = await PdfDocument.openFile(path);
   try {
     final result = <BookPassage>[];
     for (final (i, page) in document.pages.indexed) {

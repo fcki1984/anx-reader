@@ -60,10 +60,8 @@ class PdfBackgroundSearchService {
 
     final PdfDocument document;
     try {
-      document = await PdfDocument.openFile(
-        book.fileFullPath,
-        useProgressiveLoading: true,
-      );
+      // No viewer drives progressive loading for a background document.
+      document = await PdfDocument.openFile(book.fileFullPath);
     } on PdfPasswordException {
       stopwatch.stop();
       return {

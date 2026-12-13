@@ -15,6 +15,7 @@ import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reading_page.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart';
+import 'package:anx_reader/service/pdf/pdf_background_search_service.dart';
 import 'package:anx_reader/service/pdf/pdf_import_service.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
@@ -455,15 +456,28 @@ void main() {
 
   testWidgets('Shelf search returns a verified native PDF page', (tester) async {
     final search = LibrarySearch('LEFT_COL_SECOND_LINE');
-    await search.run(() {});
+    await search.run(() {}).timeout(const Duration(seconds: 45));
     expect(search.failed, isFalse);
     final hit = search.results.singleWhere((r) => r.book.id == testBook.id);
     final excerpt = hit.shown.single;
     expect(excerpt.passage.text, contains('LEFT_COL_SECOND_LINE'));
-    expect(PdfLocator.decodeSelectionAnchor(excerpt.passage.locator)?.startPage, 2);
+    expect(
+        PdfLocator.decodeSelectionAnchor(excerpt.passage.locator)?.startPage, 2);
     expect((await excerpt.currentBook())?.id, testBook.id);
     expect(search.semanticBooks, 0);
     debugPrint('Library PDF search: PASS');
+
+    final background = await PdfBackgroundSearchService.search(
+      book: testBook,
+      keyword: 'LEFT_COL_SECOND_LINE',
+      maxResults: 4,
+      maxSnippets: 2,
+      maxCharacters: null,
+      timeout: const Duration(seconds: 30),
+    ).timeout(const Duration(seconds: 45));
+    expect(background['scannedPages'], 3);
+    expect((background['results'] as List).single['chapterTitle'], 'Page 2');
+    debugPrint('Background PDF search: PASS');
   });
 
   testWidgets('EPUB reading boundary and citation rebuild', (tester) async {
