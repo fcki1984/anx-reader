@@ -3,6 +3,7 @@ import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/ai/thematic_reading.dart';
+import 'package:anx_reader/service/ai/topic_record.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -56,6 +57,19 @@ void main() {
     expect(cites.map((c) => c.source), [a.book, b.book, a.book, b.book]);
     expect(cites.last.quote(y), 'wary of coercion');
     expect(loaded.generatedTitle, contains(topic.question));
+    final legacy = TopicRecord.fromChat(loaded)!;
+    expect(legacy.question, topic.question);
+    expect(legacy.a.anchors.single.digest, BookCitation.hash(x));
+    expect(legacy.b.anchors.single.digest, BookCitation.hash(y));
+    expect(legacy.thoughts, isEmpty);
+    expect(legacy.a.term, isEmpty);
+    expect(legacy.includesChat(legacy), isTrue);
+    expect(TopicRecord.fromChat(loaded.copyWith(evidence: const {})), isNull);
+    expect(
+        TopicRecord.fromChat(loaded.copyWith(evidence: {
+          1: BookEvidence(scope: 'whole', citations: [cites[0], cites[0]])
+        })),
+        isNull);
   });
 
   test(
@@ -76,6 +90,42 @@ void main() {
         () => topic.check(reply(List.filled(4, point))), throwsFormatException);
     expect(topic.check('{"points":[]}'), isEmpty);
     expect(() => topic.check('Not a response'), throwsFormatException);
+  });
+
+  test(
+      'snapshots store selected anchors and private notes, never the source text',
+      () {
+    final record = TopicRecord(
+        question: topic.question,
+        a: TopicSelection.capture(a, 'good'),
+        b: TopicSelection.capture(b, 'liberty'),
+        thoughts: 'Look for exceptions');
+    final raw = jsonEncode(record.toJson());
+    expect(raw, isNot(contains(x.text)));
+    expect(raw, isNot(contains(y.text)));
+    final round = TopicRecord.fromJson(jsonDecode(raw));
+    expect(round.thoughts, record.thoughts);
+    expect(round.a.term, 'good');
+    expect(round.b.term, 'liberty');
+    expect(round.a.book, a.book);
+    expect(round.b.anchors, record.b.anchors);
+    expect(() => TopicRecord.fromJson({...record.toJson(), 'id': '../old'}),
+        throwsFormatException);
+    expect(
+        () =>
+            TopicRecord.fromJson({...record.toJson(), 'b': record.a.toJson()}),
+        throwsFormatException);
+    expect(
+        () => TopicRecord.fromJson({
+              ...record.toJson(),
+              'a': {
+                ...record.a.toJson(),
+                'anchors': [
+                  {'locator': 'file', 'digest': 'bad'}
+                ]
+              }
+            }),
+        throwsFormatException);
   });
 
   test('empty evidence and copies of the same book cannot form a pair', () {

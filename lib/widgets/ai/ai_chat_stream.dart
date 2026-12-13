@@ -16,6 +16,7 @@ import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/book_index/book_answer.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
 import 'package:anx_reader/page/thematic_reading_page.dart';
+import 'package:anx_reader/service/ai/topic_record.dart';
 import 'package:anx_reader/models/ai_quick_prompt_chip.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
@@ -1838,7 +1839,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                       saved != null &&
                       index < saved.messages.length &&
                       chatMessageDisplayContent(saved.messages[index]) ==
-                          content)
+                          content) ...[
                     BookEvidenceView(
                         evidence: evidence,
                         book: () async {
@@ -1849,6 +1850,16 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                           return catalog.resolve(saved);
                         },
                         onOpen: widget.onOpenPassage),
+                    if (index == 1 && !_isStreaming)
+                      if (TopicRecord.fromChat(saved) case final record?)
+                        TextButton.icon(
+                          icon: const Icon(Icons.library_books_outlined),
+                          label: Text(L10n.of(context).topicContinue),
+                          onPressed: () => Navigator.of(context, rootNavigator: true).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => ThematicReadingPage(record: record, fromChat: true))),
+                        ),
+                  ],
                   if (isUser && !_isStreaming)
                     Align(
                       alignment: Alignment.centerRight,
