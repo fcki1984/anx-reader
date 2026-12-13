@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<style>foliate-view { display: block; width: 580px; height: 620px }</style>
+<style>foliate-view { display: block; width: 100%; max-width: 580px; height: 620px }</style>
 <body>LOADING</body>
 <script type="module">
 // Run in Chromium with --allow-file-access-from-files and wait for PASS.
@@ -52,6 +52,9 @@ async function exercise() {
   await view.goTo(0)
   const { doc, overlayer } = view.renderer.getContents()[0]
   const [first, mixed, fallback, bad, failed, link, inline, hidden] = doc.querySelectorAll('p')
+  // The iframe can still be moving when goTo resolves. Let the browser
+  // deliver initial visibility updates before switching modes in sequence.
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   const original = doc.body.innerHTML
   const anchor = mixed.querySelector('a')
   let clicks = 0
@@ -70,7 +73,8 @@ async function exercise() {
   await view.setTranslationMode('sentence')
   check(calls.every(c => c.name === 'translateText'), 'bridge')
   const batch = calls.filter(c => c.text.startsWith('Dr.'))
-  check(batch.length === 1 && batch[0].sentences.join('|') === 'Dr. Smith paid 3.14.|“Why?!”|她说：「你好。」|明天见', 'mixed paragraph in one batch')
+  check(batch.length === 1 && batch[0].sentences?.join('|') === 'Dr. Smith paid 3.14.|“Why?!”|她说：「你好。」|明天见',
+    'mixed paragraph in one batch, got ' + JSON.stringify(batch.map(c => c.sentences)))
   check(first.textContent === '甲😀。译0乙！译1丙？译2', 'interleaved sentence order')
   check(first.querySelector('span').getBoundingClientRect().top > first.getBoundingClientRect().top, 'translation on next line')
   check(mixed.querySelector('sup').nextSibling.textContent === '译1', 'keep note before translation')
