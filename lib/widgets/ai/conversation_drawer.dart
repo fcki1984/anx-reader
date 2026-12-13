@@ -118,10 +118,12 @@ class ConversationDrawer extends ConsumerStatefulWidget {
     required this.onClear,
     this.bookId,
     this.bookTitle,
+    this.initialWithSources = false,
   });
 
   final int? bookId;
   final String? bookTitle;
+  final bool initialWithSources;
   final Future<void> Function(AiChatHistoryEntry) onOpen;
   final VoidCallback? onNewTopic;
   final Future<void> Function(AiChatHistoryEntry) onDelete;
@@ -136,6 +138,16 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
   final _generating = <String>{};
   final _expanded = <String>{};
   _View _view = _View.recent;
+  late bool _withSources = widget.initialWithSources;
+
+  @override
+  void didUpdateWidget(covariant ConversationDrawer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialWithSources != oldWidget.initialWithSources) {
+      _withSources = widget.initialWithSources;
+    }
+  }
+
   bool _opening = false;
 
   @override
@@ -213,7 +225,8 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                         icon: const Icon(Icons.close, size: 18),
                         onPressed: () => setState(_search.clear),
                       ),
-                hintText: l10n.aiHistorySearchAll,
+                hintText:
+                    scoped ? l10n.discussionsSearch : l10n.aiHistorySearchAll,
                 border:
                     OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
               ),
@@ -222,6 +235,12 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
+                  if (scoped)
+                    FilterChip(
+                      selected: _withSources,
+                      label: Text(l10n.discussionsWithSources),
+                      onSelected: (v) => setState(() => _withSources = v),
+                    ),
                   for (final view in views.entries)
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -265,12 +284,15 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
       if (widget.bookId != null && books?.resolve(entry)?.id != widget.bookId) {
         return false;
       }
+      if (_withSources && entry.evidence.isEmpty) return false;
       if (_view == _View.pinned && !entry.pinned) return false;
       if (entry.archived != (_view == _View.archived)) return false;
       return query.isEmpty ||
           _title(entry).toLowerCase().contains(query) ||
           (entry.bookTitle ?? '').toLowerCase().contains(query) ||
           (books?.resolve(entry)?.title ?? '').toLowerCase().contains(query) ||
+          _chapters(entry)
+              .any((chapter) => chapter.toLowerCase().contains(query)) ||
           entry.messages.any((message) =>
               chatMessageDisplayContent(message).toLowerCase().contains(query));
     }).toList();
@@ -373,10 +395,17 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     );
   }
 
+  Set<String> _chapters(AiChatHistoryEntry entry) => {
+        for (final evidence in entry.evidence.values)
+          for (final citation in evidence.citations)
+            if (citation.chapter.trim().isNotEmpty) citation.chapter,
+      };
+
   Widget _tile(AiChatHistoryEntry entry, Book? book, String service) {
     final theme = Theme.of(context);
     final l10n = L10n.of(context);
     final bookTitle = book?.title ?? entry.bookTitle;
+    final chapters = _chapters(entry);
     final subtitle =
         [service, entry.model].where((part) => part.isNotEmpty).join(' · ');
     final timestamp = DateFormat('yyyy-MM-dd HH:mm').format(
@@ -446,6 +475,12 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                         ),
                       ],
                     ),
+                    if (widget.bookId != null && chapters.isNotEmpty)
+                      Text(chapters.join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium
+                              ?.copyWith(color: theme.colorScheme.primary)),
                     if (bookTitle != null && widget.bookId == null)
                       Text(bookTitle,
                           maxLines: 1,

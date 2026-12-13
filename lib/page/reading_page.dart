@@ -654,6 +654,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   Future<void> showAiChat({
+    bool openDiscussions = false,
     String? content,
     AiReadingQuoteContext? quoteContext,
     bool sendImmediate = false,
@@ -698,6 +699,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                       bookId: _book.id,
                       bookTitle: _book.title,
                       key: aiChatKey,
+                openDiscussions: openDiscussions,
                       readerBook: _book,
                       currentLocator: () => epubPlayerKey.currentState?.cfi,
                       onOpenPassage: (passage) {
@@ -726,6 +728,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                 bookId: _book.id,
                 bookTitle: _book.title,
                 key: aiChatKey,
+                openDiscussions: openDiscussions,
                 readerBook: _book,
                 currentLocator: () => epubPlayerKey.currentState?.cfi,
                 onOpenPassage: (passage) {
@@ -756,6 +759,15 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     final passage = await showAskBookSheet(context, _book,
         comparison: comparison,
         locator: epubPlayerKey.currentState?.cfi,
+        onDiscussions: () {
+          if (!mounted) return;
+          final existing = aiChatKey.currentState;
+          if (existing != null) {
+            existing.showDiscussions();
+          } else {
+            showAiChat(openDiscussions: true);
+          }
+        },
         onContinue: () {
           if (!mounted) return;
           final existing = aiChatKey.currentState;

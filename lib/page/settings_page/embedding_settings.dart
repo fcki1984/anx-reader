@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/page/settings_page/book_indexes.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
@@ -303,6 +304,15 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
           if (_installed.isEmpty && _prefs!.getBool(_hybridKey) != false)
             Text(l10n.embeddingFirstInstall),
           Text(l10n.embeddingPrivacy, style: theme.textTheme.bodyMedium),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.library_books_outlined),
+            title: Text(l10n.manageBookIndexes),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) =>
+                    BookIndexesPage(model: _hybrid ? _preferred : null))),
+          ),
           const SizedBox(height: 24),
           Text(l10n.embeddingModels, style: theme.textTheme.titleMedium),
           SwitchListTile(

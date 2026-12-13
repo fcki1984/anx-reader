@@ -1531,6 +1531,15 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   Future<void> _askThisBook() async {
     final passage = await showAskBookSheet(context, _book,
         locator: PdfLocator.encodePageCfi(_currentPage),
+        onDiscussions: () {
+          if (!mounted) return;
+          final existing = _aiChatKey.currentState;
+          if (existing != null) {
+            existing.showDiscussions();
+          } else {
+            _showAiChat(openDiscussions: true);
+          }
+        },
         onContinue: () {
           if (!mounted) return;
           final existing = _aiChatKey.currentState;
@@ -1577,6 +1586,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }
 
   void _showAiChat({
+    bool openDiscussions = false,
     String? content,
     Uint8List? imageBytes,
     AiReadingQuoteContext? quoteContext,
@@ -1619,6 +1629,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
             bookId: _book.id,
             bookTitle: _book.title,
             key: _aiChatKey,
+                openDiscussions: openDiscussions,
             readerBook: _book,
             currentLocator: () => PdfLocator.encodePageCfi(_currentPage),
             onOpenPassage: (passage) {
@@ -1641,6 +1652,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         bookId: _book.id,
         bookTitle: _book.title,
         key: _aiChatKey,
+                openDiscussions: openDiscussions,
         readerBook: _book,
         currentLocator: () => PdfLocator.encodePageCfi(_currentPage),
         onOpenPassage: (passage) {

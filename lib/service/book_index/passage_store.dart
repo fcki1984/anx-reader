@@ -96,6 +96,49 @@ class PassageStore {
 
   void removeBook(int id) => _write(() => _remove('$id:*'));
 
+  /// Read existing caches without opening any books. Aggregate separately so
+  /// text shared between models contributes to the byte count only once.
+  Map<int, BookIndexInfo> inventory({int? bookId}) {
+    final filter = bookId == null ? '' : 'WHERE book_key GLOB ?';
+    final args = [if (bookId != null) '$bookId:*'];
+    final result = <int, BookIndexInfo>{};
+    for (final row in _db.select('''
+      SELECT book_key, count(*) AS total,
+        sum(length(cast(body as blob))+length(cast(chapter as blob))+
+        length(cast(locator as blob))+coalesce(length(cast(chapter_id as blob)),0)) AS bytes
+      FROM passages $filter GROUP BY book_key
+    ''', args)) {
+      final key = row['book_key'] as String;
+      final id = int.tryParse(key.split(':').first);
+      if (id == null) continue;
+      result[id] = (
+        fingerprint: key.substring(key.indexOf(':') + 1),
+        total: row['total'] as int,
+        bytes: row['bytes'] as int,
+        models: <String, int>{}
+      );
+    }
+    for (final row in _db.select('''
+      SELECT book_key, model, count(*) AS done, sum(length(embedding)) AS bytes
+      FROM passages JOIN vectors ON passage_id = passages.id
+      $filter GROUP BY book_key, model
+    ''', args)) {
+      final key = row['book_key'] as String;
+      final id = int.tryParse(key.split(':').first);
+      final info = result[id];
+      if (id == null || info == null || key != '$id:${info.fingerprint}')
+        continue;
+      info.models[row['model'] as String] = row['done'] as int;
+      result[id] = (
+        fingerprint: info.fingerprint,
+        total: info.total,
+        bytes: info.bytes + (row['bytes'] as int),
+        models: info.models
+      );
+    }
+    return result;
+  }
+
   ({int total, int done, int bytes}) stats(String key, String model) {
     final row = _db.select('''
       SELECT count(*) AS total,

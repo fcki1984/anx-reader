@@ -52,6 +52,7 @@ class AiChatStream extends ConsumerStatefulWidget {
   const AiChatStream({
     super.key,
     this.readerBook,
+    this.openDiscussions = false,
     this.currentLocator,
     this.onOpenPassage,
     this.bookId,
@@ -66,6 +67,7 @@ class AiChatStream extends ConsumerStatefulWidget {
   });
 
   final Book? readerBook;
+  final bool openDiscussions;
   final String? Function()? currentLocator;
   final ValueChanged<BookPassage>? onOpenPassage;
   final int? bookId;
@@ -122,6 +124,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         .where((value) => value.name == last?.scope)
         .firstOrNull;
     _contextScope = AiContextScope.free;
+  }
+
+  bool _withSources = false;
+  void showDiscussions() {
+    if (!mounted) return;
+    setState(() => _withSources = true);
+    if (!_opening) _scaffoldKey.currentState?.openDrawer();
   }
 
   Future<void> resumeBookChat() async {
@@ -235,6 +244,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     _pendingImageBytes =
         widget.initialImageBytes ?? widget.initialQuoteContext?.imageBytes;
     inputController.text = widget.initialMessage ?? '';
+    _withSources = widget.openDiscussions;
     _opening = _scopeBookId != null || _quoteContext != null;
     if (!_opening) _restoreScope(_activeHistory);
     if (_opening || widget.sendImmediate) {
@@ -292,6 +302,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       if (mounted) setState(() => _opening = false);
     }
     if (!mounted) return;
+    if (_withSources) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _withSources) _scaffoldKey.currentState?.openDrawer();
+      });
+    }
     if (widget.sendImmediate) _sendMessage();
     _scrollToBottom(force: true);
   }
@@ -1573,8 +1588,12 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           if (widget.trailing != null) ...widget.trailing!,
         ],
       ),
+      onDrawerChanged: (open) {
+        if (!open && _withSources) setState(() => _withSources = false);
+      },
       drawer: Drawer(
         child: ConversationDrawer(
+          initialWithSources: _withSources,
           bookId: _scopeBookId,
           bookTitle: _scopeBookTitle,
           onOpen: _handleHistoryTap,

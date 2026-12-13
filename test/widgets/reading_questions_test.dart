@@ -183,6 +183,28 @@ void main() {
     expect(reader.opened, isNull);
   });
 
+  testWidgets('filter questions by status and chapter without modifying notes',
+      (tester) async {
+    await tester.runAsync(() async {
+      final marked = await ReadingQuestion.remember(_old);
+      await ReadingQuestion.resolve(marked, true);
+      await ReadingQuestion.remember(_current);
+    });
+    await _show(tester);
+    await _tap(tester, 'Selection');
+    await _tap(tester, 'Open');
+    expect(find.text('Keep reading.'), findsNothing);
+    expect(find.text('Ask questions.'), findsOneWidget);
+    await _tap(tester, 'Resolved');
+    expect(find.text('Keep reading.'), findsOneWidget);
+    expect(find.text('Ask questions.'), findsNothing);
+    await _tap(tester, 'All');
+    await tester.enterText(find.byType(TextFormField), 'chapter 4');
+    await tester.pumpAndSettle();
+    expect(find.text('Keep reading.'), findsOneWidget);
+    expect(find.text('Ask questions.'), findsNothing);
+  });
+
   testWidgets('compare passes distinct anchors without navigating',
       (tester) async {
     await tester.runAsync(() async {

@@ -240,6 +240,75 @@ void main() {
     expect(actions, ['open Folding the letter', 'new']);
   });
 
+  testWidgets(
+      'reader directly opens sourced discussions and filters by chapter',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    testDocumentsPathOverride = '/unused';
+    addTearDown(() => testDocumentsPathOverride = null);
+    final book = _catalog.resolve(_letters)!.copyWith(filePath: 'letters.epub');
+    final entry = _letters.copyWith(evidence: {
+      1: BookEvidence(scope: 'whole', citations: [
+        BookCitation.match(
+            1,
+            const BookPassage(
+                text: 'Inside the drawer',
+                chapter: 'Postscript',
+                locator: 'L1'),
+            'Inside the drawer')
+      ]),
+    });
+    final ordinary =
+        _entry('Free chat', bookId: 1, key: 'md5:abc', bookTitle: 'Letters');
+    await tester.pumpWidget(ProviderScope(
+        overrides: [
+          aiHistoryProvider
+              .overrideWith((ref) => _History([entry, ordinary, _other])),
+          conversationBooksProvider.overrideWith((ref) async => _catalog),
+        ],
+        child: MaterialApp(
+            navigatorKey: navigatorKey,
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('en'),
+            home: AiChatStream(
+                bookId: 1,
+                bookTitle: book.title,
+                readerBook: book,
+                openDiscussions: true))));
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<FilterChip>(find.widgetWithText(FilterChip, 'With sources'))
+            .selected,
+        isTrue);
+    expect(find.text('Postscript'), findsOneWidget);
+    expect(find.text('Other edition'), findsNothing);
+    expect(
+        find.descendant(
+            of: find.byType(ConversationDrawer),
+            matching: find.text('Free chat')),
+        findsNothing);
+    await _tap(tester, 'With sources');
+    expect(
+        find.descendant(
+            of: find.byType(ConversationDrawer),
+            matching: find.text('Free chat')),
+        findsOneWidget);
+    await tester.enterText(
+        find.descendant(
+            of: find.byType(ConversationDrawer),
+            matching: find.byType(TextField)),
+        'postscript');
+    await tester.pumpAndSettle();
+    expect(find.text('Postscript'), findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.byType(ConversationDrawer),
+            matching: find.text('Free chat')),
+        findsNothing);
+  });
+
   testWidgets('pin, archive, restore, rename and confirm delete',
       (tester) async {
     final actions = <String>[];

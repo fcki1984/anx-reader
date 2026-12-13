@@ -33,6 +33,7 @@ typedef ReadingComparison = ({BookNote note, AiReadingQuoteContext current});
 Future<BookPassage?> showAskBookSheet(BuildContext context, Book book,
         {String? locator,
         VoidCallback? onContinue,
+        VoidCallback? onDiscussions,
         ReadingComparison? comparison}) =>
     showModalBottomSheet<BookPassage>(
       context: context,
@@ -47,6 +48,7 @@ Future<BookPassage?> showAskBookSheet(BuildContext context, Book book,
                 book: book,
                 locator: locator,
                 onContinue: onContinue,
+                onDiscussions: onDiscussions,
                 comparison: comparison)),
       ),
     );
@@ -57,10 +59,12 @@ class AskBookSheet extends ConsumerStatefulWidget {
       required this.book,
       this.locator,
       this.onContinue,
+      this.onDiscussions,
       this.comparison});
   final ReadingComparison? comparison;
   final String? locator;
   final VoidCallback? onContinue;
+  final VoidCallback? onDiscussions;
   final Book book;
   @override
   ConsumerState<AskBookSheet> createState() => _AskBookSheetState();
@@ -108,9 +112,17 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       final selected = await selectedLocalModel();
       if (!mounted) return;
       setState(() => _local = selected);
-      final key = await _index.ensure(widget.book);
-      final stats = await _index.stats(key, selected?.key ?? '');
-      if (mounted && selected == _local) setState(() => _stats = stats);
+      final info =
+          (await _index.inventory(bookId: widget.book.id))[widget.book.id];
+      if (mounted && selected == _local) {
+        setState(() => _stats = info == null
+            ? null
+            : (
+                total: info.total,
+                done: info.models[selected?.key] ?? 0,
+                bytes: info.bytes
+              ));
+      }
     } catch (_) {
       // Unsupported or unavailable files are reported when the user searches.
     }
@@ -142,7 +154,16 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                 ]));
     if (ok != true || !mounted || _job.busy) return;
     final id = _begin(l.bookSearching);
-    await _index.remove(widget.book.id);
+    try {
+      await _index.rebuild(widget.book);
+    } catch (e) {
+      if (_active(id))
+        setState(() {
+          _status = null;
+          _notice = e is NoBookText ? l.bookNoText : l.bookIndexError;
+        });
+      return;
+    }
     await _refresh();
     if (!_active(id)) return;
     setState(() => _status = null);
@@ -714,6 +735,15 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                                   }),
                       if (!widget.book.isPdf)
                         ReadingQuestionsButton(book: widget.book),
+                      if (widget.onDiscussions != null)
+                        TextButton(
+                            onPressed: busy
+                                ? null
+                                : () {
+                                    Navigator.pop(context);
+                                    widget.onDiscussions!();
+                                  },
+                            child: Text(l.discussionsForBook)),
                       TextButton.icon(
                           icon: const Icon(Icons.history),
                           label: Text(l.bookRecap),

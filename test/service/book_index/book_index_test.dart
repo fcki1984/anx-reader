@@ -92,6 +92,29 @@ void main() {
         [source.text],
         ['bird']
       ]);
+      await index.cacheVectors(key, 'offline', [
+        source
+      ], [
+        [1, 0]
+      ]);
+      final inventory = await index.inventory();
+      expect(inventory.keys, [book.id]);
+      final info = inventory[book.id]!;
+      expect(info.total, 1);
+      expect(info.models, {client.key: 1, 'offline': 1});
+      expect(info.bytes, (await index.stats(key, 'offline')).bytes);
+      expect(await index.inventory(bookId: 99), isEmpty);
+      final file = File(book.fileFullPath);
+      final original = await file.readAsBytes();
+      await file.delete();
+      await expectLater(
+          index.rebuild(book), throwsA(isA<FileSystemException>()));
+      expect((await index.inventory(bookId: book.id))[book.id]!.models,
+          info.models);
+      await file.writeAsBytes(original);
+      expect(await index.rebuild(book), key);
+      expect((await index.inventory())[book.id]!.models, isEmpty);
+      expect(requests, hasLength(3));
       write('替换后的全书内容。');
       expect(await index.ensure(book), isNot(key));
       expect(await index.chapter(key, source.locator), isEmpty);

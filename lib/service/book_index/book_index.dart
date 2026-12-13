@@ -58,7 +58,23 @@ class BookIndex {
             }));
   }
 
-  Future<String> _prepare(Book book) async {
+  Future<Map<int, BookIndexInfo>> inventory({int? bookId}) =>
+      _withStore((store) => store.inventory(bookId: bookId));
+
+  /// Extract first, then replace text and vectors in one transaction. A file
+  /// that is missing or unreadable must not cost the reader a usable cache.
+  Future<String> rebuild(Book book) async {
+    final id = book.id;
+    await _inFlight[id];
+    _fingerprints.remove(id);
+    return _inFlight.putIfAbsent(
+        id,
+        () => _prepare(book, rebuild: true).whenComplete(() {
+              _inFlight.remove(id);
+            }));
+  }
+
+  Future<String> _prepare(Book book, {bool rebuild = false}) async {
     if (!supports(book)) throw UnsupportedError('Book format');
     final file = File(book.fileFullPath);
     final stat = await file.stat();
@@ -75,7 +91,7 @@ class BookIndex {
       _fingerprints[book.id] = cached;
     }
     final key = '${book.id}:${cached.digest}';
-    if (!await _withStore((store) => store.hasBook(key))) {
+    if (rebuild || !await _withStore((store) => store.hasBook(key))) {
       final passages = book.isPdf
           ? await _extractPdf(file.path)
           : await extractEpub(file.path);
@@ -85,7 +101,7 @@ class BookIndex {
     return key;
   }
 
-  Future<void> remove(int id) async {
+  Future<void> remove(int id, {bool reportFailure = false}) async {
     _fingerprints.remove(id);
     try {
       await _inFlight[id];
@@ -96,6 +112,7 @@ class BookIndex {
       await _withStore((store) => store.removeBook(id));
     } catch (e) {
       AnxLog.warning('Could not clear index for $id (${e.runtimeType})');
+      if (reportFailure) rethrow;
     }
   }
 

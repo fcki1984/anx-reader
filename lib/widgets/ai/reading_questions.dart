@@ -79,6 +79,8 @@ class _ReadingQuestionsState extends ConsumerState<_ReadingQuestions> {
   final _draft = TextEditingController();
   late int? _editing = widget.reflectOn?.id;
   int? _failed;
+  bool? _resolved;
+  String _query = '';
   bool _saving = false;
 
   @override
@@ -118,9 +120,16 @@ class _ReadingQuestionsState extends ConsumerState<_ReadingQuestions> {
     final l = L10n.of(context);
     final provider = _questions(widget.book.id);
     final focus = widget.reflectOn;
-    final notes = ref.watch(provider).whenData((all) => focus == null
-        ? all
-        : all.where((n) => n.id == focus.id && n.cfi == focus.cfi).toList());
+    final all = ref.watch(provider);
+    final notes = all.whenData((items) => items.where((n) {
+          if (focus != null) return n.id == focus.id && n.cfi == focus.cfi;
+          if (_resolved != null && ReadingQuestion.isResolved(n) != _resolved) {
+            return false;
+          }
+          return _query.isEmpty ||
+              [n.chapter, n.content, ReadingQuestion.text(n)]
+                  .any((v) => v.toLowerCase().contains(_query));
+        }).toList());
     return SafeArea(
       top: false,
       child: Column(children: [
@@ -129,6 +138,35 @@ class _ReadingQuestionsState extends ConsumerState<_ReadingQuestions> {
               style: Theme.of(context).textTheme.titleLarge),
           trailing: const CloseButton(),
         ),
+        if (focus == null &&
+            _editing == null &&
+            (all.valueOrNull?.isNotEmpty ?? false))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Column(children: [
+              TextFormField(
+                initialValue: _query,
+                decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: l.questionSearch,
+                    isDense: true),
+                onChanged: (v) =>
+                    setState(() => _query = v.trim().toLowerCase()),
+              ),
+              Wrap(spacing: 4, children: [
+                for (final (state, label) in <(bool?, String)>[
+                  (null, l.questionAll),
+                  (false, l.questionPending),
+                  (true, l.questionDone)
+                ])
+                  ChoiceChip(
+                      label: Text(label),
+                      selected: state == _resolved,
+                      showCheckmark: false,
+                      onSelected: (_) => setState(() => _resolved = state)),
+              ]),
+            ]),
+          ),
         Expanded(
             child: notes.when(
           loading: () => const Center(child: CircularProgressIndicator()),
@@ -140,9 +178,11 @@ class _ReadingQuestionsState extends ConsumerState<_ReadingQuestions> {
           data: (notes) => notes.isEmpty
               ? Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Text(focus == null
-                      ? l.readingQuestionsEmpty
-                      : l.bookEvidenceMissing))
+                  child: Text(focus != null
+                      ? l.bookEvidenceMissing
+                      : _query.isNotEmpty || _resolved != null
+                          ? l.questionNoMatches
+                          : l.readingQuestionsEmpty))
               : ListView.separated(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   itemCount: notes.length,

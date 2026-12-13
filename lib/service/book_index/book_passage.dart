@@ -1,5 +1,13 @@
 enum PassageScope { whole, chapter, read }
 
+/// Approximate payload sizes exclude SQLite pages and the full-text index.
+typedef BookIndexInfo = ({
+  String fingerprint,
+  int total,
+  int bytes,
+  Map<String, int> models,
+});
+
 class BookPassage {
   const BookPassage({
     required this.text,
