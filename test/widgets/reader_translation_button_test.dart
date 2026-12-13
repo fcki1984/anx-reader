@@ -62,6 +62,15 @@ void main() {
     expect(session.active, isFalse);
     await tap(go);
     expect(session.mode, TranslationModeEnum.sentence);
+    await tap(find.byKey(const ValueKey('reader-translate-options')));
+    await tap(find.byType(ChoiceChip).last);
+    expect(session.mode, TranslationModeEnum.parallel);
+    expect(find.textContaining('Tap a sentence'), findsOneWidget);
+    await tap(find.byType(CloseButton));
+    await tap(go);
+    expect(session.active, isFalse);
+    await tap(go);
+    expect(session.mode, TranslationModeEnum.parallel);
     await tester.drag(find.byType(Slider), const Offset(32, 0));
     await tester.pumpAndSettle();
     expect(position, greaterThan(.5));
@@ -101,6 +110,10 @@ void main() {
     await tester.pumpAndSettle();
     final l = L10n.of(tester.element(find.byType(ReaderTranslationButton)));
     Future<void> tap(Finder f) async {
+      if (f.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(f, 140,
+            scrollable: find.byType(Scrollable).first);
+      }
       await tester.ensureVisible(f);
       await tester.pumpAndSettle();
       await tester.tap(f);

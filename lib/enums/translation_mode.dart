@@ -3,7 +3,8 @@ enum TranslationModeEnum {
   translationOnly('translation-only'),
   originalOnly('original-only'),
   bilingual('bilingual'),
-  sentence('sentence');
+  sentence('sentence'),
+  parallel('parallel');
 
   const TranslationModeEnum(this.code);
 
@@ -28,6 +29,8 @@ enum TranslationModeEnum {
         return 'Bilingual';
       case TranslationModeEnum.sentence:
         return 'Sentence by Sentence';
+      case TranslationModeEnum.parallel:
+        return 'Parallel';
     }
   }
 }

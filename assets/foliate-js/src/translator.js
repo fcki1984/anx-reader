@@ -5,10 +5,14 @@ export const TranslationMode = {
   TRANSLATION_ONLY: 'translation-only',
   ORIGINAL_ONLY: 'original-only',
   BILINGUAL: 'bilingual',
-  SENTENCE: 'sentence'
+  SENTENCE: 'sentence',
+  PARALLEL: 'parallel'
 }
 
 if (typeof window !== 'undefined') window.TranslationMode = TranslationMode
+
+const inlineMode = mode => mode === TranslationMode.BILINGUAL ||
+  mode === TranslationMode.TRANSLATION_ONLY || mode === TranslationMode.SENTENCE
 
 const hasText = value => typeof value === 'string' && value.trim().length > 0
 
@@ -93,7 +97,7 @@ export class Translator {
         delete state.paragraph
         delete state.sentence
       }
-      if (mode === TranslationMode.OFF || mode === TranslationMode.ORIGINAL_ONLY) continue
+      if (!inlineMode(mode)) continue
       if (state.nearby === undefined) {
         // A mode can be set before the observer's first callback. Account
         // for the offset of a horizontally paginated chapter in its iframe.
@@ -115,6 +119,15 @@ export class Translator {
     return this.#translationMode
   }
 
+  get paragraphs() {
+    return this.#elements.keys()
+  }
+
+  paragraphAt(element) {
+    for (let el = element; el; el = el.parentElement)
+      if (this.#elements.has(el)) return el
+  }
+
   observeDocument(doc) {
     if (!doc) return
     const elements = Array.from(paragraphs(doc.body || doc.documentElement))
@@ -133,7 +146,7 @@ export class Translator {
 
   async #translateElement(element, state) {
     const mode = this.#translationMode
-    if (mode === TranslationMode.OFF || mode === TranslationMode.ORIGINAL_ONLY ||
+    if (!inlineMode(mode) ||
         state.pending || state.restore) return
     const bySentence = mode === TranslationMode.SENTENCE
     const { text, sentences, boundaries } = bySentence

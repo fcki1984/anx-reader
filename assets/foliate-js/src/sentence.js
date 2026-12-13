@@ -30,9 +30,7 @@ const isNote = el => el.getAttribute('epub:type')?.split(/\s+/).includes('notere
   || (el.matches('sup') && el.querySelector('a[href]'))
   || (el.matches('a[href]') && (el.querySelector('sup') || /^\s*\[?\d+\]?\s*$/.test(el.textContent)))
 
-// Keep inline markup and event listeners in the book. Only a text node
-// containing a sentence boundary needs splitting.
-export function readParagraph(element) {
+function readSource(element) {
   let source = ''
   const parts = []
   const visit = node => {
@@ -55,7 +53,35 @@ export function readParagraph(element) {
   }
   visit(element)
 
-  source = source.trimEnd()
+  return { source: source.trimEnd(), parts }
+}
+
+// Build live ranges without ever splitting the book's text nodes. The same
+// segmentation is used for interleaved translations and parallel reading.
+export function* sentenceRanges(element) {
+  const { source, parts } = readSource(element)
+  let start = 0, index = 0
+  for (const end of sentenceEnds(source)) {
+    const text = source.slice(start, end).trim()
+    const offset = text ? source.indexOf(text, start) : -1
+    start = end
+    if (!text) continue
+    const range = element.ownerDocument.createRange()
+    while (parts[index].end <= offset) index++
+    const first = parts[index]
+    range.setStart(first.node, first.node.length + offset - first.end)
+    const limit = offset + text.length
+    while (parts[index].end < limit) index++
+    const last = parts[index]
+    range.setEnd(last.node, last.node.length + limit - last.end)
+    yield { text, range }
+  }
+}
+
+// Keep inline markup and event listeners in the book. Only a text node
+// containing a sentence boundary needs splitting.
+export function readParagraph(element) {
+  const { source, parts } = readSource(element)
   const text = source.trimStart()
   const sentences = []
   const boundaries = []

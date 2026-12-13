@@ -36,6 +36,7 @@ class ReaderTranslationButton extends StatelessWidget {
         TranslationModeEnum.bilingual: l.bilingual,
         TranslationModeEnum.sentence: l.sentenceBilingual,
         TranslationModeEnum.translationOnly: l.translationOnly,
+        TranslationModeEnum.parallel: l.parallelBilingual,
       };
 
   bool checkTarget(BuildContext context) {
@@ -140,6 +141,14 @@ class ReaderTranslationButton extends StatelessWidget {
                                       refresh();
                                     }),
                             ]),
+                            if (session.preferred ==
+                                TranslationModeEnum.parallel)
+                              Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Text(l.parallelBilingualHint,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall)),
                             const SizedBox(height: 8),
                             FilledButton.icon(
                                 icon: Icon(session.running

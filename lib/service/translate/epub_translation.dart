@@ -208,9 +208,71 @@ class EpubTranslationSession {
     _revision++;
   }
 
+  /// Keep sentence keys independent of viewport width and page boundaries.
+  /// A missing or misaligned line must never be shown against another sentence.
+  Future<List<String?>?> translateParallel(List<String> sentences) async {
+    if (sentences.isEmpty ||
+        sentences.length > 8 ||
+        sentences.any((s) => s.trim().isEmpty)) {
+      return null;
+    }
+    final revision = _revision;
+    bool valid() =>
+        !_closed &&
+        revision == _revision &&
+        mode == TranslationModeEnum.parallel &&
+        _settings == _currentSettings;
+    if (!valid()) return null;
+
+    final prefs = Prefs();
+    final to = prefs.fullTextTranslateTo;
+    final from = prefs.fullTextTranslateFrom;
+    final service = prefs.fullTextTranslateService;
+    final store = isAi ? cache : null;
+    final values = <String, String>{};
+    String key(String text) => translationDigest([_settings, text, null]);
+    final missing = <String>[];
+    for (final text in sentences.toSet()) {
+      final hit = await store?.read(_bookHash, key(text), null);
+      if (!valid()) return null;
+      if (hit is String) {
+        values[text] = hit;
+      } else {
+        missing.add(text);
+      }
+    }
+
+    if (missing.isNotEmpty && !cachedOnly) {
+      final provider = isAi
+          ? AiTranslateProvider(
+              isCurrent: valid,
+              glossary: decodeBookGlossary(prefs.bookGlossary(bookKey, to)))
+          : service.provider;
+      final results = missing.length == 1
+          ? [
+              await provider.translateTextOnly(missing.single, from, to,
+                  isFullText: true)
+            ]
+          : await provider.translateSentences(missing, from, to);
+      if (!valid()) return null;
+      if (results != null && results.length == missing.length) {
+        for (final (i, text) in missing.indexed) {
+          if (results[i].trim().isEmpty) continue;
+          values[text] = results[i];
+          await store?.write(_bookHash, key(text), results[i]);
+          if (!valid()) return null;
+        }
+      }
+    }
+    return [for (final text in sentences) values[text]];
+  }
+
   Future<Object?> translate(String text, {List<String>? sentences}) async {
     final current = mode;
-    if (_closed || !current.showsTranslation || text.trim().isEmpty) {
+    if (_closed ||
+        current == TranslationModeEnum.parallel ||
+        !current.showsTranslation ||
+        text.trim().isEmpty) {
       return null;
     }
     final revision = _revision;

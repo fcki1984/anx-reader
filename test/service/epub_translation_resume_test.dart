@@ -128,6 +128,32 @@ void main() {
     auto.toggle();
     expect(await read(open()), isNull);
     expect(calls, 2);
+    const parallel = TranslationModeEnum.parallel;
+    final pair = open('paired');
+    pair.choose(parallel);
+    expect(await pair.translateParallel(['A.']), isNull);
+    pair.toggle();
+    expect(await pair.translate('stale inline request'), isNull);
+    expect(await pair.translateParallel(['A.', 'B.', 'A.']), ['甲', '乙', '甲']);
+    expect(calls, 3);
+    expect(await pair.translateParallel(['B.']), ['乙']);
+    expect(open('paired').active, isFalse);
+    pair.setResume(TranslationResume.cached);
+    await cache.close();
+    final restored = open('paired');
+    expect(restored.cachedOnly, isTrue);
+    expect(restored.mode, parallel);
+    expect(
+        await restored.translateParallel(['B.', 'C.', 'A.']), ['乙', null, '甲']);
+    restored.choose(sentence);
+    expect(await restored.translateParallel(['A.']), isNull);
+    restored.choose(parallel);
+    await restored.clearCache();
+    expect(
+        await pair.translateParallel(['A.', 'B.', 'C.']), [null, null, null]);
+    expect(calls, 4);
+    pair.close();
+    expect(await pair.translateParallel(['A.']), isNull);
     await auto.reset();
     expect(open().active, isFalse);
     expect(open().preferred, paragraph);

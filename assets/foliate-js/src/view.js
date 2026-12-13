@@ -2,6 +2,7 @@ import * as CFI from './epubcfi.js'
 import { TOCProgress, SectionProgress } from './progress.js'
 import { Overlayer } from './overlayer.js'
 import { textWalker } from './text-walker.js'
+import { ParallelReader } from './parallel.js'
 import { Translator, TranslationMode } from './translator.js'
 const { TTS } = await import('./tts.js')
 
@@ -77,6 +78,8 @@ export class View extends HTMLElement {
   history = new History()
   #lastCfi = null
   #translator = new Translator()
+  #parallel
+  #parallelOptions
   constructor() {
     super()
     this.history.addEventListener('popstate', ({ detail }) => {
@@ -141,6 +144,8 @@ export class View extends HTMLElement {
     }
   }
   close() {
+    this.#parallel?.destroy()
+    this.#parallel = null
     this.#clearPassage?.()
     this.renderer?.destroy()
     this.renderer?.remove()
@@ -188,6 +193,7 @@ export class View extends HTMLElement {
     }
 
     this.lastLocation = { ...progress, tocItem, pageItem, cfi, range, chapterLocation }
+    this.#parallel?.relocate()
     if (reason === 'snap' || reason === 'page' || reason === 'scroll')
       this.history.replaceState(cfi)
 
@@ -324,6 +330,7 @@ export class View extends HTMLElement {
       if (doc.getSelection().type === "Range")
         return
 
+      if (this.#parallel?.handleClick(e)) return
       const position = doc.position
       const scale = doc.scale
       let { clientX, clientY } = e
@@ -348,6 +355,7 @@ export class View extends HTMLElement {
         clientY += rect.top
       }
 
+      if (this.#parallel?.wide) clientX *= 2
       this.#emit('click-view', { x: clientX, y: clientY })
     })
     this.renderer.addEventListener('click', e => {
@@ -648,8 +656,17 @@ export class View extends HTMLElement {
   }
   
   // Translation control methods
-  setTranslationMode(mode, resetCache) {
-    return this.#translator.setTranslationMode(mode, resetCache)
+  setTranslationMode(mode, resetCache, options) {
+    if (options) this.#parallelOptions = options
+    if (mode !== TranslationMode.PARALLEL || resetCache ||
+        options && options.cachedOnly !== this.#parallel?.options.cachedOnly) {
+      this.#parallel?.destroy()
+      this.#parallel = null
+    }
+    const result = this.#translator.setTranslationMode(mode, resetCache)
+    if (mode === TranslationMode.PARALLEL)
+      this.#parallel ??= new ParallelReader(this, this.#translator, this.#parallelOptions)
+    return result
   }
   
   getTranslationMode() {

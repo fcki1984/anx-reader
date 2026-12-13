@@ -673,7 +673,8 @@ export class Paginator extends HTMLElement {
 
     const style = getComputedStyle(this.#top)
     const maxInlineSize = parseFloat(style.getPropertyValue('--_column-threshold')) || parseFloat(style.getPropertyValue('--_max-inline-size'))
-    const maxColumnCount = parseInt(style.getPropertyValue('--_max-column-count'))
+    const maxColumnCount = this.hasAttribute('parallel') ? 1 :
+      parseInt(style.getPropertyValue('--_max-column-count'))
     const margin = parseFloat(style.getPropertyValue('--_top-margin'))
     this.#margin = margin
 
@@ -1453,6 +1454,9 @@ export class Paginator extends HTMLElement {
   lastSection() {
     const index = this.sections.findLastIndex(section => section.linear !== 'no')
     return this.goTo({ index })
+  }
+  get readingBounds() {
+    return this.#container.getBoundingClientRect()
   }
   getContents() {
     if (this.#view) return [{

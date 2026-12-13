@@ -8,6 +8,7 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/enums/page_turn_mode.dart';
 import 'package:anx_reader/enums/reading_info.dart';
+import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/service/translate/epub_translation_cache.dart';
 import 'package:anx_reader/enums/writing_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -166,9 +167,22 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
 
   void _applyTranslationMode({bool resetCache = false}) {
     final mode = _translation.mode;
+    final l = L10n.of(context);
+    final options = mode == TranslationModeEnum.parallel
+        ? {
+            'title': l.parallelTranslation,
+            'loading': l.parallelLoading,
+            'retry': l.parallelRetry,
+            'uncached': l.parallelUncached,
+            'empty': l.parallelNoText,
+            'close': MaterialLocalizations.of(context).closeButtonLabel,
+            'menu': l.parallelMenu,
+            'cachedOnly': _translation.cachedOnly,
+          }
+        : null;
     webViewController.execute('''
       if (typeof reader !== 'undefined' && typeof reader.view !== 'undefined' && reader.view.setTranslationMode) {
-        reader.view.setTranslationMode('${mode.code}', $resetCache);
+        reader.view.setTranslationMode('${mode.code}', $resetCache, ${jsonEncode(options)});
       }
       ''');
   }
@@ -909,6 +923,27 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
         }
         widget.updateParent();
         setState(() {});
+      },
+    );
+    controller.addJavaScriptHandler(
+      handlerName: 'parallelMenu',
+      callback: (_) {
+        if (mounted && _translation.mode == TranslationModeEnum.parallel) {
+          widget.showOrHideAppBarAndBottomBar(true);
+        }
+      },
+    );
+    controller.addJavaScriptHandler(
+      handlerName: 'translateParallel',
+      callback: (args) async {
+        if (!mounted) return null;
+        try {
+          return await _translation
+              .translateParallel((args.single as List).cast<String>());
+        } catch (_) {
+          // The pane provides an inline retry for each unavailable sentence.
+          return null;
+        }
       },
     );
     controller.addJavaScriptHandler(
