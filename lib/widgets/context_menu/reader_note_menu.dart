@@ -2,6 +2,7 @@ import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:flutter/material.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
@@ -99,6 +100,7 @@ class ReaderNoteMenuState extends State<ReaderNoteMenu> {
     if (id == null) return;
     try {
       final fetchedNote = await bookNoteDao.selectBookNoteById(id);
+      if (!mounted) return;
       note = fetchedNote;
 
       if (note != null &&
@@ -120,14 +122,28 @@ class ReaderNoteMenuState extends State<ReaderNoteMenu> {
     _setShowNoteDialog(true);
   }
 
-  void saveNote() {
-    textFieldController.text = textFieldController.text.trim();
-    if (note != null) {
-      note!.readerNote = textFieldController.text;
-      bookNoteDao.updateBookNoteById(note!);
+  Future<void> saveNote() async {
+    final original = note;
+    if (original == null) return;
+    final text = textFieldController.text.trim();
+    try {
+      await bookNoteDao.editReaderNote(
+        bookId: original.bookId,
+        cfi: original.cfi,
+        edit: (latest) {
+          if (latest.id != original.id ||
+              latest.readerNote != original.readerNote) {
+            throw StateError('The annotation changed while editing');
+          }
+          return text;
+        },
+      );
+      if (!mounted) return;
+      _notifySizeChange();
+      widget.onSaved?.call();
+    } catch (_) {
+      if (mounted) AnxToast.show(L10n.of(context).inlineCompanionSaveFailed);
     }
-    _notifySizeChange();
-    widget.onSaved?.call();
   }
 
   @override

@@ -4,12 +4,16 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/book_discussion.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
+import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/widgets/ai/reading_questions.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
 import 'package:anx_reader/service/book_index/local_index.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
@@ -24,8 +28,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:langchain_core/chat_models.dart';
 
+typedef ReadingComparison = ({BookNote note, AiReadingQuoteContext current});
+
 Future<BookPassage?> showAskBookSheet(BuildContext context, Book book,
-        {String? locator, VoidCallback? onContinue}) =>
+        {String? locator,
+        VoidCallback? onContinue,
+        ReadingComparison? comparison}) =>
     showModalBottomSheet<BookPassage>(
       context: context,
       isScrollControlled: true,
@@ -36,13 +44,21 @@ Future<BookPassage?> showAskBookSheet(BuildContext context, Book book,
         child: FractionallySizedBox(
             heightFactor: .89,
             child: AskBookSheet(
-                book: book, locator: locator, onContinue: onContinue)),
+                book: book,
+                locator: locator,
+                onContinue: onContinue,
+                comparison: comparison)),
       ),
     );
 
 class AskBookSheet extends ConsumerStatefulWidget {
   const AskBookSheet(
-      {super.key, required this.book, this.locator, this.onContinue});
+      {super.key,
+      required this.book,
+      this.locator,
+      this.onContinue,
+      this.comparison});
+  final ReadingComparison? comparison;
   final String? locator;
   final VoidCallback? onContinue;
   final Book book;
@@ -55,6 +71,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   final _scroll = ScrollController();
   final _index = BookIndex.instance;
   List<BookPassage> _sources = [];
+  List<BookCitation> _citations = const [];
   Map<int, String> _quotes = const {};
   String _answer = '';
   String? _notice;
@@ -75,6 +92,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
   @override
   void initState() {
     super.initState();
+    if (widget.comparison != null) return;
     _job.addListener(_jobChanged);
     _refresh();
   }
@@ -239,10 +257,45 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       _notice = null;
       if (!summary) {
         _sources = [];
+        _citations = const [];
         _quotes = const {};
       }
     });
     return _request;
+  }
+
+  Future<void> _compare(ReadingComparison pair) async {
+    final l = L10n.of(context);
+    final input = _query.text.trim();
+    final id = _begin(l.bookSearching);
+    final note = pair.note;
+    final current = pair.current;
+    try {
+      final sources = note.bookId == widget.book.id &&
+              current.bookId == widget.book.id &&
+              note.cfi != current.cfi
+          ? await _index.comparison(
+              widget.book,
+              (locator: note.cfi, text: note.content),
+              (locator: current.cfi ?? '', text: current.selectedText ?? ''))
+          : <BookPassage>[];
+      if (!_active(id)) return;
+      if (sources.length != 2) {
+        setState(() {
+          _status = null;
+          _notice = l.bookCompareMissing;
+        });
+        return;
+      }
+      setState(() => _sources = sources);
+      await _question(id, input.isEmpty ? l.bookComparePrompt : input);
+    } catch (_) {
+      if (_active(id))
+        setState(() {
+          _status = null;
+          _notice = l.bookIndexError;
+        });
+    }
   }
 
   Future<void> _search(
@@ -285,7 +338,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
           return;
         }
       }
-      final passages = local != null
+      var passages = local != null
           ? await _job.search(widget.book, local, query,
               scope: _scope, locator: widget.locator)
           : await _index.search(widget.book, query,
@@ -298,6 +351,11 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       if (!_active(id)) return;
       _client?.cancel();
       _client = null;
+      if (ask && _scope == PassageScope.whole) {
+        passages = await includeReadingPosition(
+            widget.book, widget.locator, query, passages);
+        if (!_active(id)) return;
+      }
       setState(() {
         _sources = passages;
         _status = null;
@@ -358,7 +416,16 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       return;
     }
     final turn = BookDiscussion(
-        question: query, sources: _sources, scope: _scope, target: target);
+        question: query,
+        sources: _sources,
+        scope: _scope,
+        target: target,
+        selections: widget.comparison == null
+            ? null
+            : [
+                widget.comparison!.note.content,
+                widget.comparison!.current.selectedText!
+              ]);
     setState(() => _status = l.bookThinking);
     try {
       if (!await confirmBookQuestion(context, turn, widget.book.isPdf) ||
@@ -368,6 +435,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
       if (!_active(id)) return;
       setState(() {
         _answer = response.text;
+        _citations = response.citations;
         _quotes = response.quotes;
         _notice = switch (response.status) {
           EvidenceStatus.insufficient => l.bookInsufficientEvidence,
@@ -499,7 +567,16 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
             });
   }
 
-  void _open(BookPassage p) => Navigator.pop(context, p);
+  void _open(int index) {
+    final citation = _citations.where((c) => c.number == index + 1).firstOrNull;
+    if (citation == null) {
+      Navigator.pop(context, _sources[index]);
+      return;
+    }
+    BookEvidenceView.preview(context, citation,
+        book: () async => widget.book,
+        onOpen: (p) => Navigator.pop(context, p));
+  }
 
   Widget _indexControls(L10n l, bool busy) {
     final running = _job.active(widget.book, _local);
@@ -550,6 +627,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
     final l = L10n.of(context);
     final theme = Theme.of(context);
     final busy = _status != null;
+    final pair = widget.comparison;
     return SafeArea(
         top: false,
         child: ListView(
@@ -561,7 +639,8 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                      Text(l.askThisBook, style: theme.textTheme.titleLarge),
+                      Text(pair == null ? l.askThisBook : l.bookCompare,
+                          style: theme.textTheme.titleLarge),
                       Text(widget.book.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -574,100 +653,136 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                     icon: const Icon(Icons.close)),
               ]),
               const SizedBox(height: 16),
-              Wrap(
-                  spacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    for (final scope in [
-                      PassageScope.whole,
-                      PassageScope.chapter,
-                      PassageScope.read
-                    ])
-                      ChoiceChip(
-                          label: Text(scopeName(l, scope, widget.book.isPdf)),
-                          selected: _scope == scope,
-                          onSelected: busy
-                              ? null
-                              : (_) {
-                                  if (scope == _scope) return;
-                                  setState(() {
-                                    _scope = scope;
-                                    if (scope != PassageScope.whole)
-                                      _provider = null;
-                                    _sources = [];
-                                    _quotes = const {};
-                                    _answer = '';
-                                    _notice = null;
-                                    _saved = false;
-                                  });
-                                }),
-                    TextButton.icon(
-                        icon: const Icon(Icons.history),
-                        label: Text(l.bookRecap),
-                        onPressed: busy ? null : _recap),
-                  ]),
-              if (_scope == PassageScope.read)
-                Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child:
-                        Text(l.bookReadHint, style: theme.textTheme.bodySmall)),
-              TextField(
-                  controller: _query,
-                  minLines: 1,
-                  maxLines: 3,
-                  textInputAction: TextInputAction.search,
-                  onSubmitted: busy ? null : (_) => _search(ask: false),
-                  decoration: InputDecoration(
-                      hintText: l.bookAskHint,
-                      border: const OutlineInputBorder(),
-                      isDense: true)),
-              const SizedBox(height: 8),
-              Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    OutlinedButton.icon(
-                        icon: const Icon(Icons.search),
-                        label: Text(
-                            _local == null ? l.bookLocal : l.embeddingHybrid),
-                        onPressed: busy ? null : () => _search(ask: false)),
-                    if (_local != null)
-                      TextButton(
+              if (pair != null) ...[
+                for (final (chapter, text) in [
+                  (pair.note.chapter, pair.note.content),
+                  (
+                    pair.current.chapterTitle ?? '',
+                    pair.current.selectedText ?? ''
+                  ),
+                ])
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(chapter,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: SelectableText(text),
+                  ),
+                TextField(
+                    controller: _query,
+                    minLines: 1,
+                    maxLines: 3,
+                    enabled: !busy,
+                    decoration: InputDecoration(
+                        hintText: l.bookCompareHint,
+                        border: const OutlineInputBorder())),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                    onPressed:
+                        busy ? () => setState(_stop) : () => _compare(pair),
+                    icon: Icon(busy
+                        ? Icons.stop_circle_outlined
+                        : Icons.compare_arrows),
+                    label: Text(busy ? l.commonCancel : l.bookCompare)),
+              ] else ...[
+                Wrap(
+                    spacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      for (final scope in [
+                        PassageScope.whole,
+                        PassageScope.chapter,
+                        PassageScope.read
+                      ])
+                        ChoiceChip(
+                            label: Text(scopeName(l, scope, widget.book.isPdf)),
+                            selected: _scope == scope,
+                            onSelected: busy
+                                ? null
+                                : (_) {
+                                    if (scope == _scope) return;
+                                    setState(() {
+                                      _scope = scope;
+                                      if (scope != PassageScope.whole)
+                                        _provider = null;
+                                      _sources = [];
+                                      _citations = const [];
+                                      _quotes = const {};
+                                      _answer = '';
+                                      _notice = null;
+                                      _saved = false;
+                                    });
+                                  }),
+                      if (!widget.book.isPdf)
+                        ReadingQuestionsButton(book: widget.book),
+                      TextButton.icon(
+                          icon: const Icon(Icons.history),
+                          label: Text(l.bookRecap),
+                          onPressed: busy ? null : _recap),
+                    ]),
+                if (_scope == PassageScope.read)
+                  Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(l.bookReadHint,
+                          style: theme.textTheme.bodySmall)),
+                TextField(
+                    controller: _query,
+                    minLines: 1,
+                    maxLines: 3,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: busy ? null : (_) => _search(ask: false),
+                    decoration: InputDecoration(
+                        hintText: l.bookAskHint,
+                        border: const OutlineInputBorder(),
+                        isDense: true)),
+                const SizedBox(height: 8),
+                Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      OutlinedButton.icon(
+                          icon: const Icon(Icons.search),
+                          label: Text(
+                              _local == null ? l.bookLocal : l.embeddingHybrid),
+                          onPressed: busy ? null : () => _search(ask: false)),
+                      if (_local != null)
+                        TextButton(
+                            onPressed: busy
+                                ? null
+                                : () => _search(ask: false, keywords: true),
+                            child: Text(l.embeddingKeywords)),
+                      FilledButton.icon(
+                          icon: const Icon(Icons.auto_awesome_outlined),
+                          label: Text(l.bookAsk),
                           onPressed: busy
                               ? null
-                              : () => _search(ask: false, keywords: true),
-                          child: Text(l.embeddingKeywords)),
-                    FilledButton.icon(
-                        icon: const Icon(Icons.auto_awesome_outlined),
-                        label: Text(l.bookAsk),
-                        onPressed: busy
-                            ? null
-                            : () => _search(
-                                ask: true, semantic: _provider != null)),
-                    if (busy)
-                      IconButton(
-                          onPressed: () => setState(_stop),
-                          tooltip: l.commonCancel,
-                          icon: const Icon(Icons.stop_circle_outlined)),
-                  ]),
-              _indexControls(l, busy),
-              if (_scope == PassageScope.whole)
-                SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(l.bookRemoteSearch),
-                    subtitle: _provider == null ? null : Text(_provider!.title),
-                    value: _provider != null,
-                    onChanged: busy ? null : (_) => _configure()),
-              if (_provider != null)
-                Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TextButton.icon(
-                        icon: const Icon(Icons.manage_search),
-                        label: Text(l.bookSemantic),
-                        onPressed: busy
-                            ? null
-                            : () => _search(ask: false, semantic: true))),
+                              : () => _search(
+                                  ask: true, semantic: _provider != null)),
+                      if (busy)
+                        IconButton(
+                            onPressed: () => setState(_stop),
+                            tooltip: l.commonCancel,
+                            icon: const Icon(Icons.stop_circle_outlined)),
+                    ]),
+                _indexControls(l, busy),
+                if (_scope == PassageScope.whole)
+                  SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(l.bookRemoteSearch),
+                      subtitle:
+                          _provider == null ? null : Text(_provider!.title),
+                      value: _provider != null,
+                      onChanged: busy ? null : (_) => _configure()),
+                if (_provider != null)
+                  Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton.icon(
+                          icon: const Icon(Icons.manage_search),
+                          label: Text(l.bookSemantic),
+                          onPressed: busy
+                              ? null
+                              : () => _search(ask: false, semantic: true))),
+              ],
               if (busy) ...[
                 const LinearProgressIndicator(),
                 const SizedBox(height: 8),
@@ -704,8 +819,7 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                                   WidgetSpan(
                                       alignment: PlaceholderAlignment.middle,
                                       child: InkWell(
-                                        onTap: () =>
-                                            _open(_sources[part.index!]),
+                                        onTap: () => _open(part.index!),
                                         child: Padding(
                                             padding: const EdgeInsets.symmetric(
                                                 horizontal: 4, vertical: 2),
@@ -718,6 +832,17 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                                       )),
                             ]),
                             style: theme.textTheme.bodyLarge)),
+              if (pair != null && !busy)
+                Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.edit_note_outlined),
+                      label: Text(l.readingQuestionReflection),
+                      onPressed: () => showReadingQuestions(
+                          context, widget.book,
+                          reflectOn: pair.note,
+                          onOpenSource: () => Navigator.pop(context)),
+                    )),
               if (_sources.isNotEmpty) ...[
                 const Divider(),
                 Text(l.bookSources, style: theme.textTheme.titleSmall),
@@ -728,8 +853,8 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                         maxLines: 2, overflow: TextOverflow.ellipsis),
                     subtitle: Text(_quotes[i] ?? p.text,
                         maxLines: 3, overflow: TextOverflow.ellipsis),
-                    onTap: () => _open(p),
-                    trailing: _scope == PassageScope.read
+                    onTap: () => _open(i),
+                    trailing: pair != null || _scope == PassageScope.read
                         ? null
                         : IconButton(
                             tooltip: widget.book.isPdf

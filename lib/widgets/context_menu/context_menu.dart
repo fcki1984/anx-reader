@@ -1,9 +1,13 @@
 import 'dart:math' as math;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/service/ai/reading_question.dart';
+import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/ai/inline_companion.dart';
+import 'package:anx_reader/widgets/ai/reading_questions.dart';
 import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:anx_reader/widgets/context_menu/excerpt_menu.dart';
 import 'package:anx_reader/widgets/context_menu/reader_note_menu.dart';
@@ -11,9 +15,6 @@ import 'package:anx_reader/widgets/context_menu/search_menu.dart';
 import 'package:anx_reader/widgets/context_menu/translation_menu.dart';
 import 'package:flutter/material.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
-
-import 'package:anx_reader/dao/book_note.dart';
-import 'package:anx_reader/models/book_note.dart';
 
 Future<void> showContextMenu(
     BuildContext context,
@@ -31,26 +32,20 @@ Future<void> showContextMenu(
   if (playerKey == null) return;
   bool isNewNote = false;
 
-  if (Prefs().autoMarkSelection && annoId == null) {
-    // Auto-highlight logic
-    final String type = Prefs().annotationType;
-    final String color = Prefs().annotationColor;
-
-    final BookNote bookNote = BookNote(
-      bookId: playerKey.book.id,
-      content: annoContent,
-      cfi: annoCfi,
-      chapter: playerKey.chapterTitle,
-      type: type,
-      color: color,
-      createTime: DateTime.now(),
-      updateTime: DateTime.now(),
-    );
-
-    final id = await bookNoteDao.save(bookNote);
-    bookNote.setId(id);
-    playerKey.addAnnotation(bookNote);
-    annoId = id;
+  final quote = AiReadingQuoteContext(
+    selectedText: annoContent,
+    bookId: playerKey.book.id,
+    bookTitle: playerKey.book.title,
+    chapterTitle: playerKey.chapterTitle,
+    cfi: annoCfi,
+    existingNoteId: annoId,
+  );
+  if (Prefs().autoMarkSelection && annoId == null &&
+      quote.hasText && annoCfi.trim().isNotEmpty) {
+    final note = await editSelectionNote(quote, (latest) => latest.readerNote);
+    if (!context.mounted || playerKey != epubPlayerKey.currentState) return;
+    playerKey.addAnnotation(note);
+    annoId = note.id;
     isNewNote = true;
   }
 
@@ -148,8 +143,7 @@ Future<void> showContextMenu(
       axis: axis,
       selectionRect: selectionRect,
       viewportRect: viewportRect,
-      annoContent: annoContent,
-      annoCfi: annoCfi,
+      quote: quote,
       annoId: annoId,
       footnote: footnote,
       contextText: contextText,
@@ -250,8 +244,7 @@ class _ContextMenuOverlay extends StatefulWidget {
     required this.axis,
     required this.selectionRect,
     required this.viewportRect,
-    required this.annoContent,
-    required this.annoCfi,
+    required this.quote,
     required this.annoId,
     required this.footnote,
     this.contextText,
@@ -269,8 +262,7 @@ class _ContextMenuOverlay extends StatefulWidget {
   final Axis axis;
   final Rect selectionRect;
   final Rect viewportRect;
-  final String annoContent;
-  final String annoCfi;
+  final AiReadingQuoteContext quote;
   final int? annoId;
   final bool footnote;
   final String? contextText;
@@ -497,6 +489,33 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
     _scheduleRecalculate();
   }
 
+  bool _remembering = false;
+
+  Future<void> _rememberQuestion() async {
+    if (_remembering) return;
+    _remembering = true;
+    final l10n = L10n.of(context);
+    final editor = _readerNoteMenuKey.currentState;
+    final editing = editor?.note;
+    try {
+      final note = await ReadingQuestion.remember(
+        widget.quote,
+        draft: editing != null && editor!.showSaveButton
+            ? (note: editing, text: editor.textFieldController.text)
+            : null,
+      );
+      final player = epubPlayerKey.currentState;
+      if (player?.book.id == note.bookId) player?.addAnnotation(note);
+      if (!mounted) return;
+      AnxToast.show(l10n.readingQuestionSaved);
+      widget.onClose();
+    } catch (_) {
+      if (mounted) AnxToast.show(l10n.inlineCompanionSaveFailed);
+    } finally {
+      _remembering = false;
+    }
+  }
+
   void _openCompanion() {
     epubPlayerKey.currentState?.setSelectionClearLocked(true);
     readingPageKey.currentState?.releaseReaderFocusForChrome();
@@ -515,14 +534,13 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
       child: SizeChangedLayoutNotifier(
         child: InlineCompanion(
           book: player.book,
-          quote: AiReadingQuoteContext(
-            selectedText: widget.annoContent,
-            bookId: player.book.id,
-            bookTitle: player.book.title,
-            chapterTitle: player.chapterTitle,
-            cfi: widget.annoCfi,
-            existingNoteId: _noteId,
-          ),
+          quote: widget.quote.copyWith(existingNoteId: _noteId),
+          onCompareQuestions: widget.footnote ? null : (quote) {
+            final page = readingPageKey.currentContext;
+            if (page == null) return;
+            widget.onClose();
+            showReadingQuestions(page, player.book, current: quote);
+          },
           contextText: widget.contextText,
           onClose: widget.onClose,
           onNoteSaved: widget.footnote ? null : (note) {
@@ -569,14 +587,15 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                               axis: widget.axis,
                               children: [
                                 ExcerptMenu(
-                                  annoCfi: widget.annoCfi,
-                                  annoContent: widget.annoContent,
+                                  annoCfi: widget.quote.cfi!,
+                                  annoContent: widget.quote.selectedText!,
                                   id: widget.annoId,
                                   onClose: widget.onClose,
                                   footnote: widget.footnote,
                                   decoration: widget.decoration,
                                   toggleTranslationMenu: _toggleTranslationMenu,
                                   openCompanion: _openCompanion,
+                                  rememberQuestion: _rememberQuestion,
                                   toggleReaderNoteMenu: _toggleReaderNoteMenu,
                                   toggleSearchMenu: _toggleSearchMenu,
                                   openReaderNoteMenu: _openReaderNoteMenu,
@@ -612,7 +631,7 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                             axis: widget.axis,
                             children: [
                               TranslationMenu(
-                                content: widget.annoContent,
+                                content: widget.quote.selectedText!,
                                 decoration: widget.decoration,
                                 axis: widget.axis,
                                 contextText: widget.contextText,

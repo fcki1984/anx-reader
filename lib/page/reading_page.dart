@@ -14,6 +14,7 @@ import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/models/ai_quick_prompt_chip.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/read_theme.dart';
 import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
@@ -749,8 +750,11 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     }
   }
 
-  Future<void> _askThisBook() async {
+  Future<void> askThisBook({
+    ({BookNote note, AiReadingQuoteContext current})? comparison,
+  }) async {
     final passage = await showAskBookSheet(context, _book,
+        comparison: comparison,
         locator: epubPlayerKey.currentState?.cfi,
         onContinue: () {
           if (!mounted) return;
@@ -762,6 +766,11 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           }
         });
     if (mounted && passage != null) await _openBookSource(passage);
+  }
+
+  void openReadingQuestion(BookNote note) {
+    hideBottomBar();
+    epubPlayerKey.currentState?.goToCfi(note.cfi);
   }
 
   Future<void> _openBookSource(BookPassage passage) async {
@@ -847,7 +856,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                       IconButton(
                         tooltip: L10n.of(context).askThisBook,
                         icon: const Icon(Icons.question_answer_outlined),
-                        onPressed: _askThisBook,
+                        onPressed: askThisBook,
                       ),
                     if (EnvVar.enableAIFeature) aiButton,
                     IconButton(

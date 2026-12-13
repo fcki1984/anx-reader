@@ -15,6 +15,30 @@ import 'package:langchain_core/chat_models.dart';
 
 typedef FindPassages = Future<List<BookPassage>> Function(String query);
 
+/// Keep the strongest matches from the book while making room for the
+/// chapter the reader is looking at. This second lookup is local.
+Future<List<BookPassage>> includeReadingPosition(
+    Book book, String? locator, String query, List<BookPassage> hits) async {
+  if (locator == null || locator.isEmpty) return hits;
+  final nearby = await BookIndex.instance
+      .search(book, query, scope: PassageScope.chapter, locator: locator);
+  return prioritizeChapter(hits, nearby);
+}
+
+List<BookPassage> prioritizeChapter(
+    List<BookPassage> hits, List<BookPassage> nearby) {
+  final seen = <String>{};
+  return [
+    for (final p in [
+      ...nearby.take(1),
+      ...hits.take(3),
+      ...nearby.skip(1).take(1),
+      ...hits.skip(3)
+    ])
+      if (seen.add(p.locator)) p
+  ].take(8).toList();
+}
+
 /// The previous question helps resolve pronouns. Re-run retrieval within the
 /// current boundary even when the previous answer pointed farther into the book.
 Future<List<BookPassage>> discussionSources(
@@ -45,19 +69,44 @@ String? previousBookQuestion(List<ChatMessage> messages,
   return text.isEmpty ? null : String.fromCharCodes(text.runes.take(256));
 }
 
+/// Carry context only when every supporting excerpt is still available
+/// inside the current reading boundary. Old reference numbers are stale.
+String? verifiedPreviousReply(
+    List<ChatMessage> messages,
+    Map<int, BookEvidence> evidence,
+    PassageScope scope,
+    List<BookPassage> sources) {
+  if (previousBookQuestion(messages, evidence, scope) == null ||
+      messages.last is! AIChatMessage) return null;
+  final citations = evidence[messages.length - 1]!.citations;
+  if (citations.isEmpty ||
+      !citations.every((c) => sources.any((p) => c.quote(p) != null))) {
+    return null;
+  }
+  final text = splitReasoningEnvelope(chatMessageDisplayContent(messages.last))
+      .answerContent
+      .replaceAll(RegExp(r' *\[\d+\]'), '')
+      .trim();
+  return text.isEmpty ? null : String.fromCharCodes(text.runes.take(640));
+}
+
 class BookDiscussion {
   const BookDiscussion(
       {required this.question,
       required this.sources,
       required this.scope,
       required this.target,
-      this.previous});
+      this.previous,
+      this.previousAnswer,
+      this.selections});
 
   final String question;
   final List<BookPassage> sources;
   final PassageScope scope;
   final AiProvider target;
   final String? previous;
+  final String? previousAnswer;
+  final List<String>? selections;
 
   static Future<List<BookPassage>> search(Book book, PassageScope scope,
       String? locator, String question, String? previous,
@@ -78,7 +127,7 @@ class BookDiscussion {
     final index = LocalIndex.instance;
     if (local != null && !await index.start(book, local))
       throw const LocalIndexUnavailable();
-    return discussionSources(
+    final hits = await discussionSources(
         question,
         previous,
         (query) => local == null
@@ -86,20 +135,27 @@ class BookDiscussion {
                 .search(book, query, scope: scope, locator: locator)
             : index.search(book, local, query, scope: scope, locator: locator),
         linked: linked);
+    if (scope == PassageScope.whole && previous == null) {
+      return includeReadingPosition(book, locator, question, hits);
+    }
+    return hits;
   }
 
   Future<CheckedAnswer> answer(
       String locale, CancelableLangchainRunner runner) async {
     if (sources.isEmpty) throw const NoBookText();
-    final prompt =
-        bookQuestion(question, sources, locale, previousQuestion: previous);
+    final prompt = bookQuestion(question, sources, locale,
+        previousQuestion: previous,
+        previousAnswer: previousAnswer,
+        selections: selections);
     // No interactive agent or history here. A tool call could evade the scope.
     final raw = await aiGenerateStream([ChatMessage.humanText(prompt)],
             runner: runner,
             scenario: AiScenario.book,
             route: AiRoute(providerId: target.id, model: target.model))
         .last;
-    return checkBookAnswer(splitReasoningEnvelope(raw).answerContent, sources);
+    return checkBookAnswer(splitReasoningEnvelope(raw).answerContent, sources,
+        selections: selections);
   }
 
   AiChatHistoryEntry append({

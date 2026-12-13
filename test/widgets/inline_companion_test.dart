@@ -19,6 +19,7 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/ai/inline_companion.dart';
+import 'package:anx_reader/widgets/context_menu/excerpt_menu.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,6 +50,7 @@ Future<void> _show(
   required Stream<String> Function(List<ChatMessage>) generate,
   Future<List<String>> Function()? nearby,
   ValueChanged<AiReadingQuoteContext>? expand,
+  ValueChanged<AiReadingQuoteContext>? compare,
   ValueChanged<BookNote>? save,
 }) async {
   await tester.pumpWidget(_app(SizedBox(
@@ -58,6 +60,7 @@ Future<void> _show(
       quote: _quote,
       contextText: 'nearby reader text',
       onExpand: expand ?? (_) {},
+      onCompareQuestions: compare,
       onNoteSaved: save,
       onClose: () {},
       loadNearby: nearby ?? () async => ['first paragraph', 'next paragraph'],
@@ -103,6 +106,46 @@ void main() {
     expect(saved.cfi, _quote.cfi);
     expect(saved.chapter, _quote.chapterTitle);
     expect(saved.createTime, original.createTime);
+  });
+
+  testWidgets('question menu works directly, before any AI consent',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, true);
+    var taps = 0;
+    await tester.pumpWidget(_app(Row(children: [
+      ExcerptMenu(
+        annoCfi: _quote.cfi!,
+        annoContent: _quote.selectedText!,
+        onClose: () {},
+        footnote: false,
+        decoration: const BoxDecoration(),
+        toggleTranslationMenu: () {},
+        openCompanion: () => fail('Should not open a chat'),
+        rememberQuestion: () => taps++,
+        toggleReaderNoteMenu: ({show}) => fail('No editor needed'),
+        toggleSearchMenu: ({show, query}) {},
+        openReaderNoteMenu: (_) async => fail('No editor needed'),
+        onNoteCreated: (_) {},
+        axis: Axis.horizontal,
+        reverse: false,
+      ),
+    ])));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Flag question'));
+    expect(taps, 1);
+    expect(find.byType(TextField), findsNothing);
+
+    AiReadingQuoteContext? compared;
+    await _show(
+      tester,
+      generate: (_) => fail('Should not request AI'),
+      nearby: () => fail('Should not index'),
+      compare: (quote) => compared = quote,
+    );
+    await tester.tap(find.text('Compare with earlier questions'));
+    expect(compared?.selectedText, _quote.selectedText);
+    expect(compared?.cfi, _quote.cfi);
+    expect(Prefs().shouldShowHint(HintKey.aiDataSharingConsent), isTrue);
   });
 
   testWidgets('consent and opening never start indexing or generation',

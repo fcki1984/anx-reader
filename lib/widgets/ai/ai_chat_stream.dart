@@ -494,12 +494,15 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         notice(l.bookScopeEmpty);
         return;
       }
+      final previousAnswer =
+          verifiedPreviousReply(messages, evidence, scope, matches);
       final turn = BookDiscussion(
           question: question,
           sources: matches,
           scope: scope,
           target: target,
-          previous: previous);
+          previous: previousAnswer == null ? null : previous,
+          previousAnswer: previousAnswer);
       if (!mounted ||
           !await confirmBookQuestion(context, turn, book.isPdf) ||
           !active()) return;

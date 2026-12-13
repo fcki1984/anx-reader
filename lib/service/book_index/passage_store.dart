@@ -369,6 +369,24 @@ class PassageStore {
 
   static final _assertions = RegExp(r'\[(?:\^.|[^\]^])*\]');
 
+  /// A comparison must never fall back to another occurrence of the words.
+  BookPassage? selection(String key, String locator, String text) {
+    final bounds = _epubBounds(locator);
+    String normalize(String s) => s.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final needle = normalize(text);
+    if (bounds == null ||
+        needle.isEmpty ||
+        _comparePosition(bounds.$1, bounds.$2) >= 0) return null;
+    for (final p in chapter(key, locator)) {
+      final range = _epubBounds(p.locator);
+      if (range != null &&
+          _comparePosition(range.$1, bounds.$1) <= 0 &&
+          _comparePosition(range.$2, bounds.$2) >= 0 &&
+          normalize(p.text).contains(needle)) return p;
+    }
+    return null;
+  }
+
   List<BookPassage> nearby(String key, String selected, {String? locator}) {
     final needle = selected.trim().toLowerCase();
     if (needle.isEmpty) return [];

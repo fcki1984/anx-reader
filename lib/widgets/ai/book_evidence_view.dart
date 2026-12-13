@@ -23,7 +23,7 @@ Future<bool> confirmBookQuestion(
       context: context,
       builder: (ctx) => AlertDialog(
             title: Text(
-                '${scopeName(l, turn.scope, pdf)} · ${l.bookSources} (${turn.sources.length})'),
+                '${turn.selections == null ? scopeName(l, turn.scope, pdf) : l.bookCompare} · ${l.bookSources} (${turn.sources.length})'),
             content: SingleChildScrollView(
                 child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -33,8 +33,11 @@ Future<bool> confirmBookQuestion(
                   Text(l.bookEvidenceSend),
                   Text('${turn.target.title} · ${turn.target.model}',
                       style: Theme.of(ctx).textTheme.titleSmall),
+                  Text(turn.question),
                   if (turn.previous != null)
                     Text('${l.bookEvidenceHistory}\n${turn.previous}'),
+                  if (turn.previousAnswer != null)
+                    Text('${l.bookPreviousAnswer}\n${turn.previousAnswer}'),
                   if (turn.scope == PassageScope.read) Text(l.bookReadHint),
                   for (final (i, p) in turn.sources.indexed)
                     ExpansionTile(
@@ -71,7 +74,12 @@ class BookEvidenceView extends StatelessWidget {
   final Future<Book?> Function() book;
   final ValueChanged<BookPassage>? onOpen;
 
-  Future<void> _preview(BuildContext context, BookCitation citation) async {
+  static Future<void> preview(
+    BuildContext context,
+    BookCitation citation, {
+    required Future<Book?> Function() book,
+    ValueChanged<BookPassage>? onOpen,
+  }) async {
     final l = L10n.of(context);
     Future<BookPassage?> lookup() async {
       final match = await book();
@@ -145,7 +153,7 @@ class BookEvidenceView extends StatelessWidget {
             style: TextButton.styleFrom(
                 alignment: Alignment.centerLeft, padding: EdgeInsets.zero),
             icon: const Icon(Icons.format_quote_outlined, size: 16),
-            onPressed: () => _preview(context, c),
+            onPressed: () => preview(context, c, book: book, onOpen: onOpen),
             label: Text('[${c.number}] ${c.chapter}',
                 maxLines: 2, overflow: TextOverflow.ellipsis)),
     ]);

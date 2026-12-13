@@ -42,6 +42,61 @@ void main() {
   const second = BookPassage(
       text: 'Under a different bridge.', chapter: 'May', locator: 'L2');
 
+  test('comparison requires independently checked evidence for both marks', () {
+    const pair = [first, second];
+    const marks = ['the bridge opened', 'different bridge'];
+    const old = {'id': 1, 'text': 'Earlier', 'quote': 'the bridge opened'};
+    const current = {'id': 2, 'text': 'Now', 'quote': 'different bridge'};
+    CheckedAnswer check(List<Object> claims) =>
+        checkBookAnswer(jsonEncode({'claims': claims}), pair,
+            selections: marks);
+    expect(check([old, current]).status, EvidenceStatus.supported);
+    expect(check([old]).status, EvidenceStatus.invalid);
+    expect(check([old, old]).status, EvidenceStatus.invalid);
+    expect(
+        check([
+          {...old, 'quote': 'in summer'},
+          current
+        ]).status,
+        EvidenceStatus.invalid);
+    expect(check([]).status, EvidenceStatus.insufficient);
+    final prompt = bookQuestion('How?', pair, 'en', selections: marks);
+    expect(prompt, contains('"selection":"different bridge"'));
+  });
+
+  test('previous reply is dropped if any source is missing or scope changes',
+      () {
+    final messages = [
+      ChatMessage.humanText('Which?'),
+      ChatMessage.ai('Earlier [1] and later [2].')
+    ];
+    final evidence = {
+      1: BookEvidence(scope: 'read', citations: [
+        BookCitation.match(1, first, 'the bridge opened'),
+        BookCitation.match(2, second, 'different bridge'),
+      ])
+    };
+    String? reply(PassageScope scope, List<BookPassage> sources) =>
+        verifiedPreviousReply(messages, evidence, scope, sources);
+    expect(reply(PassageScope.read, [second, first]), 'Earlier and later.');
+    expect(reply(PassageScope.read, [second]), isNull);
+    expect(reply(PassageScope.whole, [first, second]), isNull);
+    expect(
+        reply(PassageScope.read, [
+          first,
+          const BookPassage(text: 'changed', locator: 'L2', chapter: 'May')
+        ]),
+        isNull);
+  });
+
+  test('chapter bias preserves new whole-book matches without duplicates', () {
+    final all = List.generate(8,
+        (i) => BookPassage(text: 'passage', locator: 'p$i', chapter: 'other'));
+    final result = prioritizeChapter(all, [first, all.first, second]);
+    expect(result, [first, ...all.take(7)]);
+    expect(prioritizeChapter(all, []), all);
+  });
+
   test(
       'citation offsets survive line wrapping, reject changed text and wrong anchors',
       () {

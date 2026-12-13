@@ -32,6 +32,14 @@ Future<void> verifyBookSources() async {
     final before = await index.search(book, 'letter',
         scope: PassageScope.read, locator: end.locator);
     expect(before.single.text, contains('still sealed'));
+    final oldMark = (locator: before.single.locator, text: 'still sealed');
+    final newMark = (locator: end.locator, text: 'opened at midnight');
+    final pair = await index.comparison(book, oldMark, newMark);
+    expect(pair.map((p) => p.locator), [oldMark.locator, newMark.locator]);
+    expect(
+        await index.comparison(
+            book, oldMark, (locator: end.locator, text: 'still sealed')),
+        isEmpty);
     expect(
         (await index.recent(book, end.locator)).first.text, before.single.text);
     final citation = BookCitation.match(1, before.single, 'still sealed');

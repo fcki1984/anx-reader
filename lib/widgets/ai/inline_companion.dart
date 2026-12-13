@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -12,6 +11,7 @@ import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
+import 'package:anx_reader/service/ai/reading_question.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:flutter/material.dart';
@@ -22,34 +22,11 @@ import 'package:langchain_core/chat_models.dart';
 Future<BookNote> saveInlineReply(
   AiReadingQuoteContext quote,
   String answer,
-) async {
-  final id = quote.existingNoteId;
-  final existing = id != null
-      ? await bookNoteDao.selectBookNoteById(id)
-      : (await bookNoteDao.selectBookNoteByCfiAndBookId(
-          quote.cfi!,
-          quote.bookId!,
-        ))
-          .lastOrNull;
-  final now = DateTime.now();
-  final note = existing ??
-      BookNote(
-        bookId: quote.bookId!,
-        content: quote.selectedText!,
-        cfi: quote.cfi!,
-        chapter: quote.chapterTitle ?? '',
-        type: Prefs().annotationType,
-        color: Prefs().annotationColor,
-        createTime: now,
-        updateTime: now,
-      );
-  final previous = note.readerNote ?? '';
-  note.readerNote =
-      previous.trim().isEmpty ? answer : '$previous\n\n---\n$answer';
-  note.updateTime = now;
-  note.id = await bookNoteDao.save(note);
-  return note;
-}
+) =>
+    editSelectionNote(quote, (note) {
+      final previous = note.readerNote ?? '';
+      return previous.trim().isEmpty ? answer : '$previous\n\n---\n$answer';
+    });
 
 /// Selection-local state. Only expanding the card transfers turns into chat.
 class InlineCompanion extends ConsumerStatefulWidget {
@@ -61,6 +38,7 @@ class InlineCompanion extends ConsumerStatefulWidget {
     required this.onClose,
     this.contextText,
     this.onNoteSaved,
+    this.onCompareQuestions,
     this.loadNearby,
     this.generate,
   });
@@ -71,6 +49,7 @@ class InlineCompanion extends ConsumerStatefulWidget {
   final ValueChanged<AiReadingQuoteContext> onExpand;
   final VoidCallback onClose;
   final ValueChanged<BookNote>? onNoteSaved;
+  final ValueChanged<AiReadingQuoteContext>? onCompareQuestions;
   final Future<List<String>> Function()? loadNearby;
   final Stream<String> Function(List<ChatMessage>)? generate;
 
@@ -309,6 +288,16 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
                 ),
               ],
             ),
+            if (widget.onCompareQuestions != null)
+              TextButton.icon(
+                onPressed: _busy || _saving
+                    ? null
+                    : () => widget.onCompareQuestions!(
+                          widget.quote.copyWith(existingNoteId: _savedNoteId),
+                        ),
+                icon: const Icon(Icons.compare_arrows, size: 18),
+                label: Text(l10n.readingQuestionCompareOld),
+              ),
             if (consent) ...[
               Text(l10n.inlineCompanionConsent,
                   style: theme.textTheme.bodyMedium),

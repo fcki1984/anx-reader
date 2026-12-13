@@ -1,5 +1,6 @@
 import 'package:anx_reader/dao/base_dao.dart';
 import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 
 class BookNoteDao extends BaseDao {
   BookNoteDao();
@@ -16,6 +17,47 @@ class BookNoteDao extends BaseDao {
   /// Helper to build type filter SQL
   static String get _typeFilter =>
       "type IN ('${annotationTypes.join("', '")}')";
+
+  /// Read and edit the latest annotation in one transaction. A selection can
+  /// outlive a sync, so its local row ID alone is not a reliable locator.
+  Future<BookNote> editReaderNote({
+    required int bookId,
+    required String cfi,
+    required String? Function(BookNote latest) edit,
+    BookNote Function()? create,
+  }) async {
+    var changed = false;
+    final result = await transaction((txn) async {
+      final rows = await txn.query(table,
+          where: 'book_id = ? AND cfi = ? AND $_typeFilter',
+          whereArgs: [bookId, cfi],
+          orderBy: 'update_time DESC, id DESC',
+          limit: 1);
+      final note = rows.isEmpty ? create?.call() : BookNote.fromDb(rows.first);
+      if (note == null) throw StateError('Annotation no longer exists');
+      final text = edit(note);
+      if (note.id != null && note.readerNote == text) return note;
+      note.readerNote = text;
+      note.updateTime = DateTime.now();
+      if (note.id == null) {
+        note.id = await txn.insert(table, note.toMap());
+      } else {
+        await txn.update(
+          table,
+          {
+            'reader_note': text,
+            'update_time': note.updateTime.toIso8601String()
+          },
+          where: 'id = ?',
+          whereArgs: [note.id],
+        );
+      }
+      changed = true;
+      return note;
+    });
+    if (changed) SyncDirtyTracker.instance.markCoreDirty();
+    return result;
+  }
 
   Future<int> save(BookNote bookNote) async {
     if (bookNote.id != null) {

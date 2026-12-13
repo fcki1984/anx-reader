@@ -26,6 +26,7 @@ class ExcerptMenu extends StatefulWidget {
   final BoxDecoration decoration;
   final Function() toggleTranslationMenu;
   final VoidCallback openCompanion;
+  final VoidCallback rememberQuestion;
   final void Function({bool? show}) toggleReaderNoteMenu;
   final void Function({bool? show, String? query}) toggleSearchMenu;
   final Future<void> Function(int noteId) openReaderNoteMenu;
@@ -43,6 +44,7 @@ class ExcerptMenu extends StatefulWidget {
     required this.decoration,
     required this.toggleTranslationMenu,
     required this.openCompanion,
+    required this.rememberQuestion,
     required this.toggleReaderNoteMenu,
     required this.toggleSearchMenu,
     required this.openReaderNoteMenu,
@@ -286,6 +288,15 @@ class ExcerptMenuState extends State<ExcerptMenu> {
               onTap: widget.openCompanion,
               icon: const Icon(EvaIcons.message_circle_outline),
               text: L10n.of(context).navBarAI,
+            ),
+          if (!widget.footnote &&
+              widget.annoContent.trim().isNotEmpty &&
+              widget.annoCfi.trim().isNotEmpty)
+            IconAndText(
+              compact: true,
+              onTap: widget.rememberQuestion,
+              icon: const Icon(Icons.help_outline),
+              text: L10n.of(context).readingQuestionRemember,
             ),
           // Web search
           IconAndText(
