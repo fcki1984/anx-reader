@@ -3,17 +3,23 @@ import 'dart:convert';
 import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:crypto/crypto.dart';
 
+/// A thematic discussion has no single parent book. Keep the identity of
+/// each source independent of this device's database IDs.
+typedef CitationBook = ({String fingerprint, String title});
+
 /// Offsets in the original passage, scoped to one assistant message. Neither
 /// database row IDs nor the actual source text are part of the transcript.
 class BookCitation {
   const BookCitation(
       {required this.number,
+      this.source,
       required this.locator,
       required this.digest,
       required this.chapter,
       required this.start,
       required this.end});
   final int number;
+  final CitationBook? source;
   final String locator;
   final String digest;
   final String chapter;
@@ -23,12 +29,14 @@ class BookCitation {
   static String hash(BookPassage p) =>
       sha256.convert(utf8.encode(p.text)).toString();
 
-  factory BookCitation.match(int number, BookPassage passage, String phrase) {
+  factory BookCitation.match(int number, BookPassage passage, String phrase,
+      {CitationBook? source}) {
     final pattern = phrase.split(' ').map(RegExp.escape).join(r'\s+');
     final match = RegExp(pattern).firstMatch(passage.text);
     if (match == null) throw const FormatException('Unverified citation');
     return BookCitation(
         number: number,
+        source: source,
         locator: passage.locator,
         digest: hash(passage),
         chapter: passage.chapter,
@@ -46,6 +54,8 @@ class BookCitation {
 
   Map<String, dynamic> toJson() => {
         'number': number,
+        if (source case final s?)
+          'source': {'fingerprint': s.fingerprint, 'title': s.title},
         'locator': locator,
         'digest': digest,
         'chapter': chapter,
@@ -54,6 +64,15 @@ class BookCitation {
       };
 
   factory BookCitation.fromJson(Map<String, dynamic> map) {
+    CitationBook? source;
+    if (map.containsKey('source')) {
+      if (map['source'] case {'fingerprint': String f, 'title': String t}
+          when RegExp(r'^[a-f0-9]{32}$').hasMatch(f) && t.isNotEmpty) {
+        source = (fingerprint: f, title: t);
+      } else {
+        throw const FormatException('Invalid source book');
+      }
+    }
     if (map
         case {
           'number': int n,
@@ -71,7 +90,13 @@ class BookCitation {
           a >= 0 &&
           a < b) {
         return BookCitation(
-            number: n, locator: l, digest: d, chapter: c, start: a, end: b);
+            source: source,
+            number: n,
+            locator: l,
+            digest: d,
+            chapter: c,
+            start: a,
+            end: b);
       }
     }
     throw const FormatException('Invalid citation');

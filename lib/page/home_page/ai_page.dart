@@ -10,6 +10,7 @@ class AiPage extends StatelessWidget {
     return Scaffold(
       body: Center(
         child: AiChatStream(
+          showThematicReading: true,
           quickPromptChips: buildDefaultAiQuickPromptChips(context),
         ),
       ),

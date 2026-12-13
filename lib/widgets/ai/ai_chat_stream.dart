@@ -15,6 +15,7 @@ import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/book_index/book_answer.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
+import 'package:anx_reader/page/thematic_reading_page.dart';
 import 'package:anx_reader/models/ai_quick_prompt_chip.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
@@ -51,6 +52,7 @@ export 'conversation_drawer.dart' show formatHistoryEntryAsMarkdown;
 class AiChatStream extends ConsumerStatefulWidget {
   const AiChatStream({
     super.key,
+    this.showThematicReading = false,
     this.readerBook,
     this.openDiscussions = false,
     this.currentLocator,
@@ -67,6 +69,7 @@ class AiChatStream extends ConsumerStatefulWidget {
   });
 
   final Book? readerBook;
+  final bool showThematicReading;
   final bool openDiscussions;
   final String? Function()? currentLocator;
   final ValueChanged<BookPassage>? onOpenPassage;
@@ -1574,6 +1577,21 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           onPressed: () => _scaffoldKey.currentState?.openDrawer(),
         ),
         actions: [
+          if (widget.showThematicReading)
+            TextButton.icon(
+              icon: const Icon(Icons.library_books_outlined, size: 19),
+              label: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 92),
+                child: Text(l10n.topicRead, maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
+              onPressed: _isStreaming
+                  ? null
+                  : () => Navigator.of(context, rootNavigator: true).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const ThematicReadingPage(),
+                        ),
+                      ),
+            ),
           IconButton(
             icon: const Icon(Icons.edit_document),
             tooltip: l10n.aiHistoryNewTopic,
