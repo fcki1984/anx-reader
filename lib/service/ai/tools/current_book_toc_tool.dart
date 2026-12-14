@@ -10,7 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'base_tool.dart';
 
 class CurrentBookTocTool extends RepositoryTool<JsonMap, Map<String, dynamic>> {
-  CurrentBookTocTool(this._ref)
+  CurrentBookTocTool(this._ref, {this.checkBook})
       : super(
           name: 'current_book_toc',
           description:
@@ -22,6 +22,7 @@ class CurrentBookTocTool extends RepositoryTool<JsonMap, Map<String, dynamic>> {
           timeout: const Duration(seconds: 2),
         );
 
+  final void Function()? checkBook;
   final WidgetRef _ref;
 
   @override
@@ -31,6 +32,7 @@ class CurrentBookTocTool extends RepositoryTool<JsonMap, Map<String, dynamic>> {
 
   @override
   Future<Map<String, dynamic>> run(JsonMap input) async {
+    checkBook?.call();
     final readingState = _ref.read(currentReadingProvider);
     final tocItems = _ref.read(bookTocProvider);
 
@@ -72,5 +74,6 @@ final AiToolDefinition currentBookTocToolDefinition = AiToolDefinition(
   id: 'current_book_toc',
   displayNameBuilder: (L10n l10n) => l10n.aiToolCurrentBookTocName,
   descriptionBuilder: (L10n l10n) => l10n.aiToolCurrentBookTocDescription,
-  build: (context) => CurrentBookTocTool(context.ref).tool,
+  build: (context) =>
+      CurrentBookTocTool(context.ref, checkBook: context.checkBook).tool,
 );

@@ -9,7 +9,7 @@ import 'base_tool.dart';
 
 class CurrentReadingMetadataTool
     extends RepositoryTool<JsonMap, Map<String, dynamic>> {
-  CurrentReadingMetadataTool(this._ref)
+  CurrentReadingMetadataTool(this._ref, {this.checkBook})
       : super(
           name: 'current_reading_metadata',
           description:
@@ -21,6 +21,7 @@ class CurrentReadingMetadataTool
           timeout: const Duration(seconds: 2),
         );
 
+  final void Function()? checkBook;
   final WidgetRef _ref;
 
   @override
@@ -30,6 +31,7 @@ class CurrentReadingMetadataTool
 
   @override
   Future<Map<String, dynamic>> run(JsonMap input) async {
+    checkBook?.call();
     final state = _ref.read(currentReadingProvider);
     final book = state.book;
 
@@ -77,5 +79,7 @@ final AiToolDefinition currentReadingMetadataToolDefinition = AiToolDefinition(
   displayNameBuilder: (L10n l10n) => l10n.aiToolCurrentReadingMetadataName,
   descriptionBuilder: (L10n l10n) =>
       l10n.aiToolCurrentReadingMetadataDescription,
-  build: (context) => CurrentReadingMetadataTool(context.ref).tool,
+  build: (context) =>
+      CurrentReadingMetadataTool(context.ref, checkBook: context.checkBook)
+          .tool,
 );

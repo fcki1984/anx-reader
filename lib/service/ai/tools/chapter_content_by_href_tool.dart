@@ -10,10 +10,8 @@ import 'repository/chapter_content_repository.dart';
 
 class ChapterContentByHrefTool
     extends RepositoryTool<ChapterContentByHrefInput, Map<String, dynamic>> {
-  ChapterContentByHrefTool(
-    this._ref,
-    this._repository,
-  ) : super(
+  ChapterContentByHrefTool(this._ref, this._repository, {this.checkBook})
+      : super(
           name: 'chapter_content_by_href',
           description:
               'Retrieve the plain-text body of a specific chapter when you already know its TOC href. Use this to quote or analyse a particular section without changing the current reading position. Returns the chapter text trimmed to the requested length.',
@@ -36,6 +34,7 @@ class ChapterContentByHrefTool
           timeout: const Duration(seconds: 6),
         );
 
+  final void Function()? checkBook;
   final WidgetRef _ref;
   final ChapterContentRepository _repository;
 
@@ -46,6 +45,7 @@ class ChapterContentByHrefTool
 
   @override
   Future<Map<String, dynamic>> run(ChapterContentByHrefInput input) async {
+    checkBook?.call();
     final content = await _repository.fetchByHref(
       _ref,
       href: input.href,
@@ -64,5 +64,6 @@ final AiToolDefinition chapterContentByHrefToolDefinition = AiToolDefinition(
   build: (context) => ChapterContentByHrefTool(
     context.ref,
     const ChapterContentRepository(),
+    checkBook: context.checkBook,
   ).tool,
 );

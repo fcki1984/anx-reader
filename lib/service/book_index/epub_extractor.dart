@@ -14,7 +14,10 @@ import 'book_passage.dart';
 Future<List<BookPassage>> extractEpub(String path) =>
     Isolate.run(() => _extract(path));
 
-List<BookPassage> _extract(String path) {
+T _withSpine<T>(
+    String path,
+    T Function(Archive, String, XmlElement, XmlElement, Map<String, XmlElement>)
+        read) {
   final input = InputFileStream(path);
   try {
     final archive = ZipDecoder().decodeStream(input);
@@ -39,45 +42,125 @@ List<BookPassage> _extract(String path) {
         if (item.name.local == 'item' && item.getAttribute('id') != null)
           item.getAttribute('id')!: item,
     };
-    final titles = _chapterTitles(archive, opf, items.values);
-    final spineStep = _step(package, spine);
-    final passages = <BookPassage>[];
-    for (final (index, ref) in spine.childElements.indexed) {
-      if (ref.name.local != 'itemref') continue;
-      final item = items[ref.getAttribute('idref')];
-      final href = item?.getAttribute('href');
-      if (item == null || href == null || _isNav(item)) continue;
-      final type = item.getAttribute('media-type');
-      if (type != null && !type.contains('html')) continue;
-      final file = _resolve(opf, href);
-      if (archive.findFile(file) == null) continue;
-      final root = _parseContent(_read(archive, file), type);
-      final body = _child(root, 'body');
-      if (body == null) continue;
-      final title = _child(_child(root, 'head'), 'title')?.innerText.trim();
-      final labels = titles[file] ?? const <String, String>{};
-      final hasOutline = labels.containsKey('') ||
-          labels.isNotEmpty &&
-              (labels.containsKey(_anchor(body)) ||
-                  body.descendantElements
-                      .any((e) => labels.containsKey(_anchor(e))));
-      final section = _Section(
-        passages,
-        '/$spineStep/${(index + 1) * 2}',
-        hasOutline ? labels : const {},
-        labels[''] ??
-            (title != null && title.isNotEmpty
-                ? title
-                : p.posix.basenameWithoutExtension(file)),
-      );
-      section.visit(body, '/${_step(root, body)}');
-      section.flush();
-    }
-    return passages;
+    return read(archive, opf, package, spine, items);
   } finally {
     input.closeSync();
   }
 }
+
+List<BookPassage> _extract(String path) =>
+    _withSpine(path, (archive, opf, package, spine, items) {
+      final titles = _chapterTitles(archive, opf, items.values);
+      final spineStep = _step(package, spine);
+      final passages = <BookPassage>[];
+      for (final (index, ref) in spine.childElements.indexed) {
+        if (ref.name.local != 'itemref') continue;
+        final item = items[ref.getAttribute('idref')];
+        final href = item?.getAttribute('href');
+        if (item == null || href == null || _isNav(item)) continue;
+        final type = item.getAttribute('media-type');
+        if (type != null && !type.contains('html')) continue;
+        final file = _resolve(opf, href);
+        if (archive.findFile(file) == null) continue;
+        final root = _parseContent(_read(archive, file), type);
+        final body = _child(root, 'body');
+        if (body == null) continue;
+        final title = _child(_child(root, 'head'), 'title')?.innerText.trim();
+        final labels = titles[file] ?? const <String, String>{};
+        final hasOutline = labels.containsKey('') ||
+            labels.isNotEmpty &&
+                (labels.containsKey(_anchor(body)) ||
+                    body.descendantElements
+                        .any((e) => labels.containsKey(_anchor(e))));
+        final section = _Section(
+          passages,
+          '/$spineStep/${(index + 1) * 2}',
+          hasOutline ? labels : const {},
+          labels[''] ??
+              (title != null && title.isNotEmpty
+                  ? title
+                  : p.posix.basenameWithoutExtension(file)),
+        );
+        section.visit(body, '/${_step(root, body)}');
+        section.flush();
+      }
+      return passages;
+    });
+
+/// The range is half open. TOC hrefs are resolved from the EPUB root by
+/// Foliate. Missing anchors must never silently widen a request to a book.
+Future<String> epubTextRange(String path, String start, String? end) =>
+    Isolate.run(() => _withSpine(path, (archive, opf, package, spine, items) {
+          final files = <String, String?>{};
+          for (final row in spine.childElements) {
+            final item = items[row.getAttribute('idref')];
+            final href = item?.getAttribute('href');
+            if (item == null || href == null || _isNav(item)) continue;
+            final type = item.getAttribute('media-type');
+            if (type != null && !type.contains('html')) continue;
+            files[_resolve(opf, href)] = type;
+          }
+          (String, String) resolve(String target) {
+            final uri = Uri.parse(target);
+            final file = uri.pathSegments.join('/');
+            final resolved =
+                files.containsKey(file) ? file : _resolve(opf, target);
+            if (!files.containsKey(resolved))
+              throw const FormatException('Unknown TOC target');
+            return (resolved, Uri.decodeComponent(uri.fragment));
+          }
+
+          final first = resolve(start);
+          final after = end == null ? null : resolve(end);
+          final result = StringBuffer();
+          var writing = false;
+          var finished = false;
+          for (final file in files.keys) {
+            if (file == after?.$1 && after?.$2 == '') {
+              finished = true;
+              break;
+            }
+            if (!writing && file != first.$1) continue;
+            final root = _parseContent(_read(archive, file), files[file]);
+            final body = _child(root, 'body');
+            if (body == null) throw const FormatException('Missing chapter');
+            if (first == (file, '')) writing = true;
+            void visit(XmlElement element) {
+              final anchor = _anchor(element);
+              if (anchor != null) {
+                if (after == (file, anchor)) {
+                  finished = true;
+                  return;
+                }
+                if (first == (file, anchor)) writing = true;
+              }
+              final name = element.name.local;
+              if (_ignored.contains(name) ||
+                  element.getAttribute('hidden') != null ||
+                  _hidden.hasMatch(element.getAttribute('style') ?? '')) return;
+              for (final node in element.children) {
+                if (node is XmlElement) {
+                  visit(node);
+                  if (finished) return;
+                } else if (writing && (node is XmlText || node is XmlCDATA)) {
+                  result.write(node.value);
+                }
+              }
+              if (writing &&
+                  (_blocks.contains(name) || _headings.contains(name)))
+                result.writeln();
+            }
+
+            visit(body);
+            if (finished) break;
+            if (!writing || file == after?.$1)
+              throw const FormatException('Missing chapter anchor');
+            result.writeln();
+          }
+          if (!writing || (after != null && !finished))
+            throw const FormatException('Invalid chapter bounds');
+          return result.toString().trim();
+        }));
 
 String _read(Archive archive, String name) {
   final entry = archive.findFile(name);

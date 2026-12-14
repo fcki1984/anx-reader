@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/models/ai_provider.dart';
-import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -123,9 +122,6 @@ class LangchainAiRegistry {
       assert(ref != null, 'ref must be provided when useAgent is true');
     }
 
-    final isReading =
-        useAgent && ref != null && ref!.read(currentReadingProvider).isReading;
-
     var tools = const <Tool>[];
     ChatMessage? systemMessage;
 
@@ -138,7 +134,7 @@ class LangchainAiRegistry {
           .where((def) => available.contains(def.id))
           .toList(growable: false);
       systemMessage = _buildAgentSystemMessage(
-        isReading: isReading,
+        isReading: toolContext.isReading,
         enabledTools: enabledDefs,
       );
     }

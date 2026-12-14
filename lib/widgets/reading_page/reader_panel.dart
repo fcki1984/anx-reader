@@ -32,7 +32,9 @@ class _ReaderPanelState extends State<ReaderPanel> {
           child: LayoutBuilder(builder: (context, constraints) {
             final max = constraints.maxHeight;
             final min = widget.minimumHeight.clamp(0.0, max);
-            final height = (inset > 0 ? max : max * fraction).clamp(min, max);
+            final height = widget.avoidKeyboard
+                ? (inset > 0 ? max : max * fraction).clamp(min, max)
+                : ((max * fraction).clamp(min, max) + inset).clamp(min, max);
             final expanded = fraction >= .85;
             void toggle() =>
                 setState(() => fraction = expanded ? widget.initial : .96);

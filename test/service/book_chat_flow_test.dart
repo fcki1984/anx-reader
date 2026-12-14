@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'package:anx_reader/service/ai/section_summary.dart';
+import 'package:anx_reader/service/ai/personal_memory.dart';
+import 'package:anx_reader/providers/ai_history.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -60,10 +64,22 @@ void main() {
     await File(book.fileFullPath).writeAsBytes(ZipEncoder().encode(archive));
     book.id = await bookDao.save(book);
     final requests = <Map<String, dynamic>>[];
+    final deleting = Completer<void>();
+    final replyLate = Completer<void>();
+    final pause = Completer<void>();
+    final reached = Completer<void>();
     server.listen((request) async {
       final body = jsonDecode(await utf8.decoder.bind(request).join())
           as Map<String, dynamic>;
       requests.add(body);
+      if (requests.length == 4) {
+        reached.complete();
+        await pause.future;
+      }
+      if (requests.length == 7) {
+        deleting.complete();
+        await replyLate.future;
+      }
       final output = requests.length == 1
           ? {
               'type': 'function_call',
@@ -138,5 +154,77 @@ void main() {
     expect(revised.messages, hasLength(4));
     expect(revised.evidence[1]!.citations.single.digest, source.digest);
     expect(requests.last['input'].toString(), contains('Does Lin die?'));
+
+    final memory = PersonalMemory(
+        '123', 'Private reading habit', ['winter'], true, 'book');
+    await memory.save();
+    expect((await Prefs().buildPrefsBackupMap()).toString(),
+        isNot(contains(memory.text)));
+    expect(PersonalMemory.relevant('summer', null), isEmpty);
+    expect(PersonalMemory.relevant('Winter', null).single.text, memory.text);
+    chat.clear();
+    const target = ChapterTarget('node', 3, 'Part A', 'a.xhtml', null);
+    final waiting = chat.startReply(
+        chat.sendMessageStream('Summary', first, false,
+            summary: SectionSummary(target, 'Short', 'source-only material'),
+            scenario: AiScenario.summary,
+            route: route,
+            bookId: book.id,
+            bookTitle: book.title),
+        route);
+    await reached.future.timeout(const Duration(seconds: 5));
+    final summaryId = chat.currentSessionId;
+    expect(chat.isReplying, isTrue);
+    chat.clear();
+    expect(chat.isReplying, isFalse);
+    expect(requests.last['input'].toString(), contains('source-only material'));
+    expect(requests.last['input'].toString(), isNot(contains('Does Lin die?')));
+    await chat.startReply(
+        chat.sendMessageStream('Winter', first, false,
+            scenario: AiScenario.chat, route: route),
+        route);
+    final freeId = chat.currentSessionId;
+    expect(requests.last['input'].toString(), contains(memory.text));
+    pause.complete();
+    await waiting;
+    expect(chat.currentSessionId, freeId);
+    final records = await AiHistoryStore.readHistory();
+    final summary = records.singleWhere((e) => e.id == summaryId);
+    expect(summary.completed, isTrue);
+    expect(summary.summaryNode, 'node');
+    expect(summary.summaryOrder, 3);
+    expect(summary.messages, hasLength(2));
+    expect(
+        summary.toJson().toString(), isNot(contains('source-only material')));
+    final free = records.singleWhere((e) => e.id == freeId);
+    expect(free.bookId, isNull);
+    expect(free.toJson().toString(), isNot(contains(memory.text)));
+    await memory.forget();
+    expect(PersonalMemory.relevant('winter', null), isEmpty);
+
+    chat.loadHistoryEntry(summary);
+    await chat.startReply(
+        chat.sendMessageStream('What else?', first, false,
+            scenario: AiScenario.chat, route: route, bookId: book.id),
+        route);
+    final latest = first.read(aiHistoryProvider.notifier).findById(summary.id)!;
+    expect(latest.summaryNode, 'node');
+    expect(latest.messages, hasLength(4));
+    expect((await AiHistoryStore.readHistory()).length, 3);
+    chat.clear();
+    final pending = chat.startReply(
+        chat.sendMessageStream('Discard', first, false,
+            scenario: AiScenario.chat, route: route),
+        route);
+    await deleting.future.timeout(const Duration(seconds: 5));
+    final deletedId = chat.currentSessionId!;
+    chat.markSessionDeleted(deletedId);
+    chat.clear();
+    await first.read(aiHistoryProvider.notifier).remove(deletedId);
+    replyLate.complete();
+    await pending.timeout(const Duration(seconds: 5));
+    expect((await AiHistoryStore.readHistory()).where((e) => e.id == deletedId),
+        isEmpty);
+    expect(chat.currentSessionId, isNull);
   });
 }

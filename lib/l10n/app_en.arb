@@ -1,4 +1,89 @@
 {
+  "aiNotesDigestAccess": "Enable Notes Search and Organize notes for this book in AI tools.",
+  "aiManageChats": "Manage AI conversations",
+  "aiSummaryTab": "Summaries",
+  "aiSummaryView": "View summary",
+  "aiSummaryMake": "Generate summary",
+  "aiSummaryMissing": "No readable text in this section.",
+  "aiSummaryRequest": "Summarize {title}",
+  "@aiSummaryRequest": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "aiSummaryParts": "This section needs {count} requests to summarize. Continue?",
+  "@aiSummaryParts": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiReplyInterrupted": "Reply interrupted · Partial text retained",
+  "aiReplyInProgress": "Replying…",
+  "thoughtToNote": "Save to notes",
+  "thoughtAsNote": "View note",
+  "thoughtDismissReplies": "This will remove {count} replies below this post.",
+  "@thoughtDismissReplies": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "thoughtHideWarning": "Do not ask again",
+  "thoughtReplyTo": "Replying to {name}",
+  "@thoughtReplyTo": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "thoughtFloor": "Post {n}",
+  "@thoughtFloor": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "thoughtReplyCount": "{n} replies",
+  "@thoughtReplyCount": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "aiRemember": "Remember",
+  "aiPersonalMemory": "Memory",
+  "aiMemoryHelp": "Confirmed memories can be used across books on this device. Only save what you want to share with your chat model. With no tags, this applies to all chats. With tags, a question, book title, author or description must match.",
+  "aiMemoryActive": "Using {count} memories",
+  "@aiMemoryActive": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiMemoryLabels": "Tags, separated by commas",
+  "aiMemoryForget": "Forget",
+  "aiMemoryForgetHint": "Forget this memory? Existing conversations and notes will stay.",
+  "aiMemoryEnabled": "Use in conversations",
+  "aiNotesUsed": "Using {used} of {total} notes",
+  "@aiNotesUsed": {
+    "placeholders": {
+      "used": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
   "readerFind": "Find in book",
   "readerLocalMissing": "Semantic search needs an enabled local model and an indexed book. You can still search by keyword.",
   "readerResumeHere": "Continue reading here",
@@ -940,7 +1025,7 @@
   "syncRemoteDataUpdateTime": "Remote data update time: ",
   "settingsTranslateAiTip": "Go to the AI settings page to configure the AI service.",
   "settingsAiPromptTranslateAndDictionary": "Translate And Dictionary",
-  "settingsAiPromptFullTextTranslate": "Full-text Translation",
+  "settingsAiPromptFullTextTranslate": "Text translation",
   "noteListShowBookmark": "Show Bookmark",
   "readingBookmark": "Bookmark",
   "noBookmarks": "No Bookmarks",
@@ -1679,13 +1764,13 @@
   "aiMindmapCopyOutline": "Copy Outline",
   "aiNotesDigestAction": "AI Digest",
   "aiNotesDigestTitle": "AI Notes Workbench",
-  "aiNotesDigestSummary": "Synthesize Book Notes",
+  "aiNotesDigestSummary": "Organize book notes",
   "aiNotesDigestMindmap": "Notes Mindmap",
   "aiNotesDigestFlashcards": "Review Flashcards",
   "aiNotesDigestEmpty": "Add some highlights or notes first to run AI Digest.",
   "settingsAiPromptOcr": "Scanned PDF OCR",
   "settingsAiPromptStudyCards": "Study Cards & Quiz",
-  "settingsAiPromptNotesDigest": "Book Notes Digest",
+  "settingsAiPromptNotesDigest": "Organize book notes",
   "syncV2SectionTitle": "Sync v2 & Optional Modules",
   "syncV2EnableTitle": "Per-Device Smart Sync (v2)",
   "syncV2EnableSubtitle": "Zero-conflict multi-device merging with no blocking sync prompts",

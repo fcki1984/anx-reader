@@ -1,3 +1,6 @@
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'dart:convert';
+import 'package:anx_reader/service/ai/tools/current_notes_digest_tool.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
@@ -381,43 +384,26 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
   Future<void> _openAiNotesDigestSheet(BuildContext context, Book book) async {
     final l10n = L10n.of(context);
     final controller = ref.read(bookNotesControllerProvider(book).notifier);
-    final notes = controller.notesForExport(selectedOnly: false);
+    final enabled = Prefs().enabledAiToolIds;
+    if (!enabled.contains('current_notes_digest') ||
+        !enabled.contains('notes_search')) {
+      AnxToast.show(l10n.aiNotesDigestAccess);
+      return;
+    }
+    final notes = controller
+        .notesForExport(selectedOnly: false)
+        .where((n) => !n.isThought)
+        .toList();
     if (notes.isEmpty) {
       AnxToast.show(l10n.aiNotesDigestEmpty);
       return;
     }
+    final material = CurrentNotesDigestTool.formatNotes(book.id, notes);
+    final used = material.remove('used') as int;
+    material.remove('instructions');
+    final block = jsonEncode(material);
 
-    String buildFormattedNotesBlock() {
-      final buf = StringBuffer();
-      buf.writeln('Book: ${book.title}');
-      if (book.author.trim().isNotEmpty) {
-        buf.writeln('Author: ${book.author}');
-      }
-      buf.writeln('Total highlights/notes: ${notes.length}');
-      buf.writeln();
-      int charBudget = 12000;
-      for (var i = 0; i < notes.length && i < 60 && charBudget > 0; i++) {
-        final n = notes[i];
-        final entryBuf = StringBuffer();
-        if (n.chapter.trim().isNotEmpty) {
-          entryBuf.writeln('[${n.chapter.trim()}]');
-        }
-        if (n.content.trim().isNotEmpty) {
-          entryBuf.writeln('Highlight: ${n.content.trim()}');
-        }
-        if (n.readerNote != null && n.readerNote!.trim().isNotEmpty) {
-          entryBuf.writeln('My Thought: ${n.readerNote!.trim()}');
-        }
-        entryBuf.writeln();
-        final entryText = entryBuf.toString();
-        if (entryText.length > charBudget) break;
-        buf.write(entryText);
-        charBudget -= entryText.length;
-      }
-      return buf.toString().trim();
-    }
-
-    void launchDigestChat(String promptText) {
+    void launchDigestChat(String promptText, AiScenario scenario) {
       Navigator.of(context).pop();
       showModalBottomSheet<void>(
         context: context,
@@ -432,6 +418,8 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
           child: AiChatStream(
             bookId: book.id,
             bookTitle: book.title,
+            initialTask: scenario,
+            readerBook: book,
             initialMessage: promptText,
             initialQuoteContext: AiReadingQuoteContext(
               bookId: book.id,
@@ -457,35 +445,33 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                 l10n.aiNotesDigestTitle,
                 style: Theme.of(ctx).textTheme.titleMedium,
               ),
+              Text(l10n.aiNotesUsed(used, notes.length)),
               const SizedBox(height: 12),
               ListTile(
                 leading: const Icon(Icons.summarize_outlined),
                 title: Text(l10n.aiNotesDigestSummary),
                 onTap: () {
-                  final block = buildFormattedNotesBlock();
                   final prompt =
                       '${generatePromptNotesDigest().buildString()}\n\n$block';
-                  launchDigestChat(prompt);
+                  launchDigestChat(prompt, AiScenario.summary);
                 },
               ),
               ListTile(
                 leading: const Icon(Icons.account_tree_outlined),
                 title: Text(l10n.aiNotesDigestMindmap),
                 onTap: () {
-                  final block = buildFormattedNotesBlock();
                   final prompt =
                       '${generatePromptMindmap().buildString()}\n\nBuild the mind map based on my book notes below:\n\n$block';
-                  launchDigestChat(prompt);
+                  launchDigestChat(prompt, AiScenario.mindmap);
                 },
               ),
               ListTile(
                 leading: const Icon(Icons.style_outlined),
                 title: Text(l10n.aiNotesDigestFlashcards),
                 onTap: () {
-                  final block = buildFormattedNotesBlock();
                   final prompt =
                       '${generatePromptStudyCards().buildString()}\n\nCreate the flashcards based on my book notes below:\n\n$block';
-                  launchDigestChat(prompt);
+                  launchDigestChat(prompt, AiScenario.cards);
                 },
               ),
             ],

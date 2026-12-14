@@ -105,7 +105,7 @@ class ConversationBooks {
   }
 }
 
-enum _View { recent, byBook, pinned, archived }
+enum _View { recent, summaries, byBook, pinned, archived }
 
 enum _Action { pin, archive, rename, generate, copy, export, delete }
 
@@ -217,6 +217,7 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     final history = ref.watch(aiHistoryProvider);
     final views = {
       _View.recent: l10n.aiHistoryRecent,
+      if (scoped) _View.summaries: l10n.aiSummaryTab,
       if (!scoped) _View.byBook: l10n.aiHistoryByBook,
       _View.pinned: l10n.aiHistoryPinned,
       _View.archived: l10n.aiHistoryArchived,
@@ -304,7 +305,10 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                     FilterChip(
                       selected: _withSources,
                       label: Text(l10n.discussionsWithSources),
-                      onSelected: (v) => setState(() => _withSources = v),
+                      onSelected: (v) => setState(() {
+                        _withSources = v;
+                        if (v && _view == _View.summaries) _view = _View.recent;
+                      }),
                     ),
                   for (final view in views.entries)
                     Padding(
@@ -314,7 +318,10 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                         labelPadding: const EdgeInsets.symmetric(horizontal: 3),
                         selected: _view == view.key,
                         showCheckmark: false,
-                        onSelected: (_) => setState(() => _view = view.key),
+                        onSelected: (_) => setState(() {
+                          _view = view.key;
+                          if (_view == _View.summaries) _withSources = false;
+                        }),
                       ),
                     ),
                 ],
@@ -350,6 +357,7 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
         return false;
       }
       if (_withSources && entry.evidence.isEmpty) return false;
+      if (_view == _View.summaries && !entry.isChapterSummary) return false;
       if (_view == _View.pinned && !entry.pinned) return false;
       if (entry.archived != (_view == _View.archived)) return false;
       return query.isEmpty ||
@@ -369,6 +377,11 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
       );
     }
     filtered.sort((a, b) {
+      if (_view == _View.summaries) {
+        final byOrder = (a.summaryOrder ?? 0x7fffffff)
+            .compareTo(b.summaryOrder ?? 0x7fffffff);
+        return byOrder != 0 ? byOrder : b.createdAt.compareTo(a.createdAt);
+      }
       if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
       return b.updatedAt.compareTo(a.updatedAt);
     });
@@ -546,8 +559,15 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelMedium
                               ?.copyWith(color: theme.colorScheme.primary)),
-                    if (bookTitle != null && widget.bookId == null)
-                      Text(bookTitle,
+                    if (widget.bookId == null)
+                      Text(
+                          [
+                            bookTitle ??
+                                (entry.bookKey == null && entry.bookId == null
+                                    ? l10n.aiHistoryGeneral
+                                    : l10n.aiHistoryUnlinked),
+                            if (entry.isChapterSummary) l10n.aiSummaryTab
+                          ].join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelMedium

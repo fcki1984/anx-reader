@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/section_summary.dart';
 import 'package:anx_reader/models/book.dart';
 import 'dart:async';
 import 'dart:typed_data';
@@ -47,6 +48,7 @@ class _RecordingChat extends AiChat {
     bool isRegenerate, {
     required AiScenario scenario,
     required AiRoute route,
+    SectionSummary? summary,
     bool organizeCurrentNotes = false,
     bool allowCompaction = false,
     Book? memoryBook,

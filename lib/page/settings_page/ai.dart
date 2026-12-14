@@ -1,3 +1,6 @@
+import 'package:anx_reader/widgets/settings/built_in_prompt.dart';
+import 'package:anx_reader/widgets/ai/personal_memory_page.dart';
+import 'package:anx_reader/page/settings_page/subpage/ai_chat_page.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_prompts.dart';
 import 'package:anx_reader/enums/ai_chat_display_mode.dart';
@@ -77,16 +80,6 @@ class _AISettingsState extends ConsumerState<AISettings> {
         "variables": ["previous_content"],
       },
       {
-        "identifier": AiPrompts.translate,
-        "title": l10n.settingsAiPromptTranslateAndDictionary,
-        "variables": ["text", "to_locale", "from_locale", "contextText"],
-      },
-      {
-        "identifier": AiPrompts.fullTextTranslate,
-        "title": l10n.settingsAiPromptFullTextTranslate,
-        "variables": ["text", "to_locale", "from_locale"],
-      },
-      {
         "identifier": AiPrompts.mindmap,
         "title": l10n.settingsAiPromptMindmap,
         "variables": [],
@@ -114,76 +107,7 @@ class _AISettingsState extends ConsumerState<AISettings> {
         shrinkWrap: true,
         itemCount: prompts.length,
         itemBuilder: (context, index) {
-          final promptIdentifier = prompts[index]["identifier"] as AiPrompts;
-          return SettingsTile.navigation(
-            title: Text(prompts[index]["title"]),
-            onPressed: (context) {
-              SmartDialog.show(builder: (context) {
-                final controller = TextEditingController(
-                  text: Prefs().getAiPrompt(promptIdentifier),
-                );
-
-                return AlertDialog(
-                  title: Text(prompts[index]["title"]),
-                  content: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextField(
-                        maxLines: 10,
-                        controller: controller,
-                        decoration: const InputDecoration(
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      Wrap(
-                        children: [
-                          for (var variable in prompts[index]["variables"])
-                            TextButton(
-                              onPressed: () {
-                                // insert the variables at the cursor
-                                if (controller.selection.start == -1 ||
-                                    controller.selection.end == -1) {
-                                  return;
-                                }
-
-                                controller.text = controller.text.replaceRange(
-                                  controller.selection.start,
-                                  controller.selection.end,
-                                  '{{$variable}}',
-                                );
-                              },
-                              child: Text(
-                                '{{$variable}}',
-                              ),
-                            ),
-                        ],
-                      )
-                    ],
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () {
-                        Prefs().deleteAiPrompt(promptIdentifier);
-                        controller.text = Prefs().getAiPrompt(promptIdentifier);
-                      },
-                      child: Text(L10n.of(context).commonReset),
-                    ),
-                    TextButton(
-                      onPressed: () {
-                        Prefs().saveAiPrompt(
-                          promptIdentifier,
-                          controller.text,
-                        );
-                        SmartDialog.dismiss();
-                        AnxToast.show(L10n.of(context).commonSaveSuccess);
-                      },
-                      child: Text(L10n.of(context).commonSave),
-                    ),
-                  ],
-                );
-              });
-            },
-          );
+          return builtInPromptTile(prompts[index]);
         },
       ),
     );
@@ -249,24 +173,25 @@ class _AISettingsState extends ConsumerState<AISettings> {
           ),
           CustomSettingsTile(
               child: _AiRpmTile(setState: () => setState(() {}))),
-          // SettingsTile.navigation(
-          //   leading: const Icon(Icons.chat),
-          //   title: Text(L10n.of(context).aiChat),
-          //   onPressed: (context) {
-          //     Navigator.push(
-          //       context,
-          //       CupertinoPageRoute(
-          //         builder: (context) => const AiChatPage(),
-          //       ),
-          //     );
-          //   },
-          // ),
+          SettingsTile.navigation(
+            leading: const Icon(Icons.forum_outlined),
+            title: Text(l10n.aiManageChats),
+            onPressed: (context) => Navigator.push(context,
+                MaterialPageRoute<void>(builder: (_) => const AiChatPage())),
+          ),
         ],
       ),
       SettingsSection(
         title: Text(l10n.aiPersonaSectionTitle),
         tiles: [
           _personaTile(l10n),
+          SettingsTile.navigation(
+              leading: const Icon(Icons.lightbulb_outline),
+              title: Text(l10n.aiPersonalMemory),
+              onPressed: (context) => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                      builder: (_) => const PersonalMemoryPage()))),
           SettingsTile.switchTile(
             title: Text(l10n.aiTitleAuto),
             description: Text(l10n.aiTitleAutoHint),

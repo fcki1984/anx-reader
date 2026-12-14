@@ -1,3 +1,4 @@
+import 'package:anx_reader/page/settings_page/subpage/ai_chat_page.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -177,6 +178,74 @@ void main() {
         2);
     expect(_catalog.resolve(_entry('old', bookTitle: 'Another', bookId: 2)),
         isNull);
+  });
+
+  testWidgets('settings opens any book transcript and starts a clean free chat',
+      (tester) async {
+    testDocumentsPathOverride = '/unused';
+    addTearDown(() => testDocumentsPathOverride = null);
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    await tester.pumpWidget(ProviderScope(
+        overrides: [
+          aiHistoryProvider
+              .overrideWith((ref) => _History([_letters, _other, _general])),
+          conversationBooksProvider.overrideWith((ref) async => _catalog),
+        ],
+        child: MaterialApp(
+            navigatorKey: navigatorKey,
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: Locale('en'),
+            home: AiChatPage())));
+    await tester.pumpAndSettle();
+    for (final item in [_general, _other, _letters]) {
+      expect(find.text(item.id), findsOneWidget);
+    }
+    await _tap(tester, _letters.id);
+    final scope =
+        ProviderScope.containerOf(tester.element(find.byType(AiChatStream)));
+    expect(scope.read(aiChatProvider.notifier).currentSessionId, _letters.id);
+    expect(scope.read(aiChatProvider).requireValue, hasLength(2));
+    await _tap(tester, 'Edit');
+    expect(
+        tester.widget<TextField>(find.byType(TextField).last).controller!.text,
+        'Question');
+    expect(scope.read(aiChatProvider).requireValue, hasLength(2));
+    expect(scope.read(aiChatProvider.notifier).currentSessionId, _letters.id);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await _tap(tester, 'New topic');
+    expect(scope.read(aiChatProvider.notifier).currentSessionId, isNull);
+    expect(scope.read(aiChatProvider).requireValue, isEmpty);
+  });
+
+  testWidgets(
+      'summaries follow TOC order independently of activity and edition',
+      (tester) async {
+    AiChatHistoryEntry section(String title, int index, String key) =>
+        AiChatHistoryEntry(
+            id: title,
+            updatedAt: index,
+            createdAt: 1,
+            bookKey: key,
+            serviceId: 'x',
+            model: 'y',
+            customTitle: title,
+            messages: _letters.messages,
+            completed: true,
+            summaryNode: 's$index',
+            summaryOrder: index);
+    await _show(tester, bookId: 1, items: [
+      _letters,
+      section('Part Two', 2, 'md5:abc'),
+      section('Part One', 1, 'md5:abc'),
+      section('Foreign', 0, 'md5:xyz')
+    ]);
+    await _tap(tester, 'Summaries');
+    expect(find.text(_letters.id), findsNothing);
+    expect(find.text('Foreign'), findsNothing);
+    expect(tester.getTopLeft(find.text('Part One')).dy,
+        lessThan(tester.getTopLeft(find.text('Part Two')).dy));
   });
 
   testWidgets('group related chats and still open unlinked transcripts',
@@ -389,8 +458,7 @@ void main() {
     expect(container.read(aiHistoryProvider).requireValue, entries);
   });
 
-  testWidgets(
-      'a narrow reader keeps saved sources without a scope toolbar',
+  testWidgets('a narrow reader keeps saved sources without a scope toolbar',
       (tester) async {
     Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
     testDocumentsPathOverride = '/unused';

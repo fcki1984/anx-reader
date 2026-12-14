@@ -1,3 +1,4 @@
+import 'package:anx_reader/models/book_note.dart';
 import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -69,6 +70,12 @@ class CurrentNotesDigestTool extends RepositoryTool<JsonMap, JsonMap> {
       throw StateError('Unexpected notes outside the open book.');
     }
 
+    return formatNotes(bookId, rows.map((row) => row.note).toList());
+  }
+
+  static JsonMap formatNotes(int bookId, List<BookNote> notes) {
+    final rows =
+        notes.where((n) => n.bookId == bookId && !n.isThought).toList();
     var truncated = rows.length > _limit;
     String clip(String text, int limit) {
       if (text.length <= limit) return text;
@@ -81,6 +88,7 @@ class CurrentNotesDigestTool extends RepositoryTool<JsonMap, JsonMap> {
     final chapters = <JsonMap>[];
     final result = <String, dynamic>{
       'bookId': bookId,
+      'used': _limit,
       'instructions': clip(generatePromptNotesDigest().buildString(), 2000),
       'chapters': chapters,
       'truncated': false,
@@ -89,8 +97,7 @@ class CurrentNotesDigestTool extends RepositoryTool<JsonMap, JsonMap> {
             'No notes or highlights in this book. Do not invent a digest.',
     };
     var source = 0;
-    for (final row in rows.take(_limit)) {
-      final note = row.note;
+    for (final note in rows.take(_limit)) {
       final chapter = note.chapter.trim();
       final group = groups.putIfAbsent(chapter, () {
         final item = <String, dynamic>{
@@ -108,14 +115,21 @@ class CurrentNotesDigestTool extends RepositoryTool<JsonMap, JsonMap> {
         'readerNote': clip(note.readerNote?.trim() ?? '', 640),
       });
       // Include JSON escaping and the tool envelope in the response budget.
-      if (jsonEncode(serializeSuccess(result)).length > 24000) {
+      if (jsonEncode({
+            "status": "ok",
+            "name": "current_notes_digest",
+            "data": result
+          }).length >
+          24000) {
         notes.removeLast();
+        source--;
         if (notes.isEmpty) chapters.removeLast();
         truncated = true;
         break;
       }
     }
     result['truncated'] = truncated;
+    result['used'] = source;
     return result;
   }
 }

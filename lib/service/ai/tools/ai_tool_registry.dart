@@ -46,7 +46,16 @@ class AiToolContext {
       ReadingHistoryRepository();
   late final TagRepository tagRepository = TagRepository();
 
-  bool get isReading => ref.read(currentReadingProvider).isReading;
+  bool get isReading {
+    final reading = ref.read(currentReadingProvider);
+    return sources != null &&
+        reading.isReading &&
+        sources!.bookId == reading.book?.id;
+  }
+
+  void checkBook() {
+    if (!isReading) throw StateError('The original book is no longer open.');
+  }
 }
 
 class AiToolDefinition {
@@ -168,6 +177,12 @@ class AiToolRegistry {
     return _definitions
         .where((def) => enabled.contains(def.id))
         .where((def) => switch (def.id) {
+              'create_book_note' ||
+              'current_reading_metadata' ||
+              'current_book_toc' ||
+              'current_chapter_content' ||
+              'chapter_content_by_href' =>
+                context.isReading,
               'current_notes_digest' =>
                 context.isReading && enabled.contains('notes_search'),
               'saved_prompt' => SavedPromptTool.sharedPrompts().isNotEmpty,

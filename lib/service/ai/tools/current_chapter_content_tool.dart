@@ -9,10 +9,8 @@ import 'repository/chapter_content_repository.dart';
 
 class CurrentChapterContentTool
     extends RepositoryTool<JsonMap, Map<String, dynamic>> {
-  CurrentChapterContentTool(
-    this._ref,
-    this._repository,
-  ) : super(
+  CurrentChapterContentTool(this._ref, this._repository, {this.checkBook})
+      : super(
           name: 'current_chapter_content',
           description:
               'Pull the plain-text content of whichever chapter the user is actively reading. Use this when you need to quote the current section or summarise it without specifying a href. Returns a single content string.',
@@ -23,6 +21,7 @@ class CurrentChapterContentTool
           timeout: const Duration(seconds: 4),
         );
 
+  final void Function()? checkBook;
   final WidgetRef _ref;
   final ChapterContentRepository _repository;
 
@@ -33,6 +32,7 @@ class CurrentChapterContentTool
 
   @override
   Future<Map<String, dynamic>> run(JsonMap input) async {
+    checkBook?.call();
     final content = await _repository.fetchCurrent(_ref);
     return {
       'content': content,
@@ -45,7 +45,8 @@ final AiToolDefinition currentChapterContentToolDefinition = AiToolDefinition(
   displayNameBuilder: (L10n l10n) => l10n.aiToolCurrentChapterContentName,
   descriptionBuilder: (L10n l10n) =>
       l10n.aiToolCurrentChapterContentDescription,
-  build: (context) =>
-      CurrentChapterContentTool(context.ref, const ChapterContentRepository())
-          .tool,
+  build: (context) => CurrentChapterContentTool(
+          context.ref, const ChapterContentRepository(),
+          checkBook: context.checkBook)
+      .tool,
 );

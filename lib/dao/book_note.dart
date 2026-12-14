@@ -1,3 +1,4 @@
+import 'package:anx_reader/models/thought_thread.dart';
 import 'dart:async';
 
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
@@ -51,6 +52,7 @@ class BookNoteDao extends BaseDao {
     required String text,
     bool ai = false,
     String? replyTo,
+    BookNote? expectedParent,
   }) async {
     if (text.trim().isEmpty || content.trim().isEmpty || cfi.isEmpty) {
       throw ArgumentError('Missing thought or source');
@@ -69,20 +71,74 @@ class BookNoteDao extends BaseDao {
       createTime: now,
       updateTime: now,
     );
-    note.id = await insert(table, note.toMap());
+    if (expectedParent == null) {
+      note.id = await insert(table, note.toMap());
+    } else {
+      note.id = await transaction((txn) async {
+        if (replyTo == null ||
+            replyTo != expectedParent.thoughtId ||
+            expectedParent.id == null) throw StateError('Invalid reply');
+        await ThoughtConflicts.checkEditable(txn, expectedParent.id!);
+        final parent = await txn.query(table,
+            columns: ['id'],
+            where:
+                'id = ? AND book_id = ? AND cfi = ? AND type = ? AND reader_note IS ? AND update_time = ?',
+            whereArgs: [
+              expectedParent.id,
+              bookId,
+              cfi,
+              expectedParent.type,
+              expectedParent.readerNote,
+              expectedParent.updateTime.toIso8601String()
+            ]);
+        if (parent.isEmpty) throw StateError('Reply target changed');
+        return txn.insert(table, note.toMap());
+      });
+      SyncDirtyTracker.instance.markCoreDirty();
+    }
     _changes.add(bookId);
     return note;
   }
 
   /// Compare with the version the reader actually saw. A synced edit or
   /// deletion while the sheet is open must not be overwritten by a stale form.
-  Future<void> changeThought(BookNote original, String? text) async {
+  Future<void> changeThought(BookNote original, String? text,
+      {List<BookNote>? removeReplies}) async {
     if (original.id == null || text != null && text.trim().isEmpty) {
       throw ArgumentError('Invalid thought');
     }
     final count = await transaction((txn) async {
       if (original.isThought) {
         await ThoughtConflicts.checkEditable(txn, original.id!);
+        if (removeReplies != null) {
+          final rows = (await txn.query(table,
+                  where: "book_id = ? AND cfi = ? AND type GLOB 'thought:v1:*'",
+                  whereArgs: [original.bookId, original.cfi]))
+              .map(BookNote.fromDb)
+              .toList();
+          final parent = rows
+              .where((n) =>
+                  n.id == original.id &&
+                  n.type == original.type &&
+                  n.readerNote == original.readerNote &&
+                  n.updateTime == original.updateTime)
+              .firstOrNull;
+          if (parent == null) throw StateError('Post changed');
+          final descendants =
+              ThoughtThread(rows).branch(parent).skip(1).toList();
+          final expected = {
+            for (final n in removeReplies)
+              n.id: (n.type, n.readerNote, n.updateTime)
+          };
+          if (expected.length != descendants.length)
+            throw StateError('Replies changed');
+          for (final n in descendants) {
+            if (expected[n.id] != (n.type, n.readerNote, n.updateTime))
+              throw StateError('Reply changed');
+            await ThoughtConflicts.checkEditable(txn, n.id!);
+            await txn.delete(table, where: 'id = ?', whereArgs: [n.id]);
+          }
+        }
       }
       const where =
           'id = ? AND book_id = ? AND cfi = ? AND type = ? AND reader_note IS ?';

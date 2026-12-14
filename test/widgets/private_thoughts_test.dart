@@ -1,3 +1,4 @@
+import 'package:anx_reader/models/thought_thread.dart';
 import 'dart:io';
 
 import 'package:anx_reader/service/ai/reading_memory.dart';
@@ -67,6 +68,40 @@ void main() {
   Future<List<BookNote>> all() =>
       bookNoteDao.selectBookNotesByBookId(1, includeThoughts: true);
 
+  test(
+      'nested branches collapse, remove only confirmed descendants and reject late replies',
+      () async {
+    addTearDown(() async {
+      for (final note in await all()) {
+        await bookNoteDao.changeThought(note, null);
+      }
+    });
+    final a = await post('a');
+    final b = await post('b');
+    final c = await post('c', replyTo: a.thoughtId);
+    final d = await post('d', replyTo: c.thoughtId);
+    final sibling = await post('sibling', replyTo: a.thoughtId);
+    final thread = ThoughtThread([a, b, c, d, sibling]);
+    expect(thread.visible({}).map((row) => row.post), [a, c, d, sibling, b]);
+    expect(thread.visible({c.thoughtId!}).map((row) => row.post),
+        [a, c, sibling, b]);
+    await expectLater(bookNoteDao.changeThought(c, 'edit', removeReplies: []),
+        throwsStateError);
+    await bookNoteDao.changeThought(c, 'edit', removeReplies: [d]);
+    expect((await all()).map((n) => n.readerNote),
+        unorderedEquals(['a', 'b', 'edit', 'sibling']));
+    await expectLater(
+        bookNoteDao.addThought(
+            bookId: 1,
+            cfi: c.cfi,
+            content: c.content,
+            chapter: c.chapter,
+            text: 'late',
+            ai: true,
+            replyTo: c.thoughtId,
+            expectedParent: c),
+        throwsStateError);
+  });
   test('Separate entries preserve legacy highlights, visibility and identity',
       () async {
     final old = await saveInlineReply(quote, 'old');

@@ -31,6 +31,8 @@ class AiChatHistoryEntry {
     this.customTitle,
     this.generatedTitle,
     this.bookKey,
+    this.summaryNode,
+    this.summaryOrder,
     this.pinned = false,
     this.archived = false,
     this.fieldUpdates = const {},
@@ -51,6 +53,10 @@ class AiChatHistoryEntry {
   final String? customTitle;
   final String? generatedTitle;
   final String? bookKey;
+  // Stable within an edition. A title can be edited and may occur twice.
+  final String? summaryNode;
+  final int? summaryOrder;
+  bool get isChapterSummary => summaryNode?.isNotEmpty == true;
   final bool pinned;
   final bool archived;
 
@@ -117,6 +123,8 @@ class AiChatHistoryEntry {
       completed: completed ?? this.completed,
       bookId: clearBookId ? null : bookId ?? this.bookId,
       bookKey: bookKey ?? this.bookKey,
+      summaryNode: summaryNode,
+      summaryOrder: summaryOrder,
       generatedTitle: generatedTitle ?? this.generatedTitle,
       pinned: pinned ?? this.pinned,
       archived: archived ?? this.archived,
@@ -139,6 +147,8 @@ class AiChatHistoryEntry {
       'completed': completed,
       if (bookId != null) 'bookId': bookId,
       if (bookKey != null) 'bookKey': bookKey,
+      if (isChapterSummary) 'summaryNode': summaryNode,
+      if (summaryOrder != null) 'summaryOrder': summaryOrder,
       if (generatedTitle != null) 'generatedTitle': generatedTitle,
       if (pinned) 'pinned': true,
       if (archived) 'archived': true,
@@ -269,6 +279,10 @@ class AiChatHistoryEntry {
           : DateTime.now().millisecondsSinceEpoch,
       completed: json['completed'] == true,
       bookId: parsedBookId,
+      summaryNode:
+          json['summaryNode'] is String ? json['summaryNode'] as String : null,
+      summaryOrder:
+          json['summaryOrder'] is int ? json['summaryOrder'] as int : null,
       bookKey: key == null || key.isEmpty ? null : key,
       generatedTitle: generated == null || generated.isEmpty ? null : generated,
       pinned: json['pinned'] == true,

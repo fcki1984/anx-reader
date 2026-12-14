@@ -11,7 +11,7 @@ import 'base_tool.dart';
 
 class CreateBookNoteTool
     extends RepositoryTool<Map<String, dynamic>, Map<String, dynamic>> {
-  CreateBookNoteTool(this._ref)
+  CreateBookNoteTool(this._ref, {this.checkBook})
       : super(
           name: 'create_book_note',
           description:
@@ -50,6 +50,7 @@ class CreateBookNoteTool
           timeout: const Duration(seconds: 4),
         );
 
+  final void Function()? checkBook;
   final WidgetRef _ref;
 
   @override
@@ -57,6 +58,7 @@ class CreateBookNoteTool
 
   @override
   Future<Map<String, dynamic>> run(Map<String, dynamic> input) async {
+    checkBook?.call();
     final readingState = _ref.read(currentReadingProvider);
     final activeBook = readingState.isReading ? readingState.book : null;
 
@@ -118,5 +120,6 @@ final AiToolDefinition createBookNoteToolDefinition = AiToolDefinition(
       'Draft a structured reading note card for user confirmation before saving to SQLite book notes.',
   displayNameBuilder: (L10n l10n) => l10n.aiToolCreateBookNoteName,
   descriptionBuilder: (L10n l10n) => l10n.aiToolCreateBookNoteDescription,
-  build: (context) => CreateBookNoteTool(context.ref).tool,
+  build: (context) =>
+      CreateBookNoteTool(context.ref, checkBook: context.checkBook).tool,
 );

@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/ai/section_summary.dart';
+import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'dart:async';
 import 'dart:math' as math;
@@ -600,12 +602,19 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   Future<void> showAiChat({
+    SectionSummary? summary,
+    AiChatHistoryEntry? summaryEntry,
     bool chapterPrompt = false,
     bool openDiscussions = false,
     String? content,
     AiReadingQuoteContext? quoteContext,
     bool sendImmediate = false,
   }) async {
+    if ((summary != null || summaryEntry != null) &&
+        aiChatKey.currentState != null) {
+      await aiChatKey.currentState!.openSummary(summary, summaryEntry);
+      return;
+    }
     if (chapterPrompt && aiChatKey.currentState != null && content != null) {
       aiChatKey.currentState!.insertChapterPrompt(content);
       return;
@@ -650,6 +659,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                       bookId: _book.id,
                       bookTitle: _book.title,
                       key: aiChatKey,
+                      initialSummary: summary,
+                      summaryEntry: summaryEntry,
                       openDiscussions: openDiscussions,
                       readerBook: _book,
                       currentLocator: () => epubPlayerKey.currentState?.cfi,
@@ -680,6 +691,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                 bookId: _book.id,
                 bookTitle: _book.title,
                 key: aiChatKey,
+                initialSummary: summary,
+                summaryEntry: summaryEntry,
                 openDiscussions: openDiscussions,
                 readerBook: _book,
                 currentLocator: () => epubPlayerKey.currentState?.cfi,
