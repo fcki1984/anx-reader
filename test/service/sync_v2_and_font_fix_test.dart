@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/database.dart';
@@ -30,6 +31,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langchain_core/chat_models.dart';
+
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -51,6 +53,7 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
   bool rejectCalibrePush = false;
   final failWrites = <String>{};
   void Function()? onManifestWrite;
+  Future<void> Function()? afterLocalRead;
 
   @override
   Future<RemoteTransferMetadata?> writeBytesAtomic(
@@ -154,6 +157,11 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
 
   @override
   Future<List<RemoteFile>> safeReadDir(String path) async {
+    if (path == 'anx/sync_v2/devices') {
+      final hook=afterLocalRead;
+      afterLocalRead=null;
+      await hook?.call();
+    }
     await mkdirAll(path);
     return readDir(path);
   }
@@ -694,6 +702,151 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       expect(await SyncV2Report.history(meta), isEmpty);
       expect((await SyncV2Report.load(meta))?.failedModules, {SyncV2Module.aiHistory});
     });
+
+    for (final scenario in [
+      'edit',
+      'delete',
+      'all',
+      'keep',
+      'same',
+      'during',
+      'both'
+    ]) {
+      test(
+          'Thought review on cached devices with interrupted upload: $scenario',
+          () async {
+        final a = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
+        final b = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
+        final ma =
+            SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
+        final mb =
+            SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
+        addTearDown(a.close);
+        addTearDown(b.close);
+        addTearDown(ma.close);
+        addTearDown(mb.close);
+        const opts =
+            SyncV2Options(enableCalibreBridge: false, computeMissingMd5: false);
+        Future<SyncV2RunResult> run(Database db, SyncMetaStore meta) =>
+            SyncV2Engine(metaStore: meta)
+                .runMetadataSync(client: server, localDb: db, options: opts);
+        Future<void> cycle() async {
+          for (final (db, meta) in [(a, ma), (b, mb)]) {
+            final result = await run(db, meta);
+            expect(result.success, isTrue, reason: result.errorMessage);
+          }
+        }
+
+        final id = await _insertBookRow(a,
+            title: 'History', filePath: 'file/history.epub');
+        final ts = DateTime.now().toIso8601String();
+        await a.insert('tb_notes', {
+          'book_id': id,
+          'content': 'private selection',
+          'chapter': 'One',
+          'cfi': 'epubcfi(/6/2!/4/2:5)',
+          'type': 'thought:v1:user:first',
+          'color': '408675',
+          'reader_note': 'base',
+          'create_time': ts,
+          'update_time': ts,
+        });
+        await cycle();
+        await cycle();
+        Future<void> edit(Database db, String body) async {
+          await db.update('tb_notes', {
+            'reader_note': body,
+            'update_time': DateTime.now().toIso8601String()
+          });
+        }
+
+        // An ordinary sequential replacement must not restore the old wording.
+        await edit(b, 'new base');
+        await cycle();
+        await cycle();
+        for (final db in [a, b]) {
+          expect(
+              (await db.query('tb_notes')).single['reader_note'], 'new base');
+          expect(await ThoughtConflicts.list(db), isEmpty);
+        }
+        final deletion = scenario == 'delete' || scenario == 'keep';
+        if (deletion) {
+          await a.delete('tb_notes');
+        } else {
+          await edit(a, 'first');
+        }
+        if (scenario == 'during') {
+          expect((await run(a, ma)).success, isTrue);
+          server.afterLocalRead = () => edit(b, 'first revised');
+          expect((await run(b, mb)).success, isFalse);
+          expect((await b.query('tb_notes')).single['reader_note'],
+              'first revised');
+        } else {
+          await edit(b, scenario == 'same' ? 'first' : 'first revised');
+          server.offline = true;
+          expect((await run(a, ma)).success, isFalse);
+          server.offline = false;
+        }
+        expect((await run(a, ma)).success, isTrue);
+        final merged = await run(b, mb);
+        expect(merged.success, isTrue, reason: merged.errorMessage);
+        if (scenario != 'same') {
+          expect(merged.report.changes.single.thoughtsPending, 1);
+          await merged.report.save(mb);
+          final saved = (await mb.reportHistory()).single;
+          expect(saved, isNot(contains('first revised')));
+          expect(saved, isNot(contains('private selection')));
+          expect(
+              (await SyncV2Report.history(mb))
+                  .single
+                  .changes
+                  .single
+                  .thoughtsPending,
+              1);
+        }
+        await cycle();
+        if (scenario == 'same') {
+          for (final db in [a, b]) {
+            expect(await ThoughtConflicts.list(db), isEmpty);
+            expect((await db.query('tb_notes')).single['reader_note'], 'first');
+          }
+          return;
+        }
+        for (final db in [a, b]) {
+          final conflict = (await ThoughtConflicts.list(db)).single;
+          expect(conflict.versions.heads.values,
+              unorderedEquals([deletion ? null : 'first', 'first revised']));
+          expect(conflict.note.readerNote, isNot(contains('---')));
+          await expectLater(
+              ThoughtConflicts.checkEditable(db, conflict.note.id!),
+              throwsA(isA<PendingThoughtReview>()));
+        }
+        final conflict = (await ThoughtConflicts.list(b)).single;
+        final keep = scenario == 'delete' ? null : conflict.versions.visible;
+        final all = scenario == 'all' || scenario == 'both';
+        if (scenario == 'both') {
+          final onA = (await ThoughtConflicts.list(a)).single;
+          await ThoughtConflicts.resolve(a, onA, onA.versions.visible,
+              keepAll: true);
+        }
+        await ThoughtConflicts.resolve(b, conflict, keep, keepAll: all);
+        await expectLater(
+            ThoughtConflicts.resolve(b, conflict, keep), throwsStateError);
+        server.failNextManifestWrite = true;
+        expect((await run(b, mb)).success, isFalse);
+        await cycle();
+        await cycle();
+        await cycle();
+        for (final db in [a, b]) {
+          expect(await ThoughtConflicts.list(db), isEmpty);
+          expect(
+              (await db.query('tb_notes')).map((n) => n['reader_note']),
+              unorderedEquals(
+                  all ? ['first', 'first revised'] : [if (keep != null) keep]));
+        }
+        expect((await run(b, mb)).remoteStateUploaded, isFalse);
+      });
+    }
 
     test('Private thoughts survive two offline writers, retry and deletion at one CFI',
         () async {

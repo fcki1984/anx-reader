@@ -1,7 +1,10 @@
 import 'dart:convert';
 
+import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/service/sync/v2/thought_versions.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:crypto/crypto.dart';
+
 import 'package:path/path.dart' as p;
 
 const int syncV2SchemaVersion = 2;
@@ -260,7 +263,27 @@ class SyncNoteRecord {
     required this.updateTimeIso,
     required this.isDeleted,
     required this.deleteHlc,
+    this.versions,
   });
+
+  final ThoughtVersions? versions;
+  bool get isThought => type.startsWith(BookNote.thoughtPrefix);
+  ThoughtVersions get history =>
+      versions ??
+      ThoughtVersions.initial(
+          isDeleted ? deleteHlc : readerNoteHlc, isDeleted ? null : readerNote);
+
+  SyncNoteRecord withHistory(ThoughtVersions history) {
+    final primary = history.primary;
+    return copyWith(
+      versions: history,
+      readerNote: history.visible,
+      clearReaderNote: history.deleted,
+      readerNoteHlc: primary,
+      isDeleted: history.deleted,
+      deleteHlc: primary,
+    );
+  }
 
   final String noteKey;
   final String bookKey;
@@ -299,9 +322,11 @@ class SyncNoteRecord {
       cfi == other.cfi &&
       styleEquals(other) &&
       readerNoteEquals(other) &&
+      versions?.conflict == other.versions?.conflict &&
       isDeleted == other.isDeleted;
 
   SyncNoteRecord copyWith({
+    ThoughtVersions? versions,
     String? content,
     String? chapter,
     String? color,
@@ -315,6 +340,7 @@ class SyncNoteRecord {
     HlcTimestamp? deleteHlc,
   }) {
     return SyncNoteRecord(
+      versions: versions ?? this.versions,
       noteKey: noteKey,
       bookKey: bookKey,
       cfi: cfi,
@@ -333,6 +359,9 @@ class SyncNoteRecord {
   }
 
   Map<String, dynamic> toJson() => {
+        if (versions != null &&
+            (versions!.seen.isNotEmpty || versions!.heads.length > 1))
+          'thoughtVersions': versions!.toJson(),
         'noteKey': noteKey,
         'bookKey': bookKey,
         'cfi': cfi,
@@ -351,6 +380,10 @@ class SyncNoteRecord {
 
   factory SyncNoteRecord.fromJson(Map<String, dynamic> json) {
     return SyncNoteRecord(
+      versions: json['thoughtVersions'] is Map &&
+              json['type'].toString().startsWith(BookNote.thoughtPrefix)
+          ? ThoughtVersions.fromJson(json['thoughtVersions'] as Map)
+          : null,
       noteKey: json['noteKey']?.toString() ?? '',
       bookKey: json['bookKey']?.toString() ?? '',
       cfi: json['cfi']?.toString() ?? '',
@@ -362,8 +395,8 @@ class SyncNoteRecord {
       readerNote: json['readerNote']?.toString(),
       readerNoteHlc: HlcTimestamp.parse(json['readerNoteHlc']?.toString()),
       createTimeIso: json['createTimeIso']?.toString(),
-      updateTimeIso: json['updateTimeIso']?.toString() ??
-          DateTime.now().toIso8601String(),
+      updateTimeIso:
+          json['updateTimeIso']?.toString() ?? DateTime.now().toIso8601String(),
       isDeleted: json['isDeleted'] == true,
       deleteHlc: HlcTimestamp.parse(json['deleteHlc']?.toString()),
     );

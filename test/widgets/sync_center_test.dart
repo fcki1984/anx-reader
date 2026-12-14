@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/book_notes/thought_review.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
@@ -79,13 +80,20 @@ void main() {
       errors: const {SyncV2Module.aiHistory: SyncFailure.network},
       applied: const {SyncV2Module.library},
       changes: const [
-        SyncBookChange(digest: 'test', from: .25, to: .75, notes: 2)
+        SyncBookChange(
+            digest: 'test',
+            from: .25,
+            to: .75,
+            notes: 4,
+            thoughtsAdded: 1,
+            thoughtsPending: 1)
       ],
     );
     await tester.pumpWidget(ProviderScope(
         overrides: [
           syncProvider.overrideWith(() => sync),
           syncStatusProvider.overrideWith(_LocalFiles.new),
+          pendingThoughtsProvider.overrideWith((ref) async => []),
           syncV2ReportProvider.overrideWith((ref) async => report),
           syncV2HistoryProvider
               .overrideWith((ref) async => sync.clears == 0 ? [report] : []),
@@ -107,6 +115,8 @@ void main() {
     expect(find.textContaining('A very long local title'), findsOneWidget);
     expect(find.textContaining('25% → 75%'), findsOneWidget);
     expect(find.textContaining('Notes changed 2'), findsOneWidget);
+    expect(find.textContaining('Thoughts to review 1'), findsOneWidget);
+    expect(find.textContaining('Thoughts added 1'), findsOneWidget);
     expect(find.textContaining('Automatic'), findsOneWidget);
     expect(tester.takeException(), isNull);
     Future<void> tap(String label) async {

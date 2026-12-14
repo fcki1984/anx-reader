@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
@@ -33,7 +34,9 @@ enum SyncFailure {
   static SyncFailure classify(Object error) {
     if (error is SocketException || error is HandshakeException) return network;
     if (error is FileSystemException) return storage;
-    if (error is SyncPreconditionFailedException) return conflict;
+    if (error is SyncPreconditionFailedException || error is ThoughtChangedDuringSync) {
+      return conflict;
+    }
     if (error is FormatException || error is TypeError) return data;
     if (error is DioException) {
       return switch (error.response?.statusCode) {

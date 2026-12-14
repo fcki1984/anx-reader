@@ -1,5 +1,9 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
+import 'package:anx_reader/service/sync/v2/thought_versions.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
@@ -178,6 +182,7 @@ class RawBookRow {
 
 class RawNoteRow {
   const RawNoteRow({
+    this.conflict,
     required this.noteKey,
     required this.bookKey,
     required this.cfi,
@@ -190,6 +195,8 @@ class RawNoteRow {
     required this.updateTimeIso,
   });
 
+  // Local projection only. Never copy into Calibre delta JSON.
+  final String? conflict;
   final String noteKey;
   final String bookKey;
   final String cfi;
@@ -481,7 +488,13 @@ class SqliteSnapshotCodec {
     }
 
     // 3. Notes
-    final noteRows = await _safeQuery(db, 'tb_notes');
+    final noteRows = await db.transaction((txn) async {
+      if (!await ThoughtConflicts.exists(txn)) {
+        return _safeQuery(txn, 'tb_notes');
+      }
+      return txn.rawQuery('''SELECT n.*, c.versions AS conflict FROM tb_notes n
+        LEFT JOIN ${ThoughtConflicts.table} c ON c.note_id=n.id AND c.book_id=n.book_id AND c.type=n.type''');
+    });
     final notes = <String, RawNoteRow>{};
     for (final row in noteRows) {
       final bookId = (row['book_id'] as num?)?.toInt();
@@ -502,6 +515,7 @@ class SqliteSnapshotCodec {
         content: content,
       );
       notes[noteKey] = RawNoteRow(
+        conflict: row['conflict'] as String?,
         noteKey: noteKey,
         bookKey: bookKey,
         cfi: cfi,
@@ -759,8 +773,7 @@ class SqliteSnapshotCodec {
           color: cur.color,
           styleHlc: styleChanged ? clock.tick() : prev.styleHlc,
           readerNote: cur.readerNote,
-          readerNoteHlc:
-              readerNoteChanged ? clock.tick() : prev.readerNoteHlc,
+          readerNoteHlc: readerNoteChanged ? clock.tick() : prev.readerNoteHlc,
           createTimeIso: cur.createTimeIso ?? prev.createTimeIso,
           updateTimeIso: (styleChanged || readerNoteChanged || resurrected)
               ? cur.updateTimeIso
@@ -769,13 +782,35 @@ class SqliteSnapshotCodec {
           deleteHlc: resurrected ? clock.tick() : prev.deleteHlc,
         );
       }
+      if (notes[key]!.isThought) {
+        final next = notes[key]!;
+        if (cur.conflict != null) {
+          // A crash between applying SQLite and saving sync metadata must
+          // not convert a pending choice into an ordinary edit.
+          final versions = ThoughtVersions.fromJson(jsonDecode(cur.conflict!));
+          notes[key] = next.withHistory(versions);
+        } else if (prev != null) {
+          final changed = prev.isDeleted ||
+              prev.readerNote != cur.readerNote ||
+              prev.versions?.pending == true;
+          notes[key] = next.withHistory(changed
+              ? prev.history.write(clock.tick(), cur.readerNote)
+              : prev.history);
+        }
+      }
     }
     for (final entry in prevNotes.entries) {
       if (notes.containsKey(entry.key)) continue;
       final prev = entry.value;
-      notes[entry.key] = prev.isDeleted
-          ? prev
-          : prev.copyWith(isDeleted: true, deleteHlc: clock.tick());
+      if (prev.isDeleted) {
+        notes[entry.key] = prev;
+      } else if (prev.isThought) {
+        notes[entry.key] =
+            prev.withHistory(prev.history.write(clock.tick(), null));
+      } else {
+        notes[entry.key] =
+            prev.copyWith(isDeleted: true, deleteHlc: clock.tick());
+      }
     }
 
     // 3. Groups
@@ -1008,8 +1043,9 @@ class SqliteSnapshotCodec {
   /// `tb_groups.id` so active UI providers remain stable.
   static Future<void> applyMergedOutcomeToLocalDb(
     Database db,
-    SyncV2MergeOutcome outcome,
-  ) async {
+    SyncV2MergeOutcome outcome, {
+    required RawSqliteSnapshot before,
+  }) async {
     await SyncDirtyTracker.instance.runSuppressed(() async {
       await db.transaction((txn) async {
         // ---- 1. Groups ----
@@ -1157,6 +1193,7 @@ class SqliteSnapshotCodec {
           for (final e in bookKeyToLocalId.entries) e.value: e.key,
         };
         final existingNoteIdByKey = <String, int>{};
+        final pending = await ThoughtConflicts.pending(txn);
         for (final row in existingNoteRows) {
           final id = (row['id'] as num?)?.toInt();
           final bId = (row['book_id'] as num?)?.toInt();
@@ -1171,11 +1208,25 @@ class SqliteSnapshotCodec {
             content: row['content']?.toString(),
           );
           existingNoteIdByKey[nKey] = id;
+          if ((row['type'] as String?)?.startsWith(BookNote.thoughtPrefix) ==
+              true) {
+            final original = before.notes[nKey];
+            if (original == null ||
+                original.readerNote != row['reader_note'] ||
+                original.conflict != pending[id]) {
+              throw const ThoughtChangedDuringSync();
+            }
+          }
         }
 
         for (final note in outcome.notes.values) {
           final localBookId = bookKeyToLocalId[note.bookKey];
           final existingId = existingNoteIdByKey[note.noteKey];
+          if (note.isThought &&
+              existingId == null &&
+              before.notes.containsKey(note.noteKey)) {
+            throw const ThoughtChangedDuringSync();
+          }
           if (note.isDeleted) {
             if (existingId != null) {
               await txn.delete(
@@ -1198,7 +1249,9 @@ class SqliteSnapshotCodec {
             'create_time': note.createTimeIso ?? note.updateTimeIso,
             'update_time': note.updateTimeIso,
           };
+          late final int id;
           if (existingId != null) {
+            id = existingId;
             await txn.update(
               'tb_notes',
               values,
@@ -1206,7 +1259,17 @@ class SqliteSnapshotCodec {
               whereArgs: [existingId],
             );
           } else {
-            await txn.insert('tb_notes', values);
+            id = await txn.insert('tb_notes', values);
+          }
+          if (note.isThought) {
+            final conflict = note.versions?.conflict;
+            if (conflict != null && pending[id] != conflict) {
+              await ThoughtConflicts.put(
+                  txn, id, localBookId, note.type, conflict);
+            } else if (conflict == null && pending[id] != null) {
+              await txn.delete(ThoughtConflicts.table,
+                  where: 'note_id=?', whereArgs: [id]);
+            }
           }
         }
 

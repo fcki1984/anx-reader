@@ -255,7 +255,15 @@ class _BookChangesState extends ConsumerState<_BookChanges> {
           from == to
               ? t.syncV2Moved
               : '${t.syncV2Progress} ${from == null ? to : "$from → $to"}',
-        if (change.notes > 0) '${t.syncV2Notes} ${change.notes}',
+        if (change.otherNotes > 0) '${t.syncV2Notes} ${change.otherNotes}',
+        if (change.thoughtsAdded > 0)
+          '${t.thoughtAdded} ${change.thoughtsAdded}',
+        if (change.thoughtsUpdated > 0)
+          '${t.thoughtEdited} ${change.thoughtsUpdated}',
+        if (change.thoughtsDeleted > 0)
+          '${t.thoughtRemoved} ${change.thoughtsDeleted}',
+        if (change.thoughtsPending > 0)
+          '${t.thoughtPending} ${change.thoughtsPending}',
       ].join(' · ');
     }
 

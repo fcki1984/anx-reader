@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
@@ -12,6 +13,7 @@ import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:crypto/crypto.dart';
+
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -294,7 +296,10 @@ class CalibreDbBridge {
     }
 
     // ---- 2. Notes ----
+    // The compatibility mirror cannot express causal versions. Re-importing
+    // its visible copy as another writer would revive resolved thoughts.
     for (final entry in remoteRaw.notes.entries) {
+      if (entry.value.type.startsWith(BookNote.thoughtPrefix)) continue;
       final key = entry.key;
       final r = entry.value;
       final b = baseRaw?.notes[key];
@@ -367,6 +372,7 @@ class CalibreDbBridge {
     }
     if (baseRaw != null) {
       for (final entry in baseRaw.notes.entries) {
+        if (entry.value.type.startsWith(BookNote.thoughtPrefix)) continue;
         if (remoteRaw.notes.containsKey(entry.key)) continue;
         final b = entry.value;
         notes[entry.key] = SyncNoteRecord(

@@ -1,6 +1,7 @@
-import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
 import 'dart:io';
 
+import 'package:anx_reader/widgets/book_notes/thought_review.dart';
+import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/book_sync_status.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
@@ -19,6 +20,7 @@ import 'package:anx_reader/widgets/bookshelf/sync_report_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+
 import 'package:path/path.dart' show join;
 
 Future<void> showSyncStatusBottomSheet(BuildContext context) async {
@@ -73,6 +75,8 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     final v2 = Prefs().syncV2Enabled && Prefs().webdavStatus;
     final latest = v2 ? ref.watch(syncV2ReportProvider) : null;
     final report = latest?.valueOrNull;
+    final pending = v2 ? ref.watch(pendingThoughtsProvider) : null;
+    final reviews = pending?.valueOrNull ?? const [];
     final index = v2 ? tab : 0;
     final labels = [
       l10n.syncV2Recent,
@@ -123,6 +127,10 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                 children: [
                   if (v2 && syncState.isSyncing)
                     _buildSyncingIndicator(syncState, theme, l10n),
+                  if (v2 && index != 2 && reviews.isNotEmpty)
+                    ThoughtReviewList(reviews: reviews),
+                  if (v2 && index != 2 && pending?.hasError == true)
+                    Text(l10n.syncV2ReadError),
                   if (v2 && index == 0) const IndexTaskCard(inSyncCenter: true),
                   if (index == 2)
                     const SyncHistoryView()
@@ -130,11 +138,13 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                     Text(l10n.syncV2ReadError)
                   else if (latest?.isLoading == true && report == null)
                     const LinearProgressIndicator()
-                  else if (index == 1 && (report == null || report.success))
-                    Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 24),
-                        child: Text(l10n.syncV2NoPending))
-                  else if (report != null)
+                  else if (index == 1 &&
+                      (report == null || report.success)) ...[
+                    if (reviews.isEmpty && pending?.hasValue == true)
+                      Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 24),
+                          child: Text(l10n.syncV2NoPending))
+                  ] else if (report != null)
                     SyncReportView(
                       report: report,
                       pendingOnly: index == 1,

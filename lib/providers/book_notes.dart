@@ -233,17 +233,7 @@ class BookNotesController extends _$BookNotesController {
     if (notesToDelete.isEmpty) {
       return;
     }
-    for (final note in notesToDelete) {
-      if (note.id != null) {
-        await bookNoteDao.deleteBookNoteById(note.id!);
-      }
-    }
-
-    // await Sync().syncData(
-    //   SyncDirection.upload,
-    //   null,
-    //   trigger: SyncTrigger.auto,
-    // );
+    await bookNoteDao.deleteSelected(notesToDelete);
 
     ref.read(BookmarkProvider(book.id).notifier).refreshBookmarks();
 

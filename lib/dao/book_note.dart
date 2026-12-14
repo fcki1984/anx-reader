@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/dao/base_dao.dart';
 import 'package:uuid/uuid.dart';
 import 'package:anx_reader/models/book_note.dart';
@@ -25,11 +26,22 @@ class BookNoteDao extends BaseDao {
       "($_typeFilter OR type GLOB '${BookNote.thoughtPrefix}*')";
 
   final _changes = StreamController<int>.broadcast();
-  Stream<int> changesFor(int bookId) =>
-      _changes.stream.where((id) => id == bookId || id == 0);
+  Stream<int> changesFor(int? bookId) =>
+      _changes.stream.where((id) => bookId == null || id == bookId || id == 0);
 
   // A metadata merge can update multiple books in one transaction.
   void notifySynced() => _changes.add(0);
+
+  Future<List<ThoughtConflict>> thoughtReviews({int? bookId}) async =>
+      ThoughtConflicts.list(await database, bookId: bookId);
+
+  Future<void> resolveThought(ThoughtConflict conflict, String? keep,
+      {bool keepAll = false}) async {
+    await ThoughtConflicts.resolve(await database, conflict, keep,
+        keepAll: keepAll);
+    SyncDirtyTracker.instance.markCoreDirty();
+    _changes.add(conflict.note.bookId);
+  }
 
   Future<BookNote> addThought({
     required int bookId,
@@ -69,6 +81,9 @@ class BookNoteDao extends BaseDao {
       throw ArgumentError('Invalid thought');
     }
     final count = await transaction((txn) async {
+      if (original.isThought) {
+        await ThoughtConflicts.checkEditable(txn, original.id!);
+      }
       const where =
           'id = ? AND book_id = ? AND cfi = ? AND type = ? AND reader_note IS ?';
       final args = [
@@ -282,15 +297,36 @@ class BookNoteDao extends BaseDao {
     return result ?? const {'numberOfNotes': 0, 'numberOfBooks': 0};
   }
 
+  Future<void> deleteSelected(List<BookNote> notes) async {
+    if (notes.isEmpty) return;
+    await transaction((txn) async {
+      final pending = await ThoughtConflicts.pending(txn);
+      for (final note in notes) {
+        if (note.id == null) continue;
+        if (pending.containsKey(note.id)) throw const PendingThoughtReview();
+        final count = await txn.delete(table,
+            where:
+                'id=? AND book_id=? AND type=? AND cfi=? AND reader_note IS ?',
+            whereArgs: [
+              note.id,
+              note.bookId,
+              note.type,
+              note.cfi,
+              note.readerNote
+            ]);
+        if (count != 1) throw StateError('Note changed');
+      }
+    });
+    SyncDirtyTracker.instance.markCoreDirty();
+    for (final id in notes.map((n) => n.bookId).toSet()) {
+      _changes.add(id);
+    }
+  }
+
   Future<void> deleteBookNoteById(int id) async {
     final before = await queryList(table,
         mapper: BookNote.fromDb, where: 'id = ?', whereArgs: [id]);
-    await delete(
-      table,
-      where: 'id = ?',
-      whereArgs: [id],
-    );
-    if (before.isNotEmpty) _changes.add(before.first.bookId);
+    await deleteSelected(before);
   }
 
   Future<List<BookNote>> searchBookNotes(String keyword) {

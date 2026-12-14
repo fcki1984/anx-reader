@@ -293,6 +293,14 @@ class SyncV2Merger {
     final styleWinner = b.styleHlc > a.styleHlc ? b : a;
     final deleteWinner = b.deleteHlc > a.deleteHlc ? b : a;
 
+    if (a.isThought && b.isThought) {
+      final history = a.history.merge(b.history);
+      final updated = a.updateTimeIso.compareTo(b.updateTimeIso) >= 0
+          ? a.updateTimeIso
+          : b.updateTimeIso;
+      return styleWinner.copyWith(updateTimeIso: updated).withHistory(history);
+    }
+
     // Merge handwritten readerNote with extra care: never silently drop
     // distinct concurrent handwritten notes from two different devices.
     String? mergedReaderNote;

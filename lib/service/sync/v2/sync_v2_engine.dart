@@ -243,6 +243,7 @@ class SyncV2Engine {
         await SqliteSnapshotCodec.applyMergedOutcomeToLocalDb(
           localDb,
           outcome,
+          before: localRawBefore,
         );
         applied = outcome;
         // A tombstone or a newer clock need not change any visible row.

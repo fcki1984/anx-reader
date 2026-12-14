@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:anx_reader/service/ai/reading_memory.dart';
+import 'package:anx_reader/widgets/ai/reading_memory_dialog.dart';
+import 'package:anx_reader/widgets/book_notes/thought_review.dart';
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -65,10 +69,12 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
   final focus = FocusNode();
   final scroll = ScrollController();
   List<BookNote>? notes;
+  Map<int?, ThoughtConflict> pending = {};
   BookNote? editing, reply;
   bool busy = false, ask = false, showQuote = false;
   String? error;
   int revision = 0;
+  bool scrollToLast = false;
   late final StreamSubscription<int> changes;
   String get cfi => widget.quote.cfi!;
   late final anchors = {cfi, ...widget.anchors};
@@ -86,7 +92,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
     changes = bookNoteDao.changesFor(widget.book.id).listen((_) => load());
     restoreDraft();
     load(last: true);
-    if (widget.edit != null) start(widget.edit!, edit: true);
+
     if (widget.write) focus.requestFocus();
   }
 
@@ -106,11 +112,19 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
   }
 
   Future<void> load({bool last = false}) async {
+    scrollToLast |= last;
     final token = ++revision;
     try {
       final rows = await bookNoteDao.selectBookNotesByBookId(widget.book.id,
           includeThoughts: true);
+      final reviews = await bookNoteDao.thoughtReviews(bookId: widget.book.id);
       if (!mounted || token != revision) return;
+      pending = {for (final review in reviews) review.note.id: review};
+      if (notes == null &&
+          widget.edit != null &&
+          !pending.containsKey(widget.edit!.id)) {
+        start(widget.edit!, edit: true);
+      }
       final data =
           rows.where((n) => n.hasThought && anchors.contains(n.cfi)).toList()
             ..sort((a, b) {
@@ -119,7 +133,8 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
               return time != 0 ? time : a.type.compareTo(b.type);
             });
       setState(() => notes = data);
-      if (last) {
+      if (scrollToLast) {
+        scrollToLast = false;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && scroll.hasClients) {
             scroll.jumpTo(scroll.position.maxScrollExtent);
@@ -212,7 +227,11 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
         if (previous.isNotEmpty) input.text = '$previous\n\n${input.text}';
         draft(input.text);
       }
-      error = e is StateError ? l.thoughtConflict : l.inlineCompanionSaveFailed;
+      error = e is PendingThoughtReview
+          ? l.thoughtReviewFirst
+          : e is StateError
+              ? l.thoughtConflict
+              : l.inlineCompanionSaveFailed;
       await load();
     } finally {
       if (mounted) setState(() => busy = false);
@@ -270,36 +289,63 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                         .textTheme
                         .bodySmall
                         ?.copyWith(color: colors.onSurfaceVariant))),
-            PopupMenuButton<String>(
-                enabled: !busy,
-                onSelected: (action) {
-                  if (action == 'question') {
-                    toggleQuestion(note);
-                    return;
-                  }
-                  if (action == 'delete') {
-                    save(remove: note);
-                    return;
-                  }
-                  setState(() => start(note, edit: action == 'edit'));
-                },
-                itemBuilder: (_) => [
-                      if (note.isThought)
+            if (pending[note.id] case final review?)
+              Flexible(
+                  child: TextButton.icon(
+                      icon: const Icon(Icons.rate_review_outlined, size: 18),
+                      label: Text(l.thoughtReview,
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              await reviewThought(context, review);
+                              if (mounted) await load();
+                            }))
+            else
+              PopupMenuButton<String>(
+                  enabled: !busy,
+                  onSelected: (action) {
+                    if (action == 'memory') {
+                      manageReadingMemory(context, widget.book, note);
+                      return;
+                    }
+                    if (action == 'question') {
+                      toggleQuestion(note);
+                      return;
+                    }
+                    if (action == 'delete') {
+                      save(remove: note);
+                      return;
+                    }
+                    setState(() => start(note, edit: action == 'edit'));
+                  },
+                  itemBuilder: (_) => [
+                        if (widget.allowAI &&
+                            EnvVar.enableAIFeature &&
+                            ReadingMemory.eligible(widget.book, note))
+                          PopupMenuItem(
+                              value: 'memory',
+                              child: Text(
+                                  ReadingMemory.read(widget.book, note) == null
+                                      ? l.readerMemoryAdd
+                                      : l.readerMemoryManage)),
+                        if (note.isThought)
+                          PopupMenuItem(
+                              value: 'reply', child: Text(l.thoughtReply)),
+                        if (!note.isAiThought)
+                          PopupMenuItem(
+                              value: 'question',
+                              child: Text(!question
+                                  ? l.readingQuestionRemember
+                                  : ReadingQuestion.isResolved(note)
+                                      ? l.readingQuestionReopen
+                                      : l.readingQuestionResolve)),
+                        if (!note.isAiThought)
+                          PopupMenuItem(
+                              value: 'edit', child: Text(l.commonEdit)),
                         PopupMenuItem(
-                            value: 'reply', child: Text(l.thoughtReply)),
-                      if (!note.isAiThought)
-                        PopupMenuItem(
-                            value: 'question',
-                            child: Text(!question
-                                ? l.readingQuestionRemember
-                                : ReadingQuestion.isResolved(note)
-                                    ? l.readingQuestionReopen
-                                    : l.readingQuestionResolve)),
-                      if (!note.isAiThought)
-                        PopupMenuItem(value: 'edit', child: Text(l.commonEdit)),
-                      PopupMenuItem(
-                          value: 'delete', child: Text(l.commonDelete)),
-                    ])
+                            value: 'delete', child: Text(l.commonDelete)),
+                      ])
           ]),
           if (note.cfi != cfi)
             Text(note.content,
@@ -329,58 +375,61 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
     final l = L10n.of(context);
     final colors = Theme.of(context).colorScheme;
     if (ask) {
-      return Column(children: [
-        Padding(
-            padding: const EdgeInsets.all(8),
-            child: Text(l.thoughtAskScope,
-                style: Theme.of(context).textTheme.bodySmall)),
-        Expanded(
-            child: InlineCompanion(
-          book: widget.book,
-          quote: widget.quote,
-          loadNearby: () async => [],
-          separateReply: true,
-          onClose: () => setState(() => ask = false),
-          onExpand: (quote) => Navigator.pop(context, quote),
-          onNoteSaved: (_) {
-            setState(() => ask = false);
-            load(last: true);
-          },
-        ))
-      ]);
+      return InlineCompanion(
+        allowMemory: true,
+        book: widget.book,
+        quote: widget.quote,
+        loadNearby: () async => [],
+        separateReply: true,
+        onClose: () => setState(() => ask = false),
+        onExpand: (quote) => Navigator.pop(context, quote),
+        onNoteSaved: (_) {
+          setState(() => ask = false);
+          load(last: true);
+        },
+      );
     }
     final list = notes;
     return LayoutBuilder(builder: (context, constraints) {
-      final compact = constraints.maxHeight < 250;
+      final line = MediaQuery.textScalerOf(context).scale(16);
+      final compact = constraints.maxHeight < 150 + 6 * line;
+      final composing = editing != null || reply != null;
+      final keyboardOnly = constraints.maxHeight <
+          108 +
+              (composing ? 56 : 0) +
+              (error == null ? 0 : 3 * line) +
+              2 * line;
       return Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
           child: Column(children: [
-            Row(children: [
-              Expanded(
-                  child: Text('${l.thoughts} · ${list?.length ?? 0}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium)),
-              if (!compact && constraints.maxWidth >= 400)
-                Flexible(
-                    child: Text(l.thoughtPrivate,
+            if (!keyboardOnly)
+              Row(children: [
+                Expanded(
+                    child: Text('${l.thoughts} · ${list?.length ?? 0}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall)),
-              if (widget.allowAI && EnvVar.enableAIFeature)
-                Flexible(
-                    child: TextButton.icon(
-                        icon: const Icon(Icons.auto_awesome_outlined, size: 17),
-                        label: Text(l.thoughtAsk,
-                            maxLines: 1, overflow: TextOverflow.ellipsis),
-                        onPressed: busy
-                            ? null
-                            : () {
-                                focus.unfocus();
-                                setState(() => ask = true);
-                              })),
-              const CloseButton()
-            ]),
+                        style: Theme.of(context).textTheme.titleMedium)),
+                if (!compact && constraints.maxWidth >= 400)
+                  Flexible(
+                      child: Text(l.thoughtPrivate,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall)),
+                if (widget.allowAI && EnvVar.enableAIFeature)
+                  Flexible(
+                      child: TextButton.icon(
+                          icon:
+                              const Icon(Icons.auto_awesome_outlined, size: 17),
+                          label: Text(l.thoughtAsk,
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                          onPressed: busy
+                              ? null
+                              : () {
+                                  focus.unfocus();
+                                  setState(() => ask = true);
+                                })),
+                const CloseButton()
+              ]),
             if (!compact)
               InkWell(
                   onTap: () => setState(() => showQuote = !showQuote),
@@ -392,7 +441,9 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                               left:
                                   BorderSide(width: 2, color: colors.primary))),
                       child: Text(widget.quote.selectedText!,
-                          maxLines: showQuote ? 4 : 1,
+                          maxLines: showQuote
+                              ? (constraints.maxHeight > 350 + line * 5 ? 4 : 2)
+                              : 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context)
                               .textTheme
@@ -413,12 +464,12 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                             itemBuilder: (_, i) => item(list[i], l, colors),
                             separatorBuilder: (_, i) =>
                                 const Divider(height: 1))),
-            if (error != null)
+            if (error != null && !keyboardOnly)
               Text(error!,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: colors.error)),
-            if (editing != null || reply != null)
+            if (composing && !keyboardOnly)
               Row(children: [
                 Expanded(
                     child: Text(
@@ -430,13 +481,19 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                     child: Text(l.commonCancel))
               ]),
             Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              if (keyboardOnly)
+                IconButton(
+                    tooltip:
+                        MaterialLocalizations.of(context).backButtonTooltip,
+                    icon: const Icon(Icons.keyboard_hide_outlined),
+                    onPressed: focus.unfocus),
               Expanded(
                   child: TextField(
                       controller: input,
                       focusNode: focus,
                       readOnly: busy,
                       minLines: 1,
-                      maxLines: compact ? 1 : 3,
+                      maxLines: compact || keyboardOnly ? 1 : 3,
                       keyboardType: TextInputType.multiline,
                       textInputAction: TextInputAction.newline,
                       onChanged: draft,
@@ -456,7 +513,9 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                       onPressed: busy || value.text.trim().isEmpty
                           ? null
                           : () => save(),
-                      child: Text(l.commonSave))),
+                      child: line > 21
+                          ? Icon(Icons.check, semanticLabel: l.commonSave)
+                          : Text(l.commonSave))),
             ])
           ]));
     });

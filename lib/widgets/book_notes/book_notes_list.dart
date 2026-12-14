@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/constants/note_annotations.dart';
@@ -114,7 +115,18 @@ class BookNotesList extends ConsumerWidget {
           DeleteConfirm(
             delete: () async {
               final notesToDelete = List<BookNote>.from(state.selectedNotes);
-              await notifier.deleteNotes(notesToDelete);
+              try {
+                await notifier.deleteNotes(notesToDelete);
+              } catch (e) {
+                if (context.mounted) {
+                  final t = L10n.of(context);
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text(e is PendingThoughtReview
+                          ? t.thoughtReviewFirst
+                          : t.inlineCompanionSaveFailed)));
+                }
+                return;
+              }
               if (reading) {
                 final activeReader = ActiveReaderRegistry.current;
                 final player = epubPlayerKey.currentState;

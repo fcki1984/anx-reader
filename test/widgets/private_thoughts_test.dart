@@ -1,6 +1,7 @@
-import 'package:anx_reader/enums/hint_key.dart';
 import 'dart:io';
 
+import 'package:anx_reader/service/ai/reading_memory.dart';
+import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/dao/database.dart';
@@ -166,23 +167,29 @@ void main() {
     await tester.pumpAndSettle();
     await open();
     expect(find.text('local draft'), findsOneWidget);
+    tester.view.physicalSize = const Size(640, 320);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 218);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.getBottomLeft(find.byType(TextField)).dy,
+        lessThanOrEqualTo(102));
+    expect(find.text('local draft'), findsOneWidget);
+    tester.view.physicalSize = const Size(360, 780);
     tester.view.viewInsets = const FakeViewPadding(bottom: 390);
     await tester.pumpAndSettle();
     expect(tester.getBottomLeft(find.byType(TextField)).dy,
         lessThanOrEqualTo(390));
     expect(tester.takeException(), isNull);
     await tester.tap(find.byType(FilledButton).last);
-    for (int i = 0;
-        i < 10 && find.text('local draft').evaluate().isNotEmpty;
-        i++) {
+    for (int i = 0; i < 12; i++) {
       await tester.pump();
-      await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 25)));
+      await tester.runAsync(all);
       if (tester
-          .widget<TextField>(find.byType(TextField))
-          .controller!
-          .text
-          .isEmpty) {
+              .widget<TextField>(find.byType(TextField))
+              .controller!
+              .text
+              .isEmpty &&
+          find.text('local draft', findRichText: true).evaluate().isNotEmpty) {
         break;
       }
     }
@@ -247,5 +254,99 @@ void main() {
     expect(rows.singleWhere((n) => n.id == handwritten!.id).readerNote,
         'private diary');
     expect(rows.where((n) => n.isAiThought), hasLength(1));
+  });
+  test('Memory follows confirmed personal text, with local tags, no stale copy',
+      () async {
+    final book = Book.mock();
+    final note = await post('my private interpretation');
+    final ai = await post('answer', ai: true);
+    expect(ReadingMemory.eligible(book, ai), isFalse);
+    await ReadingMemory.save(book, note, 'plot  people plot');
+    final memory = ReadingMemory.read(book, note)!;
+    expect(memory.tags, ['plot', 'people']);
+    expect(ReadingMemory.read(book.copyWith(id: 3), note), isNull);
+    expect((await Prefs().buildPrefsBackupMap()).toString(),
+        isNot(contains('plot')));
+    expect(
+        Prefs()
+            .prefs
+            .getKeys()
+            .where((k) => k.startsWith('localReadingMemory.'))
+            .map((k) => Prefs().prefs.getString(k))
+            .join(),
+        isNot(contains('my private interpretation')));
+    expect(await ReadingMemory.material(book, {memory.token}),
+        ['my private interpretation']);
+    await ReadingMemory.save(book, note, 'plot', paused: true);
+    await expectLater(
+        ReadingMemory.material(book, {memory.token}), throwsStateError);
+    await ReadingMemory.save(book, note, 'plot');
+    final active = ReadingMemory.read(book, note)!;
+    await bookNoteDao.changeThought(note, 'changed after approval');
+    await expectLater(
+        ReadingMemory.material(book, {active.token}), throwsStateError);
+    final edited = await bookNoteDao.selectBookNoteById(note.id!);
+    expect(ReadingMemory.read(book, edited)!.confirmed, isFalse);
+    await ReadingMemory.forget(book, edited);
+    expect(await ReadingMemory.list(book), isEmpty);
+    expect((await bookNoteDao.selectBookNoteById(note.id!)).readerNote,
+        'changed after approval');
+  });
+
+  testWidgets(
+      'Only a checked memory reaches one question, never translation or follow-up',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    final book = Book.mock();
+    final note = await tester.runAsync(() => post('my secret reading'));
+    final other = await tester.runAsync(() => post('unselected thought'));
+    await ReadingMemory.save(book, note!, 'private_tag');
+    await ReadingMemory.save(book, other!, 'test');
+    final prompts = <String>[];
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      locale: const Locale('en'),
+      home: Scaffold(
+          body: InlineCompanion(
+              book: book,
+              quote: quote,
+              separateReply: true,
+              allowMemory: true,
+              loadNearby: () async => [],
+              onExpand: (_) {},
+              onClose: () {},
+              generate: (messages) {
+                prompts.add(messages.map((m) => m.contentAsString).join(' '));
+                return Stream.value('generated ${prompts.length}');
+              })),
+    )));
+    await tester.pumpAndSettle();
+    Future<void> tap(String text) async {
+      final target = find.text(text);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      for (int i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.runAsync(all);
+      }
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Attach memories');
+    await tap('my secret reading');
+    await tap('Confirm');
+    expect(prompts, isEmpty);
+    await tap('Translate');
+    expect(prompts.single, isNot(contains('my secret reading')));
+    await tap('Explain');
+    expect(prompts[1], contains('my secret reading'));
+    expect(prompts[1], isNot(contains('private_tag')));
+    expect(prompts[1], isNot(contains('unselected thought')));
+    await tap('Explain');
+    expect(prompts.last, isNot(contains('my secret reading')));
+    expect(prompts.last, isNot(contains('generated 2')));
   });
 }
