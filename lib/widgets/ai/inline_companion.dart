@@ -1,3 +1,4 @@
+import 'package:anx_reader/dao/book_note.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -42,9 +43,11 @@ class InlineCompanion extends ConsumerStatefulWidget {
     this.onRecall,
     this.onReadSelection,
     this.loadNearby,
+    this.separateReply = false,
     this.generate,
   });
 
+  final bool separateReply;
   final Book book;
   final AiReadingQuoteContext quote;
   final String? contextText;
@@ -200,12 +203,21 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
   Future<void> _save() async {
     setState(() => _saving = true);
     try {
-      final note = await saveInlineReply(
-        widget.quote.copyWith(existingNoteId: _savedNoteId),
-        _answer,
-      );
+      final note = widget.separateReply
+          ? await bookNoteDao.addThought(
+              bookId: widget.book.id,
+              cfi: widget.quote.cfi!,
+              chapter: widget.quote.chapterTitle ?? '',
+              content: widget.quote.selectedText!,
+              text: _answer,
+              ai: true,
+            )
+          : await saveInlineReply(
+              widget.quote.copyWith(existingNoteId: _savedNoteId),
+              _answer,
+            );
       if (!mounted) return;
-      _savedNoteId = note.id;
+      if (!widget.separateReply) _savedNoteId = note.id;
       _saved = true;
       widget.onNoteSaved!(note);
     } catch (_) {
@@ -371,8 +383,9 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
                       icon: Icon(
                           _saved ? Icons.check : Icons.bookmark_add_outlined,
                           size: 16),
-                      label:
-                          Text(_saved ? l10n.aiSavedToNote : l10n.aiSaveToNote),
+                      label: Text(widget.separateReply
+                          ? (_saved ? l10n.thoughtCopied : l10n.thoughtSaved)
+                          : (_saved ? l10n.aiSavedToNote : l10n.aiSaveToNote)),
                       onPressed: _saved || _saving ? null : _save,
                     ),
                   ),

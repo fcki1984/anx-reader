@@ -58,6 +58,7 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
     Uint8List data, {
     CancelToken? cancelToken,
   }) async {
+    if (offline) throw const SocketException("Offline");
     if (failNextManifestWrite && path.endsWith('/manifest.json')) {
       failNextManifestWrite = false;
       throw const SocketException('Interrupted manifest upload');
@@ -692,6 +693,59 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       await meta.clearReportHistory();
       expect(await SyncV2Report.history(meta), isEmpty);
       expect((await SyncV2Report.load(meta))?.failedModules, {SyncV2Module.aiHistory});
+    });
+
+    test('Private thoughts survive two offline writers, retry and deletion at one CFI',
+        () async {
+      final a = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
+      final b = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
+      final ma = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
+      final mb = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
+      addTearDown(a.close);
+      addTearDown(b.close);
+      addTearDown(ma.close);
+      addTearDown(mb.close);
+      const opts = SyncV2Options(enableCalibreBridge: false, computeMissingMd5: false);
+      Future<SyncV2RunResult> run(Database db, SyncMetaStore meta) =>
+          SyncV2Engine(metaStore: meta).runMetadataSync(
+              client: server, localDb: db, options: opts);
+      Future<void> cycle() async {
+        expect((await run(a, ma)).success, isTrue);
+        expect((await run(b, mb)).success, isTrue);
+      }
+
+      await _insertBookRow(a, title: 'Book', filePath: 'file/book.epub');
+      Future<void> post(Database db, String type, String body) async {
+        final ts = DateTime.now().toIso8601String();
+        await db.insert('tb_notes', {
+          'book_id': (await db.query('tb_books')).single['id'],
+          'content': 'same selection', 'chapter': 'One',
+          'cfi': 'epubcfi(/6/2!/4/2:5)', 'type': type, 'color': '408675',
+          'reader_note': body, 'create_time': ts, 'update_time': ts,
+        });
+      }
+      await post(a, 'underline', 'legacy');
+      await cycle();
+      await cycle();
+      server.offline = true;
+      await post(a, 'thought:v1:user:first', 'first');
+      await post(b, 'thought:v1:user:second', 'second');
+      expect((await run(a, ma)).success, isFalse);
+      server.offline = false;
+      await cycle();
+      await cycle();
+      Future<void> checkBoth(List<String> expected) async {
+        for (final db in [a, b]) {
+          final rows = await db.query('tb_notes');
+          expect(rows.map((r) => r['reader_note']), unorderedEquals(expected));
+        }
+      }
+      await checkBoth(['legacy', 'first', 'second']);
+      await a.delete('tb_notes', where: 'type = ?', whereArgs: ['thought:v1:user:first']);
+      await post(b, 'thought:v1:ai:third:second', 'kept answer');
+      await cycle();
+      await cycle();
+      await checkBoth(['legacy', 'second', 'kept answer']);
     });
 
     test('Cached peer reports actual book progress and note changes without text or paths',

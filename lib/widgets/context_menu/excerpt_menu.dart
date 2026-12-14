@@ -27,9 +27,7 @@ class ExcerptMenu extends StatefulWidget {
   final Function() toggleTranslationMenu;
   final VoidCallback openCompanion;
   final VoidCallback rememberQuestion;
-  final void Function({bool? show}) toggleReaderNoteMenu;
   final void Function({bool? show, String? query}) toggleSearchMenu;
-  final Future<void> Function(int noteId) openReaderNoteMenu;
   final void Function(int noteId) onNoteCreated;
   final Axis axis;
   final bool reverse;
@@ -45,9 +43,7 @@ class ExcerptMenu extends StatefulWidget {
     required this.toggleTranslationMenu,
     required this.openCompanion,
     required this.rememberQuestion,
-    required this.toggleReaderNoteMenu,
     required this.toggleSearchMenu,
-    required this.openReaderNoteMenu,
     required this.onNoteCreated,
     required this.axis,
     required this.reverse,
@@ -89,11 +85,6 @@ class ExcerptMenuState extends State<ExcerptMenu> {
         annoType = note.type;
         annoColor = note.color;
       });
-      if (!widget.footnote &&
-          note.readerNote != null &&
-          note.readerNote!.isNotEmpty) {
-        await widget.openReaderNoteMenu(note.id!);
-      }
     } catch (_) {
       // When the note cannot be loaded we keep the defaults from Prefs.
     }
@@ -168,11 +159,22 @@ class ExcerptMenuState extends State<ExcerptMenu> {
         : const Icon(Icons.delete);
   }
 
-  void deleteHandler() {
+  Future<void> deleteHandler() async {
     if (deleteConfirm) {
       if (widget.id != null) {
-        bookNoteDao.deleteBookNoteById(widget.id!);
-        epubPlayerKey.currentState!.removeAnnotation(widget.annoCfi);
+        final player = epubPlayerKey.currentState;
+        if (player == null) return;
+        try {
+          await bookNoteDao.removeEpubMark(
+              player.book.id, widget.id!, widget.annoCfi);
+        } catch (_) {
+          if (mounted) {
+            AnxToast.show(L10n.of(context).inlineCompanionSaveFailed);
+          }
+          return;
+        }
+        if (!mounted || !player.mounted) return;
+        player.removeAnnotation(widget.annoCfi);
       }
       widget.onClose();
     } else {
@@ -360,22 +362,17 @@ class ExcerptMenuState extends State<ExcerptMenu> {
             icon: const Icon(Icons.headphones),
             text: L10n.of(context).contextMenuNarrate,
           ),
-          // edit note
           if (!widget.footnote)
             IconAndText(
               compact: true,
-              onTap: () async {
-                epubPlayerKey.currentState?.setSelectionClearLocked(true);
-                await onColorSelected(annoColor, close: false);
-                final targetId = noteId ?? widget.id;
-                if (targetId != null) {
-                  await widget.openReaderNoteMenu(targetId);
-                } else {
-                  widget.toggleReaderNoteMenu(show: true);
-                }
+              onTap: () {
+                final player = epubPlayerKey.currentState;
+                widget.onClose();
+                player?.openThoughts(widget.annoCfi, widget.annoContent,
+                    write: true);
               },
               icon: const Icon(EvaIcons.edit_2_outline),
-              text: L10n.of(context).contextMenuWriteIdea,
+              text: L10n.of(context).thoughtWrite,
             ),
           // share
           IconAndText(

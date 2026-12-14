@@ -22,6 +22,7 @@ class SearchRepository {
     final books = await bookDao.searchBooks(query);
     final notes = await bookNoteDao.searchBookNotesAdvanced(
       keyword: query,
+      includeThoughts: true,
       bookId: bookId,
       from: from,
       to: to,

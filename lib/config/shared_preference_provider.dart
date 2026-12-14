@@ -64,6 +64,7 @@ bool _localOnly(String key) =>
     key.startsWith('localVectorCloud.') ||
     key.startsWith('localBookGlossary.') ||
     key.startsWith('localEpubTranslation.') ||
+    key.startsWith('localThoughtDraft.') ||
     key.startsWith('localBookChapter.');
 const String _prefsBackupEntryTypeKey = 'type';
 const String _prefsBackupEntryValueKey = 'value';

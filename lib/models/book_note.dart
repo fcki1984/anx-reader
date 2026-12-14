@@ -10,6 +10,18 @@ class BookNote {
   DateTime? createTime;
   DateTime updateTime;
 
+  // Sync v2 keys notes by book, type and CFI. A versioned type with a
+  // per-entry UUID keeps independent posts at the same CFI distinct even
+  // when a legacy client relays the snapshot. Never put prose in this key.
+  static const thoughtPrefix = 'thought:v1:';
+  bool get isThought => type.startsWith(thoughtPrefix);
+  bool get isAiThought => type.startsWith('${thoughtPrefix}ai:');
+  String? get thoughtId =>
+      isThought ? type.split(':').elementAtOrNull(3) : null;
+  String? get replyTo => isThought ? type.split(':').elementAtOrNull(4) : null;
+  bool get hasThought =>
+      (readerNote ?? '').trim().isNotEmpty && type != 'bookmark';
+
   void setId(int id) {
     this.id = id;
   }

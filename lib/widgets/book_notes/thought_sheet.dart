@@ -1,0 +1,464 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/book_note.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/service/ai/reading_question.dart';
+import 'package:anx_reader/utils/env_var.dart';
+import 'package:anx_reader/widgets/ai/inline_companion.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:pointer_interceptor/pointer_interceptor.dart';
+
+Future<void> showThoughts(
+    BuildContext context, Book book, AiReadingQuoteContext quote,
+    {Set<String> anchors = const {},
+    bool write = false,
+    ValueChanged<AiReadingQuoteContext>? expand,
+    BookNote? edit}) async {
+  final next = await showModalBottomSheet<AiReadingQuoteContext>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      enableDrag: false,
+      constraints: const BoxConstraints(maxWidth: 680),
+      clipBehavior: Clip.antiAlias,
+      builder: (_) => PointerInterceptor(
+          child: ReaderPanel(
+              child: ThoughtSheet(
+                  book: book,
+                  quote: quote,
+                  anchors: anchors,
+                  write: write,
+                  edit: edit,
+                  allowAI: expand != null))));
+  if (next != null && context.mounted) expand?.call(next);
+}
+
+class ThoughtSheet extends StatefulWidget {
+  const ThoughtSheet(
+      {super.key,
+      required this.book,
+      required this.quote,
+      this.anchors = const {},
+      this.write = false,
+      this.allowAI = false,
+      this.edit});
+  final Book book;
+  final AiReadingQuoteContext quote;
+  final Set<String> anchors;
+  final bool write;
+  final bool allowAI;
+  final BookNote? edit;
+  @override
+  State<ThoughtSheet> createState() => _ThoughtSheetState();
+}
+
+class _ThoughtSheetState extends State<ThoughtSheet> {
+  final input = TextEditingController();
+  final focus = FocusNode();
+  final scroll = ScrollController();
+  List<BookNote>? notes;
+  BookNote? editing, reply;
+  bool busy = false, ask = false, showQuote = false;
+  String? error;
+  int revision = 0;
+  late final StreamSubscription<int> changes;
+  String get cfi => widget.quote.cfi!;
+  late final anchors = {cfi, ...widget.anchors};
+  late final draftKey =
+      'localThoughtDraft.${sha256.convert(utf8.encode(jsonEncode([
+        widget.book.md5,
+        widget.book.id,
+        widget.book.filePath,
+        cfi
+      ])))}';
+
+  @override
+  void initState() {
+    super.initState();
+    changes = bookNoteDao.changesFor(widget.book.id).listen((_) => load());
+    restoreDraft();
+    load(last: true);
+    if (widget.edit != null) start(widget.edit!, edit: true);
+    if (widget.write) focus.requestFocus();
+  }
+
+  void restoreDraft() {
+    editing = null;
+    reply = null;
+    input.text = Prefs().prefs.getString(draftKey) ?? '';
+  }
+
+  @override
+  void dispose() {
+    changes.cancel();
+    input.dispose();
+    focus.dispose();
+    scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> load({bool last = false}) async {
+    final token = ++revision;
+    try {
+      final rows = await bookNoteDao.selectBookNotesByBookId(widget.book.id,
+          includeThoughts: true);
+      if (!mounted || token != revision) return;
+      final data =
+          rows.where((n) => n.hasThought && anchors.contains(n.cfi)).toList()
+            ..sort((a, b) {
+              final time = (a.createTime ?? a.updateTime)
+                  .compareTo(b.createTime ?? b.updateTime);
+              return time != 0 ? time : a.type.compareTo(b.type);
+            });
+      setState(() => notes = data);
+      if (last) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && scroll.hasClients) {
+            scroll.jumpTo(scroll.position.maxScrollExtent);
+          }
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => error = L10n.of(context).inlineCompanionSaveFailed);
+      }
+    }
+  }
+
+  void start(BookNote note, {required bool edit}) {
+    if (edit) {
+      editing = note;
+      reply = null;
+      input.text =
+          Prefs().prefs.getString(editKey(note)) ?? ReadingQuestion.text(note);
+    } else {
+      restoreDraft();
+      reply = note;
+    }
+    focus.requestFocus();
+  }
+
+  String editKey(BookNote note) =>
+      '$draftKey.${note.thoughtId ?? note.id}.${sha256.convert(utf8.encode(note.readerNote ?? ""))}';
+
+  void draft(String value) {
+    final key = editing == null ? draftKey : editKey(editing!);
+    if (value.isEmpty) {
+      Prefs().prefs.remove(key);
+    } else {
+      Prefs().prefs.setString(key, value);
+    }
+  }
+
+  Future<void> save({BookNote? remove}) async {
+    if (busy) return;
+    final l = L10n.of(context);
+    final text = input.text.trim();
+    if (remove == null && text.isEmpty) return;
+    final original = remove ?? editing;
+    if (remove != null) {
+      final yes = await showDialog<bool>(
+          context: context,
+          builder: (ctx) =>
+              AlertDialog(content: Text(l.thoughtDelete), actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: Text(l.commonCancel)),
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: Text(l.commonDelete))
+              ]));
+      if (!mounted || yes != true) return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      if (original == null) {
+        await bookNoteDao.addThought(
+            bookId: widget.book.id,
+            cfi: cfi,
+            chapter: widget.quote.chapterTitle ?? '',
+            content: widget.quote.selectedText!,
+            text: text,
+            replyTo: reply?.thoughtId);
+      } else {
+        await bookNoteDao.changeThought(original,
+            remove == null ? ReadingQuestion.withText(original, text) : null);
+      }
+      if (original != null) await Prefs().prefs.remove(editKey(original));
+      if (remove == null && original == null) {
+        await Prefs().prefs.remove(draftKey);
+      }
+      if (!mounted) return;
+      if (remove == null || remove.id == editing?.id) restoreDraft();
+      if (remove != null && remove.id == reply?.id) reply = null;
+      await load(last: original == null);
+    } catch (e) {
+      if (!mounted) return;
+      if (e is StateError && remove == null) {
+        // Preserve the text as a new entry instead of overwriting a synced edit.
+        editing = null;
+        final previous = Prefs().prefs.getString(draftKey) ?? '';
+        if (previous.isNotEmpty) input.text = '$previous\n\n${input.text}';
+        draft(input.text);
+      }
+      error = e is StateError ? l.thoughtConflict : l.inlineCompanionSaveFailed;
+      await load();
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> toggleQuestion(BookNote note) async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      if (ReadingQuestion.isQuestion(note)) {
+        await ReadingQuestion.resolve(note, !ReadingQuestion.isResolved(note));
+      } else {
+        await ReadingQuestion.mark(note);
+      }
+      await load();
+    } catch (_) {
+      if (mounted) {
+        setState(() => error = L10n.of(context).inlineCompanionSaveFailed);
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Widget item(BookNote note, L10n l, ColorScheme colors) {
+    final when = (note.createTime ?? note.updateTime).toLocal();
+    final parent = note.replyTo == null
+        ? null
+        : notes!.where((n) => n.thoughtId == note.replyTo).firstOrNull;
+    final question = ReadingQuestion.isQuestion(note);
+    final title = note.isAiThought
+        ? l.thoughtAI
+        : !note.isThought
+            ? l.thoughtOld
+            : null;
+    return Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Expanded(
+                child: Text(
+                    [
+                      if (title != null) title,
+                      if (question)
+                        ReadingQuestion.isResolved(note)
+                            ? l.questionDone
+                            : l.questionPending,
+                      DateFormat('yyyy-MM-dd HH:mm').format(when)
+                    ].join(' · '),
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: colors.onSurfaceVariant))),
+            PopupMenuButton<String>(
+                enabled: !busy,
+                onSelected: (action) {
+                  if (action == 'question') {
+                    toggleQuestion(note);
+                    return;
+                  }
+                  if (action == 'delete') {
+                    save(remove: note);
+                    return;
+                  }
+                  setState(() => start(note, edit: action == 'edit'));
+                },
+                itemBuilder: (_) => [
+                      if (note.isThought)
+                        PopupMenuItem(
+                            value: 'reply', child: Text(l.thoughtReply)),
+                      if (!note.isAiThought)
+                        PopupMenuItem(
+                            value: 'question',
+                            child: Text(!question
+                                ? l.readingQuestionRemember
+                                : ReadingQuestion.isResolved(note)
+                                    ? l.readingQuestionReopen
+                                    : l.readingQuestionResolve)),
+                      if (!note.isAiThought)
+                        PopupMenuItem(value: 'edit', child: Text(l.commonEdit)),
+                      PopupMenuItem(
+                          value: 'delete', child: Text(l.commonDelete)),
+                    ])
+          ]),
+          if (note.cfi != cfi)
+            Text(note.content,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13)),
+          if (parent != null)
+            Text('↳ ${ReadingQuestion.text(parent)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: colors.primary)),
+          SelectableText(
+              question
+                  ? (ReadingQuestion.text(note).isEmpty
+                      ? l.readingQuestionSaved
+                      : ReadingQuestion.text(note))
+                  : note.readerNote!,
+              style: Theme.of(context)
+                  .textTheme
+                  .bodyLarge
+                  ?.copyWith(height: 1.55)),
+        ]));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    final colors = Theme.of(context).colorScheme;
+    if (ask) {
+      return Column(children: [
+        Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text(l.thoughtAskScope,
+                style: Theme.of(context).textTheme.bodySmall)),
+        Expanded(
+            child: InlineCompanion(
+          book: widget.book,
+          quote: widget.quote,
+          loadNearby: () async => [],
+          separateReply: true,
+          onClose: () => setState(() => ask = false),
+          onExpand: (quote) => Navigator.pop(context, quote),
+          onNoteSaved: (_) {
+            setState(() => ask = false);
+            load(last: true);
+          },
+        ))
+      ]);
+    }
+    final list = notes;
+    return LayoutBuilder(builder: (context, constraints) {
+      final compact = constraints.maxHeight < 250;
+      return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+          child: Column(children: [
+            Row(children: [
+              Expanded(
+                  child: Text('${l.thoughts} · ${list?.length ?? 0}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium)),
+              if (!compact && constraints.maxWidth >= 400)
+                Flexible(
+                    child: Text(l.thoughtPrivate,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall)),
+              if (widget.allowAI && EnvVar.enableAIFeature)
+                Flexible(
+                    child: TextButton.icon(
+                        icon: const Icon(Icons.auto_awesome_outlined, size: 17),
+                        label: Text(l.thoughtAsk,
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        onPressed: busy
+                            ? null
+                            : () {
+                                focus.unfocus();
+                                setState(() => ask = true);
+                              })),
+              const CloseButton()
+            ]),
+            if (!compact)
+              InkWell(
+                  onTap: () => setState(() => showQuote = !showQuote),
+                  child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.only(left: 9, right: 8),
+                      decoration: BoxDecoration(
+                          border: Border(
+                              left:
+                                  BorderSide(width: 2, color: colors.primary))),
+                      child: Text(widget.quote.selectedText!,
+                          maxLines: showQuote ? 4 : 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.copyWith(color: colors.onSurfaceVariant)))),
+            Expanded(
+                child: list == null
+                    ? const Center(child: CircularProgressIndicator())
+                    : list.isEmpty
+                        ? Center(
+                            child: Text(l.thoughtHint,
+                                style:
+                                    TextStyle(color: colors.onSurfaceVariant)))
+                        : ListView.separated(
+                            controller: scroll,
+                            itemCount: list.length,
+                            padding: EdgeInsets.zero,
+                            itemBuilder: (_, i) => item(list[i], l, colors),
+                            separatorBuilder: (_, i) =>
+                                const Divider(height: 1))),
+            if (error != null)
+              Text(error!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colors.error)),
+            if (editing != null || reply != null)
+              Row(children: [
+                Expanded(
+                    child: Text(
+                        '${editing != null ? l.commonEdit : l.thoughtReply} · ${(editing ?? reply)?.readerNote}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis)),
+                TextButton(
+                    onPressed: busy ? null : () => setState(restoreDraft),
+                    child: Text(l.commonCancel))
+              ]),
+            Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Expanded(
+                  child: TextField(
+                      controller: input,
+                      focusNode: focus,
+                      readOnly: busy,
+                      minLines: 1,
+                      maxLines: compact ? 1 : 3,
+                      keyboardType: TextInputType.multiline,
+                      textInputAction: TextInputAction.newline,
+                      onChanged: draft,
+                      decoration: InputDecoration(
+                          isDense: true,
+                          filled: true,
+                          hintText: list?.isNotEmpty == true
+                              ? l.thoughtAppend
+                              : l.thoughtWrite,
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(16),
+                              borderSide: BorderSide.none)))),
+              const SizedBox(width: 8),
+              ValueListenableBuilder(
+                  valueListenable: input,
+                  builder: (_, value, child) => FilledButton(
+                      onPressed: busy || value.text.trim().isEmpty
+                          ? null
+                          : () => save(),
+                      child: Text(l.commonSave))),
+            ])
+          ]));
+    });
+  }
+}

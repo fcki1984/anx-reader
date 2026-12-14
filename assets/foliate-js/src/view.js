@@ -1,3 +1,4 @@
+import { ThoughtMarkers } from './thoughts.js'
 import * as CFI from './epubcfi.js'
 import { TOCProgress, SectionProgress } from './progress.js'
 import { Overlayer } from './overlayer.js'
@@ -80,6 +81,7 @@ export class View extends HTMLElement {
   #translator = new Translator()
   #parallel
   #parallelOptions
+  #thoughts
   constructor() {
     super()
     this.history.addEventListener('popstate', ({ detail }) => {
@@ -144,6 +146,8 @@ export class View extends HTMLElement {
     }
   }
   close() {
+    this.#thoughts?.destroy()
+    this.#thoughts = null
     this.#parallel?.destroy()
     this.#parallel = null
     this.#clearPassage?.()
@@ -194,6 +198,7 @@ export class View extends HTMLElement {
 
     this.lastLocation = { ...progress, tocItem, pageItem, cfi, range, chapterLocation }
     this.#parallel?.relocate()
+    this.#thoughts?.relocate()
     if (reason === 'snap' || reason === 'page' || reason === 'scroll')
       this.history.replaceState(cfi)
 
@@ -655,6 +660,20 @@ export class View extends HTMLElement {
     return this.mediaOverlay.start(index)
   }
   
+  setThoughtCounts(counts, label, visible = true) {
+    if (!Object.keys(counts).length) {
+      this.#thoughts?.destroy()
+      this.#thoughts = null
+      return
+    }
+    this.#thoughts ??= new ThoughtMarkers(this)
+    this.#thoughts.set(counts, label, visible)
+  }
+
+  thoughtAnchors(cfi) {
+    return this.#thoughts?.anchors(cfi) ?? []
+  }
+
   // Translation control methods
   setTranslationMode(mode, resetCache, options) {
     if (options) this.#parallelOptions = options
@@ -666,7 +685,7 @@ export class View extends HTMLElement {
     const result = this.#translator.setTranslationMode(mode, resetCache)
     if (mode === TranslationMode.PARALLEL)
       this.#parallel ??= new ParallelReader(this, this.#translator, this.#parallelOptions)
-    return result
+    return result.then(() => this.#thoughts?.relocate())
   }
   
   getTranslationMode() {

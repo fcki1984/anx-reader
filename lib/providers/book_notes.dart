@@ -43,7 +43,8 @@ class BookNotesController extends _$BookNotesController {
 
   @override
   Future<BookNotesState> build(Book book) async {
-    final notes = await bookNoteDao.selectBookNotesByBookId(book.id);
+    final notes = await bookNoteDao.selectBookNotesByBookId(book.id,
+        includeThoughts: true);
     return _createState(
       book: book,
       notes: notes,
@@ -53,7 +54,8 @@ class BookNotesController extends _$BookNotesController {
   Future<void> refresh() async {
     final current = state.valueOrNull;
     try {
-      final notes = await bookNoteDao.selectBookNotesByBookId(book.id);
+      final notes = await bookNoteDao.selectBookNotesByBookId(book.id,
+          includeThoughts: true);
       state = AsyncValue.data(
         _createState(
           book: book,
@@ -317,6 +319,10 @@ List<BookNote> _filterAndSort(
 ) {
   final filtered = <BookNote>[];
   for (final note in notes) {
+    if (note.isThought) {
+      filtered.add(note);
+      continue;
+    }
     if (note.type == 'bookmark') {
       if (showBookmarks) {
         filtered.add(note);

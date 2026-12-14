@@ -11,7 +11,6 @@ import 'package:anx_reader/widgets/ai/inline_companion.dart';
 import 'package:anx_reader/widgets/ai/reading_questions.dart';
 import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:anx_reader/widgets/context_menu/excerpt_menu.dart';
-import 'package:anx_reader/widgets/context_menu/reader_note_menu.dart';
 import 'package:anx_reader/widgets/context_menu/search_menu.dart';
 import 'package:anx_reader/widgets/context_menu/translation_menu.dart';
 import 'package:flutter/material.dart';
@@ -41,8 +40,10 @@ Future<void> showContextMenu(
     cfi: annoCfi,
     existingNoteId: annoId,
   );
-  if (Prefs().autoMarkSelection && annoId == null &&
-      quote.hasText && annoCfi.trim().isNotEmpty) {
+  if (Prefs().autoMarkSelection &&
+      annoId == null &&
+      quote.hasText &&
+      annoCfi.trim().isNotEmpty) {
     final note = await editSelectionNote(quote, (latest) => latest.readerNote);
     if (!context.mounted || playerKey != epubPlayerKey.currentState) return;
     playerKey.addAnnotation(note);
@@ -284,13 +285,10 @@ class _ContextMenuOverlay extends StatefulWidget {
 class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
     with WidgetsBindingObserver {
   final GlobalKey _menuKey = GlobalKey();
-  final GlobalKey<ReaderNoteMenuState> _readerNoteMenuKey =
-      GlobalKey<ReaderNoteMenuState>();
 
   late Offset _position;
   late bool _reverse;
   late bool _showTranslationMenu;
-  bool _showReaderNoteMenu = false;
   bool _showSearchMenu = false;
   bool _showCompanion = false;
   String _searchQuery = '';
@@ -429,19 +427,6 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
     _scheduleRecalculate();
   }
 
-  void _toggleReaderNoteMenu({bool? show}) {
-    final target = show ?? !_showReaderNoteMenu;
-    epubPlayerKey.currentState?.setSelectionClearLocked(target);
-    setState(() {
-      _showReaderNoteMenu = target;
-    });
-    _scheduleRecalculate(
-      delay: _showReaderNoteMenu
-          ? const Duration(milliseconds: 300)
-          : Duration.zero,
-    );
-  }
-
   void _toggleSearchMenu({bool? show, String? query}) {
     final target = show ?? !_showSearchMenu;
     epubPlayerKey.currentState?.setSelectionClearLocked(target);
@@ -455,15 +440,6 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
     );
   }
 
-  Future<void> _openReaderNoteMenu(int noteId) async {
-    _toggleReaderNoteMenu(show: true);
-    if (_readerNoteMenuKey.currentState == null) {
-      await Future.delayed(const Duration(milliseconds: 50));
-    }
-    await _readerNoteMenuKey.currentState?.showNoteDialog(noteId);
-    _scheduleRecalculate(delay: const Duration(milliseconds: 300));
-  }
-
   void _handleNoteCreated(int noteId) {
     if (_noteId == noteId) {
       return;
@@ -473,38 +449,14 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
     });
   }
 
-  void _handleReaderNoteVisibilityChange(bool visible) {
-    epubPlayerKey.currentState?.setSelectionClearLocked(visible);
-    if (_showReaderNoteMenu == visible) {
-      return;
-    }
-    setState(() {
-      _showReaderNoteMenu = visible;
-    });
-    _scheduleRecalculate(
-      delay: visible ? const Duration(milliseconds: 300) : Duration.zero,
-    );
-  }
-
-  void _handleReaderNoteSizeChanged() {
-    _scheduleRecalculate();
-  }
-
   bool _remembering = false;
 
   Future<void> _rememberQuestion() async {
     if (_remembering) return;
     _remembering = true;
     final l10n = L10n.of(context);
-    final editor = _readerNoteMenuKey.currentState;
-    final editing = editor?.note;
     try {
-      final note = await ReadingQuestion.remember(
-        widget.quote,
-        draft: editing != null && editor!.showSaveButton
-            ? (note: editing, text: editor.textFieldController.text)
-            : null,
-      );
+      final note = await ReadingQuestion.remember(widget.quote);
       final player = epubPlayerKey.currentState;
       if (player?.book.id == note.bookId) player?.addAnnotation(note);
       if (!mounted) return;
@@ -552,18 +504,18 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                   widget.onClose();
                   reader.recallSelection(quote);
                 },
-          onCompareQuestions: widget.footnote ? null : (quote) {
-            final page = readingPageKey.currentContext;
-            if (page == null) return;
-            widget.onClose();
-            showReadingQuestions(page, player.book, current: quote);
-          },
+          onCompareQuestions: widget.footnote
+              ? null
+              : (quote) {
+                  final page = readingPageKey.currentContext;
+                  if (page == null) return;
+                  widget.onClose();
+                  showReadingQuestions(page, player.book, current: quote);
+                },
           contextText: widget.contextText,
           onClose: widget.onClose,
-          onNoteSaved: widget.footnote ? null : (note) {
-            _noteId = note.id;
-            player.addAnnotation(note);
-          },
+          separateReply: true,
+          onNoteSaved: widget.footnote ? null : (_) => _scheduleRecalculate(),
           onExpand: (quote) {
             widget.onClose();
             readingPageKey.currentState?.showAiChat(quoteContext: quote);
@@ -591,86 +543,69 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                     key: _menuKey,
                     color: Colors.transparent,
                     constraints: _menuConstraints,
-                    child: _showCompanion ? _buildCompanion() : AxisFlex(
-                      axis: flipAxis(widget.axis),
-                      reverse: _reverse,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        AxisFlex(
-                          axis: flipAxis(widget.axis),
-                          reverse: _reverse,
-                          children: [
-                            AxisFlex(
-                              axis: widget.axis,
-                              children: [
-                                ExcerptMenu(
-                                  annoCfi: widget.quote.cfi!,
-                                  annoContent: widget.quote.selectedText!,
-                                  id: widget.annoId,
-                                  onClose: widget.onClose,
-                                  footnote: widget.footnote,
-                                  decoration: widget.decoration,
-                                  toggleTranslationMenu: _toggleTranslationMenu,
-                                  openCompanion: _openCompanion,
-                                  rememberQuestion: _rememberQuestion,
-                                  toggleReaderNoteMenu: _toggleReaderNoteMenu,
-                                  toggleSearchMenu: _toggleSearchMenu,
-                                  openReaderNoteMenu: _openReaderNoteMenu,
-                                  onNoteCreated: _handleNoteCreated,
+                    child: _showCompanion
+                        ? _buildCompanion()
+                        : AxisFlex(
+                            axis: flipAxis(widget.axis),
+                            reverse: _reverse,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              AxisFlex(
+                                axis: flipAxis(widget.axis),
+                                reverse: _reverse,
+                                children: [
+                                  AxisFlex(
+                                    axis: widget.axis,
+                                    children: [
+                                      ExcerptMenu(
+                                        annoCfi: widget.quote.cfi!,
+                                        annoContent: widget.quote.selectedText!,
+                                        id: widget.annoId,
+                                        onClose: widget.onClose,
+                                        footnote: widget.footnote,
+                                        decoration: widget.decoration,
+                                        toggleTranslationMenu:
+                                            _toggleTranslationMenu,
+                                        openCompanion: _openCompanion,
+                                        rememberQuestion: _rememberQuestion,
+                                        toggleSearchMenu: _toggleSearchMenu,
+                                        onNoteCreated: _handleNoteCreated,
+                                        axis: widget.axis,
+                                        reverse: _reverse,
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                              if (_showTranslationMenu) ...[
+                                const SizedBox.square(dimension: 10),
+                                AxisFlex(
                                   axis: widget.axis,
-                                  reverse: _reverse,
+                                  children: [
+                                    TranslationMenu(
+                                      content: widget.quote.selectedText!,
+                                      decoration: widget.decoration,
+                                      axis: widget.axis,
+                                      contextText: widget.contextText,
+                                    ),
+                                  ],
                                 ),
                               ],
-                            ),
-                          ],
-                        ),
-                        if (_showReaderNoteMenu) ...[
-                          const SizedBox.square(dimension: 10),
-                          AxisFlex(
-                            axis: widget.axis,
-                            children: [
-                              ReaderNoteMenu(
-                                key: _readerNoteMenuKey,
-                                noteId: _noteId,
-                                decoration: widget.decoration,
-                                axis: widget.axis,
-                                onVisibilityChange:
-                                    _handleReaderNoteVisibilityChange,
-                                onSizeChanged: _handleReaderNoteSizeChanged,
-                                onSaved: widget.onClose,
-                              ),
+                              if (_showSearchMenu) ...[
+                                const SizedBox.square(dimension: 10),
+                                AxisFlex(
+                                  axis: widget.axis,
+                                  children: [
+                                    SearchMenu(
+                                      query: _searchQuery,
+                                      decoration: widget.decoration,
+                                      axis: widget.axis,
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ],
                           ),
-                        ],
-                        if (_showTranslationMenu) ...[
-                          const SizedBox.square(dimension: 10),
-                          AxisFlex(
-                            axis: widget.axis,
-                            children: [
-                              TranslationMenu(
-                                content: widget.quote.selectedText!,
-                                decoration: widget.decoration,
-                                axis: widget.axis,
-                                contextText: widget.contextText,
-                              ),
-                            ],
-                          ),
-                        ],
-                        if (_showSearchMenu) ...[
-                          const SizedBox.square(dimension: 10),
-                          AxisFlex(
-                            axis: widget.axis,
-                            children: [
-                              SearchMenu(
-                                query: _searchQuery,
-                                decoration: widget.decoration,
-                                axis: widget.axis,
-                              ),
-                            ],
-                          ),
-                        ],
-                      ],
-                    ),
                   ),
                 ),
               ),

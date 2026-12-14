@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -688,12 +689,14 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           context: navigatorKey.currentContext!,
           isScrollControlled: true,
           showDragHandle: false,
+          useSafeArea: true,
+          enableDrag: false,
           clipBehavior: Clip.hardEdge,
           builder: (context) => PointerInterceptor(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: MediaQuery.of(context).size.height * 0.85,
-                  ),
+                child: ReaderPanel(
+                  initial: .52,
+                  minimumHeight: 380,
+                  avoidKeyboard: false, // AiChatStream has its own Scaffold.
                   child: Padding(
                     padding: const EdgeInsets.only(top: 8.0),
                     child: AiChatStream(

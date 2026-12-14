@@ -166,6 +166,11 @@ export class Translator {
       const lines = Array.isArray(result) ? result : [result]
       const wrappers = lines.map(line => translationSpan(element.ownerDocument, line, bySentence))
       const restore = mode === TranslationMode.TRANSLATION_ONLY ? hideOriginal(element) : null
+      if (!restore) for (const wrapper of wrappers) {
+        wrapper.style.borderTop = '1px solid color-mix(in srgb, currentColor 22%, transparent)'
+        wrapper.style.paddingTop = '0.25em'
+        wrapper.style.marginBottom = '0.4em'
+      }
       state.restore = () => {
         for (const wrapper of wrappers) wrapper.remove()
         if (wrappers.length > 1) element.normalize()

@@ -1,3 +1,4 @@
+import 'package:anx_reader/dao/book_note.dart';
 import 'dart:async';
 import 'dart:io' as io;
 import 'package:anx_reader/enums/sync_direction.dart';
@@ -860,6 +861,7 @@ class Sync extends _$Sync {
 
       // Local changes remain valid if a later upload failed.
       if (result.localDbUpdated) {
+        bookNoteDao.notifySynced();
         imageCache.clear();
         imageCache.clearLiveImages();
         try {

@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'dart:async';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -46,18 +47,18 @@ Future<BookPassage?> showAskBookSheet(BuildContext context, Book book,
       isScrollControlled: true,
       useSafeArea: true,
       constraints: const BoxConstraints(maxWidth: 720),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
-        child: FractionallySizedBox(
-            heightFactor: .89,
-            child: AskBookSheet(
-                book: book,
-                locator: locator,
-                recallTerm: recallTerm,
-                selection: selection,
-                onContinue: onContinue,
-                onDiscussions: onDiscussions,
-                comparison: comparison)),
+      enableDrag: false,
+      builder: (ctx) => ReaderPanel(
+        initial: .52,
+        minimumHeight: 400,
+        child: AskBookSheet(
+            book: book,
+            locator: locator,
+            recallTerm: recallTerm,
+            selection: selection,
+            onContinue: onContinue,
+            onDiscussions: onDiscussions,
+            comparison: comparison),
       ),
     );
 
@@ -853,6 +854,17 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                         maxLines: 1, overflow: TextOverflow.ellipsis),
                     subtitle: SelectableText(text),
                   ),
+                if (!busy)
+                  Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton.icon(
+                        icon: const Icon(Icons.edit_note_outlined),
+                        label: Text(l.readingQuestionReflection),
+                        onPressed: () => showReadingQuestions(
+                            context, widget.book,
+                            reflectOn: pair.note,
+                            onOpenSource: () => Navigator.pop(context)),
+                      )),
                 TextField(
                     controller: _query,
                     minLines: 1,
@@ -1056,17 +1068,6 @@ class _AskBookSheetState extends ConsumerState<AskBookSheet> {
                     },
                   ),
                 ),
-              if (pair != null && !busy)
-                Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TextButton.icon(
-                      icon: const Icon(Icons.edit_note_outlined),
-                      label: Text(l.readingQuestionReflection),
-                      onPressed: () => showReadingQuestions(
-                          context, widget.book,
-                          reflectOn: pair.note,
-                          onOpenSource: () => Navigator.pop(context)),
-                    )),
               if (_sources.isNotEmpty && (!_recall || _answer.isNotEmpty)) ...[
                 const Divider(),
                 Text(l.bookSources, style: theme.textTheme.titleSmall),

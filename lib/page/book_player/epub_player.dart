@@ -1,3 +1,6 @@
+import 'package:anx_reader/providers/book_notes.dart';
+import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui';
@@ -673,6 +676,64 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     }
   }
 
+  late final StreamSubscription<int> _noteChanges;
+  int _thoughtRevision = 0;
+  bool _showingThoughts = false;
+
+  Future<void> refreshThoughts() async {
+    if (!mounted || !_pageReady) return;
+    final revision = ++_thoughtRevision;
+    final counts = <String, int>{};
+    final visible = Prefs().prefs.getBool('showThoughtCounts') ?? true;
+    final notes = await bookNoteDao.selectBookNotesByBookId(book.id,
+        includeThoughts: true);
+    if (!mounted || !_pageReady || revision != _thoughtRevision) return;
+    for (final note in notes) {
+      if (note.hasThought && note.cfi.isNotEmpty) {
+        counts.update(note.cfi, (n) => n + 1, ifAbsent: () => 1);
+      }
+    }
+    final label = L10n.of(context).thoughts;
+    await webViewController.execute(
+        'reader.view.setThoughtCounts(${jsonEncode(counts)}, ${jsonEncode(label)}, $visible)');
+  }
+
+  Future<void> openThoughts(String anchor, String text,
+      {bool write = false}) async {
+    if (_showingThoughts || anchor.isEmpty || !mounted || !_pageReady) return;
+    _showingThoughts = true;
+    try {
+      final anchors = <String>{anchor};
+      try {
+        final raw = await webViewController.evaluate(
+            'JSON.stringify(reader.view.thoughtAnchors(${jsonEncode(anchor)}))');
+        final data = raw is String ? jsonDecode(raw) : raw;
+        if (data is List) anchors.addAll(data.whereType<String>());
+      } catch (_) {
+        // The original selection is still useful if its chapter unloaded.
+      }
+      if (!mounted) return;
+      readingPageKey.currentState?.releaseReaderFocusForChrome();
+      await showThoughts(
+          context,
+          book,
+          AiReadingQuoteContext(
+            selectedText: text,
+            bookId: book.id,
+            bookTitle: book.title,
+            chapterTitle: chapterTitle,
+            cfi: anchor,
+          ),
+          anchors: anchors,
+          write: write,
+          expand: (quote) =>
+              readingPageKey.currentState?.showAiChat(quoteContext: quote));
+      if (mounted) ref.invalidate(bookNotesControllerProvider(book));
+    } finally {
+      _showingThoughts = false;
+    }
+  }
+
   Future<void> renderAnnotations(EpubWebViewController controller) async {
     List<BookNote> annotationList =
         await bookNoteDao.selectBookNotesByBookId(widget.book.id);
@@ -691,6 +752,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
         callback: (args) {
           _applyTranslationMode();
           _pageReady = true;
+          unawaited(refreshThoughts());
           widget.onLoadEnd();
         });
 
@@ -843,6 +905,25 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
             tocSearch.addResult(SearchResultModel.fromJson(search));
           }
         });
+      },
+    );
+    controller.addJavaScriptHandler(
+      handlerName: 'onThoughtClick',
+      callback: (args) async {
+        if (!mounted ||
+            args.isEmpty ||
+            args.first is! String ||
+            _showingThoughts) {
+          return;
+        }
+        final anchor = args.first as String;
+        final notes = await bookNoteDao.selectBookNotesByBookId(book.id,
+            includeThoughts: true);
+        final source =
+            notes.where((n) => n.cfi == anchor && n.hasThought).firstOrNull;
+        if (source != null && mounted) {
+          await openThoughts(anchor, source.content);
+        }
       },
     );
     controller.addJavaScriptHandler(
@@ -1013,6 +1094,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   @override
   void initState() {
     book = widget.book;
+    _noteChanges =
+        bookNoteDao.changesFor(book.id).listen((_) => refreshThoughts());
     _translation = EpubTranslationSession(book.id,
         bookKey: glossaryBookKey(book), cache: EpubTranslationCache.instance);
     Prefs().addListener(_onTranslationSettingsChanged);
@@ -1067,6 +1150,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
 
   @override
   void dispose() {
+    _noteChanges.cancel();
     Prefs().removeListener(_onTranslationSettingsChanged);
     _translation.close();
     Server().unregisterBookHandle(_registeredBookHandle?.handle);

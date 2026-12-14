@@ -1,3 +1,4 @@
+import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/constants/note_annotations.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/utils/time_to_human.dart';
@@ -25,6 +26,13 @@ class BookNoteTile extends StatelessWidget {
   final EdgeInsetsGeometry margin;
 
   Icon _buildIcon(Color color) {
+    if (note.isThought) {
+      return Icon(
+          note.isAiThought
+              ? Icons.auto_awesome_outlined
+              : Icons.chat_bubble_outline,
+          color: color);
+    }
     final match = notesType.where((option) => option.type == note.type);
     if (match.isNotEmpty) {
       return Icon(match.first.icon, color: color);
@@ -81,7 +89,9 @@ class BookNoteTile extends StatelessWidget {
                               ),
                               Expanded(
                                 child: Text(
-                                  note.readerNote!,
+                                  note.isAiThought
+                                      ? '${L10n.of(context).thoughtAI} · ${note.readerNote}'
+                                      : note.readerNote!,
                                   style: infoStyle.copyWith(
                                     color: Colors.grey.shade600,
                                   ),

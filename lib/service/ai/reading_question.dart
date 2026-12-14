@@ -37,7 +37,7 @@ abstract final class ReadingQuestion {
   static final _marker = RegExp(r'^\[[?✓]\] Anx(?=\r?\n|$)');
 
   static bool isQuestion(BookNote note) =>
-      _marker.hasMatch(note.readerNote ?? '');
+      !note.isAiThought && _marker.hasMatch(note.readerNote ?? '');
 
   static bool isResolved(BookNote note) =>
       isQuestion(note) && note.readerNote!.startsWith(_resolved);
@@ -49,8 +49,17 @@ abstract final class ReadingQuestion {
     return newline < 0 ? '' : raw.substring(newline + 1);
   }
 
+  static String withText(BookNote note, String text) {
+    if (!isQuestion(note)) return text;
+    return '${isResolved(note) ? _resolved : _open}\n$text';
+  }
+
+  static Future<void> mark(BookNote note) =>
+      bookNoteDao.changeThought(note, '$_open\n${note.readerNote}');
+
   static Future<List<BookNote>> list(int bookId) async {
-    final notes = await bookNoteDao.selectBookNotesByBookId(bookId);
+    final notes = await bookNoteDao.selectBookNotesByBookId(bookId,
+        includeThoughts: true);
     return notes.where(isQuestion).toList();
   }
 
@@ -71,17 +80,23 @@ abstract final class ReadingQuestion {
       });
 
   static Future<BookNote> _edit(
-          BookNote note, String Function(String) change) =>
-      bookNoteDao.editReaderNote(
-        bookId: note.bookId,
-        cfi: note.cfi,
-        edit: (latest) {
-          if (note.id != latest.id || !isQuestion(latest)) {
-            throw StateError('This question no longer exists');
-          }
-          return change(latest.readerNote!);
-        },
-      );
+      BookNote note, String Function(String) change) async {
+    if (note.isThought) {
+      if (!isQuestion(note)) throw StateError('This question no longer exists');
+      await bookNoteDao.changeThought(note, change(note.readerNote!));
+      return bookNoteDao.selectBookNoteById(note.id!);
+    }
+    return bookNoteDao.editReaderNote(
+      bookId: note.bookId,
+      cfi: note.cfi,
+      edit: (latest) {
+        if (note.id != latest.id || !isQuestion(latest)) {
+          throw StateError('This question no longer exists');
+        }
+        return change(latest.readerNote!);
+      },
+    );
+  }
 
   static Future<BookNote> resolve(BookNote note, bool resolved) => _edit(
       note, (raw) => raw.replaceFirst(_marker, resolved ? _resolved : _open));

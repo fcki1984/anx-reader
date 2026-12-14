@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:anx_reader/dao/base_dao.dart';
+import 'package:uuid/uuid.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 
@@ -17,6 +20,105 @@ class BookNoteDao extends BaseDao {
   /// Helper to build type filter SQL
   static String get _typeFilter =>
       "type IN ('${annotationTypes.join("', '")}')";
+
+  static String get _visibleFilter =>
+      "($_typeFilter OR type GLOB '${BookNote.thoughtPrefix}*')";
+
+  final _changes = StreamController<int>.broadcast();
+  Stream<int> changesFor(int bookId) =>
+      _changes.stream.where((id) => id == bookId || id == 0);
+
+  // A metadata merge can update multiple books in one transaction.
+  void notifySynced() => _changes.add(0);
+
+  Future<BookNote> addThought({
+    required int bookId,
+    required String cfi,
+    required String content,
+    required String chapter,
+    required String text,
+    bool ai = false,
+    String? replyTo,
+  }) async {
+    if (text.trim().isEmpty || content.trim().isEmpty || cfi.isEmpty) {
+      throw ArgumentError('Missing thought or source');
+    }
+    final now = DateTime.now();
+    final note = BookNote(
+      bookId: bookId,
+      content: content,
+      chapter: chapter,
+      cfi: cfi,
+      type:
+          '${BookNote.thoughtPrefix}${ai ? "ai" : "user"}:${const Uuid().v4()}'
+          '${replyTo == null ? "" : ":$replyTo"}',
+      color: '408675',
+      readerNote: text.trim(),
+      createTime: now,
+      updateTime: now,
+    );
+    note.id = await insert(table, note.toMap());
+    _changes.add(bookId);
+    return note;
+  }
+
+  /// Compare with the version the reader actually saw. A synced edit or
+  /// deletion while the sheet is open must not be overwritten by a stale form.
+  Future<void> changeThought(BookNote original, String? text) async {
+    if (original.id == null || text != null && text.trim().isEmpty) {
+      throw ArgumentError('Invalid thought');
+    }
+    final count = await transaction((txn) async {
+      const where =
+          'id = ? AND book_id = ? AND cfi = ? AND type = ? AND reader_note IS ?';
+      final args = [
+        original.id,
+        original.bookId,
+        original.cfi,
+        original.type,
+        original.readerNote
+      ];
+      if (text == null && original.isThought) {
+        return txn.delete(table, where: where, whereArgs: args);
+      }
+      return txn.update(
+          table,
+          {
+            'reader_note': text?.trim(),
+            'update_time': DateTime.now().toIso8601String()
+          },
+          where: where,
+          whereArgs: args);
+    });
+    if (count != 1) throw StateError('Thought has changed');
+    SyncDirtyTracker.instance.markCoreDirty();
+    _changes.add(original.bookId);
+  }
+
+  /// Removing an EPUB underline must not discard the old handwritten note.
+  Future<void> removeEpubMark(int bookId, int id, String cfi) async {
+    await transaction((txn) async {
+      const where =
+          "id = ? AND book_id = ? AND cfi = ? AND type IN ('highlight','underline')";
+      final args = [id, bookId, cfi];
+      final rows = await txn.query(table, where: where, whereArgs: args);
+      if (rows.isEmpty) throw StateError('The mark has changed');
+      if (BookNote.fromDb(rows.single).hasThought) {
+        await txn.update(
+            table,
+            {
+              'type': '${BookNote.thoughtPrefix}user:${const Uuid().v4()}',
+              'update_time': DateTime.now().toIso8601String(),
+            },
+            where: where,
+            whereArgs: args);
+      } else {
+        await txn.delete(table, where: where, whereArgs: args);
+      }
+    });
+    SyncDirtyTracker.instance.markCoreDirty();
+    _changes.add(bookId);
+  }
 
   /// Read and edit the latest annotation in one transaction. A selection can
   /// outlive a sync, so its local row ID alone is not a reliable locator.
@@ -55,7 +157,10 @@ class BookNoteDao extends BaseDao {
       changed = true;
       return note;
     });
-    if (changed) SyncDirtyTracker.instance.markCoreDirty();
+    if (changed) {
+      SyncDirtyTracker.instance.markCoreDirty();
+      _changes.add(bookId);
+    }
     return result;
   }
 
@@ -63,6 +168,18 @@ class BookNoteDao extends BaseDao {
     if (bookNote.id != null) {
       await updateBookNoteById(bookNote);
       return bookNote.id!;
+    }
+
+    if (bookNote.isThought) {
+      final rows = await queryList(table,
+          mapper: BookNote.fromDb,
+          where: 'book_id = ? AND type = ?',
+          whereArgs: [bookNote.bookId, bookNote.type],
+          limit: 1);
+      if (rows.isNotEmpty) return rows.first.id!;
+      final id = await insert(table, bookNote.toMap());
+      _changes.add(bookNote.bookId);
+      return id;
     }
 
     final duplicates =
@@ -106,11 +223,13 @@ class BookNoteDao extends BaseDao {
     );
   }
 
-  Future<List<BookNote>> selectBookNotesByBookId(int bookId) async {
+  Future<List<BookNote>> selectBookNotesByBookId(int bookId,
+      {bool includeThoughts = false}) async {
     return queryList(
       table,
       mapper: BookNote.fromDb,
-      where: 'book_id = ? AND $_typeFilter',
+      where:
+          'book_id = ? AND ${includeThoughts ? _visibleFilter : _typeFilter}',
       whereArgs: [bookId],
       orderBy: 'update_time DESC',
     );
@@ -123,6 +242,7 @@ class BookNoteDao extends BaseDao {
       where: 'id = ?',
       whereArgs: [bookNote.id],
     );
+    _changes.add(bookNote.bookId);
   }
 
   Future<BookNote> selectBookNoteById(int id) async {
@@ -142,7 +262,7 @@ class BookNoteDao extends BaseDao {
 
   Future<List<Map<String, int>>> selectAllBookIdAndNotes() async {
     return rawQueryList(
-      'SELECT book_id, COUNT(id) AS number_of_notes FROM $table WHERE $_typeFilter GROUP BY book_id ORDER BY number_of_notes DESC',
+      'SELECT book_id, COUNT(id) AS number_of_notes FROM $table WHERE $_visibleFilter GROUP BY book_id ORDER BY number_of_notes DESC',
       mapper: (row) => <String, int>{
         'bookId': row['book_id'] as int? ?? 0,
         'numberOfNotes': row['number_of_notes'] as int? ?? 0,
@@ -152,7 +272,7 @@ class BookNoteDao extends BaseDao {
 
   Future<Map<String, int>> selectNumberOfNotesAndBooks() async {
     final result = await rawQuerySingle(
-      'SELECT COUNT(id) AS number_of_notes, COUNT(DISTINCT book_id) AS number_of_books FROM $table WHERE $_typeFilter',
+      'SELECT COUNT(id) AS number_of_notes, COUNT(DISTINCT book_id) AS number_of_books FROM $table WHERE $_visibleFilter',
       mapper: (row) => <String, int>{
         'numberOfNotes': row['number_of_notes'] as int? ?? 0,
         'numberOfBooks': row['number_of_books'] as int? ?? 0,
@@ -163,11 +283,14 @@ class BookNoteDao extends BaseDao {
   }
 
   Future<void> deleteBookNoteById(int id) async {
+    final before = await queryList(table,
+        mapper: BookNote.fromDb, where: 'id = ?', whereArgs: [id]);
     await delete(
       table,
       where: 'id = ?',
       whereArgs: [id],
     );
+    if (before.isNotEmpty) _changes.add(before.first.bookId);
   }
 
   Future<List<BookNote>> searchBookNotes(String keyword) {
@@ -185,6 +308,7 @@ class BookNoteDao extends BaseDao {
     DateTime? to,
     int? limit,
     List<String>? types,
+    bool includeThoughts = false,
   }) async {
     final where = <String>[];
     final whereArgs = <Object?>[];
@@ -192,7 +316,9 @@ class BookNoteDao extends BaseDao {
 
     // Filter by types (defaults to annotation types if not specified)
     final filterTypes = types ?? annotationTypes;
-    if (filterTypes.isNotEmpty) {
+    if (includeThoughts && types == null) {
+      where.add(_visibleFilter);
+    } else if (filterTypes.isNotEmpty) {
       where.add("type IN ('${filterTypes.join("', '")}')");
     }
 

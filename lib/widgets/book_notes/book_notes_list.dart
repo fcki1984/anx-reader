@@ -1,3 +1,5 @@
+import 'package:anx_reader/models/ai_reading_context.dart';
+import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/constants/note_annotations.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -117,7 +119,7 @@ class BookNotesList extends ConsumerWidget {
                 final activeReader = ActiveReaderRegistry.current;
                 final player = epubPlayerKey.currentState;
                 for (final note in notesToDelete) {
-                  if (note.cfi.isNotEmpty) {
+                  if (note.cfi.isNotEmpty && !note.isThought) {
                     if (activeReader != null) {
                       activeReader.removeAnnotation(note.cfi);
                     } else {
@@ -419,6 +421,23 @@ class BookNotesList extends ConsumerWidget {
   }
 
   void _editBookNote(BuildContext context, WidgetRef ref, BookNote bookNote) {
+    if (bookNote.isThought) {
+      showThoughts(
+              context,
+              book,
+              AiReadingQuoteContext(
+                selectedText: bookNote.content,
+                bookTitle: book.title,
+                bookId: book.id,
+                chapterTitle: bookNote.chapter,
+                cfi: bookNote.cfi,
+              ),
+              edit: bookNote.isAiThought ? null : bookNote)
+          .then((_) {
+        if (context.mounted) ref.invalidate(bookNotesControllerProvider(book));
+      });
+      return;
+    }
     String currentType = bookNote.type;
     String currentColor = bookNote.color;
     String? currentNote = bookNote.readerNote;
