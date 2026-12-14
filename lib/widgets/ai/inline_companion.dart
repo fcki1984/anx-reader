@@ -72,6 +72,7 @@ class InlineCompanion extends ConsumerStatefulWidget {
 
 class _InlineCompanionState extends ConsumerState<InlineCompanion> {
   final _input = TextEditingController();
+  final _answerKey = GlobalKey();
   final _turns = <InlineCompanionTurn>[];
   Future<String>? _nearby;
   CancelableLangchainRunner? _runner;
@@ -235,7 +236,16 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
               .map((item) => item.text ?? '')
               .join('\n')
               .trim();
+          final first = _answer.isEmpty && answer.isNotEmpty;
           setState(() => _answer = answer);
+          if (first) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final target = _answerKey.currentContext;
+              if (mounted && target != null) {
+                Scrollable.ensureVisible(target);
+              }
+            });
+          }
         },
         onError: (Object _) => finish(l10n.inlineCompanionEmpty),
         onDone: finish,
@@ -317,158 +327,168 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
         side: BorderSide(color: theme.colorScheme.outlineVariant),
       ),
       elevation: Prefs().eInkMode ? 0 : 4,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.format_quote_rounded,
-                    size: 18, color: theme.colorScheme.primary),
-                const SizedBox(width: 4),
-                Expanded(
-                    child: Text(
-                  widget.quote.selectedText!.trim(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall,
-                )),
-                IconButton(
-                  tooltip: l10n.inlineCompanionExpand,
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.open_in_full, size: 18),
-                  onPressed: _busy || _saving
-                      ? null
-                      : () {
-                          widget.onExpand(widget.quote.copyWith(
-                            existingNoteId: _savedNoteId,
-                            inlineTurns: List.unmodifiable(_turns),
-                            inlineDraft: _input.text.trim(),
-                          ));
-                        },
-                ),
-                IconButton(
-                  tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-                  visualDensity: VisualDensity.compact,
-                  onPressed: widget.onClose,
-                  icon: const Icon(Icons.close, size: 18),
-                ),
-              ],
-            ),
-            Wrap(children: [
-              if (widget.onReadSelection != null && widget.quote.hasText)
-                TextButton.icon(
-                    onPressed: _busy || _saving
-                        ? null
-                        : () => widget.onReadSelection!(widget.quote
-                            .copyWith(existingNoteId: _savedNoteId)),
-                    icon: const Icon(Icons.menu_book_outlined, size: 18),
-                    label: Text(l10n.guideSelection)),
-              if (widget.onCompareQuestions != null)
-                TextButton.icon(
-                  onPressed: _busy || _saving
-                      ? null
-                      : () => widget.onCompareQuestions!(
-                            widget.quote.copyWith(existingNoteId: _savedNoteId),
-                          ),
-                  icon: const Icon(Icons.compare_arrows, size: 18),
-                  label: Text(l10n.readingQuestionCompareOld),
-                ),
-              if (widget.onRecall != null &&
-                  widget.quote.hasText &&
-                  widget.quote.selectedText!.trim().runes.length <= 80)
-                TextButton.icon(
-                    onPressed: _busy || _saving
-                        ? null
-                        : () => widget.onRecall!(widget.quote),
-                    icon: const Icon(Icons.manage_search_outlined, size: 18),
-                    label: Text(l10n.recallTitle)),
-            ]),
-            if (consent) ...[
-              Text(l10n.inlineCompanionConsent,
-                  style: theme.textTheme.bodyMedium),
-              TextButton(
-                onPressed: () {
-                  Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
-                  setState(() {});
-                },
-                child: Text(l10n.aiDataSharingAgree),
-              ),
-            ] else ...[
-              if (widget.allowMemory) ...[
-                Wrap(children: [
-                  TextButton.icon(
-                      onPressed: _busy || _saving ? null : _selectMemories,
-                      icon: const Icon(Icons.bookmarks_outlined, size: 17),
-                      label: Text(_selected.isEmpty
-                          ? l10n.readerMemorySelect
-                          : '${l10n.readerMemorySelect} · ${_selected.length}')),
-                  TextButton.icon(
-                      onPressed: _busy || _saving ? null : _editApproach,
-                      icon: Icon(
-                          _approach == null
-                              ? Icons.tune
-                              : Icons.check_circle_outline,
-                          size: 17),
-                      label: Text(_approach == null
-                          ? l10n.readingSkill
-                          : l10n.readingSkillOn)),
-                ]),
-                Text(
-                    _selected.isEmpty
-                        ? l10n.thoughtAskScope
-                        : l10n.readerMemoryScope,
-                    style: theme.textTheme.bodySmall),
-              ],
-              Row(children: [
-                for (final (label, instruction, scenario) in actions)
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Flexible(
+            child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.format_quote_rounded,
+                      size: 18, color: theme.colorScheme.primary),
+                  const SizedBox(width: 4),
                   Expanded(
-                    child: TextButton(
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                      ),
+                      child: Text(
+                    widget.quote.selectedText!.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall,
+                  )),
+                  IconButton(
+                    tooltip: l10n.inlineCompanionExpand,
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.open_in_full, size: 18),
+                    onPressed: _busy || _saving
+                        ? null
+                        : () {
+                            widget.onExpand(widget.quote.copyWith(
+                              existingNoteId: _savedNoteId,
+                              inlineTurns: List.unmodifiable(_turns),
+                              inlineDraft: _input.text.trim(),
+                            ));
+                          },
+                  ),
+                  IconButton(
+                    tooltip:
+                        MaterialLocalizations.of(context).closeButtonTooltip,
+                    visualDensity: VisualDensity.compact,
+                    onPressed: widget.onClose,
+                    icon: const Icon(Icons.close, size: 18),
+                  ),
+                ],
+              ),
+              Wrap(children: [
+                if (widget.onReadSelection != null && widget.quote.hasText)
+                  TextButton.icon(
                       onPressed: _busy || _saving
                           ? null
-                          : () => _ask(label, instruction, scenario),
-                      child: Text(label, textAlign: TextAlign.center),
-                    ),
+                          : () => widget.onReadSelection!(widget.quote
+                              .copyWith(existingNoteId: _savedNoteId)),
+                      icon: const Icon(Icons.menu_book_outlined, size: 18),
+                      label: Text(l10n.guideSelection)),
+                if (widget.onCompareQuestions != null)
+                  TextButton.icon(
+                    onPressed: _busy || _saving
+                        ? null
+                        : () => widget.onCompareQuestions!(
+                              widget.quote
+                                  .copyWith(existingNoteId: _savedNoteId),
+                            ),
+                    icon: const Icon(Icons.compare_arrows, size: 18),
+                    label: Text(l10n.readingQuestionCompareOld),
                   ),
+                if (widget.onRecall != null &&
+                    widget.quote.hasText &&
+                    widget.quote.selectedText!.trim().runes.length <= 80)
+                  TextButton.icon(
+                      onPressed: _busy || _saving
+                          ? null
+                          : () => widget.onRecall!(widget.quote),
+                      icon: const Icon(Icons.manage_search_outlined, size: 18),
+                      label: Text(l10n.recallTitle)),
               ]),
-              if (_busy) const LinearProgressIndicator(minHeight: 2),
-              if (_error != null) ...[
-                Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+              if (consent) ...[
+                Text(l10n.inlineCompanionConsent,
+                    style: theme.textTheme.bodyMedium),
                 TextButton(
-                  onPressed: () => _ask(_question, _instruction, _scenario),
-                  child: Text(l10n.commonRetry),
+                  onPressed: () {
+                    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+                    setState(() {});
+                  },
+                  child: Text(l10n.aiDataSharingAgree),
                 ),
-              ] else if (_answer.isNotEmpty) ...[
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 155),
-                  child: SingleChildScrollView(
-                    key: ValueKey(_turns.length),
-                    child: SelectableText(_answer,
-                        style: theme.textTheme.bodyMedium),
-                  ),
-                ),
-                if (!_busy &&
-                    widget.onNoteSaved != null &&
-                    widget.quote.cfi?.isNotEmpty == true)
-                  Align(
-                    alignment: AlignmentDirectional.centerEnd,
-                    child: TextButton.icon(
-                      icon: Icon(
-                          _saved ? Icons.check : Icons.bookmark_add_outlined,
-                          size: 16),
-                      label: Text(widget.separateReply
-                          ? (_saved ? l10n.thoughtCopied : l10n.thoughtSaved)
-                          : (_saved ? l10n.aiSavedToNote : l10n.aiSaveToNote)),
-                      onPressed: _saved || _saving ? null : _save,
+              ] else ...[
+                if (widget.allowMemory) ...[
+                  Wrap(children: [
+                    TextButton.icon(
+                        onPressed: _busy || _saving ? null : _selectMemories,
+                        icon: const Icon(Icons.bookmarks_outlined, size: 17),
+                        label: Text(_selected.isEmpty
+                            ? l10n.readerMemorySelect
+                            : '${l10n.readerMemorySelect} · ${_selected.length}')),
+                    TextButton.icon(
+                        onPressed: _busy || _saving ? null : _editApproach,
+                        icon: Icon(
+                            _approach == null
+                                ? Icons.tune
+                                : Icons.check_circle_outline,
+                            size: 17),
+                        label: Text(_approach == null
+                            ? l10n.readingSkill
+                            : l10n.readingSkillOn)),
+                  ]),
+                  Text(
+                      _selected.isEmpty
+                          ? l10n.thoughtAskScope
+                          : l10n.readerMemoryScope,
+                      style: theme.textTheme.bodySmall),
+                ],
+                Row(children: [
+                  for (final (label, instruction, scenario) in actions)
+                    Expanded(
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                        ),
+                        onPressed: _busy || _saving
+                            ? null
+                            : () => _ask(label, instruction, scenario),
+                        child: Text(label, textAlign: TextAlign.center),
+                      ),
                     ),
+                ]),
+                if (_busy) const LinearProgressIndicator(minHeight: 2),
+                if (_error != null) ...[
+                  Text(_error!,
+                      style: TextStyle(color: theme.colorScheme.error)),
+                  TextButton(
+                    onPressed: () => _ask(_question, _instruction, _scenario),
+                    child: Text(l10n.commonRetry),
                   ),
+                ] else if (_answer.isNotEmpty) ...[
+                  const Divider(),
+                  SelectableText(_answer,
+                      key: _answerKey,
+                      style: theme.textTheme.bodyMedium?.copyWith(height: 1.5)),
+                  if (!_busy &&
+                      widget.onNoteSaved != null &&
+                      widget.quote.cfi?.isNotEmpty == true)
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: TextButton.icon(
+                        icon: Icon(
+                            _saved ? Icons.check : Icons.bookmark_add_outlined,
+                            size: 16),
+                        label: Text(widget.separateReply
+                            ? (_saved ? l10n.thoughtCopied : l10n.thoughtSaved)
+                            : (_saved
+                                ? l10n.aiSavedToNote
+                                : l10n.aiSaveToNote)),
+                        onPressed: _saved || _saving ? null : _save,
+                      ),
+                    ),
+                ],
               ],
-              TextField(
+            ],
+          ),
+        )),
+        if (!consent)
+          Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: TextField(
                 controller: _input,
                 textInputAction: TextInputAction.send,
                 onSubmitted: (_) => _send(),
@@ -490,11 +510,8 @@ class _InlineCompanionState extends ConsumerState<InlineCompanion> {
                         : _send,
                   ),
                 ),
-              ),
-            ],
-          ],
-        ),
-      ),
+              )),
+      ]),
     );
   }
 }

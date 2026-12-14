@@ -421,7 +421,11 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
   }
 
   void _toggleTranslationMenu() {
+    if (_showSearchMenu) {
+      epubPlayerKey.currentState?.setSelectionClearLocked(false);
+    }
     setState(() {
+      _showSearchMenu = false;
       _showTranslationMenu = !_showTranslationMenu;
     });
     _scheduleRecalculate();
@@ -432,6 +436,7 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
     epubPlayerKey.currentState?.setSelectionClearLocked(target);
     setState(() {
       _showSearchMenu = target;
+      if (target) _showTranslationMenu = false;
       if (query != null) _searchQuery = query;
     });
     _scheduleRecalculate(
@@ -579,7 +584,8 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                               ),
                               if (_showTranslationMenu) ...[
                                 const SizedBox.square(dimension: 10),
-                                AxisFlex(
+                                Flexible(
+                                    child: AxisFlex(
                                   axis: widget.axis,
                                   children: [
                                     TranslationMenu(
@@ -589,11 +595,12 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                                       contextText: widget.contextText,
                                     ),
                                   ],
-                                ),
+                                )),
                               ],
                               if (_showSearchMenu) ...[
                                 const SizedBox.square(dimension: 10),
-                                AxisFlex(
+                                Flexible(
+                                    child: AxisFlex(
                                   axis: widget.axis,
                                   children: [
                                     SearchMenu(
@@ -602,7 +609,7 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                                       axis: widget.axis,
                                     ),
                                   ],
-                                ),
+                                )),
                               ],
                             ],
                           ),

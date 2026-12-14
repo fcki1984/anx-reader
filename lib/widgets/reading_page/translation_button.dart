@@ -9,6 +9,7 @@ import 'package:anx_reader/service/translate/epub_translation.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/ai/book_glossary.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
@@ -128,241 +129,238 @@ class ReaderTranslationButton extends StatelessWidget {
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
+      enableDrag: false,
+      constraints: const BoxConstraints(maxWidth: 680),
       builder: (sheet) => PointerInterceptor(
-          child: SafeArea(
-              top: false,
-              child: FractionallySizedBox(
-                  heightFactor: .82,
-                  child: StatefulBuilder(
-                    builder: (context, redraw) {
-                      void refresh({bool resetCache = false}) {
-                        if (!context.mounted) return;
-                        onChanged(resetCache: resetCache);
-                        redraw(() {});
-                      }
+          child: ReaderPanel(
+              initial: .56,
+              minimumHeight: 370,
+              child: StatefulBuilder(
+                builder: (context, redraw) {
+                  void refresh({bool resetCache = false}) {
+                    if (!context.mounted) return;
+                    onChanged(resetCache: resetCache);
+                    redraw(() {});
+                  }
 
-                      final prefs = Prefs();
-                      final target = session.isAi
-                          ? resolveAiProvider(
-                              loadAiProviders(), AiScenario.translate)
-                          : null;
-                      final title = Theme.of(context).textTheme.titleMedium;
-                      final service =
-                          prefs.fullTextTranslateService.getLabel(context);
-                      final language =
-                          prefs.fullTextTranslateTo.getNative(context);
-                      final description = target == null
-                          ? '$service · $language'
-                          : '${target.title} · ${target.model} · $language';
-                      return ListView(
-                          padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
-                          children: [
-                            Row(children: [
-                              Expanded(
-                                  child: Text(l.readerTranslateBook,
+                  final prefs = Prefs();
+                  final target = session.isAi
+                      ? resolveAiProvider(
+                          loadAiProviders(), AiScenario.translate)
+                      : null;
+                  final title = Theme.of(context).textTheme.titleMedium;
+                  final service =
+                      prefs.fullTextTranslateService.getLabel(context);
+                  final language = prefs.fullTextTranslateTo.getNative(context);
+                  final description = target == null
+                      ? '$service · $language'
+                      : '${target.title} · ${target.model} · $language';
+                  return Column(children: [
+                    Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        child: Row(children: [
+                          Expanded(
+                              child: Text(l.readerTranslateBook,
+                                  style:
+                                      Theme.of(context).textTheme.titleLarge)),
+                          CloseButton(onPressed: () => Navigator.pop(context)),
+                        ])),
+                    Expanded(
+                        child: ListView(
+                            padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+                            children: [
+                          Text(description),
+                          const SizedBox(height: 12),
+                          Wrap(spacing: 8, children: [
+                            for (final entry in modes(l).entries)
+                              ChoiceChip(
+                                  label: Text(entry.value),
+                                  selected: session.preferred == entry.key,
+                                  onSelected: (selected) {
+                                    if (!selected) return;
+                                    session.choose(entry.key);
+                                    refresh();
+                                  }),
+                          ]),
+                          if (session.preferred ==
+                              TranslationModeEnum.parallel) ...[
+                            if (!session.stacked)
+                              Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Text(l.parallelBilingualHint,
                                       style: Theme.of(context)
                                           .textTheme
-                                          .titleLarge)),
-                              CloseButton(
-                                  onPressed: () => Navigator.pop(context)),
-                            ]),
-                            Text(description),
-                            const SizedBox(height: 12),
-                            Wrap(spacing: 8, children: [
-                              for (final entry in modes(l).entries)
-                                ChoiceChip(
-                                    label: Text(entry.value),
-                                    selected: session.preferred == entry.key,
-                                    onSelected: (selected) {
-                                      if (!selected) return;
-                                      session.choose(entry.key);
-                                      refresh();
-                                    }),
-                            ]),
-                            if (session.preferred ==
-                                TranslationModeEnum.parallel) ...[
-                              if (!session.stacked)
-                                Padding(
-                                    padding: const EdgeInsets.only(top: 6),
-                                    child: Text(l.parallelBilingualHint,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall)),
-                              SwitchListTile.adaptive(
-                                key: const ValueKey('reader-stacked'),
-                                contentPadding: EdgeInsets.zero,
-                                title: Text(l.parallelStacked),
-                                subtitle: Text(l.parallelStackedHint),
-                                value: session.stacked,
-                                onChanged: (enabled) async {
-                                  if (enabled && session.running) {
-                                    final yes = await showDialog<bool>(
-                                        context: context,
-                                        builder: (ctx) => AlertDialog(
-                                                scrollable: true,
-                                                title: Text(l.parallelStacked),
-                                                content:
-                                                    Text(l.parallelStackedHint),
-                                                actions: [
-                                                  TextButton(
-                                                      onPressed: () =>
-                                                          Navigator.pop(
-                                                              ctx, false),
-                                                      child:
-                                                          Text(l.commonCancel)),
-                                                  FilledButton(
-                                                      onPressed: () =>
-                                                          Navigator.pop(
-                                                              ctx, true),
-                                                      child:
-                                                          Text(l.commonConfirm))
-                                                ]));
-                                    if (!context.mounted || yes != true) return;
-                                  }
-                                  session.setStacked(enabled);
+                                          .bodySmall)),
+                            SwitchListTile.adaptive(
+                              key: const ValueKey('reader-stacked'),
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(l.parallelStacked),
+                              subtitle: Text(l.parallelStackedHint),
+                              value: session.stacked,
+                              onChanged: (enabled) async {
+                                if (enabled && session.running) {
+                                  final yes = await showDialog<bool>(
+                                      context: context,
+                                      builder: (ctx) => AlertDialog(
+                                              scrollable: true,
+                                              title: Text(l.parallelStacked),
+                                              content:
+                                                  Text(l.parallelStackedHint),
+                                              actions: [
+                                                TextButton(
+                                                    onPressed: () =>
+                                                        Navigator.pop(
+                                                            ctx, false),
+                                                    child:
+                                                        Text(l.commonCancel)),
+                                                FilledButton(
+                                                    onPressed: () =>
+                                                        Navigator.pop(
+                                                            ctx, true),
+                                                    child:
+                                                        Text(l.commonConfirm))
+                                              ]));
+                                  if (!context.mounted || yes != true) return;
+                                }
+                                session.setStacked(enabled);
+                                refresh();
+                              },
+                            ),
+                          ],
+                          const SizedBox(height: 8),
+                          FilledButton.icon(
+                              icon: Icon(session.running
+                                  ? Icons.pause
+                                  : Icons.translate),
+                              label: Text(action(l)),
+                              onPressed: () {
+                                if (toggle(context)) Navigator.pop(context);
+                              }),
+                          if (session.cachedOnly)
+                            TextButton(
+                                onPressed: () {
+                                  session.mode = TranslationModeEnum.off;
                                   refresh();
                                 },
-                              ),
-                            ],
-                            const SizedBox(height: 8),
-                            FilledButton.icon(
-                                icon: Icon(session.running
-                                    ? Icons.pause
-                                    : Icons.translate),
-                                label: Text(action(l)),
-                                onPressed: () {
-                                  if (toggle(context)) Navigator.pop(context);
-                                }),
-                            if (session.cachedOnly)
-                              TextButton(
-                                  onPressed: () {
-                                    session.mode = TranslationModeEnum.off;
-                                    refresh();
-                                  },
-                                  child: Text(l.readerTranslateHide)),
-                            if (session.isAi) ...[
-                              const Divider(height: 24),
-                              Text(l.readerTranslateReopen, style: title),
-                              for (final entry in {
-                                TranslationResume.manual:
-                                    l.readerTranslateManual,
-                                TranslationResume.cached:
-                                    l.readerTranslateCached,
-                                TranslationResume.automatic:
-                                    l.readerTranslateAuto,
-                              }.entries)
-                                ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: Icon(entry.key == session.resume
-                                        ? Icons.radio_button_checked
-                                        : Icons.radio_button_off),
-                                    selected: entry.key == session.resume,
-                                    title: Text(entry.value),
-                                    onTap: () async {
-                                      if (entry.key == session.resume) return;
-                                      if (entry.key ==
-                                          TranslationResume.automatic) {
-                                        if (!checkTarget(context)) return;
-                                        final host =
-                                            Uri.tryParse(target!.url)?.host ??
-                                                '';
-                                        final confirmed = await showDialog<
-                                                bool>(
-                                            context: context,
-                                            builder: (c) => AlertDialog(
-                                                    title: Text(
-                                                        l.readerTranslateAuto),
-                                                    scrollable: true,
-                                                    content: Text(
-                                                        '${book.title}\n\n${l.readerTranslateConsent}\n\n$description\n$host'),
-                                                    actions: [
-                                                      TextButton(
-                                                          onPressed: () =>
-                                                              Navigator.pop(
-                                                                  c, false),
-                                                          child: Text(
-                                                              l.commonCancel)),
-                                                      FilledButton(
-                                                          onPressed: () =>
-                                                              Navigator.pop(
-                                                                  c, true),
-                                                          child: Text(
-                                                              l.commonConfirm)),
-                                                    ]));
-                                        if (confirmed != true ||
-                                            !context.mounted) return;
-                                      }
-                                      session.setResume(entry.key);
-                                      refresh();
-                                    }),
-                              Text(l.readerTranslateLocal,
-                                  style: Theme.of(context).textTheme.bodySmall),
-                            ],
+                                child: Text(l.readerTranslateHide)),
+                          if (session.isAi) ...[
                             const Divider(height: 24),
-                            if (EnvVar.enableAIFeature)
+                            Text(l.readerTranslateReopen, style: title),
+                            for (final entry in {
+                              TranslationResume.manual: l.readerTranslateManual,
+                              TranslationResume.cached: l.readerTranslateCached,
+                              TranslationResume.automatic:
+                                  l.readerTranslateAuto,
+                            }.entries)
                               ListTile(
                                   contentPadding: EdgeInsets.zero,
-                                  leading: const Icon(Icons.menu_book_outlined),
-                                  title: Text(l.bookGlossary),
+                                  leading: Icon(entry.key == session.resume
+                                      ? Icons.radio_button_checked
+                                      : Icons.radio_button_off),
+                                  selected: entry.key == session.resume,
+                                  title: Text(entry.value),
                                   onTap: () async {
-                                    await showBookGlossary(context, book);
+                                    if (entry.key == session.resume) return;
+                                    if (entry.key ==
+                                        TranslationResume.automatic) {
+                                      if (!checkTarget(context)) return;
+                                      final host =
+                                          Uri.tryParse(target!.url)?.host ?? '';
+                                      final confirmed = await showDialog<bool>(
+                                          context: context,
+                                          builder: (c) => AlertDialog(
+                                                  title: Text(
+                                                      l.readerTranslateAuto),
+                                                  scrollable: true,
+                                                  content: Text(
+                                                      '${book.title}\n\n${l.readerTranslateConsent}\n\n$description\n$host'),
+                                                  actions: [
+                                                    TextButton(
+                                                        onPressed: () =>
+                                                            Navigator.pop(
+                                                                c, false),
+                                                        child: Text(
+                                                            l.commonCancel)),
+                                                    FilledButton(
+                                                        onPressed: () =>
+                                                            Navigator.pop(
+                                                                c, true),
+                                                        child: Text(
+                                                            l.commonConfirm)),
+                                                  ]));
+                                      if (confirmed != true || !context.mounted)
+                                        return;
+                                    }
+                                    session.setResume(entry.key);
                                     refresh();
                                   }),
-                            ExpansionTile(
-                                tilePadding: EdgeInsets.zero,
-                                title: Text(l.readerTranslateService),
-                                children: [
-                                  FullTextTranslationConfig(setState: () {
-                                    session.refreshSettings();
-                                    refresh();
-                                  })
-                                ]),
+                            Text(l.readerTranslateLocal,
+                                style: Theme.of(context).textTheme.bodySmall),
+                          ],
+                          const Divider(height: 24),
+                          if (EnvVar.enableAIFeature)
                             ListTile(
                                 contentPadding: EdgeInsets.zero,
-                                leading: const Icon(Icons.restore),
-                                title: Text(l.readerTranslateReset),
+                                leading: const Icon(Icons.menu_book_outlined),
+                                title: Text(l.bookGlossary),
                                 onTap: () async {
-                                  await session.reset();
+                                  await showBookGlossary(context, book);
                                   refresh();
                                 }),
-                            if (session.isAi)
-                              ListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  leading: const Icon(Icons.delete_outline),
-                                  title: Text(l.readerTranslateClear),
-                                  onTap: () async {
-                                    final confirmed = await showDialog<bool>(
-                                        context: context,
-                                        builder: (c) => AlertDialog(
-                                                title: Text(
-                                                    l.readerTranslateClear),
-                                                content: Text(book.title),
-                                                actions: [
-                                                  TextButton(
-                                                      onPressed: () =>
-                                                          Navigator.pop(
-                                                              c, false),
-                                                      child:
-                                                          Text(l.commonCancel)),
-                                                  FilledButton(
-                                                      onPressed: () =>
-                                                          Navigator.pop(
-                                                              c, true),
-                                                      child: Text(
-                                                          l.commonConfirm)),
-                                                ]));
-                                    if (confirmed != true || !context.mounted)
-                                      return;
-                                    try {
-                                      await session.clearCache();
-                                    } catch (_) {
-                                      AnxToast.show(l.commonFailed);
-                                    }
-                                    refresh(resetCache: true);
-                                  }),
-                          ]);
-                    },
-                  )))),
+                          ExpansionTile(
+                              tilePadding: EdgeInsets.zero,
+                              title: Text(l.readerTranslateService),
+                              children: [
+                                FullTextTranslationConfig(setState: () {
+                                  session.refreshSettings();
+                                  refresh();
+                                })
+                              ]),
+                          ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: const Icon(Icons.restore),
+                              title: Text(l.readerTranslateReset),
+                              onTap: () async {
+                                await session.reset();
+                                refresh();
+                              }),
+                          if (session.isAi)
+                            ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                leading: const Icon(Icons.delete_outline),
+                                title: Text(l.readerTranslateClear),
+                                onTap: () async {
+                                  final confirmed = await showDialog<bool>(
+                                      context: context,
+                                      builder: (c) => AlertDialog(
+                                              title:
+                                                  Text(l.readerTranslateClear),
+                                              content: Text(book.title),
+                                              actions: [
+                                                TextButton(
+                                                    onPressed: () =>
+                                                        Navigator.pop(c, false),
+                                                    child:
+                                                        Text(l.commonCancel)),
+                                                FilledButton(
+                                                    onPressed: () =>
+                                                        Navigator.pop(c, true),
+                                                    child:
+                                                        Text(l.commonConfirm)),
+                                              ]));
+                                  if (confirmed != true || !context.mounted)
+                                    return;
+                                  try {
+                                    await session.clearCache();
+                                  } catch (_) {
+                                    AnxToast.show(l.commonFailed);
+                                  }
+                                  refresh(resetCache: true);
+                                }),
+                        ])),
+                  ]);
+                },
+              ))),
     );
   }
 }

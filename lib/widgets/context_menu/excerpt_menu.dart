@@ -284,6 +284,25 @@ class ExcerptMenuState extends State<ExcerptMenu> {
             icon: const Icon(EvaIcons.copy),
             text: L10n.of(context).contextMenuCopy,
           ),
+          if (!widget.footnote && widget.annoCfi.trim().isNotEmpty)
+            IconAndText(
+              compact: true,
+              onTap: () {
+                final player = epubPlayerKey.currentState;
+                widget.onClose();
+                player?.openThoughts(widget.annoCfi, widget.annoContent,
+                    write: true);
+              },
+              icon: const Icon(EvaIcons.edit_2_outline),
+              text: L10n.of(context).thoughtWrite,
+            ),
+          // toggle translation menu
+          IconAndText(
+            compact: true,
+            onTap: widget.toggleTranslationMenu,
+            icon: const Icon(Icons.translate),
+            text: L10n.of(context).contextMenuTranslate,
+          ),
           if (EnvVar.enableAIFeature && widget.annoContent.trim().isNotEmpty)
             IconAndText(
               compact: true,
@@ -331,13 +350,6 @@ class ExcerptMenuState extends State<ExcerptMenu> {
             icon: const Icon(EvaIcons.globe),
             text: L10n.of(context).contextMenuSearch,
           ),
-          // toggle translation menu
-          IconAndText(
-            compact: true,
-            onTap: widget.toggleTranslationMenu,
-            icon: const Icon(Icons.translate),
-            text: L10n.of(context).contextMenuTranslate,
-          ),
           // narrate
           IconAndText(
             compact: true,
@@ -362,18 +374,6 @@ class ExcerptMenuState extends State<ExcerptMenu> {
             icon: const Icon(Icons.headphones),
             text: L10n.of(context).contextMenuNarrate,
           ),
-          if (!widget.footnote)
-            IconAndText(
-              compact: true,
-              onTap: () {
-                final player = epubPlayerKey.currentState;
-                widget.onClose();
-                player?.openThoughts(widget.annoCfi, widget.annoContent,
-                    write: true);
-              },
-              icon: const Icon(EvaIcons.edit_2_outline),
-              text: L10n.of(context).thoughtWrite,
-            ),
           // share
           IconAndText(
             compact: true,

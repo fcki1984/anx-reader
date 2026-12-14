@@ -1,10 +1,11 @@
+import 'dart:async';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/lang_list.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/translate/index.dart';
-import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:flutter/material.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
-import 'dart:async';
 
 class TranslationMenu extends StatefulWidget {
   const TranslationMenu({
@@ -13,163 +14,134 @@ class TranslationMenu extends StatefulWidget {
     required this.decoration,
     required this.axis,
     this.contextText,
+    this.translate,
   });
   final String content;
   final BoxDecoration decoration;
   final Axis axis;
   final String? contextText;
+  final Widget Function(String, {String? contextText})? translate;
 
   @override
   State<TranslationMenu> createState() => _TranslationMenuState();
 }
 
 class _TranslationMenuState extends State<TranslationMenu> {
-  Widget? _translationWidget;
-  Timer? _debounceTimer;
-  bool _translationInitialized = false;
+  Widget? _result;
+  Timer? _timer;
+  bool _expanded = false;
 
   @override
   void initState() {
     super.initState();
-    _initializeTranslation();
+    _schedule();
   }
 
-  void _initializeTranslation() {
-    // Use addPostFrameCallback to ensure the UI is rendered first
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _translationInitialized) return;
+  @override
+  void didUpdateWidget(TranslationMenu oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.content != oldWidget.content ||
+        widget.contextText != oldWidget.contextText) {
+      _expanded = false;
+      _schedule();
+    }
+  }
 
-      // Debounce: Delay the translation call to ensure context has stopped updating
-      _debounceTimer?.cancel();
-      _debounceTimer = Timer(const Duration(milliseconds: 300), () {
-        if (!mounted || _translationInitialized) return;
-
-        setState(() {
-          final effectiveContextText =
-              (widget.contextText?.trim().isEmpty ?? true)
-                  ? null
-                  : widget.contextText;
-          _translationWidget = translateText(
-            widget.content,
-            contextText: effectiveContextText,
-          );
-          _translationInitialized = true;
-        });
-      });
+  // A changing selection or a pair of language changes should make one request.
+  void _schedule() {
+    _timer?.cancel();
+    _result = null;
+    _timer = Timer(const Duration(milliseconds: 300), () {
+      final result = (widget.translate ?? translateText)(widget.content,
+          contextText: widget.contextText?.trim().isNotEmpty == true
+              ? widget.contextText
+              : null);
+      setState(() => _result = result);
     });
   }
 
   @override
   void dispose() {
-    _debounceTimer?.cancel();
+    _timer?.cancel();
     super.dispose();
   }
 
-  Widget _langPicker(bool isFrom) {
-    final MenuController menuController = MenuController();
-
-    return PointerInterceptor(
-      child: MenuAnchor(
-        style: MenuStyle(
-          backgroundColor: WidgetStateProperty.all(
-            Theme.of(context).colorScheme.secondaryContainer,
-          ),
-          maximumSize: WidgetStateProperty.all(const Size(300, 300)),
-        ),
-        controller: menuController,
-        menuChildren: [
-          for (var lang in LangListEnum.values)
+  Widget _langPicker(bool from) {
+    final current = from ? Prefs().translateFrom : Prefs().translateTo;
+    return MenuAnchor(
+      style: const MenuStyle(
+        maximumSize: WidgetStatePropertyAll(Size(300, 300)),
+      ),
+      menuChildren: [
+        for (final lang in LangListEnum.values)
+          if (from || lang != LangListEnum.auto)
             PointerInterceptor(
               child: MenuItemButton(
                 onPressed: () {
-                  if (isFrom) {
+                  if (!mounted || current == lang) return;
+                  if (from) {
                     Prefs().translateFrom = lang;
                   } else {
                     Prefs().translateTo = lang;
                   }
+                  setState(_schedule);
                 },
                 child: Text(lang.getNative(context)),
               ),
             ),
-        ],
-        builder: (context, controller, child) {
-          return GestureDetector(
-            onTap: () {
-              if (controller.isOpen) {
-                controller.close();
-              } else {
-                controller.open();
-              }
-            },
-            child: Text(
-              isFrom
-                  ? Prefs().translateFrom.getNative(context)
-                  : Prefs().translateTo.getNative(context),
-            ),
-          );
-        },
+      ],
+      builder: (context, controller, child) => TextButton(
+        key: ValueKey(from ? 'selection-from' : 'selection-to'),
+        style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 6)),
+        onPressed: controller.isOpen ? controller.close : controller.open,
+        child: Text(current.getNative(context),
+            maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    // print('Building TranslationMenu');
+    final vertical = widget.axis == Axis.vertical;
+    final theme = Theme.of(context);
     return Expanded(
-      child: AnimatedSize(
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeOut,
         child: Container(
-          height: widget.axis == Axis.vertical
-              ? double.infinity
-              : (MediaQuery.sizeOf(context).height * .30).clamp(150, 300).toDouble(),
-          width: widget.axis == Axis.vertical ? 100 : double.infinity,
-          decoration: widget.decoration,
-          padding: const EdgeInsets.all(8),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  widget.content,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const Divider(height: 20),
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Show translation widget if initialized, otherwise show loading placeholder
-                    _translationWidget ??
-                        const SizedBox(
-                          height: 20,
-                          child: Center(child: Text('...')),
-                        ),
-                    const Divider(),
-                    AxisFlex(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      axis: widget.axis,
-                      children: [
-                        _langPicker(true),
-                        Transform.rotate(
-                            angle: widget.axis == Axis.horizontal ? 0 : 1.57,
-                            child: Icon(Icons.arrow_forward_ios, size: 16)),
-                        _langPicker(false),
-                        if (widget.axis == Axis.horizontal) const Spacer(),
-                      ],
-                    ),
-                  ],
-                ),
-              ],
-            ),
+      height: vertical
+          ? double.infinity
+          : (MediaQuery.sizeOf(context).height * .34)
+              .clamp(150, 320)
+              .toDouble(),
+      width: vertical ? 178 : double.infinity,
+      decoration: widget.decoration,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: SingleChildScrollView(
+          child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(children: [
+            Flexible(child: _langPicker(true)),
+            const Icon(Icons.arrow_forward, size: 16),
+            Flexible(child: _langPicker(false)),
+          ]),
+          InkWell(
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Row(children: [
+              Expanded(
+                  child: Text(widget.content,
+                      maxLines: _expanded ? null : 2,
+                      overflow: _expanded ? null : TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant))),
+              Icon(_expanded ? Icons.expand_less : Icons.expand_more,
+                  size: 18, semanticLabel: L10n.of(context).thoughtOriginal),
+            ]),
           ),
-        ),
-      ),
-    );
+          const Divider(height: 18),
+          _result ?? const LinearProgressIndicator(minHeight: 2),
+        ],
+      )),
+    ));
   }
 }

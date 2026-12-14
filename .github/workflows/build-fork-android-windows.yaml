@@ -52,6 +52,8 @@ jobs:
 
       - name: Resolve version and Flutter SDK
         id: resolve
+        env:
+          VERSION_SUFFIX: ${{ inputs.version_suffix }}
         shell: bash
         run: |
           FLUTTER_VERSION="$(tr -d '[:space:]' < .github/flutter-version)"
@@ -59,7 +61,7 @@ jobs:
           PUBSPEC_VERSION="$(echo "$PUBSPEC_RAW" | cut -d '+' -f 1)"
           PUBSPEC_BUILD="$(echo "$PUBSPEC_RAW" | awk -F'+' '{print ($2 != "" ? $2 : 1)}')"
           BUILD_NUMBER="$((PUBSPEC_BUILD + GITHUB_RUN_NUMBER))"
-          SUFFIX="$(echo "${{ inputs.version_suffix }}" | tr -cd 'A-Za-z0-9._-')"
+          SUFFIX="$(printf '%s' "$VERSION_SUFFIX" | tr -cd 'A-Za-z0-9._-')"
           if [ -n "$SUFFIX" ]; then
             VERSION="${PUBSPEC_VERSION}-${SUFFIX}"
           else
@@ -291,6 +293,7 @@ jobs:
         shell: bash
         run: |
           flutter config --enable-windows-desktop
+          sed -i "s/^version: .*/version: ${{ needs.meta.outputs.version }}+${{ needs.meta.outputs.build_number }}/" pubspec.yaml
           sed -i "1i #define MyAppVersion \"${{ needs.meta.outputs.version }}\"" scripts/compile_windows_setup-inno.iss
 
       - name: Install Inno Setup
@@ -300,6 +303,11 @@ jobs:
       - name: Build Windows app & portable zip
         shell: pwsh
         run: ./scripts/build_windows.ps1
+
+      - name: Check reading panels and library upgrades on Windows
+        shell: pwsh
+        run: |
+          flutter test --no-pub -r expanded test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart
 
       - name: Verify PDFium native library packaged in Windows build
         shell: pwsh
