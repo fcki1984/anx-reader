@@ -15,7 +15,14 @@ function lastLine(el) {
       last = node
   if (!last) return
   const range = doc.createRange()
-  range.selectNodeContents(last)
+  // A chapter can be a single paragraph spanning hundreds of pages.
+  // Measure only its final character, without splitting a surrogate pair.
+  const end = last.data.trimEnd().length
+  const trail = last.data.charCodeAt(end - 1)
+  const pair = end > 1 && trail >= 0xdc00 && trail <= 0xdfff &&
+    last.data.codePointAt(end - 2) > 0xffff
+  range.setStart(last, end - (pair ? 2 : 1))
+  range.setEnd(last, end)
   const rects = range.getClientRects()
   return rects[rects.length - 1]
 }

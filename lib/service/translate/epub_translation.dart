@@ -60,6 +60,15 @@ class EpubTranslationSession {
   bool _closed = false;
   TranslationModeEnum _aiMode = TranslationModeEnum.off;
   bool _cachedOnly = false;
+  bool _stacked = false;
+  bool get stacked => _stacked;
+
+  void setStacked(bool enabled) {
+    if (_closed || _stacked == enabled) return;
+    _stacked = enabled;
+    _save();
+  }
+
   bool get cachedOnly => _cachedOnly && isAi;
   bool get isAi => Prefs().fullTextTranslateService == TranslateService.ai;
   bool get active => mode.showsTranslation;
@@ -104,6 +113,7 @@ class EpubTranslationSession {
           final last = TranslationModeEnum.fromCode(saved['mode']);
           if (last.showsTranslation) _preferred = last;
           _wasOn = saved['aiOn'] == true;
+          _stacked = saved['stacked'] == true;
           if (isAi && saved['scope'] == _settings) {
             _resume = TranslationResume.values
                     .where((e) => e.name == saved['resume'])
@@ -127,6 +137,7 @@ class EpubTranslationSession {
         _key,
         jsonEncode({
           'mode': _preferred.code,
+          'stacked': _stacked,
           'aiOn': _wasOn,
           'scope': _settings,
           'resume': _resume.name
@@ -193,6 +204,7 @@ class EpubTranslationSession {
     mode = TranslationModeEnum.off;
     Prefs().setBookTranslationMode(bookId, TranslationModeEnum.off);
     _preferred = TranslationModeEnum.bilingual;
+    _stacked = false;
     _wasOn = false;
     _resume = TranslationResume.manual;
     await Prefs().prefs.remove(_key);

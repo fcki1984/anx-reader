@@ -71,7 +71,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
   List<BookNote>? notes;
   Map<int?, ThoughtConflict> pending = {};
   BookNote? editing, reply;
-  bool busy = false, ask = false, showQuote = false;
+  bool busy = false, ask = false;
   String? error;
   int revision = 0;
   bool scrollToLast = false;
@@ -259,6 +259,45 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
     }
   }
 
+  Widget original(String text, int lines) {
+    final colors = Theme.of(context).colorScheme;
+    final label = L10n.of(context).thoughtOriginal;
+    return Semantics(
+        button: true,
+        label: label,
+        child: InkWell(
+            onTap: () => showDialog<void>(
+                context: context,
+                builder: (context) => AlertDialog(
+                    title: Row(children: [
+                      Expanded(child: Text(label)),
+                      const CloseButton(),
+                    ]),
+                    content: SingleChildScrollView(
+                        child: SelectableText(text,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodyLarge
+                                ?.copyWith(height: 1.65))))),
+            child: Container(
+                padding: const EdgeInsetsDirectional.only(start: 9, end: 4),
+                decoration: BoxDecoration(
+                    border: BorderDirectional(
+                        start: BorderSide(width: 2, color: colors.primary))),
+                child: Row(children: [
+                  Expanded(
+                      child: Text(text,
+                          maxLines: lines,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.copyWith(color: colors.onSurfaceVariant))),
+                  Icon(Icons.open_in_full,
+                      size: 15, color: colors.onSurfaceVariant),
+                ]))));
+  }
+
   Widget item(BookNote note, L10n l, ColorScheme colors) {
     final when = (note.createTime ?? note.updateTime).toLocal();
     final parent = note.replyTo == null
@@ -347,11 +386,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                             value: 'delete', child: Text(l.commonDelete)),
                       ])
           ]),
-          if (note.cfi != cfi)
-            Text(note.content,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13)),
+          if (note.cfi != cfi) original(note.content, 2),
           if (parent != null)
             Text('↳ ${ReadingQuestion.text(parent)}',
                 maxLines: 1,
@@ -430,25 +465,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                                 })),
                 const CloseButton()
               ]),
-            if (!compact)
-              InkWell(
-                  onTap: () => setState(() => showQuote = !showQuote),
-                  child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.only(left: 9, right: 8),
-                      decoration: BoxDecoration(
-                          border: Border(
-                              left:
-                                  BorderSide(width: 2, color: colors.primary))),
-                      child: Text(widget.quote.selectedText!,
-                          maxLines: showQuote
-                              ? (constraints.maxHeight > 350 + line * 5 ? 4 : 2)
-                              : 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodyMedium
-                              ?.copyWith(color: colors.onSurfaceVariant)))),
+            if (!compact) original(widget.quote.selectedText!, 1),
             Expanded(
                 child: list == null
                     ? const Center(child: CircularProgressIndicator())

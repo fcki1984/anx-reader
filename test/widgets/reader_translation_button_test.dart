@@ -136,4 +136,68 @@ void main() {
     expect(EpubTranslationSession(2).running, isFalse);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('phone quick row remembers a split without starting translation',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    final session = EpubTranslationSession(1);
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      home: StatefulBuilder(
+          builder: (context, redraw) => Scaffold(
+                bottomNavigationBar: ReaderTranslationButton(
+                    book: Book.mock(),
+                    session: session,
+                    quickRow: true,
+                    onChanged: ({bool resetCache = false}) => redraw(() {})),
+              )),
+    ));
+    await tester.pumpAndSettle();
+    final l = L10n.of(tester.element(find.byType(ReaderTranslationButton)));
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    final go = find.byKey(const ValueKey('reader-translate'));
+    final settings = find.byKey(const ValueKey('reader-translate-options'));
+    final split = find.byKey(const ValueKey('reader-stacked'));
+    await tap(settings);
+    await tap(find.byType(ChoiceChip).last);
+    await tap(split);
+    expect(session.stacked, isTrue);
+    expect(session.active, isFalse);
+    expect(EpubTranslationSession(1).stacked, isTrue);
+    expect(EpubTranslationSession(2).stacked, isFalse);
+    await tester.drag(find.byType(ListView), const Offset(0, 600));
+    await tester.pumpAndSettle();
+    await tap(find.byType(CloseButton));
+    expect(find.text(l.parallelStackedShort), findsOneWidget);
+    await tap(go);
+    expect(session.mode, TranslationModeEnum.parallel);
+    await tap(settings);
+    await tap(split);
+    expect(session.stacked, isFalse);
+    await tap(split);
+    await tap(find.text(l.commonCancel));
+    expect(session.stacked, isFalse);
+    await tap(split);
+    await tap(find.text(l.commonConfirm));
+    expect(session.stacked, isTrue);
+    await tester.drag(find.byType(ListView), const Offset(0, 600));
+    await tester.pumpAndSettle();
+    await tap(find.byType(CloseButton));
+    await tap(go);
+    expect(session.active, isFalse);
+    await session.reset();
+    expect(EpubTranslationSession(1).stacked, isFalse);
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -1269,6 +1269,8 @@ export class Paginator extends HTMLElement {
     this.#doRelocate(reason)
   }
   #doRelocate(reason) {
+    // A scroll frame can outlive the previous chapter during a page turn.
+    if (!this.#view?.document?.body) return
     const range = this.#getVisibleRange()
     // don't set new anchor if relocation was to scroll to anchor
     if (reason !== 'anchor') this.#anchor = range

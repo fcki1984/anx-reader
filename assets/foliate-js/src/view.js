@@ -361,6 +361,7 @@ export class View extends HTMLElement {
       }
 
       if (this.#parallel?.wide) clientX *= 2
+      if (this.#parallel?.stacked) clientY *= this.clientHeight / this.renderer.clientHeight
       this.#emit('click-view', { x: clientX, y: clientY })
     })
     this.renderer.addEventListener('click', e => {
@@ -683,8 +684,10 @@ export class View extends HTMLElement {
       this.#parallel = null
     }
     const result = this.#translator.setTranslationMode(mode, resetCache)
-    if (mode === TranslationMode.PARALLEL)
+    if (mode === TranslationMode.PARALLEL) {
       this.#parallel ??= new ParallelReader(this, this.#translator, this.#parallelOptions)
+      if (options) this.#parallel.setStacked(options.stacked === true)
+    }
     return result.then(() => this.#thoughts?.relocate())
   }
   

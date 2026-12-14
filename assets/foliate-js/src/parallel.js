@@ -5,6 +5,14 @@ import { Overlayer } from './overlayer.js'
 const css = `
 :host { display: block; position: relative; height: 100%; }
 foliate-paginator[parallel] { width: 50%; }
+foliate-paginator[stacked] { height: 54%; }
+#anx-parallel.stacked {
+  inset:54% 0 0; border-width:1px 0 0; padding:0 clamp(10px, 3vw, 22px) var(--bottom);
+}
+.stacked header { font-size: 13px; }
+.stacked main { padding-bottom: 4px; }
+#anx-parallel.stacked main button[aria-current="true"] { background: rgba(57,175,141,.15);
+  box-shadow: inset 3px 0 #39a48a; }
 #anx-parallel {
   position: absolute; z-index: 3; box-sizing: border-box;
   overflow: hidden; display: flex; flex-direction: column;
@@ -16,11 +24,11 @@ foliate-paginator[parallel] { width: 50%; }
   inset: 0 0 0 50%; padding: var(--top) clamp(10px, 2vw, 36px) var(--bottom);
   border-width: 0 0 0 1px;
 }
-#anx-parallel:not(.wide) {
+#anx-parallel:not(.wide):not(.stacked) {
   left: 12px; right: 12px; bottom: var(--bottom); max-height: 42%;
   padding: 2px 12px 10px; border-radius: 18px; box-shadow: 0 5px 26px #0002;
 }
-#anx-parallel.above:not(.wide) { top: var(--top); bottom: auto }
+#anx-parallel.above:not(.wide):not(.stacked) { top: var(--top); bottom: auto }
 header { display: flex; align-items: center; flex-shrink: 0; padding-left: 9px;
   font: 600 14px/1.3 system-ui, sans-serif; letter-spacing: .04em; }
 header span { flex: 1; opacity: .78 }
@@ -56,6 +64,14 @@ export class ParallelReader {
   #cache = new Map()
   #pending = new Set()
   wide = false
+  stacked = false
+  get split() { return this.stacked || this.wide }
+
+  setStacked(enabled) {
+    if (enabled === this.options.stacked) return
+    this.options = { ...this.options, stacked: enabled }
+    this.#layout()
+  }
 
   constructor(view, translator, options = {}) {
     this.#view = view
@@ -73,7 +89,10 @@ export class ParallelReader {
     menu.onclick = () => window.flutter_inappwebview.callHandler('parallelMenu')
     this.#close.textContent = '×'
     this.#close.setAttribute('aria-label', options.close ?? 'Close')
-    this.#close.onclick = () => this.#clear()
+    this.#close.onclick = () => {
+      if (this.stacked) window.flutter_inappwebview.callHandler('parallelReturnTap')
+      else this.#clear()
+    }
     header.append(title, menu, this.#close)
     this.#panel.append(header, this.#list)
     view.shadowRoot.append(this.#style, this.#panel)
@@ -84,12 +103,18 @@ export class ParallelReader {
   #layout() {
     const { clientWidth: width, clientHeight: height, renderer } = this.#view
     const wide = !this.#view.isFixedLayout && width >= 600 && (width > height || width >= 800)
-    if (this.wide !== wide) {
+    const stacked = !wide && !this.#view.isFixedLayout && this.options.stacked === true
+    if (this.wide !== wide || this.stacked !== stacked) {
+      this.stacked = stacked
+      renderer.toggleAttribute('stacked', stacked)
+      this.#panel.classList.toggle('stacked', stacked)
+      this.#panel.classList.remove('above')
+      this.#close.setAttribute('aria-label', stacked ? this.options.returnTap ?? 'Tap to translate' : this.options.close ?? 'Close')
       this.wide = wide
       renderer.toggleAttribute('parallel', wide)
       this.#panel.classList.toggle('wide', wide)
       this.#close.hidden = wide
-      if (!wide && !this.#selected) this.#clear()
+      if (!this.split && !this.#selected) this.#clear()
       // Keep the passage that was being inspected on screen during reflow.
       if (this.#selected?.range.startContainer.isConnected && !renderer.scrolled)
         renderer.scrollToAnchor(this.#selected.range)
@@ -108,7 +133,7 @@ export class ParallelReader {
     style.backgroundColor = background.startsWith('#') ? background.slice(0, 7) : background
     for (const edge of ['top', 'bottom']) {
       const px = parseFloat(renderer.getAttribute(edge + '-margin')) || 0
-      style.setProperty('--' + edge, Math.max(this.wide ? 6 : 12, px) + 'px')
+      style.setProperty('--' + edge, Math.max(this.split ? 6 : 12, px) + 'px')
     }
   }
 
@@ -126,7 +151,7 @@ export class ParallelReader {
     this.#timer = setTimeout(() => {
       this.#timer = null
       const { renderer, lastLocation } = this.#view
-      if (!this.wide) {
+      if (!this.split) {
         const doc = this.#selected?.range.startContainer.ownerDocument
         if (!doc) return
         if (!doc.defaultView?.frameElement ||
@@ -162,7 +187,7 @@ export class ParallelReader {
     for (const entry of sentenceRanges(paragraph)) {
       if (!Array.from(entry.range.getClientRects()).some(r =>
         clientX >= r.left && clientX < r.right && clientY >= r.top && clientY < r.bottom)) continue
-      if (this.wide) {
+      if (this.split) {
         const match = this.#entries.find(item => same(item, entry))
         if (match) this.#select(match)
         else {
@@ -214,7 +239,7 @@ export class ParallelReader {
     this.#overlayer = this.#view.renderer.getContents().find(x => x.doc === doc)?.overlayer
     this.#overlayer?.add(key, entry.range, Overlayer.highlight, { color: '#46c4a0', interactive: false })
     entry.button.setAttribute('aria-current', 'true')
-    if (this.wide) {
+    if (this.split) {
       const rect = entry.button.getBoundingClientRect(), list = this.#list.getBoundingClientRect()
       if (rect.top < list.top || rect.bottom > list.bottom)
         this.#list.scrollTop += rect.top - list.top - 8
@@ -241,7 +266,7 @@ export class ParallelReader {
   #pump() {
     // At most one page batch in flight. If the reader turns the page while
     // waiting, the next batch comes from the new page, not the old queue.
-    if (this.#pending.size || (this.#timer && (this.wide || this.#entries.length > 1))) return
+    if (this.#pending.size || (this.#timer && (this.split || this.#entries.length > 1))) return
     const missing = this.#entries.filter(e => !this.#cache.has(e.text))
     if (missing.length) this.#request(missing.slice(0, 8))
   }
@@ -290,5 +315,6 @@ export class ParallelReader {
     this.#panel.remove()
     this.#style.remove()
     this.#view.renderer.removeAttribute('parallel')
+    this.#view.renderer.removeAttribute('stacked')
   }
 }

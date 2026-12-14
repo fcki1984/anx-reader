@@ -157,6 +157,15 @@ void main() {
     await open();
     expect(find.byType(ReaderPanel), findsOneWidget);
     expect(tester.getSize(find.byType(ThoughtSheet)).height, lessThan(390));
+    await tester.tap(find.byIcon(Icons.open_in_full));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(
+        find.byWidgetPredicate(
+            (w) => w is SelectableText && w.data == quote.selectedText),
+        findsOneWidget);
+    await tester.tap(find.byType(CloseButton).last);
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('reader-panel-grip')));
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(ThoughtSheet)).height, greaterThan(650));

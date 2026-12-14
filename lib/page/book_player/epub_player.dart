@@ -174,6 +174,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     final options = mode == TranslationModeEnum.parallel
         ? {
             'title': l.parallelTranslation,
+            'stacked': _translation.stacked,
+            'returnTap': l.parallelReturnTap,
             'loading': l.parallelLoading,
             'retry': l.parallelRetry,
             'uncached': l.parallelUncached,
@@ -1004,6 +1006,15 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
         }
         widget.updateParent();
         setState(() {});
+      },
+    );
+    controller.addJavaScriptHandler(
+      handlerName: 'parallelReturnTap',
+      callback: (_) {
+        if (mounted && _translation.mode == TranslationModeEnum.parallel) {
+          _translation.setStacked(false);
+          applyTranslation();
+        }
       },
     );
     controller.addJavaScriptHandler(

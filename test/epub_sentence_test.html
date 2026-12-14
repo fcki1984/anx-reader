@@ -204,6 +204,23 @@ async function parallel(view, doc, mixed, original, second, resolve) {
   check(current() === '译 乙！', 'select original')
   view.style.width = '320px'
   await until(() => rows().length === 1 && current() === '译 乙！', 'return to compact at the corresponding sentence')
+  await view.setTranslationMode('parallel', false, { ...labels, stacked: true })
+  await until(() => panel.classList.contains('stacked') && rows().length > 2, 'stacked phone translations')
+  const bounds = view.renderer.getBoundingClientRect()
+  check(Math.abs(bounds.height - view.clientHeight * .54) < 1 &&
+    Math.abs(panel.getBoundingClientRect().top - bounds.bottom) < 1, 'source and translations do not overlap')
+  check(current() === '译 乙！', 'keep active sentence in stacked view')
+  rows()[0].click()
+  check(current() === '译 甲😀。', 'select stacked translation')
+  click(resolve(second))
+  check(current() === '译 乙！', 'select stacked original')
+  view.style.width = '900px'
+  await until(() => panel.classList.contains('wide') && view.renderer.clientWidth === 450, 'stacked to wide')
+  view.style.width = '320px'
+  await until(() => panel.classList.contains('stacked') && current() === '译 乙！', 'return to stacked')
+  check(doc.body.innerHTML === original && resolve(second).toString() === '乙！', 'stacked keeps original CFI')
+  await view.setTranslationMode('parallel',false,{ ...labels,stacked:false })
+  await until(() => rows().length === 1 && view.renderer.clientHeight === view.clientHeight, 'return to tap mode')
   await view.setTranslationMode('off')
   check(!view.shadowRoot.querySelector('#anx-parallel') && doc.body.innerHTML === original, 'remove parallel pane')
   await view.setTranslationMode('parallel', true, { ...labels, cachedOnly: true })
@@ -248,6 +265,29 @@ async function parallel(view, doc, mixed, original, second, resolve) {
   view.style.width = '320px'
   await until(() => panel.hidden, 'no floating sheet without a selected sentence')
   await view.setTranslationMode('off')
+  view.renderer.setAttribute('flow', 'paginated')
+  await view.goTo(0)
+  await wait(250)
+  const { doc: longDoc } = view.renderer.getContents()[0]
+  const long = longDoc.querySelector('p')
+  long.textContent = '这一段跨过好几页。'.repeat(160) + '末句。'
+  await wait(350)
+  const start = longDoc.createRange()
+  start.setStart(long.firstChild, 0)
+  start.setEnd(long.firstChild, 4)
+  const end = longDoc.createRange()
+  end.setStart(long.firstChild, long.textContent.length - 3)
+  end.setEnd(long.firstChild, long.textContent.length)
+  const cfi = view.getCFI(0, start)
+  const last = view.getCFI(0, end)
+  const marker = () => view.shadowRoot.querySelector('#anx-thoughts button')
+  view.setThoughtCounts({ [cfi]: 1, [last]: 2 }, '想法')
+  await wait(170)
+  check(!marker(), 'no duplicate marker at beginning of split paragraph')
+  await view.renderer.scrollToAnchor(end)
+  await until(() => marker()?.textContent === '3', 'one marker at the end of a long paragraph')
+  check(view.thoughtAnchors(last).includes(cfi), 'same group across pages')
+  view.setThoughtCounts({}, '想法')
 }
 
 async function race() {

@@ -16,9 +16,11 @@ import 'package:pointer_interceptor/pointer_interceptor.dart';
 class ReaderTranslationButton extends StatelessWidget {
   const ReaderTranslationButton(
       {super.key,
+      this.quickRow = false,
       required this.book,
       required this.session,
       required this.onChanged});
+  final bool quickRow;
   final Book book;
   final EpubTranslationSession session;
   final void Function({bool resetCache}) onChanged;
@@ -62,7 +64,43 @@ class ReaderTranslationButton extends StatelessWidget {
     final l = L10n.of(context);
     final colors = Theme.of(context).colorScheme;
     final selected = session.active;
-    final label = modes(l)[session.preferred]!;
+    final size = MediaQuery.sizeOf(context);
+    final stacked = session.preferred == TranslationModeEnum.parallel &&
+        session.stacked &&
+        !(size.width >= 600 && (size.width > size.height || size.width >= 800));
+    final label =
+        stacked ? l.parallelStackedShort : modes(l)[session.preferred]!;
+    if (quickRow) {
+      return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Row(children: [
+            Expanded(
+                child: TextButton.icon(
+                    key: const ValueKey('reader-translate'),
+                    icon: Icon(
+                        session.running
+                            ? Icons.pause_circle_outline
+                            : Icons.translate,
+                        size: 20),
+                    label: Text(action(l),
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    onPressed: () => toggle(context))),
+            const SizedBox(height: 24, child: VerticalDivider()),
+            Expanded(
+                child: TextButton(
+                    key: const ValueKey('reader-translate-options'),
+                    onPressed: () => showOptions(context),
+                    child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Flexible(
+                              child: Text(label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis)),
+                          const Icon(Icons.expand_more, size: 19),
+                        ]))),
+          ]));
+    }
     return Row(mainAxisSize: MainAxisSize.min, children: [
       IconButton(
         key: const ValueKey('reader-translate'),
@@ -142,13 +180,50 @@ class ReaderTranslationButton extends StatelessWidget {
                                     }),
                             ]),
                             if (session.preferred ==
-                                TranslationModeEnum.parallel)
-                              Padding(
-                                  padding: const EdgeInsets.only(top: 6),
-                                  child: Text(l.parallelBilingualHint,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall)),
+                                TranslationModeEnum.parallel) ...[
+                              if (!session.stacked)
+                                Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: Text(l.parallelBilingualHint,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall)),
+                              SwitchListTile.adaptive(
+                                key: const ValueKey('reader-stacked'),
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(l.parallelStacked),
+                                subtitle: Text(l.parallelStackedHint),
+                                value: session.stacked,
+                                onChanged: (enabled) async {
+                                  if (enabled && session.running) {
+                                    final yes = await showDialog<bool>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                                scrollable: true,
+                                                title: Text(l.parallelStacked),
+                                                content:
+                                                    Text(l.parallelStackedHint),
+                                                actions: [
+                                                  TextButton(
+                                                      onPressed: () =>
+                                                          Navigator.pop(
+                                                              ctx, false),
+                                                      child:
+                                                          Text(l.commonCancel)),
+                                                  FilledButton(
+                                                      onPressed: () =>
+                                                          Navigator.pop(
+                                                              ctx, true),
+                                                      child:
+                                                          Text(l.commonConfirm))
+                                                ]));
+                                    if (!context.mounted || yes != true) return;
+                                  }
+                                  session.setStacked(enabled);
+                                  refresh();
+                                },
+                              ),
+                            ],
                             const SizedBox(height: 8),
                             FilledButton.icon(
                                 icon: Icon(session.running

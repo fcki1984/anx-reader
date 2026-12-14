@@ -52,6 +52,7 @@ Stream<String> aiGenerateStream(
   bool regenerate = false,
   bool Function()? isCurrent,
   bool useAgent = false,
+  bool includeReadingPreferences = true,
   WidgetRef? ref,
   CancelableLangchainRunner? runner,
 }) async* {
@@ -89,7 +90,8 @@ Stream<String> aiGenerateStream(
   );
   final pipeline =
       registry.resolveByProtocol(provider.protocol, config, useAgent: useAgent);
-  final reading = !useAgent &&
+  final reading = includeReadingPreferences &&
+      !useAgent &&
       explicitProvider == null &&
       const {AiScenario.book, AiScenario.inline, AiScenario.summary}
           .contains(scenario);

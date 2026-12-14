@@ -66,6 +66,7 @@ bool _localOnly(String key) =>
     key.startsWith('localEpubTranslation.') ||
     key.startsWith('localThoughtDraft.') ||
     key.startsWith('localReadingMemory.') ||
+    key.startsWith('localReadingSkill.') ||
     key.startsWith('localBookChapter.');
 const String _prefsBackupEntryTypeKey = 'type';
 const String _prefsBackupEntryValueKey = 'value';

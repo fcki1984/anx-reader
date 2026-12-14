@@ -871,7 +871,9 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     final l = L10n.of(context);
     final player = epubPlayerKey.currentState;
     final canAsk = EnvVar.enableAIFeature && BookIndex.supports(_book);
-    final compact = MediaQuery.sizeOf(context).width < 365;
+    final size = MediaQuery.sizeOf(context);
+    final compact = size.width < 365;
+    final bottomTranslation = size.width < 600 && size.height >= 440;
     final bookmarkIcon =
         Icon(bookmarkExists ? Icons.bookmark : Icons.bookmark_border);
     void bookmark() {
@@ -952,7 +954,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                   ),
                   titleSpacing: 4,
                   actions: [
-                    if (player != null)
+                    if (player != null && !bottomTranslation)
                       ReaderTranslationButton(
                           book: _book,
                           session: player.translation,
@@ -1053,6 +1055,16 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                                     onPrevious: player.prevChapter,
                                     onNext: player.nextChapter,
                                     onSeek: player.goToPercentage,
+                                  ),
+                                if (bottomTranslation &&
+                                    !hasContent &&
+                                    player != null &&
+                                    !bottomBarOffstage)
+                                  ReaderTranslationButton(
+                                    quickRow: true,
+                                    book: _book,
+                                    session: player.translation,
+                                    onChanged: player.applyTranslation,
                                   ),
                                 Row(children: [
                                   tool(
