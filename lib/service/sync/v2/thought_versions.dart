@@ -6,12 +6,19 @@ import 'package:anx_reader/service/sync/v2/hlc.dart';
 /// A device may supersede only the revisions it actually saw. Keep at most
 /// one clock per former writer, without retaining superseded text.
 class ThoughtVersions {
-  ThoughtVersions._(this.heads, this.seen);
+  ThoughtVersions._(this.heads, this.seen, [this._unversioned = const {}]);
+
+  // A legacy peer can concatenate two notes without changing the winning
+  // revision. Keep track of such unverified copies through intermediate merges.
+  final Set<HlcTimestamp> _unversioned;
   final Map<HlcTimestamp, String?> heads;
   final Map<String, HlcTimestamp> seen;
 
   factory ThoughtVersions.initial(HlcTimestamp stamp, String? text) =>
       ThoughtVersions._({stamp: text}, {});
+
+  factory ThoughtVersions.unversioned(HlcTimestamp stamp, String? text) =>
+      ThoughtVersions._({stamp: text}, {}, {stamp});
 
   bool get pending => heads.values.toSet().length > 1;
   bool get deleted => heads.values.every((v) => v == null);
@@ -41,27 +48,43 @@ class ThoughtVersions {
       _observe(past, stamp);
     }
     final active = <HlcTimestamp, String?>{};
-    for (final source in [heads, other.heads]) {
-      for (final entry in source.entries) {
+    final unversioned = <HlcTimestamp>{};
+    for (final source in [this, other]) {
+      for (final entry in source.heads.entries) {
         final stamp = entry.key;
         final removed = past[stamp.nodeId];
         if (removed != null && removed >= stamp) continue;
-        // A pre-upgrade peer can relay the same timestamp without the new
-        // fields. Give identical dots a stable value independent of order.
-        if (!active.containsKey(stamp) ||
-            (entry.value ?? '').compareTo(active[stamp] ?? '') > 0) {
-          active[stamp] = entry.value;
+        final fallback = source._unversioned.contains(stamp);
+        if (active.containsKey(stamp)) {
+          // Only break ties for the very same revision. Distinct offline
+          // writes, including deletions, still require normal conflict review.
+          if (fallback != unversioned.contains(stamp)) {
+            if (fallback) continue;
+          } else if ((entry.value ?? '').compareTo(active[stamp] ?? '') <= 0) {
+            continue;
+          }
+        }
+        active[stamp] = entry.value;
+        if (fallback) {
+          unversioned.add(stamp);
+        } else {
+          unversioned.remove(stamp);
         }
       }
     }
     if (active.isEmpty) {
       throw const FormatException('Inconsistent thought history');
     }
-    return ThoughtVersions._(active, past);
+    return ThoughtVersions._(active, past, unversioned);
   }
 
   Map<String, dynamic> toJson() => {
         'heads': {for (final stamp in ordered) stamp.encode(): heads[stamp]},
+        if (_unversioned.isNotEmpty)
+          'unversioned': [
+            for (final s in ordered)
+              if (_unversioned.contains(s)) s.encode()
+          ],
         'seen': (seen.values.toList()..sort()).map((s) => s.encode()).toList(),
       };
 
@@ -77,6 +100,11 @@ class ThoughtVersions {
       _observe(seen, HlcTimestamp.parse(raw as String));
     }
     if (heads.isEmpty) throw const FormatException('Missing thought versions');
-    return ThoughtVersions._(heads, seen);
+    final unversioned = <HlcTimestamp>{
+      for (final raw in json['unversioned'] as List? ?? const [])
+        HlcTimestamp.parse(raw as String),
+    };
+    return ThoughtVersions._(
+        heads, seen, unversioned.intersection(heads.keys.toSet()));
   }
 }

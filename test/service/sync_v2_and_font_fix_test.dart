@@ -710,6 +710,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       'keep',
       'same',
       'during',
+      'legacy relay',
       'both'
     ]) {
       test(
@@ -761,13 +762,55 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         }
 
         // An ordinary sequential replacement must not restore the old wording.
-        await edit(b, 'new base');
+        await edit(b, 'revised');
         await cycle();
         await cycle();
         for (final db in [a, b]) {
           expect(
-              (await db.query('tb_notes')).single['reader_note'], 'new base');
+              (await db.query('tb_notes')).single['reader_note'], 'revised');
           expect(await ThoughtConflicts.list(db), isEmpty);
+        }
+        if (scenario == 'legacy relay') {
+          // A cached 1.19.5 peer can combine old and revised text while retaining
+          // the newer writer's exact stamp and dropping thoughtVersions.
+          final source = server.files.entries
+              .firstWhere((e) => e.key.endsWith('/state.json'));
+          final payload =
+              jsonDecode(utf8.decode(source.value)) as Map<String, dynamic>;
+          final note = (payload['notes'] as Map).values.single as Map;
+          expect(note.remove('thoughtVersions'), isNotNull);
+          note['readerNote'] = 'revised\n---\nbase';
+          payload['deviceId'] = 'legacy';
+          const root = 'anx/sync_v2/devices/legacy';
+          await server.writeBytes('$root/state.json',
+              Uint8List.fromList(utf8.encode(jsonEncode(payload))));
+          await server.writeBytes(
+              '$root/manifest.json',
+              Uint8List.fromList(utf8.encode(jsonEncode({
+                'deviceId': 'legacy',
+                'stateHash':
+                    DeviceStateSnapshot.fromJson(payload).computeSemanticHash(),
+              }))));
+          await cycle();
+          await cycle();
+          for (final db in [a, b]) {
+            expect(
+                (await db.query('tb_notes')).single['reader_note'], 'revised');
+            expect(await ThoughtConflicts.list(db), isEmpty);
+          }
+          await a.delete('tb_notes');
+          server.offline = true;
+          expect((await run(a, ma)).success, isFalse);
+          expect(await a.query('tb_notes'), isEmpty);
+          server.offline = false;
+          await cycle();
+          await cycle();
+          for (final db in [a, b]) {
+            expect(await db.query('tb_notes'), isEmpty);
+            expect(await ThoughtConflicts.list(db), isEmpty);
+          }
+          expect((await run(b, mb)).remoteStateUploaded, isFalse);
+          return;
         }
         final deletion = scenario == 'delete' || scenario == 'keep';
         if (deletion) {
@@ -1638,6 +1681,72 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       } finally {
         await metaA.close();
         await DBHelper.close();
+      }
+    });
+
+    test('A stale Calibre mirror cannot revive deleted thoughts or undo edits',
+        () async {
+      final dir = Directory(p.join(testDocumentsPathOverride!, 'databases'))
+        ..createSync(recursive: true);
+      await DBHelper.close();
+      final db = await DBHelper().initDB();
+      final meta = SyncMetaStore(dbPathOverride: p.join(dir.path, 'meta.db'));
+      addTearDown(DBHelper.close);
+      addTearDown(meta.close);
+      final engine = SyncV2Engine(metaStore: meta);
+      Future<SyncV2RunResult> sync() async {
+        final result = await engine.runMetadataSync(
+            client: server,
+            localDb: db,
+            options: const SyncV2Options(
+                forceCalibreRead: true, computeMissingMd5: false));
+        expect(result.success, isTrue, reason: result.errorMessage);
+        return result;
+      }
+
+      final id = await _insertBookRow(db,
+          title: 'Mirror', filePath: 'file/mirror.epub');
+      final ts = DateTime.now().toIso8601String();
+      for (final type in [
+        'thought:v1:user:1',
+        'thought:v1:user:2',
+        'highlight'
+      ]) {
+        await db.insert('tb_notes', {
+          'book_id': id,
+          'content': 'sample',
+          'chapter': 'Chapter',
+          'cfi': 'epubcfi(/6/2!/4/2:5)',
+          'type': type,
+          'color': '408675',
+          'reader_note': 'initial',
+          'create_time': ts,
+          'update_time': ts,
+        });
+      }
+      final path = CalibreDbBridge.remoteDbPath;
+      expect((await sync()).calibreBridgePushed, isTrue);
+      final stale = await server.readBytes(path);
+      await db.delete('tb_notes',
+          where: 'type = ?', whereArgs: ['thought:v1:user:1']);
+      await db.update('tb_notes', {'reader_note': 'new'},
+          where: 'type = ?', whereArgs: ['thought:v1:user:2']);
+      expect((await sync()).calibreBridgePushed, isTrue);
+      await server.writeBytes(path, stale!);
+      final repaired = await sync();
+      expect(repaired.calibreBridgeImported, 0);
+      expect(repaired.calibreBridgePushed, isTrue);
+      expect((await sync()).calibreBridgePushed, isFalse);
+      final copy = File(p.join(tempRoot.path, 'verified-mirror.db'));
+      await copy.writeAsBytes((await server.readBytes(path))!);
+      final remote = await databaseFactoryFfi.openDatabase(copy.path,
+          options: OpenDatabaseOptions(singleInstance: false, readOnly: true));
+      addTearDown(remote.close);
+      for (final source in [db, remote]) {
+        final rows = await source.query('tb_notes');
+        expect({for (final row in rows) row['type']: row['reader_note']},
+            {'thought:v1:user:2': 'new', 'highlight': 'initial'});
+        expect(await ThoughtConflicts.list(source), isEmpty);
       }
     });
 

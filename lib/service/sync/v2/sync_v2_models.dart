@@ -270,7 +270,7 @@ class SyncNoteRecord {
   bool get isThought => type.startsWith(BookNote.thoughtPrefix);
   ThoughtVersions get history =>
       versions ??
-      ThoughtVersions.initial(
+      ThoughtVersions.unversioned(
           isDeleted ? deleteHlc : readerNoteHlc, isDeleted ? null : readerNote);
 
   SyncNoteRecord withHistory(ThoughtVersions history) {
