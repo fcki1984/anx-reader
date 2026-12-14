@@ -62,6 +62,7 @@ bool _localOnly(String key) =>
     key.startsWith(localChatSummaryPrefix) ||
     key.startsWith(localChatBudgetPrefix) ||
     key.startsWith('localVectorCloud.') ||
+    key.startsWith('localReadingImage.') ||
     key.startsWith('localBookGlossary.') ||
     key.startsWith('localEpubTranslation.') ||
     key.startsWith('localThoughtDraft.') ||
@@ -312,8 +313,26 @@ class Prefs extends ChangeNotifier {
     selectReadingBackground(paper.colors(dark), selected, automatic: automatic);
   }
 
+  // An image's day and night files can have independently chosen ink.
+  // Refer to the editable pair so changes to it also apply on reselection.
+  int? imageColorId(String path) => prefs.getInt('localReadingImage.$path');
+
+  void setImageColorId(String path, int? id) {
+    final key = 'localReadingImage.$path';
+    if (id == null) {
+      prefs.remove(key);
+    } else {
+      prefs.setInt(key, id);
+    }
+  }
+
   void selectCustomColors(ReadTheme colors) {
     final image = bgimg;
+    if (image.type != BgimgType.none && !ReadingPaper.isTexture(image)) {
+      final night = image.selectedMode == BgimgThemeMode.night;
+      setImageColorId(
+          night ? image.nightPath ?? image.path : image.path, colors.id);
+    }
     selectReadingBackground(
         colors, ReadingPaper.isTexture(image) ? ReadingPaper.plain : image,
         automatic: false);

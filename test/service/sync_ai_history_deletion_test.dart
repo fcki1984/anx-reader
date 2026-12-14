@@ -125,16 +125,243 @@ void main() {
   Future<List<String>> localIds() async =>
       (await AiHistoryStore.readHistory()).map((e) => e.id).toList();
 
-  test('a local summary never syncs and is pruned with a removed chat', () async {
+  Future<AiChatHistoryEntry> prime() async {
+    final entry = _entry('shared', 10).copyWith(messages: [
+      ChatMessage.humanText('Question'),
+      ChatMessage.ai('Seen'),
+    ]);
+    await AiHistoryStore.upsertEntry(entry);
+    for (final id in ['a', 'b', 'a', 'b']) {
+      await sync(id);
+    }
+    return entry;
+  }
+
+  for (final delta in [-1, 0, 1]) {
+    for (final first in ['a', 'b']) {
+      test('deleted vs offline continuation: delta $delta, $first first',
+          () async {
+        final entry = await prime();
+        await AiHistoryStore.removeEntry('shared');
+        final ts = jsonDecode(
+                prefs['b']!.getString(pendingAiHistoryDeletesKey)!)['shared']
+            as int;
+        select('a');
+        await AiHistoryStore.upsertEntry(
+            entry.copyWith(updatedAt: ts + delta, messages: [
+          ...entry.messages,
+          ChatMessage.humanText('Question'),
+          ChatMessage.ai('Unseen'),
+        ]));
+        server.offline = true;
+        await expectLater(sync(first), throwsA(isA<SocketException>()));
+        server.offline = false;
+        if (first == 'a') await sync('a');
+        await sync('b');
+        expect(await localIds(), isEmpty);
+        expect(await AiHistoryStore.readPendingReviews(), isEmpty);
+        server.failUpload = true;
+        await expectLater(sync('a'), throwsA(isA<SocketException>()));
+        expect(
+            (await AiHistoryStore.readHistory()).single.messages, hasLength(4));
+        server.failUpload = false;
+        for (final id in ['a', 'b', 'a', 'b', 'a', 'b']) {
+          await sync(id);
+          expect(await localIds(), isEmpty);
+          expect(server.ids(id), isEmpty);
+          expect(jsonEncode(server.payload(id)), isNot(contains('Unseen')));
+        }
+        await stores['a']!.close();
+        select('a');
+        final review = (await AiHistoryStore.readPendingReviews()).single;
+        expect(review.id, isNot(entry.id));
+        expect(review.customTitle, isNull);
+        expect(review.messages.map((e) => e.contentAsString),
+            ['Question', 'Unseen']);
+        final saved = await AiHistoryStore.resolvePendingReview(review.id,
+            keep: delta != 0);
+        expect(saved?.id, delta == 0 ? isNull : review.id);
+        expect(await AiHistoryStore.readPendingReviews(), isEmpty);
+        await expectLater(
+            AiHistoryStore.resolvePendingReview(review.id, keep: true),
+            throwsStateError);
+        for (final id in ['a', 'b', 'a', 'b']) {
+          await sync(id);
+          expect(await localIds(), [if (delta != 0) review.id]);
+          expect(jsonEncode(server.payload(id)), isNot(contains('Seen')));
+          expect(await AiHistoryStore.readPendingReviews(), isEmpty);
+        }
+      });
+    }
+  }
+
+  test('rename alone cannot revive or quarantine an old chat', () async {
+    await prime();
+    await AiHistoryStore.clear();
+    await sync('b');
+    select('a');
+    await AiHistoryStore.renameEntry('shared', 'Different title');
+    await sync('a');
+    expect(await localIds(), isEmpty);
+    expect(await AiHistoryStore.readPendingReviews(), isEmpty);
+  });
+
+  test('a late third peer isolates only its unobserved branch and draft',
+      () async {
+    final entry = await prime();
+    stores['c'] = SyncMetaStore(dbPathOverride: '${root.path}/c.db');
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    prefs['c'] = Prefs().prefs;
+    await sync('c');
+    await AiHistoryStore.upsertEntry(
+        entry.copyWith(updatedAt: 12, completed: false, messages: [
+      ...entry.messages,
+      ChatMessage.humanText('Draft question'),
+      ChatMessage.ai('unfinished'),
+    ]));
+    select('b');
+    await AiHistoryStore.removeEntry(entry.id);
+    await sync('b');
+    await sync('a');
+    await sync('c');
+    final review = (await AiHistoryStore.readPendingReviews()).single;
+    expect(review.completed, isFalse);
+    expect(review.messages.map((m) => m.contentAsString),
+        ['Draft question', 'unfinished']);
+    await AiHistoryStore.upsertEntry(entry.copyWith(updatedAt: 13, messages: [
+      ...entry.messages,
+      ChatMessage.humanText('Draft question'),
+      ChatMessage.ai('finished'),
+    ]));
+    await expectLater(
+        AiHistoryStore.resolvePendingReview(review.id, keep: false),
+        throwsStateError);
+    expect(await localIds(), isEmpty);
+    expect(
+        (await AiHistoryStore.readPendingReviews())
+            .single
+            .messages
+            .last
+            .contentAsString,
+        'finished');
+    await sync('c');
+    expect(server.ids('c'), isEmpty);
+  });
+
+  test('legacy timestamp-only deletion isolates uncertain local content',
+      () async {
+    final entry = await prime();
+    server.files[_path('b')] = utf8.encode(jsonEncode({
+      'conversations': [],
+      'tombstones': {'shared': 20},
+    }));
+    select('a');
+    await AiHistoryStore.upsertEntry(entry.copyWith(updatedAt: 19, messages: [
+      ...entry.messages,
+      ChatMessage.humanText('unsent'),
+    ]));
+    await sync('a');
+    expect(await localIds(), isEmpty);
+    expect(server.ids('a'), isEmpty);
+    expect(
+        (await AiHistoryStore.readPendingReviews())
+            .single
+            .messages
+            .last
+            .contentAsString,
+        'unsent');
+    expect(jsonEncode(server.payload('a')), isNot(contains('unsent')));
+  });
+
+  test(
+      'two image placeholders have different versions; pending image survives pruning',
+      () async {
+    ChatMessage image(int v) => ChatMessage.human(ChatMessageContent.image(
+        data: base64Encode([v, 5, 6]), mimeType: 'image/png'));
+    final entry = _entry('photo', 1).copyWith(messages: [image(1)]);
+    await AiHistoryStore.upsertEntry(entry);
+    await sync('a');
+    await sync('b');
+    expect(jsonEncode(server.payload('b')), isNot(contains('anx-img-cache')));
+    await AiHistoryStore.removeEntry('photo');
+    await sync('b');
+    select('a');
+    await AiHistoryStore.upsertEntry(entry.copyWith(messages: [image(2)]));
+    await sync('a');
+    expect(await localIds(), isEmpty);
+    final review = (await AiHistoryStore.readPendingReviews()).single;
+    final hydrated = await AiHistoryStore.hydrateEntry(review);
+    expect(jsonEncode(hydrated.toJson()), contains(base64Encode([2, 5, 6])));
+    await AiHistoryStore.resolvePendingReview(review.id, keep: false);
+    final images = Directory('$testDocumentsPathOverride/ai_history_images');
+    expect(images.listSync(), isEmpty);
+  });
+
+  test(
+      'an old peer forwarding a newer timestamp cannot revive a reviewed version',
+      () async {
+    final entry = await prime();
+    await AiHistoryStore.removeEntry('shared');
+    await sync('b');
+    select('a');
+    final late = entry.copyWith(
+        updatedAt: DateTime.now().millisecondsSinceEpoch + 100000,
+        messages: [
+          ...entry.messages,
+          ChatMessage.humanText('Following up'),
+        ]);
+    await AiHistoryStore.upsertEntry(late);
+    await sync('a');
+    final review = (await AiHistoryStore.readPendingReviews()).single;
+    await AiHistoryStore.resolvePendingReview(review.id, keep: false);
+    await AiHistoryStore.upsertEntry(late);
+    server.files[_path('b')] = utf8.encode(jsonEncode({
+      'conversations': [late.toJson()],
+      'tombstones': {},
+    }));
+    await sync('a');
+    expect(await AiHistoryStore.readPendingReviews(), isEmpty);
+    expect(await localIds(), isEmpty);
+    expect(server.ids('a'), isEmpty);
+  });
+
+  test('same local image matches the synced placeholder at deletion', () async {
+    final entry = _entry('photo', 1).copyWith(messages: [
+      ChatMessage.human(ChatMessageContent.image(
+          data: base64Encode([4, 5, 6]), mimeType: 'image/png')),
+      ChatMessage.ai('Seen'),
+    ]);
+    await AiHistoryStore.upsertEntry(entry);
+    await sync('a');
+    await sync('b');
+    await sync('a');
+    expect((await AiHistoryStore.readHistory()).single.messages, hasLength(2));
+    select('b');
+    await AiHistoryStore.removeEntry('photo');
+    await sync('b');
+    await sync('a');
+    expect(await AiHistoryStore.readPendingReviews(), isEmpty);
+    expect(await localIds(), isEmpty);
+  });
+
+  test('a local summary never syncs and is pruned with a removed chat',
+      () async {
     await AiHistoryStore.upsertEntry(_entry('old', 1));
     await AiHistoryStore.upsertEntry(_entry('keep', 2));
-    await Prefs().prefs.setString('${localChatSummaryPrefix}old', 'private summary');
-    await Prefs().prefs.setString('${localChatSummaryPrefix}keep', 'other summary');
+    await Prefs()
+        .prefs
+        .setString('${localChatSummaryPrefix}old', 'private summary');
+    await Prefs()
+        .prefs
+        .setString('${localChatSummaryPrefix}keep', 'other summary');
     await sync('a');
-    expect(utf8.decode(server.files[_path('a')]!), isNot(contains('private summary')));
+    expect(utf8.decode(server.files[_path('a')]!),
+        isNot(contains('private summary')));
     await AiHistoryStore.removeEntry('old');
     expect(Prefs().prefs.getString('${localChatSummaryPrefix}old'), isNull);
-    expect(Prefs().prefs.getString('${localChatSummaryPrefix}keep'), 'other summary');
+    expect(Prefs().prefs.getString('${localChatSummaryPrefix}keep'),
+        'other summary');
     await AiHistoryStore.clear();
     expect(Prefs().prefs.getString('${localChatSummaryPrefix}keep'), isNull);
   });

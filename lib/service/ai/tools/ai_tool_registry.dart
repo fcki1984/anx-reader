@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/ai/tools/apply_book_tags_tool.dart';
@@ -30,14 +31,16 @@ import 'package:langchain_core/tools.dart';
 
 /// Context object shared by AI tools so builders don't need long constructors.
 class AiToolContext {
-  AiToolContext({required this.ref});
+  AiToolContext({required this.ref, this.sources});
+  final ChatBookSources? sources;
 
   final WidgetRef ref;
 
   late final NotesRepository notesRepository = NotesRepository();
   late final BooksRepository booksRepository = BooksRepository();
   late final BookContentSearchRepository bookContentSearchRepository =
-      BookContentSearchRepository(booksRepository: booksRepository, ref: ref);
+      BookContentSearchRepository(
+          booksRepository: booksRepository, ref: ref, sources: sources);
   late final GroupsRepository groupsRepository = GroupsRepository();
   late final ReadingHistoryRepository readingHistoryRepository =
       ReadingHistoryRepository();
@@ -87,7 +90,7 @@ class AiToolRegistry {
     'create_book_note':
         'Draft a reading note card for user confirmation before saving to SQLite book notes.',
     'book_content_search':
-        'Search inside a book by bookId and keyword to find matching chapters and snippets.',
+        'Search local book text by exact keyword or semantic meaning. Return source numbers with excerpts.',
     'bookshelf_lookup':
         'Search or list books and groups in the user\'s library.',
     'bookshelf_organize':

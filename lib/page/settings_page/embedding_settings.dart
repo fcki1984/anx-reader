@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/book_index/local_model_settings.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -11,26 +12,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const _hybridKey = 'embeddingLocalHybrid';
-const _modelKey = 'embeddingLocalModel';
+export 'package:anx_reader/service/book_index/local_model_settings.dart'
+    show selectedLocalModel;
+
 const _wifiKey = 'embeddingWifiOnly';
-
-Iterable<LocalModel> _preferredFirst(SharedPreferences prefs) {
-  final key = prefs.getString(_modelKey);
-  return LocalModel.values.where((m) => m.key == key).followedBy(
-        LocalModel.values.where((m) => m.key != key),
-      );
-}
-
-/// An explicit keyword-only choice survives installing another model.
-Future<LocalModel?> selectedLocalModel({ModelInstall? installer}) async {
-  final prefs = await SharedPreferences.getInstance();
-  if (prefs.getBool(_hybridKey) == false) return null;
-  for (final m in _preferredFirst(prefs)) {
-    if (await (installer ?? ModelInstall.instance).installed(m)) return m;
-  }
-  return null;
-}
 
 class EmbeddingSettingsPage extends StatefulWidget {
   const EmbeddingSettingsPage({
@@ -58,9 +43,9 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
   bool _loadFailed = false;
 
   LocalModel? get _preferred =>
-      _preferredFirst(_prefs!).where(_installed.contains).firstOrNull;
+      preferredModels(_prefs!).where(_installed.contains).firstOrNull;
   bool get _hybrid =>
-      _installed.isNotEmpty && _prefs!.getBool(_hybridKey) != false;
+      _installed.isNotEmpty && _prefs!.getBool(localSemanticKey) != false;
   bool get _wifiOnly => _prefs!.getBool(_wifiKey) ?? true;
 
   @override
@@ -177,7 +162,7 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
           }
         },
       );
-      if (_installed.isEmpty) await _prefs!.setString(_modelKey, m.key);
+      if (_installed.isEmpty) await _prefs!.setString(localModelKey, m.key);
     }, cancel: token);
   }
 
@@ -227,7 +212,7 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
       final files = result.paths.whereType<String>().map(File.new).toList();
       if (files.length != 2 || result.count != 2) throw const FormatException();
       await _installer.importFiles(m, files);
-      if (_installed.isEmpty) await _prefs!.setString(_modelKey, m.key);
+      if (_installed.isEmpty) await _prefs!.setString(localModelKey, m.key);
     });
   }
 
@@ -256,9 +241,9 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
         if (_preferred == m) {
           final next = _installed.where((other) => other != m).firstOrNull;
           if (next == null) {
-            await _prefs!.remove(_modelKey);
+            await _prefs!.remove(localModelKey);
           } else {
-            await _prefs!.setString(_modelKey, next.key);
+            await _prefs!.setString(localModelKey, next.key);
           }
         }
       });
@@ -297,12 +282,12 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
             ],
             selected: {_hybrid},
             onSelectionChanged: (value) async {
-              await _prefs!.setBool(_hybridKey, value.single);
+              await _prefs!.setBool(localSemanticKey, value.single);
               if (mounted) setState(() {});
             },
           ),
           const SizedBox(height: 12),
-          if (_installed.isEmpty && _prefs!.getBool(_hybridKey) != false)
+          if (_installed.isEmpty && _prefs!.getBool(localSemanticKey) != false)
             Text(l10n.embeddingFirstInstall),
           Text(l10n.embeddingPrivacy, style: theme.textTheme.bodyMedium),
           ListTile(
@@ -404,8 +389,8 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
                 onPressed: active || _busy != null
                     ? null
                     : () async {
-                        await _prefs!.setString(_modelKey, m.key);
-                        await _prefs!.setBool(_hybridKey, true);
+                        await _prefs!.setString(localModelKey, m.key);
+                        await _prefs!.setBool(localSemanticKey, true);
                         if (mounted) setState(() {});
                       },
                 icon: Icon(

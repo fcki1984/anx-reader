@@ -152,7 +152,7 @@ class PdfTopAppBar extends StatelessWidget {
     required this.onRotateClockwise,
     required this.onOpenThumbnails,
     required this.onStartRegionCapture,
-    required this.onAskThisBook,
+    required this.onFindInBook,
     required this.onToggleAiChat,
     required this.onCopyChapterContent,
     required this.onToggleBookmark,
@@ -170,7 +170,7 @@ class PdfTopAppBar extends StatelessWidget {
   final VoidCallback onRotateClockwise;
   final VoidCallback onOpenThumbnails;
   final VoidCallback onStartRegionCapture;
-  final VoidCallback onAskThisBook;
+  final VoidCallback onFindInBook;
   final VoidCallback onToggleAiChat;
   final VoidCallback onCopyChapterContent;
   final VoidCallback onToggleBookmark;
@@ -224,12 +224,12 @@ class PdfTopAppBar extends StatelessWidget {
           icon: const Icon(Icons.crop),
           onPressed: isDocumentReady ? onStartRegionCapture : null,
         ),
-        if (EnvVar.enableAIFeature) ...[
-          IconButton(
-            tooltip: l10n.askThisBook,
-            icon: const Icon(Icons.question_answer_outlined),
-            onPressed: isDocumentReady ? onAskThisBook : null,
+        IconButton(
+            tooltip: l10n.readerFind,
+            icon: const Icon(Icons.search),
+            onPressed: isDocumentReady ? onFindInBook : null,
           ),
+        if (EnvVar.enableAIFeature) ...[
           IconButton(
             tooltip: l10n.aiChat,
             icon: const Icon(Icons.auto_awesome),

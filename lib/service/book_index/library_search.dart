@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/page/settings_page/embedding_settings.dart';
+import 'package:anx_reader/service/book_index/local_model_settings.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/ai/topic_record.dart';
 

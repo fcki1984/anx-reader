@@ -8,6 +8,7 @@ abstract class BookContentSearchInput with _$BookContentSearchInput {
   const factory BookContentSearchInput({
     required int bookId,
     required String keyword,
+    @Default('keyword') String mode,
     int? maxResults,
     int? maxSnippets,
     int? maxCharacters,

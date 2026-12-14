@@ -1,0 +1,161 @@
+import 'dart:io';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/service/ai/tools/book_content_search_tool.dart';
+import 'package:anx_reader/service/ai/tools/repository/book_content_search_repository.dart';
+import 'package:anx_reader/service/ai/tools/repository/books_repository.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_reader/service/book_index/local_index.dart';
+import 'package:anx_reader/service/book_index/model_install.dart';
+import 'package:anx_reader/service/book_index/reader_search.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:archive/archive.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _LocalBooks extends BooksRepository {
+  _LocalBooks(this.book);
+  final Book book;
+  @override
+  Future<Map<int, Book>> fetchByIds(Iterable<int> ids) async => {book.id: book};
+}
+
+class _NoPlayer extends Fake implements WidgetRef {}
+
+void main() {
+  late Book book;
+  late Directory dir;
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('anx-reader-local-');
+    final old = documentPath;
+    documentPath = dir.path;
+    testCacheDirOverride = dir;
+    addTearDown(() async {
+      documentPath = old;
+      testCacheDirOverride = null;
+      await dir.delete(recursive: true);
+    });
+    book = Book.mock()..filePath = 'sample.epub';
+    _writeEpub(
+        book.fileFullPath,
+        '<h1>第一章　旧渡口</h1><p>林舟把船拴在最后一根木桩上。他说，等北岸的槐花开了，就回来教阿澄划船。</p>'
+        '<h1>第二章　夜航</h1><p>林舟推开舱门时，雾已经漫上了甲板。阿澄站在岸边，直到那盏灯消失在河心，才想起信还在自己手里。</p>'
+        '<h1>第三章　来客</h1><p>从县城来的是个教书先生，行李里只有一把雨伞和两本旧字典。</p>'
+        '<h1>第四章　邮局</h1><p>镇上的邮局每逢星期三休息。春天的信，直到入夏才到北岸。</p>'
+        '<h1>第五章　潮水</h1><p>潮水退后，阿澄在石滩上拾到了一只木头做的小鸟。</p>'
+        '<h1>第六章　相逢</h1><p>人们传说林舟那晚就淹死了。可到了秋天，阿澄在北岸的药铺见到了他。</p>'
+        '<h1>第七章　纸船</h1><p>小孩们把纸船放进水里，猜哪一只先过桥洞。</p>'
+        '<h1>第八章　初雪</h1><p>入冬后的第三天，林舟病逝在北岸。阿澄把那封没能送出的信，搁在了他的旧船上。</p>');
+  });
+  test(
+      'reader search pages literal hits and never expands a phrase into tokens',
+      () async {
+    final exact = await ReaderMatches.find(book, '林舟', ReaderSearchMode.keyword,
+        limit: 2);
+    expect(exact.hasMore, isTrue);
+    await exact.more();
+    expect(exact.passages.length, 4);
+    expect(exact.hasMore, isFalse);
+    expect(
+        (await ReaderMatches.find(book, '最后会死吗', ReaderSearchMode.keyword))
+            .passages,
+        isEmpty);
+    await expectLater(
+        ReaderMatches.find(book, '谁去世了', ReaderSearchMode.semantic,
+            model: () async => null),
+        throwsA(isA<SemanticUnavailable>()));
+  });
+
+  test(
+      'tool accepts legacy keywords and returns stable source numbers for one turn',
+      () async {
+    final sources = ChatBookSources(book.id);
+    final tool = BookContentSearchTool(BookContentSearchRepository(
+        ref: _NoPlayer(),
+        booksRepository: _LocalBooks(book),
+        sources: sources));
+    final name = tool.parseInput({'bookId': book.id, 'keyword': '林舟'});
+    final hits = (await tool.run(name))['results'] as List;
+    expect(hits.map((e) => e['source']), [1, 2, 3, 4]);
+    final again = (await tool.run(
+            tool.parseInput({'bookId': book.id, 'keyword': '病逝'})))['results']
+        as List;
+    expect(again.single['source'], 4);
+    final saved = BookEvidence.fromJson(sources.evidence!.toJson());
+    final original = saved.citations.last;
+    expect(saved.toJson().toString(), isNot(contains('病逝在北岸')));
+    final p = await BookIndex.instance
+        .resolve(book, original.locator, original.digest);
+    expect(original.quote(p!), contains('病逝在北岸'));
+    expect(sources.add(book.id + 1, p, 0, 1), isNull);
+    expect(sources.add(book.id, p, -1, 1), isNull);
+    expect(ChatBookSources(book.id).evidence, isNull);
+  });
+
+  test(
+      'semantic ranking keeps cosine order and does not mix in keyword matches',
+      () async {
+    final index = BookIndex.instance;
+    final key = await index.ensure(book);
+    const model = LocalModel.e5;
+    final batch = await index.pending(key, model.key);
+    await index.cacheVectors(key, model.key, batch, [
+      [0, 1],
+      [1, 1],
+      [2, 1],
+      [1, 0]
+    ]);
+    await expectLater(
+        ReaderMatches.find(book, '最后', ReaderSearchMode.semantic,
+            model: () async => model, encode: (m, q) async => [1, 0]),
+        throwsA(isA<SemanticUnavailable>()));
+    final rest = await index.pending(key, model.key);
+    await index.cacheVectors(key, model.key, rest, [
+      for (final _ in rest) [0, 1]
+    ]);
+    final hits = await ReaderMatches.find(book, '最后', ReaderSearchMode.semantic,
+        limit: 2, model: () async => model, encode: (m, q) async => [1, 0]);
+    expect(hits.passages.map((p) => p.id), [batch[3].id, batch[2].id]);
+  });
+
+  final root = Platform.environment['ANX_TEST_MODELS'];
+  test('E5 finds the ending ahead of a misleading early mention', () async {
+    final installer = ModelInstall(supportDirectory: () async => dir);
+    const model = LocalModel.e5;
+    await installer.importFiles(
+        model, [File('$root/e5/model.onnx'), File('$root/e5/tokenizer.json')]);
+    final job = LocalIndex(installer: installer);
+    addTearDown(job.dispose);
+    expect(await job.start(book, model), isTrue);
+    final result = await ReaderMatches.find(
+        book, '林舟最后会死吗', ReaderSearchMode.semantic,
+        model: () async => model, encode: job.encodeQuery);
+    expect(result.passages.first.text, contains('病逝'));
+    expect(result.passages[1].text, contains('人们传说'));
+  },
+      skip: root == null
+          ? 'Set ANX_TEST_MODELS to a local model directory'
+          : false);
+}
+
+void _writeEpub(String path, String content, {String toc = ''}) {
+  final archive = Archive();
+  for (final entry in {
+    'META-INF/container.xml': '<container><rootfiles>'
+        '<rootfile full-path="package.opf"/></rootfiles></container>',
+    'package.opf': '''
+      <package><metadata/><manifest>
+        <item id="part" href="part.xhtml" media-type="application/xhtml+xml"/>
+        <item id="nav" href="toc.xhtml" properties="nav"/>
+      </manifest><spine><itemref idref="part"/></spine></package>
+    ''',
+    if (toc.isNotEmpty)
+      'toc.xhtml': '<html><body><nav>$toc</nav></body></html>',
+    'part.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml">'
+        '<head><title>文档标题</title></head><body>$content</body></html>',
+  }.entries) {
+    archive.addFile(ArchiveFile.string(entry.key, entry.value));
+  }
+  File(path).writeAsBytesSync(ZipEncoder().encode(archive));
+}

@@ -59,10 +59,10 @@ void main() {
           resolveAiProvider([provider], AiScenario.translate)?.reasoningEffort,
           choice.$2);
     }
-    await tester.scrollUntilVisible(
-        find.byKey(const ValueKey(AiScenario.embedding)), 180);
+    await tester.drag(find.byType(ListView), const Offset(0, -1800));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey(AiScenario.embedding)), findsNothing);
     expect(find.byKey(const ValueKey('effort-embedding')), findsNothing);
-    expect(find.textContaining('does not apply to embeddings'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

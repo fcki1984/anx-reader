@@ -84,7 +84,7 @@ void main() {
   });
 
   for (final width in [320.0, 800.0]) {
-    testWidgets('PDF toolbar exposes both AI actions at width $width',
+    testWidgets('PDF toolbar exposes local search and one AI action at width $width',
         (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 600);
@@ -108,7 +108,7 @@ void main() {
               onRotateClockwise: () {},
               onOpenThumbnails: () {},
               onStartRegionCapture: () {},
-              onAskThisBook: () => calls.add('book'),
+              onFindInBook: () => calls.add('book'),
               onToggleAiChat: () => calls.add('chat'),
               onCopyChapterContent: () {},
               onToggleBookmark: () {},
@@ -119,7 +119,7 @@ void main() {
       ));
       await tester.pumpAndSettle();
       final l10n = L10n.of(tester.element(find.byType(PdfTopAppBar)));
-      await tester.tap(find.byTooltip(l10n.askThisBook));
+      await tester.tap(find.byTooltip(l10n.readerFind));
       await tester.tap(find.byTooltip(l10n.aiChat));
       expect(calls, ['book', 'chat']);
       expect(tester.takeException(), isNull);

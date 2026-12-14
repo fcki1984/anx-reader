@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/bgimg_alignment.dart';
 import 'package:anx_reader/enums/bgimg_type.dart';
 import 'package:anx_reader/models/bgimg.dart';
@@ -92,8 +93,10 @@ class Bgimg extends _$Bgimg {
     if (File(path).existsSync()) {
       File(path).deleteSync();
     }
+    Prefs().setImageColorId(bgimgModel.path, null);
     // Also delete night image
     if (bgimgModel.nightPath != null) {
+      Prefs().setImageColorId(bgimgModel.nightPath!, null);
       final nightPath =
           bgimgDir.path + Platform.pathSeparator + bgimgModel.nightPath!;
       if (File(nightPath).existsSync()) {
@@ -154,6 +157,7 @@ class Bgimg extends _$Bgimg {
         '${getBgimgDir().path}${Platform.pathSeparator}$nightName';
     if (File(nightPath).existsSync()) {
       File(nightPath).deleteSync();
+      Prefs().setImageColorId(nightName, null);
       ref.invalidateSelf();
     }
   }
@@ -174,6 +178,11 @@ class Bgimg extends _$Bgimg {
       dayFile.renameSync(tempPath);
       nightFile.renameSync(dayPath);
       File(tempPath).renameSync(nightPath);
+      final prefs = Prefs();
+      final day = prefs.imageColorId(bgimgModel.path);
+      prefs.setImageColorId(
+          bgimgModel.path, prefs.imageColorId(bgimgModel.nightPath!));
+      prefs.setImageColorId(bgimgModel.nightPath!, day);
 
       ref.read(bgimgTimestampProvider.notifier).state =
           DateTime.now().millisecondsSinceEpoch;

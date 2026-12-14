@@ -11,7 +11,6 @@ import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
-import 'package:anx_reader/widgets/ai/inline_companion.dart';
 import 'package:anx_reader/widgets/book_share/excerpt_share_service.dart';
 import 'package:anx_reader/widgets/context_menu/reader_note_menu.dart';
 import 'package:anx_reader/widgets/context_menu/search_menu.dart';
@@ -176,7 +175,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
   bool _showTranslation = false;
   bool _showSearch = false;
   bool _showNoteEditor = false;
-  bool _showCompanion = false;
+
 
   AiReadingQuoteContext get _quote => AiReadingQuoteContext(
     selectedText: widget.selectedText,
@@ -330,7 +329,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
       topSafeInset: mediaQuery.padding.top,
       bottomSafeInset: mediaQuery.padding.bottom,
       keyboardInset: keyboardInset,
-      preferredPanelHeight: _showCompanion ? 350.0 : (hasExpandedPanel ? 260.0 : 120.0),
+      preferredPanelHeight: hasExpandedPanel ? 260.0 : 120.0,
     );
 
     final bool canAnnotate =
@@ -356,16 +355,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                 maxWidth: placement.maxWidth,
                 maxHeight: placement.maxHeight,
               ),
-              child: _showCompanion
-                  ? InlineCompanion(
-                      book: widget.book,
-                      quote: _quote,
-                      contextText: widget.contextText,
-                      onNoteSaved: canAnnotate ? widget.onNoteSaved : null,
-                      onExpand: _expand,
-                      onClose: widget.onDismiss,
-                    )
-                  : Column(
+              child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -397,14 +387,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                             _actionItem(
                               icon: EvaIcons.message_circle_outline,
                               label: l10n.navBarAI,
-                              onTap: () {
-                                if (widget.selectedText.trim().isEmpty ||
-                                    PdfLocator.decodeRegionAnchor(widget.anchorCfi) != null) {
-                                  _expand(_quote);
-                                } else {
-                                  setState(() => _showCompanion = true);
-                                }
-                              },
+                              onTap: () => _expand(_quote),
                             ),
                           _actionItem(
                             icon: EvaIcons.globe,

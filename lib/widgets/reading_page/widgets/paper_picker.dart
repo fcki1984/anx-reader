@@ -1,5 +1,6 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/bgimg_theme_mode.dart';
+import 'package:anx_reader/enums/bgimg_type.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/read_theme.dart';
 import 'package:anx_reader/models/reading_paper.dart';
@@ -8,7 +9,12 @@ import 'package:anx_reader/widgets/reading_page/widgets/color_pairs.dart';
 import 'package:flutter/material.dart';
 
 class PaperPicker extends StatelessWidget {
-  const PaperPicker({super.key, required this.themes, required this.onChanged});
+  const PaperPicker(
+      {super.key,
+      required this.themes,
+      required this.onChanged,
+      required this.onImageMode});
+  final ValueChanged<bool> onImageMode;
   final List<ReadTheme> themes;
   final VoidCallback onChanged;
 
@@ -21,6 +27,8 @@ class PaperPicker extends StatelessWidget {
     final paper = prefs.readingPaper;
     final dark = paper == null ? appDark : prefs.paperIsDark(appDark);
     final image = prefs.bgimg;
+    final photo =
+        image.type != BgimgType.none && !ReadingPaper.isTexture(image);
     final mode = prefs.autoAdjustReadingTheme
         ? null
         : image.selectedMode ?? BgimgThemeMode.day;
@@ -74,12 +82,18 @@ class PaperPicker extends StatelessWidget {
                 showCheckmark: false,
                 selected: value == mode,
                 onSelected: (_) {
+                  if (photo && value != null) {
+                    onImageMode(value == BgimgThemeMode.night);
+                    return;
+                  }
                   prefs.selectPaper(paper,
                       automatic: value == null,
                       dark: value == null
                           ? appDark
                           : value == BgimgThemeMode.night,
-                      image: image);
+                      image: photo && image.opacity > .3
+                          ? image.copyWith(opacity: .3)
+                          : image);
                   onChanged();
                 },
               ),
@@ -100,10 +114,54 @@ class PaperPicker extends StatelessWidget {
             ),
         ],
         const SizedBox(height: 10),
+        _ColorPreview(colors: prefs.effectiveReadTheme(appDark, themes)),
+        const SizedBox(height: 10),
         Text(l.paperManual, style: theme.textTheme.titleSmall),
         Text(l.paperEditHint, style: theme.textTheme.bodySmall),
         ColorPairs(themes: themes, onChanged: onChanged),
       ]),
+    );
+  }
+}
+
+class _ColorPreview extends StatelessWidget {
+  const _ColorPreview({required this.colors});
+  final ReadTheme colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    final paper = Color(int.parse(colors.backgroundColor, radix: 16));
+    final ink = Color(int.parse(colors.textColor, radix: 16));
+    final mark = Color(
+        int.tryParse('40${Prefs().annotationColor}', radix: 16) ?? 0x4066CCFF);
+    final wash = Color.lerp(paper, ink, .08)!;
+    final translation = Color.lerp(paper, ink, .88)!;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration:
+          BoxDecoration(color: paper, borderRadius: BorderRadius.circular(12)),
+      child: DefaultTextStyle(
+        style: TextStyle(color: ink, fontSize: 14),
+        child: Wrap(
+            spacing: 10,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(l.readingPageOriginal),
+              Text(l.contextMenuHighlight,
+                  style: TextStyle(backgroundColor: mark)),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                decoration: BoxDecoration(
+                    color: wash, borderRadius: BorderRadius.circular(6)),
+                child: Text(l.parallelTranslation,
+                    style: TextStyle(color: translation)),
+              ),
+              Text('“${l.aiQuoteContextTitle}”'),
+            ]),
+      ),
     );
   }
 }
@@ -124,7 +182,8 @@ class _PaperSample extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final label = palette.label(L10n.of(context));
-    final ink = Color(dark ? palette.nightInk : palette.ink);
+    final colors = palette.readingColors(dark);
+    final ink = Color(colors.text);
     final accent = Color(dark ? palette.nightPrimary : palette.seed);
     final texture = ReadingPaper.fixed(palette).texture;
     return Semantics(
@@ -139,7 +198,7 @@ class _PaperSample extends StatelessWidget {
           width: width,
           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
           decoration: BoxDecoration(
-            color: Color(dark ? palette.nightBackground : palette.background),
+            color: Color(colors.paper),
             image: DecorationImage(
               image: ResizeImage(
                   AssetImage(dark ? texture.nightPath! : texture.path),
@@ -155,14 +214,20 @@ class _PaperSample extends StatelessWidget {
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             SizedBox(
                 height: 28,
-                child: selected
-                    ? Icon(Icons.check_circle, color: accent, size: 23)
-                    : FittedBox(
-                        child: Text('Aa',
-                            style: TextStyle(
-                                fontFamily: 'serif',
-                                fontSize: 22,
-                                color: ink)))),
+                child:
+                    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Flexible(
+                      child: FittedBox(
+                          child: Text('Aa',
+                              style: TextStyle(
+                                  fontFamily: 'serif',
+                                  fontSize: 22,
+                                  color: ink)))),
+                  if (selected) ...[
+                    const SizedBox(width: 4),
+                    Icon(Icons.check_circle, color: accent, size: 16),
+                  ],
+                ])),
             const SizedBox(height: 4),
             Text(label,
                 textAlign: TextAlign.center,

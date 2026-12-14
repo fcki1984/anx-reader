@@ -277,7 +277,7 @@ void main() {
     expect(find.text('draft question'), findsOneWidget);
   });
 
-  testWidgets('PDF selection opens in place and preserves its exact anchor',
+  testWidgets('PDF selection opens book chat directly and preserves its exact anchor',
       (tester) async {
     final anchor = PdfLocator.encodeSelectionAnchor(
       startPage: 3,
@@ -303,10 +303,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('AI'));
     await tester.pumpAndSettle();
-    expect(dismissed, isFalse);
-    expect(find.byType(InlineCompanion), findsOneWidget);
-    await tester.tap(find.byTooltip('Open full chat'));
-    await tester.pumpAndSettle();
+    expect(find.byType(InlineCompanion), findsNothing);
     expect(dismissed, isTrue);
     expect(expanded!.cfi, anchor);
     expect(expanded!.pageNumber, 3);

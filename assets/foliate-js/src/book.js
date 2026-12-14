@@ -945,6 +945,8 @@ const getCSS = ({ fontSize,
 
     html {
         ${writingModeCSS}
+        --anx-paper: ${backgroundColor};
+        --anx-ink: ${fontColor};
         color: ${fontColor} !important;
         ${backgroundImageCSS}
         background-color: transparent !important;

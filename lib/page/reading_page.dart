@@ -20,17 +20,13 @@ import 'package:anx_reader/models/read_theme.dart';
 import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/providers/sync.dart';
-import 'package:anx_reader/service/ai/index.dart';
-import 'package:anx_reader/service/ai/ai_routing.dart';
-import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
-import 'package:anx_reader/widgets/ai/ai_stream.dart';
-import 'package:anx_reader/widgets/ai/ask_book_sheet.dart';
+import 'package:anx_reader/widgets/ai/book_lookup.dart';
 import 'package:anx_reader/widgets/reading_page/notes_widget.dart';
 import 'package:anx_reader/models/reading_time.dart';
 import 'package:anx_reader/widgets/reading_page/progress_widget.dart';
@@ -46,7 +42,6 @@ import 'package:flutter/services.dart';
 // import 'package:flutter/foundation.dart'
 // show debugPrint, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -535,57 +530,6 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     if (EnvVar.enableAIFeature && BookIndex.supports(_book)) {
       unawaited(BookIndex.instance.warmUp(_book));
     }
-    if (Prefs().autoSummaryPreviousContent) {
-      final delayLevel = Prefs().autoSummaryDelayLevel;
-      final now = DateTime.now();
-
-      if (delayLevel > 0) {
-        final lastTimestamp = Prefs().getLastAutoSummaryTimestamp(_book.id);
-        if (lastTimestamp != null) {
-          bool shouldTrigger;
-          switch (delayLevel) {
-            case 1: // 30 minutes
-              shouldTrigger = now.difference(lastTimestamp).inMinutes >= 30;
-              break;
-            case 2: // 3 hours
-              shouldTrigger = now.difference(lastTimestamp).inHours >= 3;
-              break;
-            case 3: // Next day (cross midnight)
-              shouldTrigger = now.year != lastTimestamp.year ||
-                  now.month != lastTimestamp.month ||
-                  now.day != lastTimestamp.day;
-              break;
-            case 4: // 3 days
-              shouldTrigger = now.difference(lastTimestamp).inDays >= 3;
-              break;
-            case 5: // 1 week
-              shouldTrigger = now.difference(lastTimestamp).inDays >= 7;
-              break;
-            default:
-              shouldTrigger = true;
-          }
-          if (!shouldTrigger) return;
-        }
-      }
-
-      Prefs().setLastAutoSummaryTimestamp(_book.id, now);
-
-      final previousContent =
-          await epubPlayerKey.currentState!.previousContent(2000);
-      final prompt = generatePromptSummaryThePreviousContent(previousContent);
-      SmartDialog.show(
-        builder: (context) => AlertDialog(
-          title: Text(L10n.of(context).readingPageSummaryPreviousContent),
-          content: AiStream(
-            prompt: prompt,
-            scenario: AiScenario.summary,
-          ),
-        ),
-        onDismiss: () {
-          cancelActiveAiRequest();
-        },
-      );
-    }
   }
 
   List<Widget> _buildAiChatTrailing(BuildContext context) {
@@ -656,11 +600,16 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   Future<void> showAiChat({
+    bool chapterPrompt = false,
     bool openDiscussions = false,
     String? content,
     AiReadingQuoteContext? quoteContext,
     bool sendImmediate = false,
   }) async {
+    if (chapterPrompt && aiChatKey.currentState != null && content != null) {
+      aiChatKey.currentState!.insertChapterPrompt(content);
+      return;
+    }
     List<AiQuickPromptChip> quickPrompts = _getAiQuickPromptChips();
 
     // Determine display mode
@@ -694,8 +643,6 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           clipBehavior: Clip.hardEdge,
           builder: (context) => PointerInterceptor(
                 child: ReaderPanel(
-                  initial: .52,
-                  minimumHeight: 380,
                   avoidKeyboard: false, // AiChatStream has its own Scaffold.
                   child: Padding(
                     padding: const EdgeInsets.only(top: 8.0),
@@ -711,6 +658,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                         _openBookSource(passage);
                       },
                       initialMessage: content,
+                      chapterPrompt: chapterPrompt,
                       initialQuoteContext: quoteContext,
                       sendImmediate: sendImmediate,
                       quickPromptChips: quickPrompts,
@@ -740,6 +688,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                   _openBookSource(passage);
                 },
                 initialMessage: content,
+                chapterPrompt: chapterPrompt,
                 initialQuoteContext: quoteContext,
                 sendImmediate: sendImmediate,
                 quickPromptChips: quickPrompts,
@@ -757,49 +706,10 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     }
   }
 
-  Future<void> askThisBook({
-    ({BookNote note, AiReadingQuoteContext current})? comparison,
-  }) =>
-      _openBookQuestion(comparison: comparison);
-
-  Future<void> recallSelection(AiReadingQuoteContext quote) async {
-    if (quote.bookId != _book.id || !quote.hasText || quote.cfi == null) return;
-    await _openBookQuestion(recall: quote);
-  }
-
-  Future<void> readSelection(AiReadingQuoteContext quote) async {
-    if (quote.bookId != _book.id || !quote.hasText || quote.cfi == null) return;
-    await _openBookQuestion(selection: quote);
-  }
-
-  Future<void> _openBookQuestion(
-      {ReadingComparison? comparison,
-      AiReadingQuoteContext? recall,
-      AiReadingQuoteContext? selection}) async {
-    final passage = await showAskBookSheet(context, _book,
-        comparison: comparison,
-        recallTerm: recall?.selectedText,
-        selection: selection,
-        locator: selection?.cfi ??
-            recall?.cfi ??
-            epubPlayerKey.currentState?.cfi, onDiscussions: () {
-      if (!mounted) return;
-      final existing = aiChatKey.currentState;
-      if (existing != null) {
-        existing.showDiscussions();
-      } else {
-        showAiChat(openDiscussions: true);
-      }
-    }, onContinue: () {
-      if (!mounted) return;
-      final existing = aiChatKey.currentState;
-      if (existing != null) {
-        existing.resumeBookChat();
-      } else {
-        showAiChat();
-      }
-    });
-    if (mounted && passage != null) await _openBookSource(passage);
+  Future<void> findInBook({ReadingComparison? comparison}) async {
+    final quote = await showBookLookup(context, _book,
+        comparison: comparison, onOpen: _openBookSource);
+    if (mounted && quote != null) await showAiChat(quoteContext: quote);
   }
 
   void openReadingQuestion(BookNote note) {
@@ -870,7 +780,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   Widget build(BuildContext context) {
     final l = L10n.of(context);
     final player = epubPlayerKey.currentState;
-    final canAsk = EnvVar.enableAIFeature && BookIndex.supports(_book);
+    final canFind = BookIndex.supports(_book);
     final size = MediaQuery.sizeOf(context);
     final compact = size.width < 365;
     final bottomTranslation = size.width < 600 && size.height >= 440;
@@ -959,29 +869,16 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                           book: _book,
                           session: player.translation,
                           onChanged: player.applyTranslation),
+                    if (canFind && !compact)
+                      IconButton(
+                          tooltip: l.readerFind,
+                          icon: const Icon(Icons.search),
+                          onPressed: findInBook),
                     if (EnvVar.enableAIFeature)
-                      if (canAsk)
-                        PopupMenuButton<String>(
-                          tooltip: l.readerCompanion,
+                      IconButton(
+                          tooltip: l.aiChat,
                           icon: const Icon(Icons.auto_awesome_outlined),
-                          onSelected: (action) {
-                            if (action == 'book') {
-                              askThisBook();
-                            } else {
-                              _toggleChat();
-                            }
-                          },
-                          itemBuilder: (_) => [
-                            PopupMenuItem(
-                                value: 'book', child: Text(l.askThisBook)),
-                            PopupMenuItem(value: 'chat', child: Text(l.aiChat)),
-                          ],
-                        )
-                      else
-                        IconButton(
-                            tooltip: l.aiChat,
-                            icon: const Icon(Icons.auto_awesome_outlined),
-                            onPressed: _toggleChat),
+                          onPressed: _toggleChat),
                     if (!compact)
                       IconButton(
                           tooltip: l.readingPageBookmark,
@@ -992,6 +889,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                       icon: const Icon(EvaIcons.more_vertical),
                       onSelected: (action) {
                         switch (action) {
+                          case 'find':
+                            findInBook();
                           case 'copy':
                             _copyChapter();
                           case 'bookmark':
@@ -1005,6 +904,12 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                         }
                       },
                       itemBuilder: (_) => [
+                        if (canFind && compact)
+                          PopupMenuItem(
+                              value: 'find',
+                              child: ListTile(
+                                  leading: const Icon(Icons.search),
+                                  title: Text(l.readerFind))),
                         if (compact)
                           PopupMenuItem(
                               value: 'bookmark',

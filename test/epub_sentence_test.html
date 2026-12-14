@@ -93,7 +93,20 @@ async function exercise() {
   check(!calls.length, 'off makes no requests')
   await view.setTranslationMode('sentence')
   check(calls.every(c => c.name === 'translateText'), 'bridge')
-  check(first.querySelector('.translated-text').style.borderTopWidth === '1px', 'rule separates translation')
+  const checkWash = () => {
+    const css = doc.defaultView.getComputedStyle(first.querySelector('.translated-text'))
+    check(css.borderTopStyle === 'none' && css.backgroundColor !== 'rgba(0, 0, 0, 0)', 'tint without a dividing line')
+    check(parseFloat(css.marginBlockEnd) > parseFloat(css.marginBlockStart), 'more space between pairs')
+    return css.backgroundColor
+  }
+  const day = checkWash()
+  const root = doc.documentElement.style
+  root.setProperty('--anx-ink', '#dceadf')
+  root.setProperty('--anx-paper', '#15231e')
+  if (CSS.supports('color', 'color-mix(in srgb, black, white)'))
+    check(day !== checkWash(), 'recolor existing translation on paper change')
+  root.removeProperty('--anx-ink')
+  root.removeProperty('--anx-paper')
   const batch = calls.filter(c => c.text.startsWith('Dr.'))
   check(batch.length === 1 && batch[0].sentences?.join('|') === 'Dr. Smith paid 3.14.|“Why?!”|她说：「你好。」|明天见',
     'mixed paragraph in one batch, got ' + JSON.stringify(batch.map(c => c.sentences)))
@@ -120,9 +133,10 @@ async function exercise() {
   check(doc.body.innerHTML === original && resolve(second).toString() === '乙！', 'restore source and CFI')
   check(tts.next().trim() === '丙？', 'resume narration after joining nodes')
   await view.setTranslationMode('translation-only')
-  check(first.innerText.trim() === '段译', 'translation only')
+  check(first.innerText.trim() === '段译' && !first.querySelector('.translated-text').style.backgroundColor, 'translation only keeps plain text')
   await view.setTranslationMode('bilingual')
   check(first.textContent === '甲😀。乙！丙？段译', 'paragraph bilingual')
+  checkWash()
   await view.setTranslationMode('sentence')
   check(lines(first).length === 3 && calls.filter(c => c.sentences && c.text.startsWith('甲')).length === 1, 'reuse sentence batch')
   await view.setTranslationMode('off')

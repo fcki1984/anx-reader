@@ -11,7 +11,7 @@ import 'package:anx_reader/service/ai/reading_question.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/widgets/ai/reading_questions.dart';
-import 'package:anx_reader/widgets/ai/ask_book_sheet.dart';
+import 'package:anx_reader/widgets/ai/book_lookup.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,7 +51,7 @@ class _ReaderState extends ConsumerState<ReadingPage>
   void openReadingQuestion(BookNote note) => opened = note.cfi;
 
   @override
-  Future<void> askThisBook({
+  Future<void> findInBook({
     ({BookNote note, AiReadingQuoteContext current})? comparison,
   }) async =>
       compared = comparison;
@@ -162,7 +162,8 @@ void main() {
     final note = await tester.runAsync(() => ReadingQuestion.remember(_old));
     await tester.runAsync(() => ReadingQuestion.remember(_current));
     final reader = await _show(tester);
-    showAskBookSheet(reader.context, reader.widget.book,
+    showBookLookup(reader.context, reader.widget.book,
+        onOpen: (_) => fail("unexpected jump"),
         comparison: (note: note!, current: _current));
     await tester.pumpAndSettle();
     expect(find.text('Keep reading.'), findsOneWidget);

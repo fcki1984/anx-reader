@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -52,6 +53,7 @@ Stream<String> aiGenerateStream(
   bool regenerate = false,
   bool Function()? isCurrent,
   bool useAgent = false,
+  ChatBookSources? sources,
   bool includeReadingPreferences = true,
   WidgetRef? ref,
   CancelableLangchainRunner? runner,
@@ -60,7 +62,7 @@ Stream<String> aiGenerateStream(
   await _throttleIfNeeded();
   // The reader can be paused or closed while waiting for the rate limit.
   if (isCurrent?.call() == false) return;
-  final registry = LangchainAiRegistry(ref);
+  final registry = LangchainAiRegistry(ref, sources: sources);
   final provider = explicitProvider ??
       resolveAiProvider(
         loadAiProviders(),

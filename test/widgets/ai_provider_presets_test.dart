@@ -156,8 +156,7 @@ void main() {
         AiReasoningEffort.high);
     expect(resolveAiProvider(reloaded, AiScenario.translate)?.reasoningEffort,
         AiReasoningEffort.low);
-    expect(resolveAiProvider(reloaded, AiScenario.embedding)?.reasoningEffort,
-        AiReasoningEffort.auto);
+    expect(resolveAiProvider(reloaded, AiScenario.embedding), isNull);
     expect(
         resolveAiProvider(reloaded, AiScenario.chat,
                 override:

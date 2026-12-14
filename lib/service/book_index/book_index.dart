@@ -12,7 +12,6 @@ import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart';
 
 import 'book_passage.dart';
-import 'embedding_client.dart';
 import 'epub_extractor.dart';
 import 'passage_store.dart';
 import 'recall.dart';
@@ -231,35 +230,15 @@ class BookIndex {
   Future<List<BookPassage>> search(Book book, String query,
       {int limit = 8,
       PassageScope scope = PassageScope.whole,
-      String? locator,
-      EmbeddingClient? semantic,
-      void Function(int)? onProgress}) async {
+      String? locator}) async {
     final key = await ensure(book);
-    final model = semantic?.key;
-    List<double>? probe;
-    if (scope == PassageScope.whole && semantic != null && model != null) {
-      probe = (await semantic.embed([query])).single;
-      var count = 0;
-      while (true) {
-        final batch = await _withStore(
-            (store) => store.missingVectors(key, model, limit: 16));
-        if (batch.isEmpty) break;
-        final vectors = await semantic.embed(batch.map((p) => p.text).toList());
-        if (vectors.any((v) => v.length != probe!.length))
-          throw const FormatException('Embedding dimensions');
-        await _withStore(
-            (store) => store.saveVectors(key, model, batch, vectors));
-        count += batch.length;
-        onProgress?.call(count);
-      }
-    }
-    return _withStore((store) => store.search(key, query,
-        limit: limit,
-        vector: probe,
-        model: model,
-        scope: scope,
-        locator: locator));
+    return _withStore((store) =>
+        store.search(key, query, limit: limit, scope: scope, locator: locator));
   }
+
+  Future<List<BookPassage>> semantic(
+          String key, String model, List<double> vector, int limit) =>
+      _withStore((store) => store.semantic(key, model, vector, limit));
 }
 
 class NoBookText implements Exception {

@@ -1,4 +1,10 @@
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/service/ai/prompt_generate.dart';
+import 'package:anx_reader/utils/env_var.dart';
+import 'package:anx_reader/widgets/ai/chapter_summary.dart';
 import 'package:anx_reader/main.dart';
+import 'package:anx_reader/widgets/reading_page/search_preview.dart';
 import 'package:anx_reader/models/search_result_model.dart';
 import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
@@ -373,6 +379,22 @@ class _BookTocState extends ConsumerState<BookToc> {
       Row(
         children: [
           Expanded(child: searchBox),
+          if (!isSearchActive && currentState != null && EnvVar.enableAIFeature)
+            IconButton(
+                tooltip: L10n.of(context).settingsAiPromptSummaryTheChapter,
+                icon: const Icon(Icons.summarize_outlined),
+                onPressed: () async {
+                  final reader = readingPageKey.currentState;
+                  if (reader == null ||
+                      reader.widget.book.id != currentState.book.id) return;
+                  if (await reviewSavedSummary(
+                      context, currentState.book, currentState.cfi)) return;
+                  if (!mounted || !reader.mounted) return;
+                  widget.closeDrawer();
+                  reader.showAiChat(
+                      content: generatePromptSummaryTheChapter().buildString(),
+                      chapterPrompt: true);
+                }),
           if (!isSearchActive) locatingButton,
         ],
       ),
@@ -465,9 +487,12 @@ Widget searchResultWidget({
                 padding: EdgeInsets.symmetric(vertical: 8, horizontal: 12),
                 radius: 10,
                 child: InkWell(
-                  onTap: () {
+                  onTap: () async {
+                    final go = await previewReaderMatch(
+                        context, searchResult.label, subItem);
+                    if (go != true || !context.mounted) return;
                     hideAppBarAndBottomBar(false);
-                    epubPlayerKey.currentState!.goToCfi(subItem.cfi);
+                    epubPlayerKey.currentState?.goToCfi(subItem.cfi);
                     closeDrawer();
                   },
                   child: RichText(

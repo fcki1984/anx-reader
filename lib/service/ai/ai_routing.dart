@@ -130,6 +130,8 @@ AiProvider? resolveAiProvider(
   AiScenario scenario, {
   AiRoute? override,
 }) {
+  // The retired enum value remains readable for older preference snapshots.
+  if (scenario == AiScenario.embedding) return null;
   final route = override ?? getAiRoute(scenario);
   final prefs = Prefs();
   final id = route?.providerId ?? prefs.selectedAiService;

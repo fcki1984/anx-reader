@@ -13,7 +13,6 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/ai/reading_question.dart';
 import 'package:anx_reader/utils/env_var.dart';
-import 'package:anx_reader/widgets/ai/inline_companion.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
@@ -71,7 +70,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
   List<BookNote>? notes;
   Map<int?, ThoughtConflict> pending = {};
   BookNote? editing, reply;
-  bool busy = false, ask = false;
+  bool busy = false;
   String? error;
   int revision = 0;
   bool scrollToLast = false;
@@ -308,7 +307,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
         ? l.thoughtAI
         : !note.isThought
             ? l.thoughtOld
-            : null;
+            : l.readerSelf;
     return Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child:
@@ -317,7 +316,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
             Expanded(
                 child: Text(
                     [
-                      if (title != null) title,
+                      title,
                       if (question)
                         ReadingQuestion.isResolved(note)
                             ? l.questionDone
@@ -344,6 +343,17 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
               PopupMenuButton<String>(
                   enabled: !busy,
                   onSelected: (action) {
+                    if (action == 'chat') {
+                      Navigator.pop(
+                          context,
+                          widget.quote.copyWith(
+                              selectedText: note.content,
+                              cfi: note.cfi,
+                              existingNoteId: note.id,
+                              chapterTitle: note.chapter,
+                              inlineDraft: ReadingQuestion.text(note)));
+                      return;
+                    }
                     if (action == 'memory') {
                       manageReadingMemory(context, widget.book, note);
                       return;
@@ -359,6 +369,12 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                     setState(() => start(note, edit: action == 'edit'));
                   },
                   itemBuilder: (_) => [
+                        if (widget.allowAI &&
+                            EnvVar.enableAIFeature &&
+                            !note.isAiThought &&
+                            ReadingQuestion.text(note).isNotEmpty)
+                          PopupMenuItem(
+                              value: 'chat', child: Text(l.thoughtAsk)),
                         if (widget.allowAI &&
                             EnvVar.enableAIFeature &&
                             ReadingMemory.eligible(widget.book, note))
@@ -409,21 +425,6 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
   Widget build(BuildContext context) {
     final l = L10n.of(context);
     final colors = Theme.of(context).colorScheme;
-    if (ask) {
-      return InlineCompanion(
-        allowMemory: true,
-        book: widget.book,
-        quote: widget.quote,
-        loadNearby: () async => [],
-        separateReply: true,
-        onClose: () => setState(() => ask = false),
-        onExpand: (quote) => Navigator.pop(context, quote),
-        onNoteSaved: (_) {
-          setState(() => ask = false);
-          load(last: true);
-        },
-      );
-    }
     final list = notes;
     return LayoutBuilder(builder: (context, constraints) {
       final line = MediaQuery.textScalerOf(context).scale(16);
@@ -461,7 +462,10 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                               ? null
                               : () {
                                   focus.unfocus();
-                                  setState(() => ask = true);
+                                  Navigator.pop(
+                                      context,
+                                      widget.quote.copyWith(
+                                          inlineDraft: input.text.trim()));
                                 })),
                 const CloseButton()
               ]),

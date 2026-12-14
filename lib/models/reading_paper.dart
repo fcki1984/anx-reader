@@ -44,13 +44,12 @@ class ReadingPaper {
   }
 
   ReadTheme colors(bool dark) {
-    final colors = palette;
+    final colors = palette?.readingColors(dark);
     if (colors != null) {
       return ReadTheme(
         paper: id,
-        backgroundColor: (dark ? colors.nightBackground : colors.background)
-            .toRadixString(16),
-        textColor: (dark ? colors.nightInk : colors.ink).toRadixString(16),
+        backgroundColor: colors.paper.toRadixString(16),
+        textColor: colors.text.toRadixString(16),
         backgroundImagePath: '',
       );
     }

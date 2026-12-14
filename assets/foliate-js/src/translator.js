@@ -167,9 +167,19 @@ export class Translator {
       const wrappers = lines.map(line => translationSpan(element.ownerDocument, line, bySentence))
       const restore = mode === TranslationMode.TRANSLATION_ONLY ? hideOriginal(element) : null
       if (!restore) for (const wrapper of wrappers) {
-        wrapper.style.borderTop = '1px solid color-mix(in srgb, currentColor 22%, transparent)'
-        wrapper.style.paddingTop = '0.25em'
-        wrapper.style.marginBottom = '0.4em'
+        // The variables live on the book root, so a paper change recolors
+        // visible translations without another translation request.
+        const style = wrapper.style
+        style.border = 'none'
+        style.borderRadius = '0.4em'
+        style.padding = '0.3em 0.55em'
+        style.marginBlock = '0.25em 0.85em'
+        style.textIndent = '0'
+        style.backgroundColor = 'rgba(128, 128, 128, 0.12)'
+        if (CSS.supports('color', 'color-mix(in srgb, black, white)')) {
+          style.backgroundColor = 'color-mix(in srgb, var(--anx-ink, currentColor) 8%, var(--anx-paper, transparent))'
+          style.color = 'color-mix(in srgb, var(--anx-ink, currentColor) 88%, var(--anx-paper, currentColor))'
+        }
       }
       state.restore = () => {
         for (const wrapper of wrappers) wrapper.remove()

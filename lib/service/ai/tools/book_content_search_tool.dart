@@ -14,7 +14,7 @@ class BookContentSearchTool
   ) : super(
           name: 'book_content_search',
           description:
-              'Locate passages inside a specific book you already know the numeric id for. Supply a keyword or phrase to retrieve chapters containing matching text along with highlighted snippets. Ideal when you need supporting quotations or to confirm context while discussing the book. Returns matched chapters with chapter metadata, snippet previews, and match counts.',
+              'Search this book locally. Use keyword for exact words or names, semantic for questions, events and paraphrases. Check conflicting passages before answering. Cite returned source numbers as [1], [2].',
           inputJsonSchema: const {
             'type': 'object',
             'properties': {
@@ -26,7 +26,13 @@ class BookContentSearchTool
               'keyword': {
                 'type': 'string',
                 'description':
-                    'Required. Case-insensitive keyword or phrase to look for in the selected book.',
+                    'Required. Exact words or a natural language query in semantic mode.',
+              },
+              'mode': {
+                'type': 'string',
+                'enum': ['keyword', 'semantic'],
+                'description':
+                    'Literal keyword (default) or semantic similarity on this device.',
               },
               'maxResults': {
                 'type': 'integer',

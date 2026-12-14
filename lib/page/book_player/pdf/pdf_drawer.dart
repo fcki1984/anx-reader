@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/search_preview.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/search_result_model.dart';
 import 'package:anx_reader/models/toc_item.dart';
@@ -360,6 +361,8 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
                 InkWell(
                   borderRadius: BorderRadius.circular(8),
                   onTap: () async {
+                    final go = await previewReaderMatch(context, group.label, sub);
+                    if (go != true || !mounted) return;
                     final matchIdx = cfiToMatchIndex[sub.cfi];
                     if (matchIdx != null) {
                       await widget.onGoToSearchMatch(matchIdx);

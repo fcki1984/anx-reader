@@ -1,12 +1,14 @@
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/theme.dart';
 import 'package:anx_reader/enums/bgimg_fit.dart';
 import 'package:anx_reader/enums/bgimg_theme_mode.dart';
 import 'package:anx_reader/enums/bgimg_type.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/bgimg.dart';
 import 'package:anx_reader/models/read_theme.dart';
+import 'package:anx_reader/models/reading_image.dart';
 import 'package:anx_reader/models/reading_paper.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/paper_picker.dart';
 import 'package:anx_reader/page/reading_page.dart';
@@ -28,6 +30,7 @@ class BgimgSelector extends ConsumerStatefulWidget {
 
 class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
   (BgimgModel, BgimgFitEnum)? _undo;
+  int _selection = 0;
 
   void _refresh() {
     epubPlayerKey.currentState?.refreshReadingBackground();
@@ -50,30 +53,50 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
   }
 
   void _onPrefsChanged() {
-    if (mounted)
-      setState(() {
-        if (_undo?.$1.path != Prefs().bgimg.path) _undo = null;
-      });
+    _selection++;
+    if (!mounted) return;
+    setState(() {
+      if (_undo?.$1.path != Prefs().bgimg.path ||
+          _undo?.$1.selectedMode != Prefs().bgimg.selectedMode) {
+        _undo = null;
+      }
+    });
   }
 
-  void applyBgimg(BgimgModel bgimgModel, {bool useNight = false}) {
-    // Save user's selected mode, preserve existing blur and opacity
-    final current = Prefs().bgimg;
-    final updatedBgimg = bgimgModel.copyWith(
-      selectedMode: useNight ? BgimgThemeMode.night : BgimgThemeMode.day,
-      blur: (current.path == bgimgModel.path) ? current.blur : bgimgModel.blur,
-      opacity: (current.path == bgimgModel.path)
-          ? current.opacity
-          : bgimgModel.opacity,
-    );
+  Future<void> applyBgimg(BgimgModel image, {bool useNight = false}) async {
+    final selection = ++_selection;
     final prefs = Prefs();
-    final paper = prefs.readingPaper;
-    if (paper == null) {
-      prefs.bgimg = updatedBgimg;
-    } else {
-      prefs.selectPaper(paper,
-          dark: useNight, automatic: false, image: updatedBgimg);
+    final current = prefs.bgimg;
+    final path = useNight ? image.nightPath ?? image.path : image.path;
+    final customId = prefs.imageColorId(path);
+    final same = current.path == image.path &&
+        (current.selectedMode == BgimgThemeMode.night) == useNight;
+    ReadTheme? custom;
+    if (customId != null) {
+      // The settings sheet may have edited a pair since the reader opened.
+      try {
+        custom = await themeDao.selectReadThemeById(customId);
+      } on StateError {
+        if (selection == _selection) prefs.setImageColorId(path, null);
+      }
+    } else if ((current.type == BgimgType.none || same) &&
+        !prefs.autoAdjustReadingTheme &&
+        prefs.readTheme.paper == null &&
+        prefs.prefs.containsKey('readTheme')) {
+      // Keep manual colors saved before per-image settings existed.
+      custom = prefs.readTheme;
     }
+    final match = await ReadingImage.match(image, useNight);
+    if (!mounted || selection != _selection) return;
+    final selected = image.copyWith(
+      selectedMode: useNight ? BgimgThemeMode.night : BgimgThemeMode.day,
+      blur: current.path == image.path ? current.blur : image.blur,
+      opacity: same ? current.opacity : match.opacity,
+    );
+    if (custom != null) prefs.setImageColorId(path, custom.id);
+    prefs.selectReadingBackground(
+        custom ?? ReadingPaper.fixed(match.palette).colors(useNight), selected,
+        automatic: false);
     _refresh();
   }
 
@@ -307,7 +330,9 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
 
                         // If this background is currently in use, re-apply to refresh display
                         if (Prefs().bgimg.path == bgimgModel.path) {
-                          epubPlayerKey.currentState?.changeStyle(null);
+                          await applyBgimg(bgimgModel,
+                              useNight: Prefs().bgimg.selectedMode ==
+                                  BgimgThemeMode.night);
                         }
                       },
                       child: Container(
@@ -473,7 +498,10 @@ class _BgimgSelectorState extends ConsumerState<BgimgSelector> {
       child: ListView(
         padding: const EdgeInsets.symmetric(vertical: 10),
         children: [
-          PaperPicker(themes: widget.themes, onChanged: _refresh),
+          PaperPicker(
+              themes: widget.themes,
+              onChanged: _refresh,
+              onImageMode: (night) => applyBgimg(image, useNight: night)),
           if (image.type != BgimgType.none) ...[
             const Divider(),
             Padding(

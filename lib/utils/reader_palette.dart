@@ -126,6 +126,20 @@ enum ReaderPalette {
       nightTint,
       nightLine;
 
+  // Reading surfaces have their own contrast targets. Keep the app seed and
+  // chrome stable when changing the paper or a previously saved custom pair.
+  ({int paper, int text}) readingColors(bool dark) {
+    final (day, ink, night, lightInk) = switch (this) {
+      pine => (0xFFF1F5ED, 0xFF203E32, 0xFF15231E, 0xFFDCEADF),
+      indigo => (0xFFEFF2FB, 0xFF273957, 0xFF151E30, 0xFFDCE6FC),
+      clay => (0xFFFAEEE5, 0xFF563126, 0xFF2B1C19, 0xFFF4DDD3),
+      violet => (0xFFF4EEF9, 0xFF44304E, 0xFF241B2C, 0xFFEADFF3),
+      sea => (0xFFE8F4F3, 0xFF163E44, 0xFF10262A, 0xFFD6EBED),
+      amber => (0xFFF9F0D7, 0xFF523B1B, 0xFF292114, 0xFFF0E2C3),
+    };
+    return (paper: dark ? night : day, text: dark ? lightInk : ink);
+  }
+
   String label(L10n l) => switch (this) {
         pine => l.uiPine,
         indigo => l.uiIndigo,

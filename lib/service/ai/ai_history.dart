@@ -15,6 +15,8 @@ import 'package:image/image.dart' as img;
 import 'package:langchain_core/chat_models.dart';
 import 'package:path/path.dart' as p;
 
+part 'ai_history_review.dart';
+
 class AiChatHistoryEntry {
   const AiChatHistoryEntry({
     required this.id,
@@ -33,6 +35,7 @@ class AiChatHistoryEntry {
     this.archived = false,
     this.fieldUpdates = const {},
     this.messageParents = const {},
+    this.attachmentHashes = const {},
     this.evidence = const {},
   });
 
@@ -60,6 +63,28 @@ class AiChatHistoryEntry {
   /// parent index. -1 denotes a second root.
   final Map<int, int> messageParents;
 
+  /// Fingerprints for attachments replaced by placeholders during sync.
+  final Map<int, String> attachmentHashes;
+
+  String messageHash(int index) =>
+      attachmentHashes[index] ??
+      sha256
+          .convert(utf8.encode(jsonEncode(messages[index].toMap())))
+          .toString();
+
+  /// Identify a particular revision in its branch, independent of title,
+  /// ordering of sibling branches and either device's wall clock.
+  List<String> get messageVersions {
+    final ids = <String>[];
+    for (var i = 0; i < messages.length; i++) {
+      final index = messageParents[i] ?? i - 1;
+      final parent = index < 0 ? id : ids[index];
+      ids.add(
+          sha256.convert(utf8.encode('$parent/${messageHash(i)}')).toString());
+    }
+    return ids;
+  }
+
   /// Citations attached to assistant messages by their transcript index.
   final Map<int, BookEvidence> evidence;
 
@@ -79,6 +104,7 @@ class AiChatHistoryEntry {
     bool? archived,
     Map<String, int>? fieldUpdates,
     Map<int, int>? messageParents,
+    Map<int, String>? attachmentHashes,
     Map<int, BookEvidence>? evidence,
   }) {
     return AiChatHistoryEntry(
@@ -96,6 +122,7 @@ class AiChatHistoryEntry {
       archived: archived ?? this.archived,
       fieldUpdates: fieldUpdates ?? this.fieldUpdates,
       messageParents: messageParents ?? this.messageParents,
+      attachmentHashes: attachmentHashes ?? this.attachmentHashes,
       evidence: evidence ?? this.evidence,
       bookTitle: bookTitle ?? this.bookTitle,
       customTitle: clearCustomTitle ? null : (customTitle ?? this.customTitle),
@@ -119,6 +146,11 @@ class AiChatHistoryEntry {
         'fieldUpdates': {
           for (final key in fieldUpdates.keys.toList()..sort())
             key: fieldUpdates[key],
+        },
+      if (attachmentHashes.isNotEmpty)
+        'attachmentHashes': {
+          for (final pair in attachmentHashes.entries)
+            pair.key.toString(): pair.value
         },
       if (messageParents.isNotEmpty)
         'messageParents': {
@@ -176,6 +208,20 @@ class AiChatHistoryEntry {
     final key = json['bookKey']?.toString().trim();
     final parents = <int, int>{};
     final evidence = <int, BookEvidence>{};
+    final attachments = <int, String>{};
+    if (json['attachmentHashes'] is Map) {
+      for (final item in (json['attachmentHashes'] as Map).entries) {
+        final index = int.tryParse(item.key.toString());
+        if (index != null &&
+            index >= 0 &&
+            index < messages.length &&
+            messages[index] is HumanChatMessage &&
+            item.value is String &&
+            RegExp(r'^[a-f0-9]{64}$').hasMatch(item.value)) {
+          attachments[index] = item.value;
+        }
+      }
+    }
     if (json['messageParents'] is Map) {
       for (final pair in (json['messageParents'] as Map).entries) {
         final index = int.tryParse(pair.key.toString());
@@ -233,6 +279,7 @@ class AiChatHistoryEntry {
             if (pair.value is int) pair.key.toString(): pair.value as int,
       },
       messageParents: parents,
+      attachmentHashes: attachments,
       evidence: evidence,
       bookTitle:
           (rawBookTitle == null || rawBookTitle.isEmpty) ? null : rawBookTitle,
@@ -247,6 +294,7 @@ class AiChatHistoryEntry {
 typedef AiHistorySyncSnapshot = ({
   List<AiChatHistoryEntry> entries,
   Map<String, int> deletes,
+  Map<String, Set<String>> deletedMessages,
   int revision,
 });
 
@@ -334,12 +382,15 @@ class AiHistoryStore {
 
   static Future<void> _recordDeletes(Iterable<AiChatHistoryEntry> items) async {
     final deleted = _pendingDeletes();
+    final reviews = await _HistoryReviews.read();
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final item in items) {
       if (item.id.isEmpty) continue;
+      reviews.deleted[item.id] = item.messageVersions.toSet();
       final timestamp = item.updatedAt > now ? item.updatedAt : now;
       if (timestamp > (deleted[item.id] ?? 0)) deleted[item.id] = timestamp;
     }
+    if (deleted.isNotEmpty) await reviews.save();
     if (deleted.isNotEmpty &&
         !await Prefs()
             .prefs
@@ -353,6 +404,7 @@ class AiHistoryStore {
           entries:
               await _readHistoryUnlocked(backupOnCorrupt: false, forSync: true),
           deletes: _pendingDeletes(),
+          deletedMessages: (await _HistoryReviews.read()).deleted,
           revision: _revision,
         ));
   }
@@ -436,6 +488,13 @@ class AiHistoryStore {
       final history = List<AiChatHistoryEntry>.from(
         await _readHistoryUnlocked(backupOnCorrupt: true),
       );
+      final reviews = await _HistoryReviews.read();
+      // A late stream callback may still target a remotely deleted session.
+      if (reviews.deleted.containsKey(entry.id)) {
+        reviews.isolate(compactEntry);
+        await reviews.save();
+        return history;
+      }
       final existingIndex =
           history.indexWhere((element) => element.id == compactEntry.id);
 
@@ -451,6 +510,14 @@ class AiHistoryStore {
           pinned: existing.pinned,
           archived: existing.archived,
           fieldUpdates: existing.fieldUpdates,
+          attachmentHashes: {
+            for (final pair in existing.attachmentHashes.entries)
+              if (pair.key < compactEntry.messages.length &&
+                  existing.messages[pair.key] ==
+                      compactEntry.messages[pair.key])
+                pair.key: pair.value,
+            ...compactEntry.attachmentHashes,
+          },
           messageParents: {
             for (final pair in existing.messageParents.entries)
               if (pair.key < compactEntry.messages.length) pair.key: pair.value,
@@ -570,14 +637,52 @@ class AiHistoryStore {
     await _pruneOrphanImages(entries, imageDir);
   }
 
+  static Future<List<AiChatHistoryEntry>> readPendingReviews() => _serialized(
+      () async => (await _HistoryReviews.read()).pending.values.toList());
+
+  static Future<AiChatHistoryEntry?> resolvePendingReview(String id,
+          {required bool keep}) =>
+      _serialized(() async {
+        final reviews = await _HistoryReviews.read();
+        final item =
+            reviews.pending.entries.where((e) => e.value.id == id).firstOrNull;
+        if (item == null) throw StateError('AI history review changed');
+        final history = await _readHistoryUnlocked(backupOnCorrupt: true);
+        if (keep && !history.any((e) => e.id == id)) {
+          history.insert(0, item.value);
+          await _writeHistoryAtomically(await _resolveFile(), history);
+          SyncDirtyTracker.instance.markAiHistoryDirty();
+        }
+        reviews.pending.remove(item.key);
+        reviews.resolved.add(id);
+        await reviews.save();
+        await _pruneOrphanImages(
+            history, await _resolveImageDir(create: false));
+        return keep ? item.value : null;
+      });
+
   static Future<void> completeSync({
     required AiHistorySyncSnapshot snapshot,
     required List<AiChatHistoryEntry>? entries,
+    required Map<String, Set<String>> deletedMessages,
   }) {
     return _serialized(() async {
       // An edit during network I/O must survive both replacement and ack.
       if (_revision != snapshot.revision) {
         throw StateError('AI history changed during sync');
+      }
+      if (deletedMessages.isNotEmpty) {
+        final reviews = await _HistoryReviews.read();
+        final changed = deletedMessages.entries
+            .any((e) => reviews.deleted[e.key]?.length != e.value.length);
+        reviews.deleted.addAll(deletedMessages);
+        final hasDeleted =
+            snapshot.entries.any((e) => deletedMessages.containsKey(e.id));
+        for (final entry in snapshot.entries) {
+          if (deletedMessages.containsKey(entry.id)) reviews.isolate(entry);
+        }
+        // Persist recoverable messages before replacing history or pruning images.
+        if (changed || hasDeleted) await reviews.save();
       }
       if (entries != null && !listEquals(entries, snapshot.entries)) {
         await _replaceHistoryUnlocked(entries);
@@ -599,9 +704,7 @@ class AiHistoryStore {
         await _writeHistoryAtomically(file, const []);
       }
       final imageDir = await _resolveImageDir(create: false);
-      if (await imageDir.exists()) {
-        await imageDir.delete(recursive: true);
-      }
+      await _pruneOrphanImages(const [], imageDir);
       SyncDirtyTracker.instance.markAiHistoryDirty();
     });
   }
@@ -610,27 +713,26 @@ class AiHistoryStore {
     File targetFile,
     List<AiChatHistoryEntry> entries,
   ) async {
-    if (!await targetFile.parent.exists()) {
-      await targetFile.parent.create(recursive: true);
+    await _writeJsonAtomically(
+        targetFile, entries.map((e) => e.toJson()).toList(growable: false));
+    // A local summary must not outlive a removed or synced-away chat.
+    final retained = {
+      for (final entry in entries) '$localChatSummaryPrefix${entry.id}'
+    };
+    for (final key in Prefs().prefs.getKeys().where(
+        (k) => k.startsWith(localChatSummaryPrefix) && !retained.contains(k))) {
+      await Prefs().prefs.remove(key);
     }
-    final payload = json.encode(
-      entries.map((e) => e.toJson()).toList(growable: false),
-    );
-    final tmpFile = File(
-      '${targetFile.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
-    );
+  }
+
+  static Future<void> _writeJsonAtomically(File targetFile, Object data) async {
+    await targetFile.parent.create(recursive: true);
+    final tmpFile =
+        File('${targetFile.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
     try {
-      await tmpFile.writeAsString(payload, flush: true);
+      await tmpFile.writeAsString(jsonEncode(data), flush: true);
       await tmpFile.rename(targetFile.path);
       _revision++;
-      // A local summary must not outlive a removed or synced-away chat.
-      final retained = {
-        for (final entry in entries) '$localChatSummaryPrefix${entry.id}'
-      };
-      for (final key in Prefs().prefs.getKeys().where((k) =>
-          k.startsWith(localChatSummaryPrefix) && !retained.contains(k))) {
-        await Prefs().prefs.remove(key);
-      }
     } catch (_) {
       try {
         if (await tmpFile.exists()) {
@@ -840,7 +942,8 @@ class AiHistoryStore {
   ) async {
     if (!await imageDir.exists()) return;
     final referenced = <String>{};
-    for (final entry in retainedEntries) {
+    final pending = (await _HistoryReviews.read()).pending.values;
+    for (final entry in retainedEntries.followedBy(pending)) {
       for (final message in entry.messages) {
         if (message is! HumanChatMessage) continue;
         void collect(ChatMessageContent part) {

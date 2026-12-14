@@ -57,7 +57,7 @@ Future<void> showReadingQuestions(
   if (reader == null || reader.widget.book.id != book.id) return;
   if (selection.compare && current != null) {
     await reader
-        .askThisBook(comparison: (note: selection.note, current: current));
+        .findInBook(comparison: (note: selection.note, current: current));
   } else {
     onOpenSource?.call();
     reader.openReadingQuestion(selection.note);

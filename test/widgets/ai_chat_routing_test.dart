@@ -1,3 +1,4 @@
+import 'package:anx_reader/models/book.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -48,6 +49,8 @@ class _RecordingChat extends AiChat {
     required AiRoute route,
     bool organizeCurrentNotes = false,
     bool allowCompaction = false,
+    Book? memoryBook,
+    Set<String> selectedMemories = const {},
     Uint8List? imageBytes,
     int? bookId,
     String? bookTitle,

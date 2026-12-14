@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -56,7 +57,7 @@ import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
-import 'package:anx_reader/widgets/ai/ask_book_sheet.dart';
+import 'package:anx_reader/widgets/ai/book_lookup.dart';
 import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/diagram.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/types_and_icons.dart';
@@ -1528,28 +1529,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     }
   }
 
-  Future<void> _askThisBook() async {
-    final passage = await showAskBookSheet(context, _book,
-        locator: PdfLocator.encodePageCfi(_currentPage),
-        onDiscussions: () {
-          if (!mounted) return;
-          final existing = _aiChatKey.currentState;
-          if (existing != null) {
-            existing.showDiscussions();
-          } else {
-            _showAiChat(openDiscussions: true);
-          }
-        },
-        onContinue: () {
-          if (!mounted) return;
-          final existing = _aiChatKey.currentState;
-          if (existing != null) {
-            existing.resumeBookChat();
-          } else {
-            _showAiChat();
-          }
-        });
-    if (mounted && passage != null) await _openBookSource(passage);
+  Future<void> _findInBook() async {
+    final quote = await showBookLookup(context, _book, onOpen: _openBookSource);
+    if (mounted && quote != null) _showAiChat(quoteContext: quote);
   }
 
   Future<void> _openBookSource(BookPassage passage) async {
@@ -1619,12 +1601,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         context: context,
         isScrollControlled: true,
         backgroundColor: Colors.transparent,
-        builder: (ctx) => Container(
-          height: MediaQuery.of(ctx).size.height * 0.82,
-          decoration: BoxDecoration(
-            color: Theme.of(ctx).colorScheme.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-          ),
+        useSafeArea: true,
+        enableDrag: false,
+        builder: (ctx) => Material(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+          clipBehavior: Clip.antiAlias,
+          child: ReaderPanel(avoidKeyboard: false,
           child: AiChatStream(
             bookId: _book.id,
             bookTitle: _book.title,
@@ -1641,7 +1623,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
             sendImmediate: false,
             quickPromptChips: quickPrompts,
             onCaptureCurrentPage: _captureCurrentPagePng,
-          ),
+          )),
         ),
       );
       return;
@@ -2505,7 +2487,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                   _toggleChrome(false);
                   setState(() => _isRegionCaptureActive = true);
                 },
-                onAskThisBook: _askThisBook,
+                onFindInBook: _findInBook,
                 onToggleAiChat: () {
                   if (_aiChat != null) {
                     setState(() => _aiChat = null);

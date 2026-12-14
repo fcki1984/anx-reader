@@ -1,8 +1,9 @@
+import 'package:anx_reader/service/book_index/book_memory.dart';
+import 'package:anx_reader/widgets/ai/chapter_summary.dart';
 import 'dart:io';
 import 'package:anx_reader/models/user_prompt.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/database.dart';
-import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
@@ -14,7 +15,7 @@ import 'package:anx_reader/service/book_index/passage_store.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/widgets/ai/reading_guide.dart';
-import 'package:anx_reader/widgets/ai/ask_book_sheet.dart';
+import 'package:anx_reader/widgets/ai/book_lookup.dart';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -241,46 +242,75 @@ void main() {
         t.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
   });
   testWidgets(
-      'a narrow screen supports offline planning, return, retelling and saving',
+      'a cached chapter summary can be read offline without creating a chat',
       (t) async {
+    final memory = BookMemory(dbPathOverride: '${root.path}/archive.db');
+    await t.runAsync(() async {
+      final key = await BookIndex.instance.ensure(book);
+      await memory.write(
+          key.split(':').last, summaryKey(before, 'en'), 'A saved summary');
+    });
+    bool? shown;
+    await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+            body: Builder(
+                builder: (ctx) => TextButton(
+                    onPressed: () async {
+                      shown = await reviewSavedSummary(
+                          ctx, book, before.locator,
+                          memory: memory);
+                    },
+                    child: const Text('Summary'))))));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Summary'));
+    for (var i = 0;
+        i < 80 && find.text('A saved summary').evaluate().isEmpty;
+        i++) {
+      await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    await t.pumpAndSettle();
+    expect(find.text('A saved summary'), findsOneWidget);
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(shown, isTrue);
+    await t.runAsync(memory.close);
+  });
+  testWidgets('lookup shows only the two local search modes', (t) async {
     await t.binding.setSurfaceSize(const Size(320, 680));
     addTearDown(() => t.binding.setSurfaceSize(null));
-    await t.pumpWidget(ProviderScope(
-        child: MaterialApp(
-      localizationsDelegates: L10n.localizationsDelegates,
-      supportedLocales: L10n.supportedLocales,
-      locale: const Locale('en'),
-      home: Scaffold(body: AskBookSheet(book: book, locator: later.locator)),
-    )));
+    await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+            body: BookLookup(
+                book: book, onOpen: (_) => fail('unexpected jump')))));
+    await t.pumpAndSettle();
+    expect(find.text('Keyword'), findsOneWidget);
+    expect(find.text('Reading guide'), findsNothing);
+    expect(find.text('Ask this book'), findsNothing);
+    await t.enterText(find.byType(TextField), 'sealed');
+    await t.testTextInput.receiveAction(TextInputAction.search);
     await wait(t);
-    await tap(t, 'Reading guide');
+    expect(find.byType(ListTile), findsOneWidget);
+    await t.tap(find.byType(ListTile));
+    await wait(t);
+    await tap(t, 'View chapter');
     expect(find.text('The old letter was still sealed.'), findsOneWidget);
     expect(find.textContaining('opened at midnight'), findsNothing);
-    await tap(t, 'Before reading');
-    await t.enterText(find.byType(TextField), 'How to read letters?');
-    await tap(t, 'Retell');
-    expect(
-        t
-            .widget<FilledButton>(
-                find.widgetWithText(FilledButton, 'Check my understanding'))
-            .onPressed,
-        isNull);
-    await t.enterText(find.byType(TextField), 'The envelope is closed.');
-    await t.pumpAndSettle();
-    await tap(t, 'Save my words to notes');
-    expect(find.text('Saved to notes'), findsOneWidget);
-    final notes =
-        await t.runAsync(() => bookNoteDao.selectBookNotesByBookId(book.id));
-    expect(notes!.single.readerNote, 'The envelope is closed.');
-    expect(notes.single.cfi, before.locator);
-    await tap(t, 'Before reading');
-    expect(find.text('How to read letters?'), findsOneWidget);
-    await tap(t, 'Retell');
-    expect(t.widget<TextField>(find.byType(TextField)).controller!.text,
-        'The envelope is closed.');
+    await t.pageBack();
+    await wait(t);
+    expect(find.text('View chapter'), findsOneWidget);
+    Navigator.of(t.element(find.text('View chapter'))).pop();
+    await wait(t);
+    expect(find.text('sealed'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
-
   testWidgets(
       'opening a task never asks AI and only explicit submission carries the draft',
       (t) async {

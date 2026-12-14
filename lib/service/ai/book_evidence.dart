@@ -126,3 +126,41 @@ class BookEvidence {
     throw const FormatException('Invalid evidence');
   }
 }
+
+/// Per-turn source numbers are assigned here, never by the model. Only
+/// locators, verified offsets and hashes are persisted with the assistant.
+class ChatBookSources {
+  ChatBookSources(this.bookId);
+  final int bookId;
+  final _items = <BookCitation>[];
+
+  int? add(int id, BookPassage passage, int start, int end) {
+    if (bookId != id ||
+        start < 0 ||
+        end <= start ||
+        end > passage.text.length) {
+      return null;
+    }
+    final hash = BookCitation.hash(passage);
+    for (final item in _items) {
+      if (item.locator == passage.locator &&
+          item.digest == hash &&
+          item.start == start &&
+          item.end == end) return item.number;
+    }
+    if (_items.length >= 8) return null;
+    final number = _items.length + 1;
+    _items.add(BookCitation(
+        number: number,
+        locator: passage.locator,
+        digest: hash,
+        chapter: passage.chapter,
+        start: start,
+        end: end));
+    return number;
+  }
+
+  BookEvidence? get evidence => _items.isEmpty
+      ? null
+      : BookEvidence(scope: 'whole', citations: List.unmodifiable(_items));
+}

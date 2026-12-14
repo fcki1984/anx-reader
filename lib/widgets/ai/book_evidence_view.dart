@@ -95,6 +95,7 @@ class BookEvidenceView extends StatelessWidget {
     BookCitation citation, {
     required Future<Book?> Function() book,
     ValueChanged<BookPassage>? onOpen,
+    ValueChanged<BookPassage>? onQuote,
   }) async {
     final l = L10n.of(context);
     Future<BookPassage?> lookup() async {
@@ -105,6 +106,7 @@ class BookEvidenceView extends StatelessWidget {
     }
 
     final result = lookup();
+    var quoteOnly = false;
     final selected = await showModalBottomSheet<BookPassage>(
       context: context,
       useSafeArea: true,
@@ -146,29 +148,54 @@ class BookEvidenceView extends StatelessWidget {
                                             .colorScheme.onPrimaryContainer)),
                                 TextSpan(text: p.text.substring(citation.end)),
                               ])),
-                          if (onOpen != null)
-                            Align(
-                                alignment: AlignmentDirectional.centerEnd,
-                                child: TextButton.icon(
-                                    icon: const Icon(Icons.menu_book_outlined),
-                                    onPressed: () => Navigator.pop(ctx, p),
-                                    label: Text(l.bookEvidenceOpen))),
+                          Wrap(alignment: WrapAlignment.end, children: [
+                            if (onQuote != null)
+                              TextButton.icon(
+                                  icon: const Icon(Icons.add_comment_outlined),
+                                  label: Text(l.readerSearchQuestion),
+                                  onPressed: () {
+                                    quoteOnly = true;
+                                    Navigator.pop(ctx, p);
+                                  }),
+                            if (onOpen != null)
+                              TextButton.icon(
+                                  icon: const Icon(Icons.menu_book_outlined),
+                                  label: Text(l.readerSourcePreview),
+                                  onPressed: () async {
+                                    final match = await book();
+                                    if (match == null || !ctx.mounted) return;
+                                    final selected =
+                                        await Navigator.push<BookPassage>(
+                                            ctx,
+                                            MaterialPageRoute(
+                                                builder: (_) => SourceChapter(
+                                                    book: match, anchor: p)));
+                                    if (ctx.mounted && selected != null)
+                                      Navigator.pop(ctx, selected);
+                                  }),
+                            if (onOpen != null)
+                              TextButton.icon(
+                                  icon: const Icon(Icons.arrow_forward),
+                                  label: Text(l.readerResumeHere),
+                                  onPressed: () => Navigator.pop(ctx, p)),
+                          ]),
                         ]);
                   }))),
     );
-    if (context.mounted && selected != null) onOpen?.call(selected);
+    if (context.mounted && selected != null)
+      (quoteOnly ? onQuote : onOpen)?.call(selected);
   }
 
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
-    final scope = PassageScope.values.byName(evidence.scope);
+
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const Divider(),
       Text(
           evidence.citations.first.source != null
               ? l.topicSource
-              : '${l.bookSources} · ${scopeName(l, scope, !evidence.citations.first.locator.startsWith('epubcfi('))}',
+              : l.readerSourceList,
           style: Theme.of(context).textTheme.labelMedium),
       for (final c in evidence.citations)
         if (c.source != null)
@@ -209,5 +236,81 @@ class TopicCitationButton extends ConsumerWidget {
             });
       },
     );
+  }
+}
+
+/// A text-only chapter view never mounts a second player or publishes progress.
+/// The active reader only receives a passage after an explicit selection.
+class SourceChapter extends StatefulWidget {
+  const SourceChapter({super.key, required this.book, required this.anchor});
+  final Book book;
+  final BookPassage anchor;
+
+  @override
+  State<SourceChapter> createState() => _SourceChapterState();
+}
+
+class _SourceChapterState extends State<SourceChapter> {
+  late final _rows = _load();
+  final _center = GlobalKey();
+
+  Future<List<BookPassage>> _load() async {
+    final index = BookIndex.instance;
+    final key = await index.ensure(widget.book);
+    return index.chapter(key, widget.anchor.locator);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    return Scaffold(
+        appBar: AppBar(title: Text(widget.anchor.chapter)),
+        body: SafeArea(
+            child: FutureBuilder<List<BookPassage>>(
+                future: _rows,
+                builder: (_, snapshot) {
+                  if (snapshot.connectionState != ConnectionState.done) {
+                    return const LinearProgressIndicator();
+                  }
+                  final rows = snapshot.data ?? [];
+                  final start = rows.indexWhere((p) =>
+                      p.locator == widget.anchor.locator &&
+                      p.text == widget.anchor.text);
+                  if (start < 0)
+                    return Center(child: Text(l.bookEvidenceMissing));
+                  Widget row(int i) {
+                    final p = rows[i];
+                    return Container(
+                        color: i == start
+                            ? Theme.of(context).colorScheme.surfaceContainer
+                            : null,
+                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              SelectableText(p.text,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodyLarge
+                                      ?.copyWith(height: 1.65)),
+                              Align(
+                                  alignment: AlignmentDirectional.centerEnd,
+                                  child: TextButton(
+                                      onPressed: () =>
+                                          Navigator.pop(context, p),
+                                      child: Text(l.readerResumeHere))),
+                            ]));
+                  }
+
+                  return CustomScrollView(center: _center, slivers: [
+                    SliverList.builder(
+                        itemCount: start,
+                        itemBuilder: (_, i) => row(start - i - 1)),
+                    SliverList.builder(
+                        key: _center,
+                        itemCount: rows.length - start,
+                        itemBuilder: (_, i) => row(start + i)),
+                  ]);
+                })));
   }
 }

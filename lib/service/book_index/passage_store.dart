@@ -762,6 +762,17 @@ class PassageStore {
     return rows.map(_passage).toList();
   }
 
+  // Keep the similarity order. byIds returns passages in reading order.
+  List<BookPassage> semantic(
+      String key, String model, List<double> vector, int limit) {
+    final probe = _normalized(vector);
+    if (probe == null) throw StateError('Invalid query vector');
+    final ids =
+        _semantic(key, model, probe).take(limit).map((m) => m.$1).toList();
+    final rows = {for (final p in byIds(key, ids)) p.id: p};
+    return [for (final id in ids) rows[id]!];
+  }
+
   List<SimilarPassage> related(
       String key, String model, List<double> vector, List<int> exact) {
     final probe = _normalized(vector);

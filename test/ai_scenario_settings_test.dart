@@ -76,14 +76,14 @@ void main() {
     await setAiRoute(
         AiScenario.chat, const AiRoute(providerId: 'two', model: 'main'));
     await setAiRoute(
-        AiScenario.inline, const AiRoute(providerId: 'one', model: 'gone'));
+        AiScenario.summary, const AiRoute(providerId: 'one', model: 'gone'));
     await open(tester);
     expect(find.text('Off · main'), findsOneWidget);
     expect(find.text('Provider disabled'), findsOneWidget);
     expect(find.text('First · gone'), findsOneWidget);
     expect(
         find.textContaining('Provider or model unavailable'), findsOneWidget);
-    expect(getAiRoute(AiScenario.inline)?.model, 'gone');
+    expect(getAiRoute(AiScenario.summary)?.model, 'gone');
   });
 
   testWidgets('legacy provider can be cleared even when global is disabled',
@@ -105,18 +105,16 @@ void main() {
   });
 
   testWidgets(
-      'remote embeddings follow book settings and filter by model protocol',
+      'a legacy embedding route has no UI and leaves other settings intact',
       (tester) async {
+    await setAiRoute(AiScenario.embedding, route);
     await open(tester);
-    await tester.scrollUntilVisible(tile(AiScenario.embedding), 240);
+    await tester.drag(find.byType(ListView), const Offset(0, -1800));
     await tester.pumpAndSettle();
+    expect(tile(AiScenario.embedding), findsNothing);
     expect(find.textContaining('Only used after you enable remote search'),
-        findsOneWidget);
-    await tap(tester, tile(AiScenario.embedding));
-    expect(find.text('First · main'), findsOneWidget);
-    expect(find.text('First · images'), findsNothing);
-    await tap(tester, find.text('First · other'));
-    expect(getAiRoute(AiScenario.embedding), route);
+        findsNothing);
     expect(getAiRoute(AiScenario.book), isNull);
+    expect(Prefs().selectedAiService, provider.id);
   });
 }

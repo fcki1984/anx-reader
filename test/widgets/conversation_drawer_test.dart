@@ -390,7 +390,7 @@ void main() {
   });
 
   testWidgets(
-      'a narrow reader reopens the last scope and keeps each source with its answer',
+      'a narrow reader keeps saved sources without a scope toolbar',
       (tester) async {
     Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
     testDocumentsPathOverride = '/unused';
@@ -424,16 +424,8 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(find.text('[1] First letter'), findsOneWidget);
-    final selector = find.byKey(const ValueKey('ai-scope'));
-    expect(find.descendant(of: selector, matching: find.text('Before here')),
-        findsOneWidget);
-    await tester.tap(selector);
-    await tester.pumpAndSettle();
-    await tester
-        .tap(find.widgetWithText(CheckedPopupMenuItem<Enum>, 'This chapter'));
-    await tester.pumpAndSettle();
-    expect(find.descendant(of: selector, matching: find.text('This chapter')),
-        findsOneWidget);
+    expect(find.byKey(const ValueKey('ai-scope')), findsNothing);
+    expect(find.text('Before here'), findsNothing);
     expect(
         tester
             .widget<BookEvidenceView>(find.byType(BookEvidenceView))

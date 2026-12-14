@@ -68,7 +68,7 @@ class _ReadingSkillDialogState extends State<ReadingSkillDialog> {
     try {
       final stream = widget.generate?.call(messages) ??
           aiGenerateStream(messages,
-              scenario: AiScenario.inline,
+              scenario: AiScenario.chat,
               runner: request,
               includeReadingPreferences: false,
               isCurrent: () => mounted && skill.isCurrent);

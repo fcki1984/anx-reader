@@ -327,7 +327,8 @@ void main() {
     expect(history!.single.evidence[1]!.citations, hasLength(2));
     await tap(find.textContaining('[2] Citizens'));
     await wait(12);
-    expect(find.text('Go to source'), findsOneWidget);
+    expect(find.text('Continue reading here'), findsOneWidget);
+    expect(find.text('View chapter'), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
     final chat = TopicRecord.fromChat(history.single)!;
     expect(round.includesChat(chat), isTrue);

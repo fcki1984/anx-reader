@@ -1,13 +1,10 @@
 import 'dart:io';
-import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/book_index/book_answer.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
-import 'package:anx_reader/service/book_index/embedding_client.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:archive/archive.dart';
-import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -35,34 +32,6 @@ void main() {
     }
 
     final index = BookIndex.instance;
-    final dio = Dio();
-    final requests = <List<String>>[];
-    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
-      expect(options.uri.toString(), 'https://example.test/v1/embeddings');
-      final input = List<String>.from(options.data['input'] as List);
-      requests.add(input);
-      handler.resolve(Response(
-          requestOptions: options,
-          statusCode: 200,
-          data: <String, dynamic>{
-            'data': [
-              for (int i = input.length - 1; i >= 0; i--)
-                {
-                  'index': i,
-                  'embedding': [1, 0]
-                }
-            ]
-          }));
-    }));
-    final client = EmbeddingClient(
-        AiProvider(
-            id: 'id',
-            title: 'test',
-            protocol: AiProtocol.openai,
-            url: 'https://example.test/v1/chat/completions',
-            createdAt: DateTime.now()),
-        'sample',
-        dio: dio);
     try {
       write('春天到了，屋檐下飞来一只燕子。');
       await Future.wait([index.warmUp(book), index.warmUp(book)]);
@@ -70,38 +39,28 @@ void main() {
       final source = (await index.search(book, '燕子')).single;
       expect(
           (await index.search(book, '燕子',
-                  scope: PassageScope.chapter,
-                  locator: source.locator,
-                  semantic: client))
+                  scope: PassageScope.chapter, locator: source.locator))
               .single
               .text,
           source.text);
-      expect(requests, isEmpty);
       expect(
           (await index.chapter(key, source.locator)).first.text, source.text);
       expect(
           (await index.nearby(book, '燕子', locator: source.locator)).first.text,
           source.text);
-      expect(requests, isEmpty);
-      for (int i = 0; i < 2; i++) {
-        expect((await index.search(book, 'bird', semantic: client)).single.text,
-            source.text);
-      }
-      expect(requests, [
-        ['bird'],
-        [source.text],
-        ['bird']
-      ]);
       await index.cacheVectors(key, 'offline', [
         source
       ], [
         [1, 0]
       ]);
+      expect((await index.semantic(key, 'offline', [1, 0], 4)).single.text,
+          source.text);
+      expect(await index.semantic(key, 'other', [1, 0], 4), isEmpty);
       final inventory = await index.inventory();
       expect(inventory.keys, [book.id]);
       final info = inventory[book.id]!;
       expect(info.total, 1);
-      expect(info.models, {client.key: 1, 'offline': 1});
+      expect(info.models, {'offline': 1});
       expect(info.bytes, (await index.stats(key, 'offline')).bytes);
       expect(await index.inventory(bookId: 99), isEmpty);
       final file = File(book.fileFullPath);
@@ -114,7 +73,6 @@ void main() {
       await file.writeAsBytes(original);
       expect(await index.rebuild(book), key);
       expect((await index.inventory())[book.id]!.models, isEmpty);
-      expect(requests, hasLength(3));
       write('替换后的全书内容。');
       expect(await index.ensure(book), isNot(key));
       expect(await index.chapter(key, source.locator), isEmpty);
@@ -123,7 +81,6 @@ void main() {
       await index.remove(book.id);
       expect(await index.chapter(key2, source.locator), isEmpty);
     } finally {
-      client.cancel();
       documentPath = old;
       testCacheDirOverride = null;
       dir.deleteSync(recursive: true);

@@ -5,10 +5,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/ai/reading_question.dart';
-import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/toast/common.dart';
-import 'package:anx_reader/widgets/ai/inline_companion.dart';
-import 'package:anx_reader/widgets/ai/reading_questions.dart';
 import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:anx_reader/widgets/context_menu/excerpt_menu.dart';
 import 'package:anx_reader/widgets/context_menu/search_menu.dart';
@@ -290,7 +287,7 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
   late bool _reverse;
   late bool _showTranslationMenu;
   bool _showSearchMenu = false;
-  bool _showCompanion = false;
+
   String _searchQuery = '';
   bool _waitingForFirstMeasurement = true;
   late BoxConstraints _menuConstraints;
@@ -475,59 +472,12 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
   }
 
   void _openCompanion() {
-    epubPlayerKey.currentState?.setSelectionClearLocked(true);
-    readingPageKey.currentState?.releaseReaderFocusForChrome();
-    setState(() => _showCompanion = true);
-    _scheduleRecalculate();
-  }
-
-  Widget _buildCompanion() {
-    final player = epubPlayerKey.currentState;
-    if (player == null) return const SizedBox.shrink();
-    return NotificationListener<SizeChangedLayoutNotification>(
-      onNotification: (_) {
-        _scheduleRecalculate();
-        return false;
-      },
-      child: SizeChangedLayoutNotifier(
-        child: InlineCompanion(
-          book: player.book,
-          quote: widget.quote.copyWith(existingNoteId: _noteId),
-          onReadSelection: widget.footnote || !BookIndex.supports(player.book)
-              ? null
-              : (quote) {
-                  final reader = readingPageKey.currentState;
-                  if (reader == null) return;
-                  widget.onClose();
-                  reader.readSelection(quote);
-                },
-          onRecall: widget.footnote || !BookIndex.supports(player.book)
-              ? null
-              : (quote) {
-                  final reader = readingPageKey.currentState;
-                  if (reader == null) return;
-                  widget.onClose();
-                  reader.recallSelection(quote);
-                },
-          onCompareQuestions: widget.footnote
-              ? null
-              : (quote) {
-                  final page = readingPageKey.currentContext;
-                  if (page == null) return;
-                  widget.onClose();
-                  showReadingQuestions(page, player.book, current: quote);
-                },
-          contextText: widget.contextText,
-          onClose: widget.onClose,
-          separateReply: true,
-          onNoteSaved: widget.footnote ? null : (_) => _scheduleRecalculate(),
-          onExpand: (quote) {
-            widget.onClose();
-            readingPageKey.currentState?.showAiChat(quoteContext: quote);
-          },
-        ),
-      ),
-    );
+    final quote = widget.quote.copyWith(existingNoteId: _noteId);
+    final reader = readingPageKey.currentState;
+    if (reader == null) return;
+    reader.releaseReaderFocusForChrome();
+    widget.onClose();
+    reader.showAiChat(quoteContext: quote);
   }
 
   @override
@@ -539,7 +489,7 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
         child: Stack(
           children: [
             GestureDetector(
-              onTap: _showCompanion ? null : widget.onClose,
+              onTap: widget.onClose,
               child: IgnorePointer(
                 ignoring: _waitingForFirstMeasurement,
                 child: Opacity(
@@ -548,9 +498,7 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                     key: _menuKey,
                     color: Colors.transparent,
                     constraints: _menuConstraints,
-                    child: _showCompanion
-                        ? _buildCompanion()
-                        : AxisFlex(
+                    child: AxisFlex(
                             axis: flipAxis(widget.axis),
                             reverse: _reverse,
                             mainAxisSize: MainAxisSize.min,

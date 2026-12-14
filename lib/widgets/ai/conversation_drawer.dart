@@ -148,6 +148,54 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     }
   }
 
+  late Future<List<AiChatHistoryEntry>> _pending =
+      AiHistoryStore.readPendingReviews();
+
+  Future<void> _review(AiChatHistoryEntry item) async {
+    final l = L10n.of(context);
+    final keep = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(l.readerReviewChats),
+        scrollable: true,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(l.readerReviewChatsHint),
+            if (item.bookTitle case final title?) Text(title),
+            for (final m in item.messages) ...[
+              const Divider(),
+              SelectableText(chatMessageDisplayContent(m)),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: Text(l.commonCancel)),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(l.commonDelete)),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(l.readerKeepChat)),
+        ],
+      ),
+    );
+    if (!mounted || keep == null) return;
+    if (!keep && !await _confirm(l.commonDelete, l.readerReviewChatsHint))
+      return;
+    if (!mounted) return;
+    try {
+      await AiHistoryStore.resolvePendingReview(item.id, keep: keep);
+      if (mounted) await ref.read(aiHistoryProvider.notifier).refresh();
+    } catch (_) {
+      if (mounted) AnxToast.show(l.commonFailed);
+    } finally {
+      if (mounted)
+        setState(() => _pending = AiHistoryStore.readPendingReviews());
+    }
+  }
+
   bool _opening = false;
 
   @override
@@ -212,6 +260,23 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                     },
                   ),
               ],
+            ),
+            FutureBuilder<List<AiChatHistoryEntry>>(
+              future: _pending,
+              builder: (_, snapshot) {
+                final list = snapshot.data
+                    ?.where((e) =>
+                        !scoped ||
+                        books.valueOrNull?.resolve(e)?.id == widget.bookId)
+                    .toList();
+                if (list == null || list.isEmpty)
+                  return const SizedBox.shrink();
+                return TextButton.icon(
+                  icon: const Icon(Icons.restore),
+                  label: Text('${l10n.readerReviewChats} · ${list.length}'),
+                  onPressed: () => _review(list.first),
+                );
+              },
             ),
             TextField(
               controller: _search,

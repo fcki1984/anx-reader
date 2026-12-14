@@ -129,13 +129,8 @@ class SyncOptionalModules {
         tombstones[event.key] = event.value;
       }
     }
-    // If a conversation was re-created/updated later than its tombstone, lift it.
-    for (final entry in localEntries) {
-      final deletedAt = tombstones[entry.id];
-      if (deletedAt != null && entry.updatedAt > deletedAt) {
-        tombstones.remove(entry.id);
-      }
-    }
+    final deletedMessages =
+        snapshot?.deletedMessages ?? <String, Set<String>>{};
 
     // A numeric book ID belongs only to its originating installation.
     // Once we have a stable key, never fall back to another book's local ID.
@@ -191,11 +186,20 @@ class SyncOptionalModules {
         }
       }
 
+      final seen = decoded['deletedMessages'];
+      if (seen is Map) {
+        for (final entry in seen.entries) {
+          if (tombstones.containsKey(entry.key)) {
+            (deletedMessages[entry.key] ??= <String>{})
+                .addAll(List<String>.from(entry.value));
+          }
+        }
+      }
+
       for (final item in remoteItems) {
         final incoming =
             mapBook(AiChatHistoryEntry.fromSyncJson(item), local: false);
-        final deletedAt = tombstones[incoming.id];
-        if (deletedAt != null && deletedAt >= incoming.updatedAt) continue;
+        if (tombstones.containsKey(incoming.id)) continue;
 
         final existing = merged[incoming.id];
         final result = existing == null
@@ -209,8 +213,12 @@ class SyncOptionalModules {
     }
 
     final beforeDeletion = merged.length;
-    merged.removeWhere((id, entry) =>
-        tombstones.containsKey(id) && tombstones[id]! >= entry.updatedAt);
+    // A later timestamp does not prove that the deletion was observed.
+    // Review only this device's own transcript, never a stale forwarded copy.
+    for (final id in tombstones.keys) {
+      deletedMessages.putIfAbsent(id, () => <String>{});
+      merged.remove(id);
+    }
     if (merged.length != beforeDeletion) localChanged = true;
     final sortedMerged = merged.values.toList()
       ..sort((a, b) {
@@ -229,6 +237,11 @@ class SyncOptionalModules {
       'tombstones': {
         for (final k in (tombstones.keys.toList()..sort())) k: tombstones[k],
       },
+      if (tombstones.isNotEmpty)
+        'deletedMessages': {
+          for (final key in tombstones.keys.toList()..sort())
+            key: deletedMessages[key]!.toList()..sort(),
+        },
       'conversations': sanitizedConversations,
     };
     final encoded = jsonEncode(payload);
@@ -249,7 +262,10 @@ class SyncOptionalModules {
     );
     final entries = localChanged || remappedLocally ? sortedMerged : null;
     if (snapshot != null) {
-      await AiHistoryStore.completeSync(snapshot: snapshot, entries: entries);
+      await AiHistoryStore.completeSync(
+          snapshot: snapshot,
+          entries: entries,
+          deletedMessages: deletedMessages);
     } else if (entries != null) {
       await (replaceLocalHistory ?? AiHistoryStore.replaceAllHistory)(entries);
     }
@@ -307,7 +323,7 @@ class SyncOptionalModules {
     final transcript = _mergeMessages(local, remote);
     final evidenceByMessage = <String, BookEvidence>{};
     for (final entry in [local, remote]) {
-      final ids = _messageIds(entry);
+      final ids = entry.messageVersions;
       for (final item in entry.evidence.entries) {
         if (item.key < 0 || item.key >= ids.length) continue;
         final id = ids[item.key];
@@ -340,6 +356,7 @@ class SyncOptionalModules {
       bookTitle: book.bookTitle,
       messages: transcript.messages,
       messageParents: transcript.parents,
+      attachmentHashes: transcript.attachments,
       evidence: evidence,
     );
     return jsonEncode(local.toJson()) == jsonEncode(merged.toJson())
@@ -347,30 +364,34 @@ class SyncOptionalModules {
         : merged;
   }
 
-  /// Derive stable IDs from sanitized content and parent ID, including for
-  /// old transcripts. Flatten sibling branches in deterministic depth-first
+  /// Flatten sibling branches in deterministic depth-first
   /// order, remembering only where the parent differs from the previous row.
-  static ({List<ChatMessage> messages, Map<int, int> parents, List<String> ids})
-      _mergeMessages(AiChatHistoryEntry local, AiChatHistoryEntry remote) {
+  static ({
+    List<ChatMessage> messages,
+    Map<int, int> parents,
+    Map<int, String> attachments,
+    List<String> ids
+  }) _mergeMessages(AiChatHistoryEntry local, AiChatHistoryEntry remote) {
     final messages = <String, ChatMessage>{};
     final children = <String, Set<String>>{};
     final drafts = <String>{};
+    final attachmentById = <String, String>{};
     for (final entry in [local, remote]) {
-      final visible = _sanitizeAiEntryForSync(entry).messages;
-      final ids = <String>[];
-      for (var i = 0; i < visible.length; i++) {
+      final ids = entry.messageVersions;
+      for (var i = 0; i < ids.length; i++) {
         final index = entry.messageParents[i] ?? i - 1;
         final parent = index < 0 ? '' : ids[index];
-        final id = sha256
-            .convert(utf8.encode(parent + jsonEncode(visible[i].toMap())))
-            .toString();
-        ids.add(id);
-        // Keep local attachment references when the peer has a placeholder.
-        messages.putIfAbsent(id, () => entry.messages[i]);
+        final id = ids[i];
+        if (!messages.containsKey(id)) {
+          messages[id] = entry.messages[i];
+          if (entry.attachmentHashes[i] case final hash?) {
+            attachmentById[id] = hash;
+          }
+        }
         (children[parent] ??= {}).add(id);
         if (!entry.completed &&
-            i == visible.length - 1 &&
-            visible[i] is AIChatMessage) {
+            i == ids.length - 1 &&
+            entry.messages[i] is AIChatMessage) {
           drafts.add(id);
         }
       }
@@ -399,20 +420,15 @@ class SyncOptionalModules {
         stack.add((child, result.length - 1));
       }
     }
-    return (messages: result, parents: parents, ids: resultIds);
-  }
-
-  static List<String> _messageIds(AiChatHistoryEntry entry) {
-    final visible = _sanitizeAiEntryForSync(entry).messages;
-    final ids = <String>[];
-    for (var i = 0; i < visible.length; i++) {
-      final parentIndex = entry.messageParents[i] ?? i - 1;
-      final parent = parentIndex < 0 ? '' : ids[parentIndex];
-      ids.add(sha256
-          .convert(utf8.encode(parent + jsonEncode(visible[i].toMap())))
-          .toString());
-    }
-    return ids;
+    return (
+      messages: result,
+      parents: parents,
+      ids: resultIds,
+      attachments: {
+        for (var i = 0; i < resultIds.length; ++i)
+          if (attachmentById[resultIds[i]] case final hash?) i: hash,
+      }
+    );
   }
 
   static AiChatHistoryEntry _sanitizeAiEntryForSync(AiChatHistoryEntry entry) {
@@ -466,7 +482,14 @@ class SyncOptionalModules {
         sanitizedMessages.add(msg);
       }
     }
-    return changed ? entry.copyWith(messages: sanitizedMessages) : entry;
+    return changed
+        ? entry.copyWith(messages: sanitizedMessages, attachmentHashes: {
+            ...entry.attachmentHashes,
+            for (var i = 0; i < sanitizedMessages.length; ++i)
+              if (!identical(sanitizedMessages[i], entry.messages[i]))
+                i: entry.messageHash(i),
+          })
+        : entry;
   }
 
   static bool _shouldStripImage(ChatMessageContentImage image) {

@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/service/book_index/reader_search.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -24,6 +26,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 class BookContentSearchRepository {
   BookContentSearchRepository({
     required this.ref,
+    this.sources,
     BooksRepository? booksRepository,
     Duration? searchTimeout,
     Duration? sessionIdleTimeout,
@@ -32,11 +35,35 @@ class BookContentSearchRepository {
         _sessionIdleTimeout = sessionIdleTimeout ?? const Duration(minutes: 3);
 
   final WidgetRef ref;
+  final ChatBookSources? sources;
   final BooksRepository _booksRepository;
   final Duration _searchTimeout;
   final Duration _sessionIdleTimeout;
 
   final Map<int, _HeadlessSearchSession> _sessions = {};
+
+  Map<String, dynamic> _indexedMatch(
+      Book book, BookPassage hit, String keyword, bool semantic, int? budget) {
+    final length = (budget ?? hit.text.length).clamp(1, hit.text.length);
+    final offset =
+        semantic ? 0 : hit.text.toLowerCase().indexOf(keyword.toLowerCase());
+    final start = (offset - length ~/ 3).clamp(0, hit.text.length - length);
+    final end = start + length;
+    final number = sources?.add(book.id, hit, start, end);
+    return {
+      if (number != null) 'source': number,
+      ..._SearchResult(
+          chapterTitle: hit.chapter,
+          chapterCfi: hit.locator,
+          matches: [
+            _SearchMatch(
+                cfi: hit.locator,
+                pre: '',
+                match: hit.text.substring(start, end),
+                post: '')
+          ]).toMap(),
+    };
+  }
 
   Future<Map<String, dynamic>> search(
     BookContentSearchInput input, {
@@ -48,44 +75,43 @@ class BookContentSearchRepository {
     }
 
     final book = await _resolveBook(input.bookId);
-    AnxLog.info(
-        'BookContentSearchRepository: Starting search for book=${book.id}, keyword="$keyword"');
-
     if (BookIndex.supports(book) && cancelToken?.isCancelled != true) {
       final timer = Stopwatch()..start();
+      final semantic = input.mode == 'semantic';
       try {
-        final hits = await BookIndex.instance
-            .search(book, keyword, limit: input.resolvedMaxResults())
+        final found = await ReaderMatches.find(book, keyword,
+                semantic ? ReaderSearchMode.semantic : ReaderSearchMode.keyword,
+                limit: input.resolvedMaxResults())
             .timeout(_searchTimeout);
-        final maxChars = input.resolvedMaxCharacters();
-        if (hits.isNotEmpty && cancelToken?.isCancelled != true) {
+        if (cancelToken?.isCancelled == true) throw StateError('Cancelled');
+        final limited = found.hasMore ||
+            (semantic && found.passages.length == input.resolvedMaxResults());
+        return {
+          'bookId': book.id,
+          'bookTitle': book.title,
+          'keyword': keyword,
+          'mode': semantic ? 'semantic' : 'keyword',
+          'searchDurationMs': timer.elapsedMilliseconds,
+          'completed': !limited,
+          'status': limited ? 'result_limit_reached' : 'completed',
+          'results': [
+            for (final hit in found.passages)
+              _indexedMatch(
+                  book, hit, keyword, semantic, input.resolvedMaxCharacters()),
+          ],
+        };
+      } catch (e) {
+        if (cancelToken?.isCancelled == true) rethrow;
+        if (semantic) {
           return {
             'bookId': book.id,
-            'bookTitle': book.title,
-            'keyword': keyword,
-            'searchDurationMs': timer.elapsedMilliseconds,
-            'completed': hits.length < input.resolvedMaxResults(),
-            'status': hits.length < input.resolvedMaxResults()
-                ? 'completed'
-                : 'result_limit_reached',
-            'results': [
-              for (final hit in hits)
-                _SearchResult(
-                  chapterTitle: hit.chapter,
-                  chapterCfi: hit.locator,
-                  matches: [
-                    _SearchMatch(
-                      cfi: hit.locator,
-                      pre: '',
-                      match: _SearchMatch._sanitizeSnippet(hit.text, maxChars),
-                      post: '',
-                    )
-                  ],
-                ).toMap(),
-            ],
+            'mode': 'semantic',
+            'completed': false,
+            'status': 'semantic_unavailable',
+            'results': [],
+            'hint': 'Retry in keyword mode with a name or short literal phrase.'
           };
         }
-      } catch (e) {
         AnxLog.info(
             'Book index unavailable; using reader search (${e.runtimeType})');
       }

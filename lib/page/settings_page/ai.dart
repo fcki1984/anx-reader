@@ -314,11 +314,13 @@ class _AISettingsState extends ConsumerState<AISettings> {
                     builder: (ctx) => AlertDialog(
                       title: Text(l10n.guideHelp),
                       content: SingleChildScrollView(
-                          child: Text('${l10n.guideTips}\n\n${l10n.guideExample}')),
+                          child: Text(
+                              '${l10n.guideTips}\n\n${l10n.guideExample}')),
                       actions: [
                         TextButton(
                             onPressed: () => Navigator.pop(ctx),
-                            child: Text(MaterialLocalizations.of(ctx).okButtonLabel))
+                            child: Text(
+                                MaterialLocalizations.of(ctx).okButtonLabel))
                       ],
                     ),
                   ))
@@ -961,7 +963,7 @@ class _AiScenarioSettingsPageState
   String _title(L10n l10n, AiScenario scenario) => switch (scenario) {
         AiScenario.chat => l10n.aiChat,
         AiScenario.title => l10n.aiTitleScene,
-        AiScenario.book => l10n.askThisBook,
+        AiScenario.book => l10n.topicCompare,
         AiScenario.inline => l10n.inlineCompanionAsk,
         AiScenario.summary => l10n.aiSceneSummary,
         AiScenario.translate => l10n.aiSceneTranslation,
@@ -973,23 +975,13 @@ class _AiScenarioSettingsPageState
       };
 
   String _default(L10n l10n, AiScenario scenario) =>
-      scenario == AiScenario.title
-          ? l10n.aiTitleDefault
-          : scenario == AiScenario.embedding
-              ? l10n.aiSceneRemoteDefault
-              : l10n.aiSceneGlobal;
+      scenario == AiScenario.title ? l10n.aiTitleDefault : l10n.aiSceneGlobal;
 
-  String? _issue(
-      L10n l10n, AiScenario scenario, AiProvider? provider, String model) {
+  String? _issue(L10n l10n, AiProvider? provider, String model) {
     if (provider == null) return l10n.aiSceneUnavailable;
     if (!provider.enabled) return l10n.aiSceneDisabled;
     if (!provider.availableModels.contains(model)) {
       return l10n.aiSceneUnavailable;
-    }
-    if (scenario == AiScenario.embedding &&
-        !const {AiProtocol.openai, AiProtocol.responses}
-            .contains(provider.protocolFor(model))) {
-      return l10n.aiSceneIncompatible;
     }
     if (!provider.hasValidKey) return l10n.settingsAiProviderNoValidKeys;
     if (provider.url.trim().isEmpty) return l10n.aiCatalogMissing;
@@ -1006,7 +998,9 @@ class _AiScenarioSettingsPageState
         child: ListView(
           children: [
             for (final scenario in AiScenario.values)
-              _tile(l10n, providers, scenario),
+              if (scenario != AiScenario.embedding &&
+                  scenario != AiScenario.inline)
+                _tile(l10n, providers, scenario),
           ],
         ),
       ),
@@ -1015,17 +1009,14 @@ class _AiScenarioSettingsPageState
 
   Widget _tile(L10n l10n, List<AiProvider> providers, AiScenario scenario) {
     final route = getAiRoute(scenario);
-    final remoteDefault =
-        (scenario == AiScenario.embedding || scenario == AiScenario.title) &&
-            route == null;
+    final remoteDefault = scenario == AiScenario.title && route == null;
     final providerId = route?.providerId ?? Prefs().selectedAiService;
     final provider = resolveAiProvider(providers, scenario) ??
         providers.where((p) => p.id == providerId).firstOrNull;
     final model = route != null && route.model.isNotEmpty
         ? route.model
         : provider?.model.trim() ?? '';
-    final issue =
-        remoteDefault ? null : _issue(l10n, scenario, provider, model);
+    final issue = remoteDefault ? null : _issue(l10n, provider, model);
     final canSetEffort = remoteDefault
         ? scenario == AiScenario.title &&
             providers.any((p) =>
@@ -1052,7 +1043,6 @@ class _AiScenarioSettingsPageState
             if (issue != null)
               Text(issue,
                   style: TextStyle(color: Theme.of(context).colorScheme.error)),
-            if (scenario == AiScenario.embedding) Text(l10n.aiSceneRemoteNote),
           ],
         ),
         trailing: const Icon(Icons.chevron_right),
@@ -1118,7 +1108,7 @@ class _AiScenarioSettingsPageState
     final options = <AiRoute, String>{
       for (final provider in providers)
         for (final model in provider.availableModels)
-          if (_issue(l10n, scenario, provider, model) == null)
+          if (_issue(l10n, provider, model) == null)
             AiRoute(providerId: provider.id, model: model):
                 '${provider.title} · $model',
     };

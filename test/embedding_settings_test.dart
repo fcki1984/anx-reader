@@ -173,11 +173,11 @@ void main() {
       (tester) async {
     installer.ready.add(LocalModel.bge);
     await open(tester);
-    await tap(tester, find.text('Keywords only'));
+    await tap(tester, find.text('Keyword'));
     expect(await selected(), isNull);
     await tap(tester, find.text('Download'));
     expect(await selected(), isNull);
-    await tap(tester, find.text('Local hybrid'));
+    await tap(tester, find.text('Semantic'));
     expect(await selected(), LocalModel.bge);
   });
 
