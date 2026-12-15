@@ -264,6 +264,7 @@ jobs:
           path: |
             android-launch-screenshot.png
             android-home-screenshot.png
+            android-focus-screenshot.png
             android-logcat.txt
             android-app-logcat.txt
             android-gfxinfo.txt

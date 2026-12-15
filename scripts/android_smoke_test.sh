@@ -245,10 +245,20 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
   adb uninstall com.anxcye.anx_reader || true
   DEVICE_ID="$(adb devices | awk '$2=="device" {print $1; exit}')"
   echo "Running integration_test/pdf_e2e_test.dart on device: ${DEVICE_ID:-emulator-5554}"
-  flutter test integration_test/pdf_e2e_test.dart -d "${DEVICE_ID:-emulator-5554}" \
+  flutter test integration_test/pdf_e2e_test.dart -r expanded -d "${DEVICE_ID:-emulator-5554}" \
     --dart-define="TEST_MODEL_DOWNLOAD=${TEST_MODEL_DOWNLOAD:-false}" \
     --dart-define="EPUB_CURL_TEST=$(base64 < test/epub_page_curl_test.html | tr -d '\r\n')" \
-    --dart-define="EPUB_SENTENCE_TEST=$(base64 < test/epub_sentence_test.html | tr -d '\r\n')"
+    --dart-define="EPUB_PASSAGE_TEST=$(base64 < test/epub_passage_test.html | tr -d '\r\n')" \
+    --dart-define="EPUB_OUTLINE_TEST=$(base64 < test/epub_outline_test.html | tr -d '\r\n')" \
+    --dart-define="EPUB_FOCUS_TEST=$(base64 < test/epub_focus_test.html | tr -d '\r\n')" \
+    --dart-define="EPUB_SENTENCE_TEST=$(base64 < test/epub_sentence_test.html | tr -d '\r\n')" |
+    while IFS= read -r line; do
+      printf '%s\n' "$line"
+      if [[ "$line" == *ANX_FOCUS_VISIBLE* ]]; then
+        adb exec-out screencap -p </dev/null > android-focus-screenshot.png
+      fi
+    done
+  test -s android-focus-screenshot.png
   echo "Android emulator PDF E2E integration test PASSED!"
   echo "Android emulator EPUB page turn test PASSED!"
   echo "Android emulator EPUB translation and single-passage focus tests PASSED!"

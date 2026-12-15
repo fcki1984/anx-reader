@@ -266,6 +266,24 @@ class PassageStore {
           sha256.convert(utf8.encode(passage.text)).toString() == digest)
         return passage;
     }
+    // Search-only ranges can span two existing index rows. Verify both
+    // endpoints and the exact combined text before restoring such a citation.
+    final bounds = _epubRange.firstMatch(locator);
+    if (row.isEmpty && bounds != null) {
+      final prefix = 'epubcfi(${bounds[1]}${bounds[2]}/';
+      final candidates = _db.select(
+          "SELECT * FROM passages WHERE book_key=? AND section=? AND instr(replace(locator, ',', ''),?)=1",
+          [key, _section(locator), prefix]);
+      for (final item in candidates) {
+        if (eligible != null && !eligible.contains(item['id'])) continue;
+        final hit = _withNext(key, _passage(item), eligible: eligible);
+        if (hit != null &&
+            hit.locator == locator &&
+            sha256.convert(utf8.encode(hit.text)).toString() == digest) {
+          return hit;
+        }
+      }
+    }
     return null;
   }
 
@@ -525,12 +543,89 @@ class PassageStore {
     return result;
   }
 
+  // Only bridge ranges whose endpoints belong to the same EPUB text node.
+  // Keep the stored passages, their CFIs and vector identities untouched.
+  static final _epubRange = RegExp(r'^epubcfi\(([^,]+),(/[^,]+),(/[^,]+)\)$');
+
+  static BookPassage? _bridge(BookPassage left, BookPassage right) {
+    if (left.chapterId != right.chapterId) return null;
+    final a = _epubRange.firstMatch(left.locator);
+    final b = _epubRange.firstMatch(right.locator);
+    if (a == null || b == null) return null;
+    final end = '${a[1]}${a[3]}';
+    final start = '${b[1]}${b[2]}';
+    final cut = end.lastIndexOf(':');
+    if (cut < 0 || !start.startsWith(end.substring(0, cut + 1))) return null;
+    final first = int.tryParse(end.substring(cut + 1));
+    final next = int.tryParse(start.substring(cut + 1));
+    if (first == null || next == null || next < first) return null;
+    final from = '${a[1]}${a[2]}';
+    final to = '${b[1]}${b[3]}';
+    // Both parents are ancestors of the shared text node. The shallower
+    // one also covers adjacent paragraphs already present in either range.
+    final parent = a[1]!.length < b[1]!.length ? a[1]! : b[1]!;
+    if (!from.startsWith('$parent/') || !to.startsWith('$parent/')) return null;
+    // The extractor trims only boundary whitespace within one text node.
+    final gap = next == first ? '' : ' ';
+    return BookPassage(
+        id: left.id,
+        chapterId: left.chapterId,
+        chapter: left.chapter,
+        text: '${left.text}$gap${right.text}',
+        locator:
+            'epubcfi($parent,${from.substring(parent.length)},${to.substring(parent.length)})');
+  }
+
+  BookPassage? _withNext(String key, BookPassage left, {Set<int>? eligible}) {
+    final id = left.id! + 1;
+    if (eligible != null && !eligible.contains(id)) return null;
+    final rows = _db
+        .select('SELECT * FROM passages WHERE book_key=? AND id=?', [key, id]);
+    return rows.isEmpty ? null : _bridge(left, _passage(rows.first));
+  }
+
+  // Check only pairs whose edge characters both occur in the query.
+  // Existing full-text hits continue to use their original passages.
+  Set<int> _crossings(String key, String term, List<int> exact) {
+    final edge = term.runes.length - 1;
+    if (edge < 1) return {};
+    final chars = term + term.toUpperCase();
+    final known = exact.toSet();
+    final joined = <int>{};
+    final rows = _db.select('''
+      SELECT a.id, a.chapter, a.chapter_id, a.locator, substr(a.body, -?) AS body,
+             substr(b.body, 1, ?) AS next_body, b.locator AS next_locator
+      FROM passages a JOIN passages b ON b.id=a.id+1
+      WHERE a.book_key=? AND b.book_key=a.book_key
+        AND a.locator LIKE 'epubcfi(%' AND a.chapter_id IS b.chapter_id
+        AND instr(?, substr(a.body,-1))>0 AND instr(?, substr(b.body,1,1))>0
+    ''', [edge, edge, key, chars, chars]);
+    for (final row in rows) {
+      final left = _passage(row);
+      if (known.contains(left.id)) continue;
+      final right = BookPassage(
+          text: row['next_body'],
+          locator: row['next_locator'],
+          chapterId: left.chapterId,
+          chapter: left.chapter);
+      final match = _bridge(left, right);
+      if (match == null) continue;
+      final offset = match.text.toLowerCase().indexOf(term);
+      if (offset >= 0 &&
+          offset < left.text.length &&
+          offset + term.length > left.text.length) {
+        joined.add(left.id!);
+      }
+    }
+    return joined;
+  }
+
   /// A shelf query is literal. In particular, keep punctuation, short words,
   /// and quotes instead of applying the question expansion used in search().
   LiteralMatches literal(String key, String query) {
     final term = query.trim().toLowerCase();
     if (term.isEmpty || term.contains('\x00')) {
-      return (ids: <int>[], first: null);
+      return (ids: <int>[], first: null, joined: <int>{});
     }
     final ids = <int>[];
     if (_hasFts && term.runes.length >= 3) {
@@ -565,9 +660,16 @@ class PassageStore {
         statement.dispose();
       }
     }
+    final joined = _crossings(key, term, ids);
+    if (joined.isNotEmpty) {
+      ids
+        ..addAll(joined)
+        ..sort();
+    }
     return (
       ids: ids,
-      first: ids.isEmpty ? null : byIds(key, [ids.first]).single
+      joined: joined,
+      first: ids.isEmpty ? null : byIds(key, [ids.first], joined: joined).single
     );
   }
 
@@ -587,13 +689,18 @@ class PassageStore {
     return byIds(key, ids);
   }
 
-  List<BookPassage> byIds(String key, List<int> ids) {
+  List<BookPassage> byIds(String key, List<int> ids,
+      {Set<int> joined = const {}}) {
     if (ids.isEmpty) return [];
     final rows = _db.select(
         'SELECT * FROM passages WHERE book_key=? AND id IN (${ids.join(',')}) ORDER BY id',
         [key]);
     if (rows.length != ids.length) throw StateError('Index changed');
-    return rows.map(_passage).toList();
+    return rows.map((row) {
+      final passage = _passage(row);
+      if (!joined.contains(passage.id)) return passage;
+      return _withNext(key, passage) ?? (throw StateError('Index changed'));
+    }).toList();
   }
 
   // Keep the similarity order. byIds returns passages in reading order.

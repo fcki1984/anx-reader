@@ -205,7 +205,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       _updateChapter();
     });
     if (!widget.reference) {
-      ref.read(bookTocProvider.notifier).setToc(paneToc);
+      ref.read(bookTocProvider.notifier).setToc(paneToc, bookId: book.id);
       ref
           .read(currentReadingProvider.notifier)
           .update(chapterTitle: chapterTitle, chapterHref: chapterHref);
@@ -217,7 +217,9 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     if (!mounted) return;
     paneToc = toc;
     if (widget.reference) widget.updateParent();
-    if (!widget.reference) ref.read(bookTocProvider.notifier).setToc(paneToc);
+    if (!widget.reference) {
+      ref.read(bookTocProvider.notifier).setToc(paneToc, bookId: book.id);
+    }
     try {
       final outline = await TxtOutline.open(book, toc);
       if (!mounted || !identical(paneToc, toc)) return;
@@ -623,35 +625,32 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     webViewController.execute("refreshToc()");
   }
 
-  Future<String> theChapterContent() async =>
-      (await webViewController.evaluate("theChapterContent()")).toString();
+  Future<String> theChapterContent() => _getCurrentChapterContent();
 
   Future<String> previousContent(int count) async =>
       (await webViewController.evaluate("previousContent($count)")).toString();
 
-  Future<String> _getCurrentChapterContent({int? maxCharacters}) async {
-    final raw = await theChapterContent();
-    return _normalizeChapterContent(raw, maxCharacters);
-  }
+  Future<String> _getCurrentChapterContent({int? maxCharacters}) =>
+      _readChapter(chapterHref, maxCharacters: maxCharacters, current: true);
 
-  Future<String> _getChapterContentByHref(
-    String href, {
-    int? maxCharacters,
-  }) async {
-    if (href.isEmpty) {
-      return '';
-    }
+  Future<String> _getChapterContentByHref(String href, {int? maxCharacters}) =>
+      _readChapter(href, maxCharacters: maxCharacters, current: false);
 
+  Future<String> _readChapter(String href,
+      {required bool current, int? maxCharacters}) async {
+    if (!current && href.isEmpty) return '';
+    final options = jsonEncode({
+      'href': href,
+      if (href.isNotEmpty) 'nextHref': nextChapterHref(paneToc, href),
+      'maxChars': maxCharacters,
+    });
     final result = await webViewController.callAsyncJavaScript(
-      functionBody:
-          'return await getChapterContentByHref("${href.replaceAll('"', '\\"')}")',
+      functionBody: current
+          ? 'return await theChapterContent($options)'
+          : 'return await getChapterContentByHref(${jsonEncode(href)}, $options)',
     );
-
     final value = result.value;
-    if (value is String) {
-      return _normalizeChapterContent(value, maxCharacters);
-    }
-    return '';
+    return value is String ? _normalizeChapterContent(value, maxCharacters) : '';
   }
 
   String _normalizeChapterContent(String? content, int? maxCharacters) {

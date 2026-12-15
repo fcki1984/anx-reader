@@ -20,6 +20,7 @@ import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
 import 'package:anx_reader/service/book_index/vector_jobs.dart';
 import 'package:anx_reader/service/sync/v2/vector_cloud.dart';
+import 'package:anx_reader/service/sync/v2/provider_settings_sync.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_engine.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
@@ -47,6 +48,12 @@ part 'sync.g.dart';
 
 final syncV2ReportProvider = FutureProvider<SyncV2Report?>((ref) {
   return SyncV2Report.load(Sync()._metaStore);
+});
+
+final providerSyncCountsProvider =
+    FutureProvider.autoDispose<ProviderSyncCounts?>((ref) {
+  ref.watch(syncV2ReportProvider);
+  return ProviderSettingsSync.lastCounts(Sync()._metaStore);
 });
 
 final syncV2HistoryProvider = FutureProvider.autoDispose<List<SyncV2Report>>(

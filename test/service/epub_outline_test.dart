@@ -40,6 +40,29 @@ class _Web implements EpubWebViewController {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+      'chapter lookup uses the active outline and keeps children within a volume',
+      () {
+    TocItem row(String href, [List<TocItem> children = const []]) => TocItem(
+          id: href,
+          href: href,
+          label: href,
+          subitems: children,
+          level: 1,
+          startPage: 0,
+          startPercentage: 0,
+        );
+    final items = [
+      row('v1', [row('a'), row('b'), row('b')]),
+      row('v2', [row('c'), row('d')]),
+    ];
+    expect(nextChapterHref(items, 'a'), 'b');
+    expect(nextChapterHref(items, 'b'), 'v2');
+    expect(nextChapterHref(items, 'v1'), 'v2');
+    expect(nextChapterHref(items, 'd'), isNull);
+    expect(nextChapterHref(items, 'missing'), isNull);
+  });
+
   late Book book;
   late _Web web;
   final original = [

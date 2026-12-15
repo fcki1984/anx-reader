@@ -1586,7 +1586,7 @@
   "syncV2GeneralSettingsTitle": "Sync General & AI Preferences",
   "syncV2GeneralSettingsSubtitle": "Personas, custom prompts, translation & TTS preferences",
   "syncV2IncludeApiKeysTitle": "Include AI & Translation API Keys",
-  "syncV2IncludeApiKeysSubtitle": "Off by default for security; enable only on your private WebDAV",
+  "syncV2IncludeApiKeysSubtitle": "Enable on both devices, then sync the source first. Keys are stored in plain text on WebDAV. Existing local keys are kept.",
   "syncV2AppearanceSettingsTitle": "Sync Layout & Appearance Settings",
   "syncV2AppearanceSettingsSubtitle": "Off by default so phone and tablet keep independent font & margin layouts",
   "syncV2DiagnosticsTitle": "Devices & Sync Diagnostics",
@@ -1777,5 +1777,6 @@
   "genreBusiness": "Business and management",
   "genrePractice": "Practical guides",
   "genreEducation": "Education and learning",
-  "genreLanguage": "Language and translation"
+  "genreLanguage": "Language and translation",
+  "syncProviderCounts": "Last key sync found {available} AI providers with keys on other devices and added keys for {imported} here."
 }

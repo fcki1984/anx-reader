@@ -1537,7 +1537,7 @@
   "syncV2GeneralSettingsTitle": "同步通用与 AI 偏好设置",
   "syncV2GeneralSettingsSubtitle": "同步阅读人格、自定义 Prompt、翻译与朗读偏好",
   "syncV2IncludeApiKeysTitle": "包含 AI 与翻译 API 密钥",
-  "syncV2IncludeApiKeysSubtitle": "为保障安全默认关闭，仅建议在私有 WebDAV 环境中开启",
+  "syncV2IncludeApiKeysSubtitle": "两端开启后先同步来源设备。密钥会明文存入 WebDAV，已有的本机密钥会保留。",
   "syncV2AppearanceSettingsTitle": "同步排版与外观设置",
   "syncV2AppearanceSettingsSubtitle": "默认关闭，让手机与平板保持独立的字号、边距和主题布局",
   "syncV2DiagnosticsTitle": "已连接设备与同步诊断日志",
@@ -1728,5 +1728,6 @@
   "genreBusiness": "商业与管理",
   "genrePractice": "实用与方法",
   "genreEducation": "教育与学习",
-  "genreLanguage": "语言与翻译"
+  "genreLanguage": "语言与翻译",
+  "syncProviderCounts": "上次密钥同步在其他设备找到 {available} 个带密钥的 AI 供应商，本机补入 {imported} 个。"
 }

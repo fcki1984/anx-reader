@@ -3,10 +3,11 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
-import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/sync/v2/provider_settings_sync.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
@@ -380,6 +381,42 @@ class SyncOptionalModules {
         : merged;
   }
 
+  // The runner rewrites its final base64 reply tag as each token arrives.
+  // Compare decoded text so separate snapshots of that tag can be recognized.
+  static bool _extendsDraft(AIChatMessage previous, AIChatMessage next) {
+    if (!next.reasoningContent.startsWith(previous.reasoningContent)) {
+      return false;
+    }
+    if (next.content.startsWith(previous.content)) return true;
+    if (!previous.content.contains('<reply ') &&
+        !previous.content.contains('<tool-step ') &&
+        !previous.content.contains('<think-block ')) {
+      return false;
+    }
+    try {
+      final before = parseReasoningContent(previous.content).timeline;
+      final after = parseReasoningContent(next.content).timeline;
+      if (before.isEmpty || before.length > after.length) return false;
+      for (var i = 0; i < before.length; i++) {
+        final a = before[i], b = after[i];
+        if (a.type != b.type) return false;
+        if (a.toolStep case final step?) {
+          if (step.name != b.toolStep?.name ||
+              step.input != b.toolStep?.input) {
+            return false;
+          }
+        } else if (!(b.text ?? '').startsWith(a.text ?? '')) {
+          return false;
+        }
+      }
+      return true;
+    } on FormatException {
+      return false;
+    } on ArgumentError {
+      return false;
+    }
+  }
+
   /// Flatten sibling branches in deterministic depth-first
   /// order, remembering only where the parent differs from the previous row.
   static ({
@@ -390,7 +427,8 @@ class SyncOptionalModules {
   }) _mergeMessages(AiChatHistoryEntry local, AiChatHistoryEntry remote) {
     final messages = <String, ChatMessage>{};
     final children = <String, Set<String>>{};
-    final drafts = <String>{};
+    final drafts = <String, int>{};
+    final finished = <String>{};
     final attachmentById = <String, String>{};
     for (final entry in [local, remote]) {
       final ids = entry.messageVersions;
@@ -405,13 +443,29 @@ class SyncOptionalModules {
           }
         }
         (children[parent] ??= {}).add(id);
-        if (!entry.completed &&
-            i == ids.length - 1 &&
-            entry.messages[i] is AIChatMessage) {
-          drafts.add(id);
+        if (entry.messages[i] is AIChatMessage) {
+          if (!entry.completed && i == ids.length - 1) {
+            drafts[id] = entry.updatedAt;
+          } else {
+            finished.add(id);
+          }
         }
       }
     }
+    // A draft is stored only at the end of a conversation. If we flatten two
+    // checkpoints as siblings now, the older one will look final on next sync.
+    drafts.removeWhere((id, _) => finished.contains(id));
+    bool supersedes(String next, String previous) {
+      if (next == previous || messages[next] is! AIChatMessage) return false;
+      if (!drafts.containsKey(next)) return true;
+      final a = messages[previous] as AIChatMessage;
+      final b = messages[next] as AIChatMessage;
+      if (!_extendsDraft(a, b)) return false;
+      if (!_extendsDraft(b, a)) return true;
+      final order = drafts[next]!.compareTo(drafts[previous]!);
+      return order > 0 || (order == 0 && next.compareTo(previous) > 0);
+    }
+
     final result = <ChatMessage>[];
     final parents = <int, int>{};
     final resultIds = <String>[];
@@ -426,11 +480,9 @@ class SyncOptionalModules {
       final next = children[id];
       if (next == null) continue;
       for (final child in (next.toList()..sort()).reversed) {
-        if (drafts.contains(child) &&
+        if (drafts.containsKey(child) &&
             !children.containsKey(child) &&
-            next.any((sibling) =>
-                !drafts.contains(sibling) &&
-                messages[sibling] is AIChatMessage)) {
+            next.any((sibling) => supersedes(sibling, child))) {
           continue;
         }
         stack.add((child, result.length - 1));
@@ -602,9 +654,30 @@ class SyncOptionalModules {
         ? fullBackup['entries'] as Map
         : fullBackup;
     final localEntries = <String, dynamic>{};
+    final hasLegacy =
+        rawEntries.keys.any((key) => _legacyAiKey(key.toString()));
+    // Preserve unmigrated legacy settings until the app has read them.
+    final providerSync = syncGeneral &&
+            syncApiKeys &&
+            (rawEntries.containsKey('aiProviders') || !hasLegacy)
+        ? await ProviderSettingsSync.merge(
+            store: metaStore,
+            local: rawEntries['aiProviders'],
+            previous: prevMeta['aiProviders']?.value,
+            snapshots: remoteEntriesList,
+            removed: readLocalPrefsBackup == null
+                ? Prefs().prefs.getStringList(removedProviderKeys)?.toSet() ??
+                    {}
+                : {},
+          )
+        : null;
+    if (providerSync?.entry != null) {
+      localEntries['aiProviders'] = providerSync!.entry;
+    }
     for (final e in rawEntries.entries) {
       final key = e.key.toString();
-      if (rawEntries.containsKey('aiProviders') && _legacyAiKey(key)) {
+      if (key == 'aiProviders' ||
+          (rawEntries.containsKey('aiProviders') && _legacyAiKey(key))) {
         // Migrated configs may still contain credentials since deleted in the UI.
         continue;
       }
@@ -645,17 +718,16 @@ class SyncOptionalModules {
 
     // Merge ONLY keys belonging to the groups THIS device opted into!
     final toApplyLocally = <String, dynamic>{};
-    // Credentials are a bootstrap aid, never an instruction to replace an
-    // existing device's provider list or revive a key removed there.
-    final hasLocalAi = rawEntries.keys
-        .any((key) => key == 'aiProviders' || _legacyAiKey(key.toString()));
+    // Provider settings were reconciled by ID above. Whole-list last-write-
+    // wins would discard unrelated providers on the receiving device.
+    final hasLocalAi = rawEntries.containsKey('aiProviders') || hasLegacy;
     final hasModernRemote =
         remoteEntriesList.any((entries) => entries.containsKey('aiProviders'));
     for (final items in remoteEntriesList) {
       for (final e in items.entries) {
         final key = e.key;
-        if ((key == 'aiProviders' || _legacyAiKey(key)) &&
-            (hasLocalAi || (_legacyAiKey(key) && hasModernRemote))) {
+        if (key == 'aiProviders' ||
+            (_legacyAiKey(key) && (hasLocalAi || hasModernRemote))) {
           continue;
         }
         if (key.startsWith('translateServiceConfig_') &&
@@ -687,11 +759,15 @@ class SyncOptionalModules {
 
     toApplyLocally.removeWhere(
         (key, value) => jsonEncode(value) == jsonEncode(localEntries[key]));
+    if (providerSync != null && providerSync.counts.added > 0) {
+      toApplyLocally['aiProviders'] = providerSync.entry!;
+    }
     if (toApplyLocally.isNotEmpty) {
       await applyEntries(toApplyLocally);
       onApplied?.call();
     }
 
+    await providerSync?.save(metaStore);
     await _saveSettingsMeta(metaStore, merged);
 
     final sortedKeys = merged.keys.toList()..sort();
@@ -768,17 +844,6 @@ class SyncOptionalModules {
             route['providerId'] is String &&
             route['model'] is String;
       } on FormatException {
-        return false;
-      }
-    }
-    if (key == 'aiProviders') {
-      if (entry['type'] != 'string' || value is! String) return false;
-      try {
-        final providers = jsonDecode(value) as List;
-        return providers.isNotEmpty &&
-            providers.every((p) =>
-                AiProvider.fromJson(p as Map<String, dynamic>).id.isNotEmpty);
-      } catch (_) {
         return false;
       }
     }

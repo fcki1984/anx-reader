@@ -92,6 +92,9 @@ async function exercise() {
   check(view.setReadingFocus(true) && view.setReadingFocus(true), 'enable focus twice')
   check(passage() === first.textContent && getComputedStyle(view.renderer).opacity === '0',
     'single paragraph replaces the whole page')
+  check(focus().querySelector('article').clientHeight > 32 &&
+    focus().querySelector('[data-action=close]').getBoundingClientRect().bottom <=
+      view.getBoundingClientRect().bottom, 'focus viewport and exit fit the reader')
   check(view.shadowRoot.querySelectorAll('#anx-reading-focus').length === 1 &&
     view.lastLocation.cfi === beforeFocus && !calls.length, 'opening does not move or translate')
   press('sentence')

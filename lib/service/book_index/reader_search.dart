@@ -14,16 +14,18 @@ class SemanticUnavailable implements Exception {
 /// A page of results belongs to one immutable edition. Only keep IDs for
 /// remaining literal matches so a common word in a long book stays cheap.
 class ReaderMatches {
-  ReaderMatches._(this.key, this.passages, this._remaining);
+  ReaderMatches._(this.key, this.passages, this._remaining,
+      [this._joined = const {}]);
   final String key;
   final List<BookPassage> passages;
   final List<int> _remaining;
+  final Set<int> _joined;
   bool get hasMore => _remaining.isNotEmpty;
 
   Future<void> more() async {
     final ids = _remaining.take(20).toList();
     if (ids.isEmpty) return;
-    final page = await BookIndex.instance.byIds(key, ids);
+    final page = await BookIndex.instance.byIds(key, ids, joined: _joined);
     _remaining.removeRange(0, ids.length);
     passages.addAll(page);
   }
@@ -41,8 +43,10 @@ class ReaderMatches {
       final result = await index.literal(key, query);
       return ReaderMatches._(
           key,
-          await index.byIds(key, result.ids.take(limit).toList()),
-          result.ids.skip(limit).toList());
+          await index.byIds(key, result.ids.take(limit).toList(),
+              joined: result.joined),
+          result.ids.skip(limit).toList(),
+          result.joined);
     }
     final local = await model();
     if (local == null) throw const SemanticUnavailable();

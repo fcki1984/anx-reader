@@ -75,8 +75,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test(
-      'only untouched built-ins disappear, with no writes to the original list',
+  test('stale default and scene references cannot resurrect empty placeholders',
       () async {
     final builtins = {
       for (final option in buildDefaultAiServices())
@@ -97,10 +96,120 @@ void main() {
     Prefs().selectedAiService = 'gemini';
     Prefs().aiTranslateProviderId = 'claude';
     final stored = Prefs().prefs.getString('aiProviders');
-    expect(loadAiProviders(), old.skip(1).toList());
+    expect(loadAiProviders(), old.skip(4).toList());
     expect(Prefs().prefs.getString('aiProviders'), stored);
-    expect(getAiRoute(AiScenario.translate)?.model, builtins['claude']!.model);
+    expect(getAiRoute(AiScenario.translate)?.model, isEmpty);
+    expect(resolveAiProvider(loadAiProviders(), AiScenario.translate), isNull);
     expect(Prefs().selectedAiService, 'gemini');
+  });
+
+  test('an old synced catalog cannot reappear after refresh or reopening',
+      () async {
+    final old = [
+      for (final option in buildDefaultAiServices())
+        option.template.copyWith(
+          isBuiltin: true,
+          enabled: false,
+          models: [option.defaultModel],
+          createdAt: DateTime.utc(2024),
+          updatedAt: DateTime.utc(2025),
+          apiKeys: const [
+            AiApiKey(id: 'sample', key: ' YOUR_API_KEY '),
+            AiApiKey(id: 'empty', key: ' '),
+          ],
+        ),
+    ];
+    final otherStore = old.first.copyWith(
+      title: '通用',
+      model: 'qwen-long',
+      models: [],
+      url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+    );
+    final raw = [
+      for (final p in [...old, otherStore]) p.toJson()
+    ];
+    expect(effectiveAiProviders(raw), isEmpty);
+    Prefs().saveAiProviders(raw);
+    Prefs().selectedAiService = 'openai';
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(aiProvidersProvider.notifier);
+    expect(container.read(aiProvidersProvider), isEmpty);
+    notifier.refresh();
+    expect(container.read(aiProvidersProvider), isEmpty);
+    final configured = old.first.copyWith(url: 'https://custom.invalid/v1');
+    Prefs().saveAiProviders([...raw, configured]);
+    notifier.refresh();
+    expect(container.read(aiProvidersProvider).single.url, configured.url);
+    expect(container.read(aiProvidersProvider).single.apiKeys, isEmpty);
+    final fresh = ProviderContainer();
+    addTearDown(fresh.dispose);
+    expect(
+        fresh.read(aiProvidersProvider), container.read(aiProvidersProvider));
+  });
+
+  test('keeps edited and user-added drafts, including disabled connections',
+      () {
+    final original =
+        buildDefaultAiServices().first.template.copyWith(isBuiltin: true);
+    for (final changed in [
+      original.copyWith(title: 'Private'),
+      original.copyWith(model: 'custom'),
+      original.copyWith(protocol: AiProtocol.responses),
+      original.copyWith(modelContextLimits: {original.model: 8000}),
+      original.copyWith(modelProtocols: {original.model: 'responses'}),
+      original.copyWith(reasoningEffort: AiReasoningEffort.medium),
+      original.copyWith(
+          enabled: false,
+          apiKeys: const [AiApiKey(id: '1', key: 'fixture', enabled: false)]),
+      original.copyWith(id: 'manual-copy', isBuiltin: false),
+    ]) {
+      expect(effectiveAiProviders([changed.toJson()]), [changed]);
+    }
+  });
+
+  testWidgets(
+      'a configured vendor can be explicitly deleted and re-added from a preset',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    Prefs().saveAiConfig('openai', {'api_key': 'test-only'});
+    Prefs().selectedAiService = 'openai';
+    await tester.pumpWidget(const ProviderScope(
+      child: MaterialApp(
+        locale: Locale('en'),
+        supportedLocales: L10n.supportedLocales,
+        localizationsDelegates: L10n.localizationsDelegates,
+        home: AiProviderListPage(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    final menu = find.byKey(const ValueKey('provider-actions:openai'));
+    expect(find.text('OpenAI'), findsOneWidget);
+    await tap(menu);
+    await tap(find.text('Delete'));
+    await tap(find.text('Cancel'));
+    expect(loadAiProviders().single.currentApiKey, 'test-only');
+    await tap(menu);
+    await tap(find.text('Delete'));
+    await tap(find.text('Delete'));
+    expect(loadAiProviders(), isEmpty);
+    expect(Prefs().prefs.getString('aiProviders'), '[]');
+    expect(Prefs().getAiConfig('openai'), isEmpty);
+    expect(find.textContaining('No providers yet'), findsOneWidget);
+    await tap(find.byTooltip('Add Provider'));
+    await tap(find.text('OpenAI'));
+    await tap(find.text('Save'));
+    expect(loadAiProviders().single.id, isNot('openai'));
+    expect(loadAiProviders().single.apiKeys, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   test('legacy keys migrate once without resurrecting deleted credentials', () {

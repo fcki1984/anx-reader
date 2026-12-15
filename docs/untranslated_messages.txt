@@ -745,7 +745,8 @@
     "genreBusiness",
     "genrePractice",
     "genreEducation",
-    "genreLanguage"
+    "genreLanguage",
+    "syncProviderCounts"
   ],
 
   "de": [
@@ -1494,7 +1495,8 @@
     "genreBusiness",
     "genrePractice",
     "genreEducation",
-    "genreLanguage"
+    "genreLanguage",
+    "syncProviderCounts"
   ],
 
   "es": [
@@ -2243,7 +2245,8 @@
     "genreBusiness",
     "genrePractice",
     "genreEducation",
-    "genreLanguage"
+    "genreLanguage",
+    "syncProviderCounts"
   ],
 
   "fr": [
@@ -2992,7 +2995,8 @@
     "genreBusiness",
     "genrePractice",
     "genreEducation",
-    "genreLanguage"
+    "genreLanguage",
+    "syncProviderCounts"
   ],
 
   "it": [
@@ -3741,7 +3745,8 @@
     "genreBusiness",
     "genrePractice",
     "genreEducation",
-    "genreLanguage"
+    "genreLanguage",
+    "syncProviderCounts"
   ],
 
   "ja": [
@@ -4490,7 +4495,8 @@
     "genreBusiness",
     "genrePractice",
     "genreEducation",
-    "genreLanguage"
+    "genreLanguage",
+    "syncProviderCounts"
   ],
 
   "ko": [
@@ -5239,7 +5245,8 @@
     "genreBusiness",
     "genrePractice",
     "genreEducation",
-    "genreLanguage"
+    "genreLanguage",
+    "syncProviderCounts"
   ],
 
   "pt": [
@@ -5988,7 +5995,8 @@
     "genreBusiness",
     "genrePractice",
     "genreEducation",
-    "genreLanguage"
+    "genreLanguage",
+    "syncProviderCounts"
   ],
 
   "ro": [
@@ -6737,7 +6745,8 @@
     "genreBusiness",
     "genrePractice",
     "genreEducation",
-    "genreLanguage"
+    "genreLanguage",
+    "syncProviderCounts"
   ],
 
   "ru": [
@@ -7486,7 +7495,8 @@
     "genreBusiness",
     "genrePractice",
     "genreEducation",
-    "genreLanguage"
+    "genreLanguage",
+    "syncProviderCounts"
   ],
 
   "tr": [
@@ -8235,6 +8245,7 @@
     "genreBusiness",
     "genrePractice",
     "genreEducation",
-    "genreLanguage"
+    "genreLanguage",
+    "syncProviderCounts"
   ]
 }

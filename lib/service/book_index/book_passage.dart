@@ -26,5 +26,5 @@ class BookPassage {
   final int? id;
 }
 
-typedef LiteralMatches = ({List<int> ids, BookPassage? first});
+typedef LiteralMatches = ({List<int> ids, BookPassage? first, Set<int> joined});
 typedef SimilarPassage = ({BookPassage passage, double score});

@@ -3,11 +3,13 @@ import { readParagraph, sentenceRanges } from './sentence.js'
 // Keep the chapter, its pagination and all source nodes intact. Only the
 // current passage is displayed in a sibling of the paginator.
 const css = `
-:host { position:relative; display:block; }
+/* The app has no explicit height on foliate-view. A block host with an
+   auto height collapses around the size-contained paginator. */
+:host { position:relative; display:block; height:100%; }
 foliate-paginator, #anx-parallel, #anx-thoughts { opacity:0!important; pointer-events:none!important; }
 #anx-reading-focus {
   position:absolute; inset:0; z-index:8; display:flex; flex-direction:column;
-  box-sizing:border-box; padding:var(--top) 0 var(--bottom); overflow:hidden;
+  box-sizing:border-box; padding:min(var(--top),18vh) 0 min(var(--bottom),18vh); overflow:hidden;
 }
 #anx-reading-focus #background {
   position:absolute; inset:0; z-index:-1; pointer-events:none;
@@ -120,7 +122,6 @@ export class ReadingFocus {
       } catch { /* use the visible range if the edition has changed */ }
     }
     if (!this.#load(current, range)) return false
-    this.#root.style.backgroundColor = getComputedStyle(renderer).backgroundColor
     const background = renderer.shadowRoot.querySelector('#background')
     if (background) this.#root.prepend(background.cloneNode(false))
     renderer.inert = true
@@ -255,7 +256,12 @@ export class ReadingFocus {
       const margin = parseFloat(renderer.getAttribute(edge + '-margin')) || 0
       root.setProperty('--' + edge, Math.max(6, margin) + 'px')
     }
-    root.color = style.color
+    // The renderer host is transparent. Use the same ink and paper together,
+    // even when a publisher forces a dark paragraph color in night mode.
+    const theme = element.ownerDocument.defaultView.getComputedStyle(element.ownerDocument.documentElement)
+    root.color = theme.getPropertyValue('--anx-ink').trim() || style.color
+    root.backgroundColor = theme.getPropertyValue('--anx-paper').trim()
+      || renderer.getAttribute('background-color') || 'white'
     for (const prop of ['fontFamily', 'fontSize', 'lineHeight', 'letterSpacing', 'fontWeight', 'direction'])
       this.#text.style[prop] = style[prop]
     this.#text.replaceChildren()

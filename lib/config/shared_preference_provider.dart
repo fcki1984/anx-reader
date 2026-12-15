@@ -56,7 +56,10 @@ const String localChatSummaryPrefix = 'localChatSummary.';
 const String localChatBudgetPrefix = 'localChatBudget.';
 const String pendingAiHistoryDeletesKey = 'pendingAiHistoryDeletes';
 
+const String removedProviderKeys = 'localRemovedProviderKeys';
+
 bool _localOnly(String key) =>
+    key == removedProviderKeys ||
     key == pendingAiHistoryDeletesKey ||
     key == 'localTavily' ||
     key == 'autoChatTitles' ||

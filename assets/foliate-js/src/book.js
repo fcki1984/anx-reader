@@ -2,7 +2,7 @@ console.log('book.js')
 console.log('AnxUA', navigator.userAgent)
 
 import './view.js'
-import { scanEpubOutline } from './epub-outline.js'
+import { scanEpubOutline, readChapter } from './epub-outline.js'
 import { selectionText as getSelectionText, isAdjustedSelection } from './sentence.js'
 import { FootnoteHandler } from './footnotes.js'
 import { Overlayer } from './overlayer.js'
@@ -1649,37 +1649,13 @@ class Reader {
     readingFeaturesDocHandler(this.#doc)
   }
 
-  getChapterContent = () => {
-    return this.#doc.body.textContent
+  getChapterContent = (options = {}) => {
+    if (!options.href) return this.#doc?.body?.textContent ?? ''
+    return this.getChapterContentByHref(options.href, options)
   }
 
-  getChapterContentByHref = async (target, options = {}) => {
-    if (!target) return ''
-    if (!this.view?.book?.sections) return ''
-
-    const resolved = this.view.resolveNavigation?.(target)
-    if (!resolved || resolved.index == null) return ''
-
-    const section = this.view.book.sections[resolved.index]
-    if (!section?.createDocument) return ''
-
-    const doc = await section.createDocument()
-    let content = doc?.body?.textContent ?? ''
-
-    if (!content) return ''
-
-    const rawMax = options?.maxChars
-    const numericMax = rawMax == null ? null : Number(rawMax)
-    const maxChars = Number.isFinite(numericMax) && numericMax > 0
-      ? Math.floor(numericMax)
-      : null
-
-    if (maxChars != null && content.length > maxChars) {
-      content = content.slice(0, maxChars)
-    }
-
-    return content
-  }
+  getChapterContentByHref = (target, options = {}) =>
+    readChapter(this.view, target, options)
 
   getPreviousContent = (count = 2000) => {
     let currentContainer = this.view.lastLocation?.range?.endContainer?.parentElement;
@@ -2304,7 +2280,7 @@ window.forward = () => reader.view.history.forward()
 
 window.renderAnnotations = (annotations) => reader.renderAnnotation(annotations)
 
-window.theChapterContent = () => reader.getChapterContent()
+window.theChapterContent = opts => reader.getChapterContent(opts)
 
 window.previousContent = (count = 2000) => reader.getPreviousContent(count)
 

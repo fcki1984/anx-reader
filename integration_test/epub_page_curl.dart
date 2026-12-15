@@ -12,9 +12,17 @@ void registerPageCurlTest() {
       'page turns', const String.fromEnvironment('EPUB_CURL_TEST'));
   _registerFixture('sentence translation',
       const String.fromEnvironment('EPUB_SENTENCE_TEST'));
+  _registerFixture(
+      'passage navigation', const String.fromEnvironment('EPUB_PASSAGE_TEST'));
+  _registerFixture(
+      'chapter outline', const String.fromEnvironment('EPUB_OUTLINE_TEST'));
+  _registerFixture(
+      'focus reading', const String.fromEnvironment('EPUB_FOCUS_TEST'),
+      captureFocus: true);
 }
 
-void _registerFixture(String name, String fixture) {
+void _registerFixture(String name, String fixture,
+    {bool captureFocus = false}) {
   if (fixture.isEmpty) return;
   testWidgets('EPUB $name in Android WebView', (tester) async {
     final server = Server();
@@ -40,8 +48,20 @@ void _registerFixture(String name, String fixture) {
     ));
     final timer = Stopwatch()..start();
     var result = '';
+    var captured = false;
     while (timer.elapsed < const Duration(seconds: 60)) {
       await tester.pump(const Duration(milliseconds: 250));
+      if (captureFocus &&
+          !captured &&
+          await webView?.evaluateJavascript(
+                  source: 'window.focusReady === true') ==
+              true) {
+        // Hold the real WebView still for the host's Android screencap.
+        debugPrint('ANX_FOCUS_VISIBLE');
+        await tester.pump(const Duration(seconds: 3));
+        await webView?.evaluateJavascript(source: 'window.focusChecked = true');
+        captured = true;
+      }
       final value = await webView?.evaluateJavascript(
         source: "document.body?.innerText || ''",
       );
@@ -56,6 +76,7 @@ void _registerFixture(String name, String fixture) {
         reason: result.isEmpty
             ? 'Timed out waiting for the $name fixture'
             : result);
+    if (captureFocus) expect(captured, isTrue);
     debugPrint('Android WebView: $result');
   });
 }

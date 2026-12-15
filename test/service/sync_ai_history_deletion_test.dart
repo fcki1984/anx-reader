@@ -516,6 +516,49 @@ void main() {
     expect(restored.updatedAt, 999);
   });
 
+  for (final encoded in [false, true]) {
+    test('stream checkpoints converge to one final reply (encoded: $encoded)',
+        () async {
+      String reply(String text) => encoded
+          ? "<reply text_b64='${Uri.encodeComponent(base64Encode(utf8.encode(text)))}'/>"
+          : text;
+      AiChatHistoryEntry chunk(int tick, String answer, {bool done = false}) =>
+          _entry('stream', 1).copyWith(
+            updatedAt: tick,
+            messages: [
+              ChatMessage.humanText('What happens next?'),
+              ChatMessage.ai(reply(answer)),
+            ],
+            completed: done,
+            usage: done ? const {1: AiMessageUsage(outputTokens: 6)} : const {},
+          );
+      await AiHistoryStore.upsertEntry(chunk(1, 'The'));
+      await sync('a');
+      await sync('b');
+      select('a');
+      // B still holds the first checkpoint when A sends a longer one.
+      await AiHistoryStore.upsertEntry(chunk(2, 'The fox'));
+      await sync('a');
+      await sync('b');
+      final draft = (await AiHistoryStore.readHistory()).single;
+      expect(draft.completed, isFalse);
+      expect(draft.messages.map((e) => e.contentAsString),
+          ['What happens next?', reply('The fox')]);
+      select('a');
+      await AiHistoryStore.upsertEntry(
+          chunk(3, 'The fox says goodbye.', done: true));
+      for (final id in ['a', 'b', 'a', 'b']) {
+        await sync(id);
+        final current = (await AiHistoryStore.readHistory()).single;
+        expect(current.completed, isTrue);
+        expect(current.messages.map((e) => e.contentAsString),
+            ['What happens next?', reply('The fox says goodbye.')]);
+        expect(current.usageForMessage(1)?.outputTokens, 6);
+        expect(current.messageParents, isEmpty);
+      }
+    });
+  }
+
   test(
       'independent metadata and offline branches converge once on both devices',
       () async {

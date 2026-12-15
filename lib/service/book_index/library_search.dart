@@ -42,12 +42,14 @@ class LibraryExcerpt {
 class LibraryBookHits {
   LibraryBookHits(this.book, this.key, this.query, LiteralMatches matches)
       : _ids = matches.ids,
+        _joined = matches.joined,
         shown = [LibraryExcerpt(book, key, query, matches.first!)];
 
   final Book book;
   final String key;
   final String query;
   final List<int> _ids;
+  final Set<int> _joined;
   final List<LibraryExcerpt> shown;
   int get count => _ids.length;
   int get nextCount => (count - shown.length).clamp(0, 5);
@@ -61,7 +63,7 @@ class LibraryBookHits {
         throw StateError('Book changed');
       }
       final ids = _ids.skip(shown.length).take(nextCount).toList();
-      final page = await BookIndex.instance.byIds(key, ids);
+      final page = await BookIndex.instance.byIds(key, ids, joined: _joined);
       shown.addAll(page.map((p) => LibraryExcerpt(book, key, query, p)));
     } finally {
       loading = false;

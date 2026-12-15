@@ -27,6 +27,28 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
+  test('literal boundary matches require one EPUB text node and chapter', () {
+    final left = _passage('长江', 'epubcfi(/6/2!/4/2,/1:0,/1:2)');
+    for (final right in [
+      _passage('大桥', 'epubcfi(/6/2!/4/4,/1:0,/1:2)'),
+      _passage('大桥', 'epubcfi(/6/2!/4/2,/1:3,/1:5)'),
+      _passage('大桥', 'epubcfi(/6/4!/4/2,/1:2,/1:4)'),
+      const BookPassage(
+          text: '大桥',
+          chapter: 'Other',
+          chapterId: 'new',
+          locator: 'epubcfi(/6/2!/4/2,/1:2,/1:4)'),
+    ]) {
+      store.replace(key, [left, right]);
+      expect(store.literal(key, '长江大桥').ids, isEmpty);
+    }
+    store.replace(key, [left, _passage('大桥', 'epubcfi(/6/2!/4/2,/1:2,/1:4)')]);
+    final hit = store.literal(key, '长江大桥').first!;
+    expect(hit.locator, 'epubcfi(/6/2!/4/2,/1:0,/1:4)');
+    expect(store.byIds(key, [hit.id!]).single.locator, left.locator);
+    expect(store.literal(key, '长江').first!.text, left.text);
+  });
+
   test('shelf lookup preserves literal phrases, quotes, case and book scope',
       () {
     store.replace(key, [

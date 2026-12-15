@@ -13,7 +13,7 @@ import 'package:anx_reader/providers/book_filters.dart';
 import 'package:anx_reader/providers/tags.dart';
 import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/page/search/search_page.dart';
-import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
+import 'package:anx_reader/utils/import_book.dart';
 import 'package:anx_reader/utils/color/hash_color.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -30,7 +30,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
-import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 
 class BookshelfPage extends ConsumerStatefulWidget {
@@ -55,19 +54,6 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
   void dispose() {
     if (widget.controller == null) _scrollController.dispose();
     super.dispose();
-  }
-
-  Future<File> _copyToTempFile({
-    required String sourcePath,
-    required String fileName,
-  }) async {
-    final tempDir = await getAnxTempDir();
-    final targetPath = p.join(tempDir.path, fileName);
-    final targetFile = File(targetPath);
-    if (await targetFile.exists()) {
-      await targetFile.delete();
-    }
-    return File(sourcePath).copy(targetPath);
   }
 
   Future<void> _importBook() async {
@@ -95,7 +81,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
     // So we need to save the files to the temp directory.
     if (!AnxPlatform.isAndroid) {
       fileList = await Future.wait(files.map((file) async {
-        return _copyToTempFile(sourcePath: file.path!, fileName: file.name);
+        return stageBookImport(sourcePath: file.path!, fileName: file.name);
       }).toList());
     } else {
       fileList = files.map((file) => File(file.path!)).toList();
@@ -585,7 +571,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
       onDragDone: (detail) async {
         List<File> files = [];
         for (var file in detail.files) {
-          files.add(await _copyToTempFile(
+          files.add(await stageBookImport(
             sourcePath: file.path,
             fileName: file.name,
           ));

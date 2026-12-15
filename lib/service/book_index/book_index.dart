@@ -183,8 +183,9 @@ class BookIndex {
   Future<LiteralMatches> literal(String key, String query) =>
       _withStore((store) => store.literal(key, query));
 
-  Future<List<BookPassage>> byIds(String key, List<int> ids) =>
-      _withStore((store) => store.byIds(key, ids));
+  Future<List<BookPassage>> byIds(String key, List<int> ids,
+          {Set<int> joined = const {}}) =>
+      _withStore((store) => store.byIds(key, ids, joined: joined));
 
   Future<List<SimilarPassage>> related(
           String key, String model, List<double> vector, List<int> exact) =>

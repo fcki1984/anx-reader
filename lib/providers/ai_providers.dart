@@ -19,38 +19,80 @@ AiProvider? _decodeProvider(Object? entry) {
   }
 }
 
+/// Read a stored or incoming list without changing preferences. Historical
+/// installers seeded fixed vendor IDs. A user-added preset always has a UUID.
+List<AiProvider> effectiveAiProviders(Iterable<dynamic> entries) {
+  final defaults = {
+    for (final option in buildDefaultAiServices()) option.identifier: option,
+  };
+  final result = <AiProvider>[];
+  for (final entry in entries) {
+    final provider = entry is AiProvider ? entry : _decodeProvider(entry);
+    if (provider == null || provider.id.trim().isEmpty) continue;
+    final option = defaults[provider.id];
+    if (option == null) {
+      result.add(provider);
+      continue;
+    }
+    final keys = provider.apiKeys
+        .where((item) =>
+            item.key.trim().isNotEmpty &&
+            item.key.trim() != option.defaultApiKey)
+        .toList();
+    if (keys.isEmpty && _isLegacyPlaceholder(provider, option)) continue;
+    result.add(keys.length == provider.apiKeys.length
+        ? provider
+        : provider.copyWith(apiKeys: keys));
+  }
+  return result;
+}
+
+bool _isLegacyPlaceholder(AiProvider provider, AiServiceOption option) {
+  // A stale scene reference, timestamp, enable switch or the old editor
+  // materializing [model] as [models] doesn't configure a connection.
+  if (provider.modelProtocols.isNotEmpty ||
+      provider.modelContextLimits.isNotEmpty ||
+      provider.reasoningEffort != AiReasoningEffort.auto ||
+      provider.protocol != option.template.protocol) {
+    return false;
+  }
+
+  final titles = {option.title.toLowerCase()};
+  final models = {option.defaultModel};
+  final urls = {option.defaultUrl};
+  // Both store variants used the fixed openai ID. Older Gemini builds
+  // used its Chat Completions endpoint before switching to the native API.
+  if (provider.id == 'openai') {
+    titles.addAll(['openai', '通用']);
+    models.addAll(['gpt-4o-mini', 'qwen-long']);
+    urls.addAll([
+      'https://api.openai.com/v1/chat/completions',
+      'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+    ]);
+  } else if (provider.id == 'gemini') {
+    models.add('gemini-2.0-flash');
+    urls.add(
+        'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+  }
+  final title = provider.title.trim().toLowerCase();
+  final url = provider.url.trim().replaceFirst(RegExp(r'/+$'), '');
+  return (title.isEmpty || titles.contains(title)) &&
+      (url.isEmpty ||
+          urls.any((value) =>
+              value == url ||
+              value.replaceFirst(
+                      RegExp(r'/(chat/completions|messages)$'), '') ==
+                  url)) &&
+      provider.availableModels.every(models.contains);
+}
+
 /// Both background tasks and the settings screen use the same migration.
 List<AiProvider> loadAiProviders() {
   final prefs = Prefs();
-  final defaults = buildDefaultAiServices();
   final legacy = !prefs.prefs.containsKey('aiProviders');
-  final providers = legacy
-      ? _readLegacyProviders(defaults)
-      : prefs
-          .getAiProviders()
-          .map(_decodeProvider)
-          .whereType<AiProvider>()
-          .toList();
-  if (providers.isEmpty) return providers;
-  final referenced = {
-    prefs.prefs.get('selectedAiService'),
-    for (final scenario in AiScenario.values) getAiRoute(scenario)?.providerId,
-  };
-  providers.removeWhere((provider) {
-    if (!provider.isBuiltin || referenced.contains(provider.id)) return false;
-    final option =
-        defaults.where((o) => o.identifier == provider.id).firstOrNull;
-    if (option == null) return false;
-    // A changed URL, title, model, key, enable switch or edit date counts as
-    // configuration. Only hide exact copies of the old automatic placeholders.
-    return provider ==
-        option.template.copyWith(
-          isBuiltin: true,
-          createdAt: provider.createdAt,
-          updatedAt: provider.createdAt,
-          logoAsset: provider.logoAsset,
-        );
-  });
+  final providers = effectiveAiProviders(legacy
+      ? _readLegacyProviders(buildDefaultAiServices())
+      : prefs.getAiProviders());
   // An empty local list blocks credential bootstrap during sync. Only persist
   // a migration when there was actually something to migrate.
   if (legacy && providers.isNotEmpty) prefs.saveAiProviders(providers);
@@ -118,13 +160,25 @@ class AiProviders extends _$AiProviders {
     } catch (_) {
       throw const FormatException('Cannot edit unreadable AI provider data');
     }
+    // A provider or its last key can be deleted while offline, even before
+    // this device has ever participated in settings sync.
+    final removed = <String>{
+      for (final old in state)
+        if (!providers.any((p) =>
+            p.id == old.id && (old.apiKeys.isEmpty || p.apiKeys.isNotEmpty)))
+          old.id,
+    };
+    if (removed.isNotEmpty) {
+      removed.addAll(prefs.prefs.getStringList(removedProviderKeys) ?? []);
+      prefs.prefs.setStringList(removedProviderKeys, removed.toList());
+    }
     prefs.prefs.setString(
         'aiProviders',
         jsonEncode([
           ...providers,
           ...original.where((value) => _decodeProvider(value) == null),
         ]));
-    state = providers;
+    state = effectiveAiProviders(providers);
   }
 
   AiProvider? getSelectedProvider() {
@@ -159,7 +213,12 @@ class AiProviders extends _$AiProviders {
       updatedAt: now,
     );
 
+    final first = state.isEmpty;
     _save([...state, newProvider]);
+    if (first && Prefs().prefs.containsKey('selectedAiService')) {
+      // A stale default from an empty installation cannot select the new UUID.
+      setSelectedProvider(newProvider.id);
+    }
   }
 
   /// Update an existing provider
@@ -173,15 +232,13 @@ class AiProviders extends _$AiProviders {
     ]);
   }
 
-  /// Delete a provider (only custom providers can be deleted)
+  /// Explicit deletion also applies to configured legacy connections.
   void deleteProvider(String providerId) {
-    final provider = state.firstWhere((p) => p.id == providerId);
-
-    if (provider.isBuiltin) {
-      throw Exception('Cannot delete built-in provider');
-    }
-
+    if (!state.any((p) => p.id == providerId)) return;
     _save(state.where((p) => p.id != providerId).toList());
+    if (Prefs().prefs.containsKey('aiConfig_$providerId')) {
+      Prefs().deleteAiConfig(providerId);
+    }
 
     // If deleted provider was selected, select another
     if (Prefs().selectedAiService == providerId) {

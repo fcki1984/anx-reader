@@ -5,7 +5,8 @@ import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+
+enum _ProviderAction { makeDefault, delete }
 
 class AiProviderListPage extends ConsumerWidget {
   const AiProviderListPage({super.key});
@@ -44,7 +45,22 @@ class AiProviderListPage extends ConsumerWidget {
 
                 return ListTile(
                   leading: _buildProviderLogo(provider),
-                  title: Text(provider.title),
+                  title: Row(
+                    children: [
+                      if (isSelected) ...[
+                        Tooltip(
+                          message: l10n.settingsAiProviderDefault,
+                          child: Icon(Icons.star_rounded,
+                              size: 18,
+                              color: Theme.of(context).colorScheme.primary),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Expanded(
+                          child: Text(provider.title,
+                              maxLines: 2, overflow: TextOverflow.ellipsis)),
+                    ],
+                  ),
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -66,22 +82,6 @@ class AiProviderListPage extends ConsumerWidget {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (isSelected)
-                        Chip(
-                          label: Text(l10n.settingsAiProviderDefault),
-                          labelStyle: TextTheme.of(context).labelSmall,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                        )
-                      else
-                        TextButton(
-                          onPressed: () {
-                            ref
-                                .read(aiProvidersProvider.notifier)
-                                .setSelectedProvider(provider.id);
-                          },
-                          child: Text(l10n.settingsAiProviderSetDefault),
-                        ),
-                      const SizedBox(width: 8),
                       Switch(
                         value: provider.enabled,
                         onChanged: (value) {
@@ -89,6 +89,32 @@ class AiProviderListPage extends ConsumerWidget {
                               .read(aiProvidersProvider.notifier)
                               .toggleProvider(provider.id, value);
                         },
+                      ),
+                      PopupMenuButton<_ProviderAction>(
+                        key: ValueKey('provider-actions:${provider.id}'),
+                        onSelected: (action) {
+                          if (action == _ProviderAction.delete) {
+                            _deleteProvider(context, ref, provider);
+                          } else {
+                            ref
+                                .read(aiProvidersProvider.notifier)
+                                .setSelectedProvider(provider.id);
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          if (!isSelected)
+                            PopupMenuItem(
+                              value: _ProviderAction.makeDefault,
+                              child: Text(l10n.settingsAiProviderSetDefault),
+                            ),
+                          PopupMenuItem(
+                            value: _ProviderAction.delete,
+                            child: Text(l10n.commonDelete,
+                                style: TextStyle(
+                                    color:
+                                        Theme.of(context).colorScheme.error)),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -101,9 +127,7 @@ class AiProviderListPage extends ConsumerWidget {
                       ),
                     );
                   },
-                  onLongPress: provider.isBuiltin
-                      ? null
-                      : () => _deleteProvider(context, ref, provider),
+                  onLongPress: () => _deleteProvider(context, ref, provider),
                 );
               },
             ),
@@ -178,32 +202,24 @@ class AiProviderListPage extends ConsumerWidget {
     AiProvider provider,
   ) async {
     final l10n = L10n.of(context);
-    bool confirmed = false;
-
-    await SmartDialog.show(
+    final confirmed = await showDialog<bool>(
+      context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(l10n.commonConfirm),
-        content: Text(l10n.settingsAiProviderDeleteConfirm),
+        title: Text(l10n.settingsAiProviderDeleteConfirm),
+        content: Text(provider.title),
         actions: [
           TextButton(
-            onPressed: () {
-              confirmed = false;
-              SmartDialog.dismiss();
-            },
+            onPressed: () => Navigator.pop(dialogContext, false),
             child: Text(l10n.commonCancel),
           ),
-          TextButton(
-            onPressed: () {
-              confirmed = true;
-              SmartDialog.dismiss();
-            },
-            child: Text(l10n.commonConfirm),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(l10n.commonDelete),
           ),
         ],
       ),
     );
-
-    if (confirmed && context.mounted) {
+    if (confirmed == true && context.mounted) {
       ref.read(aiProvidersProvider.notifier).deleteProvider(provider.id);
     }
   }

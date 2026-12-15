@@ -70,3 +70,41 @@ export async function scanEpubOutline(view, rule = null) {
     }
     return rows
 }
+
+// Both publisher fragments and user-defined CFIs can point into one XHTML.
+// Resolve them in the same detached document, never in the live reader.
+export async function readChapter(view, href, { nextHref, maxChars } = {}) {
+    if (!href) return ''
+    const start = await view.resolveNavigation(href)
+    const section = view.book.sections[start?.index]
+    if (!section?.createDocument) return ''
+    const doc = await section.createDocument()
+    if (!doc?.body) return ''
+
+    const range = doc.createRange()
+    range.selectNodeContents(doc.body)
+    const boundary = (location, atStart) => {
+        const point = location.anchor?.(doc)
+        if (point === 0 || !location.anchor) return atStart
+        const node = point?.startContainer ?? point
+        if (!node?.nodeType || !doc.body.contains(node)) return false
+        const offset = point.startOffset ?? 0
+        if (atStart) range.setStart(node, offset)
+        else range.setEnd(node, offset)
+        return true
+    }
+    if (!boundary(start, true)) return ''
+    if (nextHref) {
+        const end = await view.resolveNavigation(nextHref)
+        if (end?.index === start.index && !boundary(end, false)) return ''
+    }
+    const fragment = range.cloneContents()
+    for (const hidden of fragment.querySelectorAll('script,style,[hidden],[aria-hidden="true"]'))
+        hidden.remove()
+    for (const block of fragment.querySelectorAll(blocks + ',br'))
+        block.after('\n')
+    const text = fragment.textContent.replace(/\n\s*\n/g, '\n').trim()
+    if (!(maxChars > 0) || text.length <= maxChars) return text
+    const end = /[\uD800-\uDBFF]/.test(text[maxChars - 1]) ? maxChars - 1 : maxChars
+    return text.slice(0, end)
+}

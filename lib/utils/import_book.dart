@@ -4,6 +4,23 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
+import 'package:path/path.dart' as p;
+
+/// The import dialog deletes its working copies. Keep each basename (also
+/// used as the fallback book title) isolated from other files and originals.
+Future<File> stageBookImport({
+  required String sourcePath,
+  required String fileName,
+}) async {
+  final dir = await (await getAnxTempDir()).createTemp('anx-import-');
+  try {
+    return await File(sourcePath).copy(p.join(dir.path, p.basename(fileName)));
+  } catch (_) {
+    await dir.delete(recursive: true);
+    rethrow;
+  }
+}
 
 Future<String> saveImageToLocal(String? imageFile, String name) async {
   if (imageFile == null) {

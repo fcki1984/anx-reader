@@ -49,6 +49,54 @@ void main() {
         '<h1>第八章　初雪</h1><p>入冬后的第三天，林舟病逝在北岸。阿澄把那封没能送出的信，搁在了他的旧船上。</p>');
   });
   test(
+      'EPUB keywords can bridge a split in one text node and restore its source',
+      () async {
+    final body = '${'水' * 598}长江大桥旁边是学校。';
+    _writeEpub(book.fileFullPath, '<p>$body</p><p>$body</p>');
+    final index = BookIndex.instance;
+    final key = await index.ensure(book);
+    final before = await index.stats(key, 'unused');
+    final matches = await ReaderMatches.find(
+        book, '长江大桥', ReaderSearchMode.keyword,
+        limit: 1);
+    expect(matches.passages.single.text, contains('长江大桥'));
+    expect(matches.hasMore, isTrue);
+    await matches.more();
+    expect(matches.passages, hasLength(2));
+    expect(matches.passages.last.text, contains('长江大桥'));
+    final sources = ChatBookSources(book.id);
+    final tool = BookContentSearchTool(BookContentSearchRepository(
+        ref: _NoPlayer(),
+        booksRepository: _LocalBooks(book),
+        sources: sources));
+    await tool.run(tool.parseInput(
+        {'bookId': book.id, 'keyword': '长江大桥', 'maxCharacters': 100}));
+    final citations = sources.evidence!.citations;
+    expect(citations, hasLength(2));
+    for (final citation in citations) {
+      final hit = await index.resolve(book, citation.locator, citation.digest);
+      expect(citation.quote(hit!), contains('长江大桥'));
+      expect(await index.resolve(book, citation.locator, 'wrong'), isNull);
+    }
+    expect(await index.stats(key, 'unused'), before);
+    expect((await index.literal(key, '长江大桥')).first!.text, contains('长江大桥'));
+  });
+
+  test('EPUB joins preserve word spacing and never bridge different paragraphs',
+      () async {
+    _writeEpub(book.fileFullPath,
+        '<p>${'a' * 586} New York City continues to grow as time passes.</p>');
+    final matches = await ReaderMatches.find(
+        book, 'York City continues', ReaderSearchMode.keyword);
+    expect(matches.passages.single.text, contains('York City continues'));
+    expect(
+        (await ReaderMatches.find(
+                book, 'York Citycontinues', ReaderSearchMode.keyword))
+            .passages,
+        isEmpty);
+  });
+
+  test(
       'reader search pages literal hits and never expands a phrase into tokens',
       () async {
     final exact = await ReaderMatches.find(book, '林舟', ReaderSearchMode.keyword,

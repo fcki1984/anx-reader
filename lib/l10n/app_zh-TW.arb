@@ -1425,7 +1425,7 @@
   "syncV2GeneralSettingsTitle": "同步通用與 AI 偏好設定",
   "syncV2GeneralSettingsSubtitle": "同步閱讀人格、自訂 Prompt、翻譯與朗讀偏好",
   "syncV2IncludeApiKeysTitle": "包含 AI 與翻譯 API 金鑰",
-  "syncV2IncludeApiKeysSubtitle": "為保障安全預設關閉，僅建議於私有 WebDAV 環境中開啟",
+  "syncV2IncludeApiKeysSubtitle": "兩端開啟後先同步來源裝置。金鑰會以明文存入 WebDAV，保留本機已有的金鑰。",
   "syncV2AppearanceSettingsTitle": "同步排版與外觀設定",
   "syncV2AppearanceSettingsSubtitle": "預設關閉，讓手機與平板保持獨立的字型大小、邊距與主題版面",
   "syncV2DiagnosticsTitle": "已連線裝置與同步診斷日誌",
@@ -1616,5 +1616,6 @@
   "genreBusiness": "商業與管理",
   "genrePractice": "實用與方法",
   "genreEducation": "教育與學習",
-  "genreLanguage": "語言與翻譯"
+  "genreLanguage": "語言與翻譯",
+  "syncProviderCounts": "上次金鑰同步在其他裝置找到 {available} 個有金鑰的 AI 供應商，本機補入 {imported} 個。"
 }

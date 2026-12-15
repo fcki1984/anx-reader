@@ -49,6 +49,9 @@ class SyncSetting extends ConsumerStatefulWidget {
 class _SyncSettingState extends ConsumerState<SyncSetting> {
   @override
   Widget build(BuildContext context) {
+    final counts = Prefs().syncAiApiKeys && Prefs().syncV2Enabled
+        ? ref.watch(providerSyncCountsProvider).asData?.value
+        : null;
     return settingsSections(
       sections: [
         SettingsSection(
@@ -210,7 +213,12 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
             ),
             SettingsTile.switchTile(
               title: Text(L10n.of(context).syncV2IncludeApiKeysTitle),
-              description: Text(L10n.of(context).syncV2IncludeApiKeysSubtitle),
+              description: Text([
+                L10n.of(context).syncV2IncludeApiKeysSubtitle,
+                if (counts != null)
+                  L10n.of(context)
+                      .syncProviderCounts(counts.remote, counts.added),
+              ].join('\n')),
               leading: const Icon(Icons.key_outlined),
               initialValue: Prefs().syncAiApiKeys,
               enabled: Prefs().webdavStatus &&

@@ -32,3 +32,23 @@ class TocItem {
     );
   }
 }
+
+/// The next sibling (or an ancestor's next sibling) bounds this chapter.
+/// A volume includes its children. Duplicate links do not end a chapter.
+String? nextChapterHref(List<TocItem> items, String target) {
+  bool found = false;
+  String? visit(List<TocItem> siblings) {
+    for (final item in siblings) {
+      if (item.href == target) {
+        found = true;
+        continue;
+      }
+      if (found && item.href.isNotEmpty) return item.href;
+      final next = visit(item.subitems);
+      if (next != null) return next;
+    }
+    return null;
+  }
+
+  return visit(items);
+}

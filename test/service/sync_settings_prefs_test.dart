@@ -1,42 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/ai_services.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
+import 'package:anx_reader/service/sync/v2/provider_settings_sync.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_optional_modules.dart';
-import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-class _WebDav implements SyncClientBase {
-  final files = <String, Uint8List>{};
-  bool offline = false;
-  bool failUpload = false;
-
-  @override
-  Future<Uint8List?> readBytes(String remotePath) async {
-    if (offline) throw const SocketException('offline');
-    return files[remotePath];
-  }
-
-  @override
-  Future<Never?> writeBytesAtomic(String path, Uint8List data,
-      {CancelToken? cancelToken}) async {
-    if (failUpload) throw const SocketException('disconnected during upload');
-    files[path] = data;
-    return null;
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-
-  String payload(String device) =>
-      utf8.decode(files['anx/sync_v2/devices/$device/settings.json']!);
-}
+import '../support/settings_webdav.dart';
 
 String _providers(String token) => jsonEncode([
       {
@@ -56,13 +32,13 @@ void main() {
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
 
-  late _WebDav server;
+  late SettingsWebDav server;
   late Map<String, SyncMetaStore> stores;
   late Map<String, SharedPreferences> devices;
   var now = 100;
 
   setUp(() async {
-    server = _WebDav();
+    server = SettingsWebDav();
     final dir = await Directory.systemTemp.createTemp('sync_settings');
     devices = {};
     stores = {};
@@ -181,6 +157,87 @@ void main() {
     await sync('b', keys: true);
     expect(devices['b']!.getString('aiProviders'), _providers('b-secret'));
     expect(server.payload('b'), isNot(contains('a-secret')));
+  });
+
+  test('old placeholders do not block import or get forwarded', () async {
+    final old = [
+      for (final service in buildDefaultAiServices())
+        service.template.copyWith(isBuiltin: true, enabled: false)
+    ];
+    await devices['a']!.setString('aiProviders', _providers('remote-key'));
+    await devices['b']!.setString('aiProviders', jsonEncode(old));
+    await sync('a', keys: true);
+    await sync('b', keys: true);
+    expect(loadAiProviders().single.currentApiKey, 'remote-key');
+    expect(server.payload('b'), isNot(contains('openrouter')));
+    expect(await ProviderSettingsSync.lastCounts(stores['b']!),
+        (remote: 1, added: 1));
+  });
+
+  test(
+      'two populated devices merge missing providers, retry and keep deletions',
+      () async {
+    final a = devices['a']!;
+    final b = devices['b']!;
+    await a.setString('aiProviders', _providers('remote-key'));
+    final local = _providers('local-key').replaceAll('custom', 'second');
+    await b.setString('aiProviders', local);
+    await sync('a', keys: true);
+    server.offline = true;
+    await expectLater(sync('b', keys: true), throwsA(isA<SocketException>()));
+    expect(b.getString('aiProviders'), local);
+    server.offline = false;
+    await sync('b', keys: true);
+    expect(loadAiProviders().map((p) => p.currentApiKey),
+        ['local-key', 'remote-key']);
+    await sync('a', keys: true);
+    expect(loadAiProviders().map((p) => p.currentApiKey),
+        ['remote-key', 'local-key']);
+    await b.setString('aiProviders', local);
+    await sync('b', keys: true);
+    await sync('b');
+    await sync('b', keys: true);
+    expect(b.getString('aiProviders'), local);
+    expect(await ProviderSettingsSync.lastCounts(stores['b']!),
+        (remote: 2, added: 0));
+  });
+
+  test('fill empty slots only at an identical endpoint and protocol', () async {
+    final a = devices['a']!;
+    final b = devices['b']!;
+    await a.setString('aiProviders', _providers('remote-key'));
+    await sync('a', keys: true);
+    for (final value in [
+      _providers('').replaceAll('example.invalid', 'other.invalid'),
+      _providers('').replaceAll('openai', 'claude')
+    ]) {
+      await b.setString('aiProviders', value);
+      await sync('b', keys: true);
+      expect(b.getString('aiProviders'), value);
+    }
+    await b.setString('aiProviders', _providers('').replaceAll('one', 'two'));
+    await sync('b', keys: true);
+    expect(loadAiProviders().single.model, 'two');
+    expect(loadAiProviders().single.currentApiKey, 'remote-key');
+  });
+
+  test(
+      'explicit deletion, corrupt data and removal before opting in are respected',
+      () async {
+    await devices['a']!.setString('aiProviders', _providers('remote-key'));
+    await sync('a', keys: true);
+    final b = devices['b']!;
+    for (final value in ['[]', 'bad-json']) {
+      await b.setString('aiProviders', value);
+      await sync('b', keys: true);
+      expect(b.getString('aiProviders'), value);
+    }
+    await b.setStringList(removedProviderKeys, ['custom']);
+    await b.setString('aiProviders', _providers(''));
+    await sync('b', keys: true);
+    expect(loadAiProviders().single.currentApiKey, isNull);
+    expect(await Prefs().buildPrefsBackupMap(),
+        isNot(contains(removedProviderKeys)));
   });
 
   test('legacy AI config bootstraps once and cannot replace a migrated list',

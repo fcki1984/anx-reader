@@ -591,11 +591,11 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       final tocItems = mapNodes(outlineNodes, 0);
       flat.sort((a, b) => a.pageNumber.compareTo(b.pageNumber));
       _flatOutline = flat;
-      ref.read(bookTocProvider.notifier).setToc(tocItems);
+      ref.read(bookTocProvider.notifier).setToc(tocItems, bookId: _book.id);
     } catch (e, s) {
       AnxLog.warning('PdfReadingPage: loadOutline failed: $e', s);
       if (mounted) {
-        ref.read(bookTocProvider.notifier).setToc(const []);
+        ref.read(bookTocProvider.notifier).setToc(const [], bookId: _book.id);
       }
     }
   }

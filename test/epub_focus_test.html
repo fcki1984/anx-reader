@@ -1,0 +1,168 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body { margin:0 } iframe { display:block; border:0; width:100vw; height:100vh }</style>
+<body><iframe title="Reader"></iframe></body>
+<script type="module">
+// Exercise the production page and its own UA-based loader. Giving foliate-view
+// a fixture-specific pixel height masks failures in the app's layout.
+const check = (condition, message) => { if (!condition) throw Error(message) }
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+async function until(test, message) {
+  for (let i = 0; i < 160; i++) {
+    if (test()) return
+    await pause(50)
+  }
+  throw Error(message)
+}
+
+// A small, uncompressed EPUB, generated locally so the Android WebView test
+// needs no file permission or connection to a book server.
+function epub() {
+  const section = name => `<html xmlns="http://www.w3.org/1999/xhtml">
+    <head><style>body{background:white;color:#111} p{line-height:1.6;font-size:19px}</style></head>
+    <body><p>Chapter ${name}. The path turns after the bridge.</p><p>Follow the river to the village.</p></body></html>`
+  const files = {
+    mimetype: 'application/epub+zip',
+    'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    'book.opf': '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
+    'a.xhtml': section('One'), 'b.xhtml': section('Two'),
+  }
+  const header = (size, magic) => {
+    const data = new DataView(new ArrayBuffer(size))
+    data.setUint32(0, magic, true)
+    return data
+  }
+  const body = [], directory = []
+  for (const [name, text] of Object.entries(files)) {
+    const bytes = new TextEncoder().encode(text)
+    let crc = -1
+    for (const byte of bytes) {
+      crc ^= byte
+      for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0)
+    }
+    const local = header(30, 0x04034b50), record = header(46, 0x02014b50)
+    local.setUint16(4, 20, true)
+    local.setUint32(14, ~crc, true)
+    local.setUint32(18, bytes.length, true)
+    local.setUint32(22, bytes.length, true)
+    local.setUint16(26, name.length, true)
+    new Uint8Array(record.buffer).set(new Uint8Array(local.buffer, 4), 6)
+    record.setUint32(42, new Blob(body).size, true)
+    body.push(local, name, bytes)
+    directory.push(record, name)
+  }
+  const end = header(22, 0x06054b50)
+  end.setUint16(8, directory.length / 2, true)
+  end.setUint16(10, directory.length / 2, true)
+  end.setUint32(12, new Blob(directory).size, true)
+  end.setUint32(16, new Blob(body).size, true)
+  return URL.createObjectURL(new Blob([...body, ...directory, end], { type:'application/epub+zip' }))
+}
+
+const frame = document.querySelector('iframe')
+const url = epub()
+const labels = { paragraph:'逐段', sentence:'逐句', close:'退出聚焦阅读' }
+const ink = '#23372fff', darkInk = '#dde7dfff'
+async function exercise(dark) {
+  const style = {
+    fontSize:1.4, fontName:'system', fontPath:'', fontWeight:400, letterSpacing:0,
+    spacing:1.8, paragraphSpacing:1, textIndent:0, fontColor:dark ? darkInk : ink,
+    backgroundColor:dark ? '#18241fff' : '#faf9f5ff', topMargin:90, bottomMargin:50,
+    sideMargin:6, justify:true, hyphenate:false, pageTurnStyle:dark ? 'scroll' : 'slide',
+    maxColumnCount:0, columnThreshold:720, writingMode:'horizontal-tb', textAlign:'justify',
+    backgroundImage:'none', bgimgBlur:0, bgimgOpacity:1, bgimgFit:'cover',
+    allowScript:false, customCSS:'', customCSSEnabled:false, useBookStyles:dark,
+    headingFontSize:1, codeHighlightTheme:'off',
+  }
+  const params = { importing:false, url, initialCfi:'', style,
+    readingRules:{ convertChineseMode:'none', bionicReadingMode:false } }
+  const query = new URLSearchParams(Object.entries(params).map(([k,v]) => [k, JSON.stringify(v)]))
+  let closed = 0
+  await new Promise(resolve => {
+    frame.onload = () => {
+      frame.contentWindow.flutter_inappwebview = { callHandler:async (name, data) => {
+        if (name === 'onReadingFocusClosed') closed++
+        if (name === 'translateParallel') return data.map(t => '译 ' + t)
+      }}
+      resolve()
+    }
+    frame.src = '../assets/foliate-js/index.html?' + query
+  })
+  const win = frame.contentWindow
+  await until(() => win.reader?.view?.lastLocation?.cfi, 'EPUB startup')
+  const view = win.reader.view
+  const root = view.shadowRoot
+  const focus = () => root.querySelector('#anx-reading-focus')
+  const action = key => focus().querySelector('[data-action=' + key + ']')
+  // Text can exist with a valid bounding box and still be fully clipped by
+  // a zero-height scroller. Verify visible glyph bounds and hit-test the UI.
+  const visible = expected => {
+    const reading = focus().querySelector('article')
+    const bounds = reading.getBoundingClientRect()
+    check(bounds.height > 32 && bounds.width > 80, 'empty focus viewport ' + JSON.stringify(bounds))
+    const text = reading.querySelector('p')
+    check(text.textContent.startsWith(expected), 'wrong passage ' + text.textContent)
+    const range = win.document.createRange()
+    range.selectNodeContents(text)
+    const rect = range.getClientRects()[0]
+    check(rect?.width && rect.height && rect.top < bounds.bottom &&
+      rect.bottom > bounds.top && rect.left < bounds.right && rect.right > bounds.left,
+      'passage clipped')
+    check(text.contains(root.elementFromPoint(rect.left + 2, rect.top + rect.height / 2)),
+      'passage covered')
+    const paper = win.getComputedStyle(focus()).backgroundColor
+    check(paper === (dark ? 'rgb(24, 36, 31)' : 'rgb(250, 249, 245)'), 'wrong paper ' + paper)
+    check(win.getComputedStyle(text).color === (dark ? 'rgb(221, 231, 223)' : 'rgb(35, 55, 47)'),
+      'wrong ink')
+    const close = action('close')
+    const r = close.getBoundingClientRect()
+    check(r.bottom <= win.innerHeight && r.right <= win.innerWidth && r.top >= 0 &&
+      root.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === close,
+      'exit is unreachable')
+  }
+  await pause(200)
+  check(win.setReadingFocus(true, labels), 'cannot enable focus')
+  await pause(150)
+  visible('Chapter One.')
+  if (!dark) {
+    document.title = 'FOCUS_VISIBLE'
+    window.focusReady = true
+    for (let i = 0; i < 120 && !window.focusChecked; i++) await pause(50)
+  }
+  action('sentence').click()
+  action('next').click()
+  visible('The path turns')
+  action('close').click()
+  check(!focus() && closed === 1 && !view.renderer.inert, 'exit did not restore reader')
+  await win.goToHref('b.xhtml')
+  await until(() => view.renderer.getContents()[0]?.index === 1, 'chapter navigation')
+  await pause(180)
+  check(win.setReadingFocus(true, labels), 'cannot refocus after navigation')
+  visible('Chapter Two.')
+  frame.style.cssText = 'width:780px;height:340px'
+  await pause(250)
+  visible('Chapter Two.')
+  win.setReadingFocus(false)
+  await view.setTranslationMode('parallel', false, {})
+  await until(() => !root.querySelector('#anx-parallel')?.hidden, 'parallel view')
+  check(win.setReadingFocus(true, labels), 'cannot focus in parallel view')
+  await pause(150)
+  visible('Chapter Two.')
+  frame.style.cssText = 'width:300px;height:550px'
+  await pause(250)
+  visible('Chapter Two.')
+  action('close').click()
+  check(closed === 2 && !focus(), 'cannot close on narrow screens')
+  frame.style.cssText = ''
+}
+try {
+  await exercise(false)
+  await exercise(true)
+  document.body.innerText = 'PASS EPUB focus visibility and exit'
+} catch (error) {
+  document.body.innerText = 'FAIL ' + error.message + '\n' + error.stack
+} finally {
+  URL.revokeObjectURL(url)
+}
+</script>
