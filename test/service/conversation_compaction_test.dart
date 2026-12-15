@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/conversation_compaction.dart';
+import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -109,7 +110,12 @@ void main() {
       () async {
     final chat =
         ConversationCompaction('one', provider, turns(11, length: 1200));
-    await chat.setBudget(8192);
+    // A previous release stored the model limit only while automatic
+    // compaction was on. Preserve both settings when upgrading.
+    await Prefs().prefs.setInt(
+        '$localChatBudgetPrefix${AiContextWindow.target(provider)}', 8192);
+    expect(chat.automatic, isTrue);
+    expect(chat.budget, 8192);
     expect(chat.shouldCompact('next'), isTrue);
     var requests = 0;
     expect(
@@ -131,7 +137,10 @@ void main() {
         isFalse);
     final backup = await Prefs().buildPrefsBackupMap();
     expect(backup.keys.where((key) => key.startsWith('localChat')), isEmpty);
-    await chat.setBudget(null);
+    await chat.setAutomatic(false);
     expect(chat.automatic, isFalse);
+    expect(chat.budget, 8192);
+    await chat.setAutomatic(true);
+    expect(chat.automatic, isTrue);
   });
 }

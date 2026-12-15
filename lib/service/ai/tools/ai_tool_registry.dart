@@ -20,6 +20,7 @@ import 'package:anx_reader/service/ai/tools/notes_search_tool.dart';
 import 'package:anx_reader/service/ai/tools/reading_history_tool.dart';
 import 'package:anx_reader/service/ai/tools/study_cards_tool.dart';
 import 'package:anx_reader/service/ai/tools/tags_list_tool.dart';
+import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 import 'package:anx_reader/service/ai/tools/repository/book_content_search_repository.dart';
 import 'package:anx_reader/service/ai/tools/repository/books_repository.dart';
 import 'package:anx_reader/service/ai/tools/repository/groups_repository.dart';
@@ -47,10 +48,9 @@ class AiToolContext {
   late final TagRepository tagRepository = TagRepository();
 
   bool get isReading {
+    if (sources == null) return false;
     final reading = ref.read(currentReadingProvider);
-    return sources != null &&
-        reading.isReading &&
-        sources!.bookId == reading.book?.id;
+    return reading.isReading && sources!.bookId == reading.book?.id;
   }
 
   void checkBook() {
@@ -148,6 +148,7 @@ class AiToolRegistry {
 
   static final Map<String, AiToolDefinition> _definitionMap = {
     for (final def in _definitions) def.id: def,
+    tavilySearchDefinition.id: tavilySearchDefinition,
   };
 
   static List<AiToolDefinition> get definitions =>
@@ -162,7 +163,9 @@ class AiToolRegistry {
     final seen = <String>{};
     final filtered = <String>[];
     for (final id in ids) {
-      if (_definitionMap.containsKey(id) && seen.add(id)) {
+      if (id != tavilySearchDefinition.id &&
+          _definitionMap.containsKey(id) &&
+          seen.add(id)) {
         filtered.add(id);
       }
     }
@@ -174,7 +177,8 @@ class AiToolRegistry {
     List<String> enabledIds,
   ) {
     final enabled = enabledIds.toSet();
-    return _definitions
+    // Network access is separate from the synced list of ordinary tools.
+    final selected = _definitions
         .where((def) => enabled.contains(def.id))
         .where((def) => switch (def.id) {
               'create_book_note' ||
@@ -188,8 +192,12 @@ class AiToolRegistry {
               'saved_prompt' => SavedPromptTool.sharedPrompts().isNotEmpty,
               _ => true,
             })
-        .map((def) => def.build(context))
-        .toList(growable: false);
+        .map((def) => def.build(context));
+    return [
+      ...selected,
+      if (TavilySettings.load().available)
+        tavilySearchDefinition.build(context),
+    ];
   }
 
   static String displayNameForId(String id, {L10n? l10n}) =>

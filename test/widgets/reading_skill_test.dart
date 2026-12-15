@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/personal_memory.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -49,6 +50,97 @@ void main() {
     expect(read().active, isNull);
     await read().adopt('Recovered');
     expect(read().active, 'Recovered');
+  });
+
+  test('Book, shelf group and library are opt-in and do not alter memories',
+      () async {
+    final a = book.copyWith(groupId: 3);
+    final b = a.copyWith(id: 5);
+    final c = a.copyWith(id: 6, groupId: 4);
+    expect(
+        () => ReadingSkill.read(book, ReadingScope.group), throwsArgumentError);
+    await ReadingSkill.read(a).adopt('Book');
+    expect(ReadingSkill.effective(b), isNull);
+    await ReadingSkill.read(a, ReadingScope.group).adopt('Group');
+    expect(ReadingSkill.effective(c), isNull);
+    await ReadingSkill.read(a, ReadingScope.library).adopt('Library');
+    expect(ReadingSkill.effective(a)?.active, 'Book');
+    expect(ReadingSkill.effective(b)?.active, 'Group');
+    expect(ReadingSkill.effective(c)?.active, 'Library');
+    await ReadingSkill.read(a).setEnabled(false);
+    expect(ReadingSkill.effective(a)?.active, 'Group');
+    await ReadingSkill.read(a, ReadingScope.group).adopt('Revised');
+    await ReadingSkill.read(b, ReadingScope.group).restore();
+    expect(ReadingSkill.effective(a)?.active, 'Group');
+    expect(PersonalMemory.all(), isEmpty);
+    expect(
+        (await Prefs().buildPrefsBackupMap())
+            .keys
+            .where((k) => k.startsWith('localReadingSkill.')),
+        isEmpty);
+  });
+
+  testWidgets(
+      'A reply drafts a method, cancel discards, adopt uses chosen scope only',
+      (tester) async {
+    final a = book.copyWith(groupId: 2);
+    final sent = <String>[];
+    await tester.binding.setSurfaceSize(const Size(360, 730));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      locale: const Locale('en'),
+      home: Scaffold(
+          body: Builder(
+              builder: (context) => TextButton(
+                    child: const Text('Open'),
+                    onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (_) => ReadingSkillDialog(
+                              book: a,
+                              example: (
+                                question: 'How do we know?',
+                                answer: 'Notice her exact words.'
+                              ),
+                              generate: (messages) {
+                                sent.add(messages.last.contentAsString);
+                                return Stream.value(
+                                    '<think>internal</think>Quote first');
+                              },
+                            )),
+                  ))),
+    )));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Open'));
+    expect(sent.single, contains('How do we know?'));
+    expect(sent.single, contains('Notice her exact words.'));
+    expect(find.text('Quote first'), findsOneWidget);
+    expect(find.byType(SwitchListTile), findsNothing);
+    expect(find.text('Delete'), findsNothing);
+    expect(ReadingSkill.effective(a), isNull);
+    await tap(find.byType(CloseButton));
+    expect(ReadingSkill.effective(a), isNull);
+    await tap(find.text('Open'));
+    final l = L10n.of(tester.element(find.text('Open')));
+    await tap(find.text(l.readingSkillGroup));
+    await tester.enterText(find.byType(TextField), 'Quote first, then infer');
+    await tester.pumpAndSettle();
+    await tap(find.text(l.readingSkillAdopt));
+    expect(ReadingSkill.read(a).current, isNull);
+    expect(ReadingSkill.effective(a.copyWith(id: 2))?.active,
+        'Quote first, then infer');
+    expect(ReadingSkill.effective(a.copyWith(id: 3, groupId: 4)), isNull);
+    expect(PersonalMemory.all(), isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

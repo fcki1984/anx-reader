@@ -66,7 +66,8 @@ Future<void> editPersonalMemory(BuildContext context,
 }
 
 class PersonalMemoryPage extends StatefulWidget {
-  const PersonalMemoryPage({super.key});
+  const PersonalMemoryPage({super.key, this.usedIds});
+  final Set<String>? usedIds;
   @override
   State<PersonalMemoryPage> createState() => _PersonalMemoryPageState();
 }
@@ -80,17 +81,27 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
+    final used = widget.usedIds;
+    final memories =
+        PersonalMemory.all().where((m) => used == null || used.contains(m.id));
     return Scaffold(
-        appBar: AppBar(title: Text(l.aiPersonalMemory), actions: [
-          IconButton(
-              icon: const Icon(Icons.add),
-              tooltip: l.aiRemember,
-              onPressed: () => edit())
-        ]),
+        appBar: AppBar(
+            title: Text(used == null ? l.aiPersonalMemory : l.aiUsedMemory),
+            actions: [
+              if (used == null)
+                IconButton(
+                    icon: const Icon(Icons.add),
+                    tooltip: l.aiRemember,
+                    onPressed: () => edit())
+            ]),
         body: ListView(children: [
           Padding(
               padding: const EdgeInsets.all(16), child: Text(l.aiMemoryHelp)),
-          for (final m in PersonalMemory.all())
+          if (used != null && memories.isEmpty)
+            Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(l.aiUsedMemoryGone)),
+          for (final m in memories)
             ListTile(
                 leading: Icon(m.enabled
                     ? Icons.lightbulb_outline

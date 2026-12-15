@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:langchain/langchain.dart';
 
 class CancelableLangchainRunner {
@@ -129,6 +130,7 @@ class CancelableLangchainRunner {
     HumanChatMessage? inputMessage,
     ChatMessage? systemMessage,
     int maxIterations = 120,
+    AiContextWindow window = const AiContextWindow(),
   }) {
     final cancelled = Completer<void>();
     void stop() {
@@ -146,6 +148,7 @@ class CancelableLangchainRunner {
         ExceptionTool.toolName: ExceptionTool(),
       };
       final toolSpecs = tools.cast<ToolSpec>().toList(growable: false);
+      final toolCost = AiContextWindow.toolCost(toolSpecs);
       final steps = <AgentStep>[];
       final timeline = <_ReasoningItem>[];
       // String? pendingThought;
@@ -215,7 +218,8 @@ class CancelableLangchainRunner {
 
       try {
         while (iterations < maxIterations && !cancelled.isCompleted) {
-          final promptMessages = buildConversation();
+          final promptMessages =
+              window.fit(buildConversation(), tools: toolCost);
           if (promptMessages.isEmpty) {
             throw StateError('Agent prompt messages cannot be empty');
           }

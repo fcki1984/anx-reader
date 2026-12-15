@@ -1,0 +1,130 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/utils/ai_reasoning_parser.dart';
+import 'package:crypto/crypto.dart';
+import 'package:langchain_core/chat_models.dart';
+import 'package:langchain_core/tools.dart';
+
+class AiContextTooLong implements Exception {
+  const AiContextTooLong();
+}
+
+/// The estimate is shared by the compaction preview and every outgoing call.
+/// Never rewrite a saved message or an agent's original tool observation.
+class AiContextWindow {
+  const AiContextWindow([this.limit = defaultLimit]);
+
+  factory AiContextWindow.forProvider(AiProvider provider) {
+    final value = provider.modelContextLimits[provider.model] ??
+        Prefs().prefs.getInt('$localChatBudgetPrefix${target(provider)}');
+    return AiContextWindow(
+        value != null && isValidContextLimit(value) ? value : defaultLimit);
+  }
+
+  // Keep the original key for local summaries and legacy compaction budgets.
+  static String target(AiProvider provider) => sha256
+      .convert(utf8.encode(jsonEncode(
+          [provider.id, provider.url, provider.protocol.name, provider.model])))
+      .toString();
+
+  static const defaultLimit = 32768;
+  final int limit;
+  int get replyTokens => math.min(limit ~/ 4, 8192);
+  int get inputTokens => limit - replyTokens;
+
+  static int _units(int rune) => rune < 128 ? 1 : (rune > 65535 ? 6 : 3);
+
+  static int estimate(String text) {
+    var units = 0;
+    for (final rune in text.runes) {
+      units += _units(rune);
+    }
+    return (units + 2) ~/ 3;
+  }
+
+  static int messageCost(ChatMessage message) {
+    var cost = 8; // Message framing and role.
+    if (message is HumanChatMessage) {
+      // Count images as image inputs, never as the bytes of a base64 string.
+      cost += 1024 *
+          switch (message.content) {
+            ChatMessageContentImage() => 1,
+            ChatMessageContentMultiModal(:final parts) =>
+              parts.whereType<ChatMessageContentImage>().length,
+            _ => 0,
+          };
+    } else if (message is AIChatMessage) {
+      for (final call in message.toolCalls) {
+        final args = call.argumentsRaw.isNotEmpty
+            ? call.argumentsRaw
+            : jsonEncode(call.arguments);
+        cost += 16 + estimate(call.id) + estimate(call.name) + estimate(args);
+      }
+    } else if (message is ToolChatMessage) {
+      cost += estimate(message.toolCallId);
+    }
+    return cost + estimate(chatMessageDisplayContent(message));
+  }
+
+  static int toolCost(Iterable<ToolSpec> tools) => tools.fold(
+      0,
+      (cost, tool) =>
+          cost +
+          estimate(jsonEncode({
+            'type': 'function',
+            'function': {
+              'name': tool.name,
+              'description': tool.description,
+              'parameters': tool.inputJsonSchema,
+              'strict': tool.strict,
+            }
+          })));
+
+  /// Remove oldest complete turns before shortening any current tool result.
+  /// System instructions, current question (including quotes) and call IDs
+  /// stay intact. If those alone don't fit, fail before sending the request.
+  List<ChatMessage> fit(List<ChatMessage> messages, {int tools = 0}) {
+    final costs = messages.map(messageCost).toList(growable: false);
+    var excess =
+        tools + costs.fold<int>(0, (sum, cost) => sum + cost) - inputTokens;
+    if (excess <= 0) return messages;
+
+    final current = messages.lastIndexWhere((m) => m is HumanChatMessage);
+    var start = 0;
+    while (excess > 0 && start < current) {
+      do {
+        if (messages[start] is! SystemChatMessage) excess -= costs[start];
+        start++;
+      } while (start < current && messages[start] is! HumanChatMessage);
+    }
+    final result = [
+      ...messages.take(start).whereType<SystemChatMessage>(),
+      ...messages.skip(start),
+    ];
+    for (var i = 0; excess > 0 && i < result.length; i++) {
+      final original = result[i];
+      if (original is! ToolChatMessage) continue;
+      const suffix = '\n[tool result truncated]';
+      final oldCost = estimate(original.content);
+      final available = math.max(0, oldCost - excess - estimate(suffix));
+      var units = 0;
+      var end = 0;
+      for (final rune in original.content.runes) {
+        units += _units(rune);
+        if (units > available * 3) break;
+        end += rune > 65535 ? 2 : 1;
+      }
+      final clipped = original.content.substring(0, end) + suffix;
+      final saved = oldCost - estimate(clipped);
+      if (saved <= 0) continue;
+      result[i] =
+          ChatMessage.tool(toolCallId: original.toolCallId, content: clipped);
+      excess -= saved;
+    }
+    if (excess > 0) throw const AiContextTooLong();
+    return result;
+  }
+}

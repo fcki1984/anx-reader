@@ -4,6 +4,8 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:crypto/crypto.dart';
 
+enum ReadingScope { book, group, library }
+
 /// One local, user-approved reading preference and its reversible predecessor.
 /// Neither the feedback nor any unaccepted drafts are persisted.
 class ReadingSkill {
@@ -18,10 +20,29 @@ class ReadingSkill {
   final bool enabled;
   String? get active => enabled ? current : null;
 
-  factory ReadingSkill.read(Book book) {
+  /// Use one active method at a time. Never use an ungrouped book as a
+  /// category, and never broaden a book-specific preference on save.
+  static ReadingSkill? effective(Book book) {
+    for (final scope in ReadingScope.values) {
+      if (scope == ReadingScope.group && book.groupId <= 0) continue;
+      final skill = ReadingSkill.read(book, scope);
+      if (skill.active != null) return skill;
+    }
+    return null;
+  }
+
+  factory ReadingSkill.read(Book book,
+      [ReadingScope scope = ReadingScope.book]) {
+    if (scope == ReadingScope.group && book.groupId <= 0) {
+      throw ArgumentError('Book is not in a shelf group');
+    }
     final digest =
         sha256.convert(utf8.encode(jsonEncode([book.id, book.filePath])));
-    final key = 'localReadingSkill.$digest';
+    final key = switch (scope) {
+      ReadingScope.book => 'localReadingSkill.$digest',
+      ReadingScope.group => 'localReadingSkill.group.${book.groupId}',
+      ReadingScope.library => 'localReadingSkill.library',
+    };
     final raw = Prefs().prefs.get(key);
     if (raw is String) {
       try {

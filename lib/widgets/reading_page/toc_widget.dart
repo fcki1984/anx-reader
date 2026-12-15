@@ -10,11 +10,13 @@ class TocWidget extends StatefulWidget {
     required this.epubPlayerKey,
     required this.hideAppBarAndBottomBar,
     required this.closeDrawer,
+    this.onReadingGuide,
   });
 
   final GlobalKey<EpubPlayerState> epubPlayerKey;
   final Function hideAppBarAndBottomBar;
   final VoidCallback closeDrawer;
+  final VoidCallback? onReadingGuide;
 
   @override
   State<TocWidget> createState() => _TocWidgetState();
@@ -78,6 +80,7 @@ class _TocWidgetState extends State<TocWidget>
       epubPlayerKey: widget.epubPlayerKey,
       hideAppBarAndBottomBar: widget.hideAppBarAndBottomBar,
       closeDrawer: widget.closeDrawer,
+      onReadingGuide: widget.onReadingGuide,
     );
   }
 }

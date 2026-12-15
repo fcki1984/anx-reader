@@ -51,6 +51,9 @@ abstract class AiProvider with _$AiProvider {
     @JsonKey(fromJson: _stringOrEmpty) @Default('') String model,
     @Default(<String>[]) List<String> models,
     @Default(<String, String>{}) Map<String, String> modelProtocols,
+    @JsonKey(fromJson: _contextLimits)
+    @Default(<String, int>{})
+    Map<String, int> modelContextLimits,
     // OpenAI reasoning effort
     @_AiReasoningEffortConverter()
     @Default(AiReasoningEffort.auto)
@@ -129,6 +132,16 @@ String _requiredString(Object? value) {
 String? _nullableString(Object? value) => value?.toString();
 
 String _stringOrEmpty(Object? value) => value?.toString() ?? '';
+
+bool isValidContextLimit(int tokens) => tokens >= 1024 && tokens <= 10000000;
+
+Map<String, int> _contextLimits(Object? data) => data is Map
+    ? {
+        for (final entry in data.entries)
+          if (entry.value case int tokens when isValidContextLimit(tokens))
+            entry.key.toString(): tokens,
+      }
+    : {};
 
 String _apiKeyId(Object? value) {
   final id = value?.toString() ?? '';

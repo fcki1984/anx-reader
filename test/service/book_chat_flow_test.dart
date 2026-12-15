@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:anx_reader/service/ai/personal_memory.dart';
+import 'package:anx_reader/service/ai/reading_skill.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -162,8 +163,11 @@ void main() {
     expect(PersonalMemory.relevant('summer', null), isEmpty);
     expect(PersonalMemory.relevant('Winter', null).single.text, memory.text);
     chat.clear();
+    const method = 'Quote character actions first';
+    await ReadingSkill.read(book).adopt(method);
     final waiting = chat.startReply(
         chat.sendMessageStream('Describe the ferry', first, false,
+            memoryBook: book,
             scenario: AiScenario.chat,
             route: route,
             bookId: book.id,
@@ -175,6 +179,7 @@ void main() {
     chat.clear();
     expect(chat.isReplying, isFalse);
     expect(requests.last['input'].toString(), contains('Describe the ferry'));
+    expect(requests.last['input'].toString(), contains(method));
     expect(requests.last['input'].toString(), isNot(contains('Does Lin die?')));
     await chat.startReply(
         chat.sendMessageStream('Winter', first, false,
@@ -182,12 +187,15 @@ void main() {
         route);
     final freeId = chat.currentSessionId;
     expect(requests.last['input'].toString(), contains(memory.text));
+    expect(chat.usedMemories, {memory.id});
+    expect(requests.last['input'].toString(), isNot(contains(method)));
     pause.complete();
     await waiting;
     expect(chat.currentSessionId, freeId);
     final records = await AiHistoryStore.readHistory();
     final background = records.singleWhere((e) => e.id == backgroundId);
     expect(background.completed, isTrue);
+    expect(background.toJson().toString(), isNot(contains(method)));
     expect(background.messages, hasLength(2));
     expect(background.messages.first.contentAsString, 'Describe the ferry');
     final free = records.singleWhere((e) => e.id == freeId);

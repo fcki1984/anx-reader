@@ -28,6 +28,12 @@ class ReadingMemory {
   static String _key(Book book, BookNote note) =>
       'localReadingMemory.${_digest([book.id, book.filePath, note.type])}';
 
+  // Legacy, explicitly shared book thoughts are still available to their
+  // owners. New users should only see the global personal memory library.
+  static bool get hasLegacyEntries => Prefs().prefs.getKeys().any((key) =>
+      key.startsWith('localReadingMemory.') &&
+      !key.startsWith('localReadingMemory.personal.'));
+
   static bool eligible(Book book, BookNote note) =>
       note.bookId == book.id &&
       note.isThought &&

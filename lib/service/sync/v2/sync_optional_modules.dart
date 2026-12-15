@@ -304,6 +304,10 @@ class SyncOptionalModules {
       if (left != right) return left > right ? a : b;
       // Legacy records have no field timestamps. Preserve non-empty values
       // and use a stable tie break so peers converge regardless of read order.
+      if (a is List<String> && b is List<String>) {
+        if (a.isEmpty != b.isEmpty) return a.isEmpty ? b : a;
+        return jsonEncode(a).compareTo(jsonEncode(b)) >= 0 ? a : b;
+      }
       return (a?.toString() ?? '').compareTo(b?.toString() ?? '') >= 0 ? a : b;
     }
 
@@ -355,6 +359,9 @@ class SyncOptionalModules {
       customTitle: title,
       clearCustomTitle: title == null,
       generatedTitle: generated,
+      customTags: choose('customTags', local.customTags, remote.customTags),
+      generatedTags:
+          choose('generatedTags', local.generatedTags, remote.generatedTags),
       pinned: pinned,
       archived: archived,
       fieldUpdates: updates,

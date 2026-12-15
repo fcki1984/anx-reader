@@ -749,7 +749,16 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   List<AiQuickPromptChip> _getAiQuickPromptChips() {
-    return buildDefaultAiQuickPromptChips(context);
+    return buildDefaultAiQuickPromptChips(context, inReader: true);
+  }
+
+  void _openReadingGuide() {
+    final chat = aiChatKey.currentState;
+    if (chat != null) {
+      chat.insertReadingGuide();
+      return;
+    }
+    showAiChat(content: L10n.of(context).aiReadingGuidePrompt);
   }
 
   Future<void> showAiChat({
@@ -1179,6 +1188,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                   child: SafeArea(
                     child: TocWidget(
                       epubPlayerKey: epubPlayerKey,
+                      onReadingGuide:
+                          EnvVar.enableAIFeature ? _openReadingGuide : null,
                       hideAppBarAndBottomBar: showOrHideAppBarAndBottomBar,
                       closeDrawer: () {
                         _scaffoldKey.currentState?.closeDrawer();

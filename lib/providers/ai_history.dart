@@ -47,12 +47,19 @@ class AiHistoryNotifier
   Future<bool> setArchived(String id, bool value) =>
       _applyEdit(AiHistoryStore.setArchived(id, value));
 
+  Future<bool> setTags(String id, List<String> tags) =>
+      _applyEdit(AiHistoryStore.setTags(id, tags));
+
   Future<bool> setGeneratedTitle(String id, String title,
-          {required String? expectedTitle}) =>
+          {required String? expectedTitle,
+          List<String> tags = const [],
+          List<String> expectedTags = const []}) =>
       _applyEdit(AiHistoryStore.setGeneratedTitle(
         id,
         title,
         expectedTitle: expectedTitle,
+        tags: tags,
+        expectedTags: expectedTags,
       ));
 
   Future<bool> _applyEdit(Future<List<AiChatHistoryEntry>?> operation) async {

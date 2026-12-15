@@ -1,3 +1,4 @@
+import 'package:anx_reader/page/settings_page/tavily_search.dart';
 import 'package:anx_reader/widgets/settings/built_in_prompt.dart';
 import 'package:anx_reader/widgets/ai/personal_memory_page.dart';
 import 'package:anx_reader/page/settings_page/subpage/ai_chat_page.dart';
@@ -158,18 +159,17 @@ class _AISettingsState extends ConsumerState<AISettings> {
           ),
           CustomSettingsTile(
               child: _AiRpmTile(setState: () => setState(() {}))),
+        ],
+      ),
+      SettingsSection(
+        title: Text(l10n.aiPersonaSectionTitle),
+        tiles: [
           SettingsTile.navigation(
             leading: const Icon(Icons.forum_outlined),
             title: Text(l10n.aiManageChats),
             onPressed: (context) => Navigator.push(context,
                 MaterialPageRoute<void>(builder: (_) => const AiChatPage())),
           ),
-        ],
-      ),
-      SettingsSection(
-        title: Text(l10n.aiPersonaSectionTitle),
-        tiles: [
-          _personaTile(l10n),
           SettingsTile.navigation(
               leading: const Icon(Icons.lightbulb_outline),
               title: Text(l10n.aiPersonalMemory),
@@ -182,17 +182,6 @@ class _AISettingsState extends ConsumerState<AISettings> {
             description: Text(l10n.aiTitleAutoHint),
             initialValue: Prefs().autoChatTitles,
             onToggle: (value) => setState(() => Prefs().autoChatTitles = value),
-          ),
-          SettingsTile.navigation(
-            title: Text(l10n.aiCustomSystemPrompt),
-            description: Text(
-              Prefs().aiCustomSystemPrompt.trim().isNotEmpty
-                  ? Prefs().aiCustomSystemPrompt.trim()
-                  : l10n.aiCustomSystemPromptHint,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-            onPressed: (context) => _showCustomSystemPromptDialog(context),
           ),
           SettingsTile.switchTile(
             initialValue: Prefs().aiShowFollowUpSuggestions,
@@ -214,8 +203,25 @@ class _AISettingsState extends ConsumerState<AISettings> {
         ],
       ),
       SettingsSection(
+        title: Text(l10n.aiSystemSection),
+        tiles: [
+          _personaTile(l10n),
+          SettingsTile.navigation(
+            title: Text(l10n.aiCustomSystemPrompt),
+            description: Text(
+              Prefs().aiCustomSystemPrompt.trim().isNotEmpty
+                  ? Prefs().aiCustomSystemPrompt.trim()
+                  : l10n.aiCustomSystemPromptHint,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onPressed: (context) => _showCustomSystemPromptDialog(context),
+          ),
+        ],
+      ),
+      SettingsSection(
         title: Row(children: [
-          Flexible(child: Text(l10n.settingsAiPrompt)),
+          Flexible(child: Text(l10n.aiSkills)),
           IconButton(
               tooltip: l10n.guideHelp,
               icon: const Icon(Icons.info_outline, size: 19),
@@ -236,18 +242,25 @@ class _AISettingsState extends ConsumerState<AISettings> {
                   ))
         ]),
         tiles: [
-          promptTile,
-        ],
-      ),
-      SettingsSection(
-        title: Text(L10n.of(context).settingsAiUserPrompts),
-        tiles: [
+          CustomSettingsTile(
+              child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: Text(l10n.aiSkillsHelp))),
           userPromptsTile(),
+          promptTile,
         ],
       ),
       SettingsSection(
         title: Text(l10n.settingsAiTools),
         tiles: [
+          SettingsTile.navigation(
+              leading: const Icon(Icons.public),
+              title: Text(l10n.tavilyTitle),
+              description: Text(l10n.tavilyDescription),
+              onPressed: (context) => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                      builder: (_) => const TavilySearchPage()))),
           toolsTile,
         ],
       ),

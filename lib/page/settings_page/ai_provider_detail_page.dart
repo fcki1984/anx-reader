@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
@@ -15,7 +16,7 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:uuid/uuid.dart';
 
-enum _ModelAction { inherit, chat, responses, remove }
+enum _ModelAction { inherit, chat, responses, contextLimit, remove }
 
 Stream<String> testAiProviderModel(
   AiProvider draft,
@@ -53,6 +54,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
   late final AiProvider _original;
   late final List<String> _models;
   late final Map<String, String> _modelProtocols;
+  late final Map<String, int> _contextLimits;
   late String _defaultModel;
 
   AiProtocol _selectedProtocol = AiProtocol.openai;
@@ -81,6 +83,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
     _urlController = TextEditingController(text: _original.url);
     _models = _original.availableModels.toList();
     _modelProtocols = Map.of(_original.modelProtocols);
+    _contextLimits = Map.of(_original.modelContextLimits);
     _defaultModel = _models.firstOrNull ?? '';
     _selectedProtocol = _original.protocol;
     _isModified = widget.preset != null;
@@ -227,8 +230,15 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
     final override = _isOpenAi ? _modelProtocols[model] : null;
     final protocol =
         override == null ? _selectedProtocol : AiProtocol.fromCode(override);
+    final limit = _contextLimits[model] ??
+        AiContextWindow.forProvider(_original.copyWith(
+          model: model,
+          protocol: protocol,
+          url: _urlController.text.trim(),
+        )).limit;
     return ListTile(
       key: ValueKey('model:$model'),
+      onTap: () => _editContextLimit(model, limit),
       contentPadding: EdgeInsets.zero,
       leading: IconButton(
         icon: Icon(isDefault ? Icons.star_rounded : Icons.star_border_rounded),
@@ -242,7 +252,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
         }),
       ),
       title: Text(model),
-      subtitle: Text(_protocolLabel(protocol)),
+      subtitle: Text('${_protocolLabel(protocol)}\n$limit tokens'),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -253,6 +263,10 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
           ),
           PopupMenuButton<_ModelAction>(
             onSelected: (action) {
+              if (action == _ModelAction.contextLimit) {
+                _editContextLimit(model, limit);
+                return;
+              }
               if (action == _ModelAction.remove) {
                 _removeModel(model);
                 return;
@@ -288,6 +302,10 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
                 const PopupMenuDivider(),
               ],
               PopupMenuItem(
+                value: _ModelAction.contextLimit,
+                child: Text(l10n.chatCompactBudget),
+              ),
+              PopupMenuItem(
                 value: _ModelAction.remove,
                 child: Text(l10n.commonRemove),
               ),
@@ -296,6 +314,70 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
         ],
       ),
     );
+  }
+
+  Future<void> _editContextLimit(String model, int current) async {
+    final l = L10n.of(context);
+    final field = GlobalKey<FormFieldState<String>>();
+    final value = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l.chatCompactBudget),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(model, style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 12),
+            TextFormField(
+              key: field,
+              initialValue: current.toString(),
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                suffixText: 'tokens',
+                errorMaxLines: 3,
+                border: OutlineInputBorder(),
+              ),
+              validator: (raw) {
+                final tokens = int.tryParse(raw?.trim() ?? '', radix: 10);
+                return tokens != null && isValidContextLimit(tokens)
+                    ? null
+                    : l.aiContextInvalid;
+              },
+            ),
+            const SizedBox(height: 12),
+            Text(l.aiContextHint,
+                style: Theme.of(context).textTheme.bodyMedium),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, AiContextWindow.defaultLimit),
+            child: Text(l.commonReset),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(l.commonCancel),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (field.currentState!.validate()) {
+                Navigator.pop(context,
+                    int.parse(field.currentState!.value!.trim(), radix: 10));
+              }
+            },
+            child: Text(l.commonSave),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || value == null || value == current) return;
+    setState(() {
+      _contextLimits[model] = value;
+      _isModified = true;
+    });
   }
 
   Future<void> _addModels() async {
@@ -338,6 +420,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
     setState(() {
       _models.remove(model);
       _modelProtocols.remove(model);
+      _contextLimits.remove(model);
       if (_defaultModel == model) _defaultModel = next ?? '';
       _isModified = true;
     });
@@ -522,6 +605,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
       model: _defaultModel,
       models: List.of(_models),
       modelProtocols: _isOpenAi ? Map.of(_modelProtocols) : const {},
+      modelContextLimits: Map.of(_contextLimits),
     );
   }
 

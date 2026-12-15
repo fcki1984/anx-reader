@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
+import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/service/ai/langchain_ai_config.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/service/ai/responses_chat_model.dart';
@@ -274,6 +275,66 @@ void main() {
         'output': 'found 3'
       },
     ]);
+  });
+
+  test(
+      'each subsequent request budgets its tool observations and keeps paired call IDs',
+      () async {
+    final tool = Tool.fromFunction<String, String>(
+      name: 'lookup',
+      description: 'Look up a book',
+      inputJsonSchema: {
+        'type': 'object',
+        'properties': {
+          'input': {'type': 'string'}
+        },
+      },
+      func: (input) => 'passage $input ${'长' * 1500}',
+    );
+    serve((request) {
+      final number = requests.length;
+      request.response.write(jsonEncode({
+        'status': 'completed',
+        'output': [
+          if (number < 3)
+            _call(number, '{"input":"$number"}')
+          else
+            _message('done'),
+        ],
+      }));
+    });
+    final history = [
+      ChatMessage.humanText('old'),
+      ChatMessage.ai('old answer')
+    ];
+    final updates = await CancelableLangchainRunner()
+        .streamAgent(
+          window: const AiContextWindow(1024),
+          model: model,
+          tools: [tool],
+          history: history,
+          systemMessage: ChatMessage.system('assistant'),
+          input: 'search',
+          maxIterations: 4,
+        )
+        .toList();
+    expect(updates.last, contains('<reply'));
+    expect(requests, hasLength(3));
+    expect((requests.first['input'] as List), hasLength(4));
+    for (final (i, request) in requests.skip(1).indexed) {
+      final input = request['input'] as List;
+      expect(input.take(2), [
+        {'role': 'system', 'content': 'assistant'},
+        {'role': 'user', 'content': 'search'},
+      ]);
+      for (var n = 1; n <= i + 1; n++) {
+        expect(input[2 * n]['call_id'], 'call_$n');
+        expect(input[2 * n + 1]['call_id'], 'call_$n');
+        expect(input[2 * n + 1]['output'], endsWith('[tool result truncated]'));
+      }
+      expect(input.last['output'], startsWith('passage ${i + 1}'));
+    }
+    expect(history[1].contentAsString, 'old answer');
   });
 
   test('supports JSON responses to both streaming and non-streaming requests',

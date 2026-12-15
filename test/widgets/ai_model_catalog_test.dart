@@ -76,6 +76,29 @@ void main() {
     await Prefs().initPrefs();
   });
 
+  testWidgets('model windows validate independently and follow provider save',
+      (tester) async {
+    await _edit(
+        tester,
+        _provider.copyWith(
+          models: ['alpha', 'beta'],
+          modelContextLimits: {'beta': 64000},
+        ));
+    await _tap(tester, find.byKey(const ValueKey('model:alpha')));
+    final field = find.descendant(
+        of: find.byType(AlertDialog), matching: find.byType(TextField));
+    await tester.enterText(field, '12');
+    await _tap(tester, find.text('Save').last);
+    expect(find.textContaining('Enter a whole number'), findsOneWidget);
+    await tester.enterText(field, '128000');
+    await _tap(tester, find.text('Save').last);
+    expect(find.textContaining('128000 tokens'), findsOneWidget);
+    expect(_readProvider().modelContextLimits, {'beta': 64000});
+    await _tap(tester, find.text('Save'));
+    expect(
+        _readProvider().modelContextLimits, {'alpha': 128000, 'beta': 64000});
+  });
+
   testWidgets(
       'multiple selections survive filtering and manual additions are deduplicated',
       (tester) async {

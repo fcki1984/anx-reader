@@ -446,6 +446,76 @@ void main() {
     expect((await AiHistoryStore.readHistory()).single.bookId, 9);
   });
 
+  test('late naming results and stale streams keep manual tag edits', () async {
+    final notifier = AiHistoryNotifier();
+    addTearDown(notifier.dispose);
+    final draft = _entry('tags', 10).copyWith(clearCustomTitle: true);
+    expect(draft.toJson(), isNot(contains('customTags')));
+    await notifier.upsert(draft);
+    await notifier
+        .setTags('tags', ['  #诗歌，韵律', 'Close  Reading', 'close reading']);
+    expect(
+        await notifier.setGeneratedTitle('tags', 'Poetry',
+            expectedTitle: null, tags: ['Poem']),
+        isTrue);
+    await notifier.upsert(draft.copyWith(updatedAt: 20));
+    final saved = notifier.findById('tags')!;
+    expect(saved.tags, ['诗歌', '韵律', 'Close Reading']);
+    expect(saved.generatedTitle, 'Poetry');
+    expect(saved.updatedAt, 20);
+    await notifier.setTags('tags', const []);
+    await notifier.rename('tags', 'Manual');
+    expect(
+        await notifier.setGeneratedTitle('tags', 'Late',
+            expectedTitle: 'Poetry', tags: ['stale']),
+        isFalse);
+    final restored = (await AiHistoryStore.readHistory()).single;
+    expect(restored.customTags, isEmpty);
+    expect(restored.displayTitle, 'Manual');
+  });
+
+  test('offline tag removal survives a new title, a retry and an older peer',
+      () async {
+    final draft = _entry('tags', 1).copyWith(clearCustomTitle: true);
+    await AiHistoryStore.upsertEntry(draft);
+    await AiHistoryStore.setGeneratedTitle('tags', 'First',
+        expectedTitle: null, tags: ['Initial']);
+    await sync('a');
+    await sync('b');
+    expect((await AiHistoryStore.readHistory()).single.tags, ['Initial']);
+    await AiHistoryStore.setTags('tags', ['Manual']);
+    await sync('b');
+    await sync('a');
+    expect((await AiHistoryStore.readHistory()).single.tags, ['Manual']);
+    await AiHistoryStore.setTags('tags', []);
+    server.offline = true;
+    await expectLater(sync('a'), throwsA(isA<SocketException>()));
+    server.offline = false;
+    select('b');
+    await AiHistoryStore.renameEntry('tags', 'Retitled');
+    await sync('b');
+    for (final id in ['a', 'b', 'a']) {
+      await sync(id);
+      final local = (await AiHistoryStore.readHistory()).single;
+      expect(local.customTags, isEmpty);
+      expect(local.tags, isEmpty);
+      expect(local.displayTitle, 'Retitled');
+      expect(local.generatedTags, ['Initial']);
+    }
+    // Older builds don't serialize either tag list when continuing a chat.
+    final old = server.payload('b');
+    old['conversations'].single
+      ..remove('generatedTags')
+      ..remove('customTags')
+      ..['updatedAt'] = 999;
+    server.files[_path('b')] = Uint8List.fromList(utf8.encode(jsonEncode(old)));
+    await sync('a');
+    final restored = (await AiHistoryStore.readHistory()).single;
+    expect(restored.generatedTags, ['Initial']);
+    expect(restored.customTags, isEmpty);
+    expect(restored.updatedAt, 999);
+  });
+
   test(
       'independent metadata and offline branches converge once on both devices',
       () async {

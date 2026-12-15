@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
@@ -18,29 +19,21 @@ class ConversationCompaction {
   final String session;
   final AiProvider provider;
   final List<ChatMessage> messages;
-  static const budgets = [8192, 16384, 32768, 65536, 131072, 262144];
 
   static String _hash(Object data) =>
       sha256.convert(utf8.encode(jsonEncode(data))).toString();
   String get _key => '$localChatSummaryPrefix$session';
-  String get _target => _hash(
-      [provider.id, provider.url, provider.protocol.name, provider.model]);
+  String get _target => AiContextWindow.target(provider);
   String get _budgetKey => '$localChatBudgetPrefix$_target';
-  bool get automatic => Prefs().prefs.containsKey(_budgetKey);
-  int get budget => Prefs().prefs.getInt(_budgetKey) ?? 32768;
-  Future<bool> setBudget(int? tokens) => tokens == null
-      ? Prefs().prefs.remove(_budgetKey)
-      : Prefs().prefs.setInt(_budgetKey, tokens);
+  String get _automaticKey => '$_budgetKey.automatic';
+  bool get automatic =>
+      Prefs().prefs.getBool(_automaticKey) ??
+      Prefs().prefs.containsKey(_budgetKey);
+  int get budget => AiContextWindow.forProvider(provider).limit;
+  Future<bool> setAutomatic(bool enabled) =>
+      Prefs().prefs.setBool(_automaticKey, enabled);
 
-  // The actual tokenizer depends on the selected provider. Leave headroom for
-  // system prompts, tool definitions and generation.
-  static int estimate(String text) {
-    var units = 0;
-    for (final rune in text.runes) {
-      units += rune < 128 ? 1 : (rune > 65535 ? 6 : 3);
-    }
-    return (units + 2) ~/ 3;
-  }
+  static int estimate(String text) => AiContextWindow.estimate(text);
 
   static String _text(ChatMessage m) => m is AIChatMessage
       ? splitReasoningEnvelope(m.content).answerContent
@@ -107,11 +100,11 @@ class ConversationCompaction {
   }
 
   int get size => _size(context);
-  bool shouldCompact(String next) =>
-      Prefs().prefs.containsKey(_budgetKey) &&
+  bool shouldCompact(String next, {int overhead = 0}) =>
+      automatic &&
       canCompact &&
       end > (saved?.count ?? 0) &&
-      size + estimate(next) >= budget * .75;
+      size + estimate(next) + 8 + overhead >= budget * .75;
 
   CancelableLangchainRunner? _runner;
   bool _cancelled = false;

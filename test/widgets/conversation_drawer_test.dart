@@ -75,6 +75,12 @@ class _History extends StateNotifier<AsyncValue<List<AiChatHistoryEntry>>>
   }
 
   @override
+  Future<bool> setTags(String id, List<String> tags) async {
+    _edit(id, (e) => e.copyWith(customTags: normalizeChatTags(tags)));
+    return true;
+  }
+
+  @override
   Future<bool> setPinned(String id, bool value) async {
     _edit(id, (e) => e.copyWith(pinned: value));
     return true;
@@ -434,7 +440,7 @@ void main() {
     await _tap(tester, 'Save');
     expect(find.text('My choice'), findsOneWidget);
     await _options(tester, _general);
-    expect(find.text('Generate title with AI'), findsNothing);
+    expect(find.text('Generate title and tags'), findsOneWidget);
     expect(find.text('Copy as Markdown'), findsOneWidget);
     expect(find.text('Save as Markdown'), findsOneWidget);
     await _tap(tester, 'Delete');
@@ -449,12 +455,64 @@ void main() {
     await _show(tester, items: [_general], chat: chat);
     for (final action in ['Cancel', 'Confirm']) {
       await _options(tester, _general);
-      await _tap(tester, 'Generate title with AI');
+      await _tap(tester, 'Generate title and tags');
       expect(find.textContaining('Provider · Model'), findsOneWidget);
       expect(chat.calls, 0);
       await _tap(tester, action);
     }
     expect(chat.calls, 1);
+  });
+
+  testWidgets('tag groups respect the book and old untagged chats',
+      (tester) async {
+    final actions = <String>[];
+    final topic = _letters.copyWith(generatedTags: ['Poetry', 'Close reading']);
+    await _show(tester,
+        bookId: 1,
+        items: [
+          topic,
+          _other.copyWith(generatedTags: ['Other book']),
+          _entry('Old', key: 'md5:abc'),
+          _entry('Hidden', key: 'md5:abc')
+              .copyWith(archived: true, customTags: ['Old tag']),
+        ],
+        actions: actions);
+    expect(find.text('#Poetry  #Close reading'), findsOneWidget);
+    expect(find.textContaining('offline · model'), findsNothing);
+    await _tap(tester, 'Tags');
+    expect(find.text('Other book'), findsNothing);
+    expect(find.text('Old tag'), findsNothing);
+    expect(find.text('Untagged'), findsOneWidget);
+    await _tap(tester, 'Poetry');
+    await _tap(tester, 'Close reading');
+    expect(find.text(topic.id), findsNWidgets(2));
+    await tester.tap(find.text(topic.id).last);
+    expect(actions, ['open ${topic.id}']);
+  });
+
+  testWidgets('global tags can be edited, searched, cleared and inspected',
+      (tester) async {
+    await _show(tester, items: [_letters, _general]);
+    await _options(tester, _letters);
+    await _tap(tester, 'Edit tags');
+    await tester.enterText(
+        find.byType(TextFormField), 'Poetry，#Grammar,poetry');
+    await _tap(tester, 'Save');
+    expect(find.text('#Poetry  #Grammar'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'gRaMmAr');
+    await tester.pumpAndSettle();
+    expect(find.text(_general.id), findsNothing);
+    await _options(tester, _letters);
+    await _tap(tester, 'Chat details');
+    expect(find.text('offline · model'), findsOneWidget);
+    expect(find.text('Last message'), findsOneWidget);
+    expect(find.text('Created'), findsOneWidget);
+    await _tap(tester, 'Confirm');
+    await _options(tester, _letters);
+    await _tap(tester, 'Edit tags');
+    await tester.enterText(find.byType(TextFormField), '');
+    await _tap(tester, 'Save');
+    expect(find.text('No matching chats'), findsOneWidget);
   });
 
   testWidgets(

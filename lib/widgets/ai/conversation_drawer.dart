@@ -36,6 +36,7 @@ String formatHistoryEntryAsMarkdown(AiChatHistoryEntry entry) {
   if (entry.model.trim().isNotEmpty) {
     buf.writeln('> Model: ${entry.model.trim()}');
   }
+  if (entry.tags.isNotEmpty) buf.writeln('> Tags: ${entry.tags.join(', ')}');
   buf.writeln();
 
   for (final msg in entry.messages) {
@@ -108,11 +109,21 @@ class ConversationBooks {
   }
 }
 
-enum _View { recent, byBook, pinned, archived }
+enum _View { recent, tags, byBook, pinned, archived }
 
 enum _GlobalAction { topics, savedSummaries, clear }
 
-enum _Action { pin, archive, rename, generate, copy, export, delete }
+enum _Action {
+  pin,
+  archive,
+  rename,
+  tags,
+  generate,
+  details,
+  copy,
+  export,
+  delete
+}
 
 class ConversationDrawer extends ConsumerStatefulWidget {
   const ConversationDrawer({
@@ -262,6 +273,7 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     final history = ref.watch(aiHistoryProvider);
     final views = {
       _View.recent: l10n.aiHistoryRecent,
+      _View.tags: l10n.tagsSectionTitle,
       if (!scoped) _View.byBook: l10n.aiHistoryByBook,
       _View.pinned: l10n.aiHistoryPinned,
       if (!scoped) _View.archived: l10n.aiHistoryArchived,
@@ -423,6 +435,7 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
       if (entry.archived != (_view == _View.archived)) return false;
       return query.isEmpty ||
           _title(entry).toLowerCase().contains(query) ||
+          entry.tags.any((tag) => tag.toLowerCase().contains(query)) ||
           (entry.bookTitle ?? '').toLowerCase().contains(query) ||
           (books?.resolve(entry)?.title ?? '').toLowerCase().contains(query) ||
           _chapters(entry)
@@ -441,16 +454,11 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
       if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
       return b.updatedAt.compareTo(a.updatedAt);
     });
-    final services = {
-      for (final provider in ref.watch(aiProvidersProvider))
-        provider.id: provider.title,
-    };
-    Widget tile(AiChatHistoryEntry entry) {
-      final book = books?.resolve(entry);
-      return _tile(entry, book, services[entry.serviceId] ?? entry.serviceId);
-    }
+    Widget tile(AiChatHistoryEntry entry) =>
+        _tile(entry, books?.resolve(entry));
 
-    if (_view != _View.byBook) {
+    final byTag = _view == _View.tags;
+    if (_view != _View.byBook && !byTag) {
       return ListView.builder(
         key: ValueKey((_view, query)),
         itemCount: filtered.length,
@@ -459,7 +467,17 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     }
 
     final groups = <String, List<AiChatHistoryEntry>>{};
+    final tagNames = <String, String>{};
     for (final entry in filtered) {
+      if (byTag) {
+        for (final tag in entry.tags.isEmpty ? const [''] : entry.tags) {
+          final key = 'tag:${tag.toLowerCase()}';
+          tagNames.putIfAbsent(
+              key, () => tag.isEmpty ? l10n.aiHistoryUntagged : tag);
+          (groups[key] ??= []).add(entry);
+        }
+        continue;
+      }
       final book = books?.resolve(entry);
       final general = entry.bookId == null &&
           entry.bookKey == null &&
@@ -474,20 +492,23 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     final rows = <Widget Function()>[];
     final repeatedTitles = <String>{};
     final seenTitles = <String>{};
-    for (final group in groups.values) {
-      final book = books?.resolve(group.first);
-      if (book != null && !seenTitles.add(book.title)) {
-        repeatedTitles.add(book.title);
+    if (!byTag) {
+      for (final group in groups.values) {
+        final book = books?.resolve(group.first);
+        if (book != null && !seenTitles.add(book.title)) {
+          repeatedTitles.add(book.title);
+        }
       }
     }
     for (final group in groups.entries) {
-      final label = switch (group.key) {
-        'general' => l10n.aiHistoryGeneral,
-        'unlinked' => l10n.aiHistoryUnlinked,
-        _ => books!.resolve(group.value.first)!.title,
-      };
+      final label = tagNames[group.key] ??
+          switch (group.key) {
+            'general' => l10n.aiHistoryGeneral,
+            'unlinked' => l10n.aiHistoryUnlinked,
+            _ => books!.resolve(group.value.first)!.title,
+          };
       final book = books?.resolve(group.value.first);
-      final edition = book != null && repeatedTitles.contains(label)
+      final edition = !byTag && book != null && repeatedTitles.contains(label)
           ? [book.author, p.basename(book.filePath), '#${book.id}']
               .where((part) => part.isNotEmpty)
               .join(' · ')
@@ -495,11 +516,13 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
       final open = _expanded.contains(group.key);
       rows.add(() => ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: Icon(switch (group.key) {
-              'general' => Icons.forum_outlined,
-              'unlinked' => Icons.link_off,
-              _ => Icons.menu_book_outlined,
-            }),
+            leading: Icon(byTag
+                ? Icons.label_outline
+                : switch (group.key) {
+                    'general' => Icons.forum_outlined,
+                    'unlinked' => Icons.link_off,
+                    _ => Icons.menu_book_outlined,
+                  }),
             title: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis),
             subtitle: edition == null
                 ? null
@@ -518,7 +541,10 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
           ));
       if (open) {
         for (final entry in group.value) {
-          rows.add(() => tile(entry));
+          rows.add(() => KeyedSubtree(
+                key: ValueKey((group.key, entry.id)),
+                child: tile(entry),
+              ));
         }
       }
     }
@@ -535,24 +561,22 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
             if (citation.chapter.trim().isNotEmpty) citation.chapter,
       };
 
-  Widget _tile(AiChatHistoryEntry entry, Book? book, String service) {
+  Widget _tile(AiChatHistoryEntry entry, Book? book) {
     final theme = Theme.of(context);
     final l10n = L10n.of(context);
     final bookTitle = book?.title ?? entry.bookTitle;
     final chapters = _chapters(entry);
-    final subtitle =
-        [service, entry.model].where((part) => part.isNotEmpty).join(' · ');
-    final timestamp = DateFormat('yyyy-MM-dd HH:mm').format(
-      DateTime.fromMillisecondsSinceEpoch(entry.updatedAt),
-    );
     final menu = {
       _Action.pin: entry.pinned ? l10n.aiHistoryUnpin : l10n.aiHistoryPin,
       if (widget.bookId == null)
         _Action.archive:
             entry.archived ? l10n.aiHistoryUnarchive : l10n.aiHistoryArchive,
       _Action.rename: l10n.aiHistoryRename,
-      if (entry.customTitle == null && !_generating.contains(entry.id))
+      _Action.tags: l10n.aiHistoryEditTags,
+      if ((entry.customTitle == null || entry.customTags == null) &&
+          !_generating.contains(entry.id))
         _Action.generate: l10n.aiHistoryGenerate,
+      _Action.details: l10n.aiHistoryDetails,
       _Action.copy: l10n.aiHistoryExportMarkdown,
       _Action.export: l10n.aiHistoryFile,
       _Action.delete: l10n.commonDelete,
@@ -605,7 +629,7 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                             _title(entry),
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall,
+                            style: theme.textTheme.titleMedium,
                           ),
                         ),
                       ],
@@ -626,16 +650,14 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelMedium
                               ?.copyWith(color: theme.colorScheme.primary)),
-                    const SizedBox(height: 4),
-                    Text(subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall),
-                    Text(timestamp,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant)),
+                    if (entry.tags.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Text(entry.tags.map((tag) => '#$tag').join('  '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant)),
+                    ],
                   ],
                 ),
               ),
@@ -682,6 +704,51 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     return confirmed == true && mounted;
   }
 
+  Future<void> _showDetails(AiChatHistoryEntry entry) {
+    final service = ref
+            .read(aiProvidersProvider)
+            .where((provider) => provider.id == entry.serviceId)
+            .firstOrNull
+            ?.title ??
+        entry.serviceId;
+    final l10n = L10n.of(context);
+    final theme = Theme.of(context);
+    String time(int ms) => DateFormat('yyyy-MM-dd HH:mm')
+        .format(DateTime.fromMillisecondsSinceEpoch(ms));
+    final fields = {
+      if (entry.tags.isNotEmpty) l10n.tagsSectionTitle: entry.tags.join(' · '),
+      l10n.aiHistoryModel:
+          [service, entry.model].where((s) => s.isNotEmpty).join(' · '),
+      l10n.aiHistoryCreated: time(entry.createdAt),
+      l10n.aiHistoryUpdated: time(entry.updatedAt),
+    };
+    return showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(l10n.aiHistoryDetails),
+        scrollable: true,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_title(entry), style: theme.textTheme.titleMedium),
+            for (final field in fields.entries) ...[
+              const SizedBox(height: 12),
+              Text(field.key,
+                  style: theme.textTheme.labelLarge
+                      ?.copyWith(color: theme.colorScheme.primary)),
+              SelectableText(field.value),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(l10n.commonConfirm)),
+        ],
+      ),
+    );
+  }
+
   Future<void> _act(_Action action, AiChatHistoryEntry entry) async {
     final l10n = L10n.of(context);
     final history = ref.read(aiHistoryProvider.notifier);
@@ -691,6 +758,40 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
           await history.setPinned(entry.id, !entry.pinned);
         case _Action.archive:
           await history.setArchived(entry.id, !entry.archived);
+        case _Action.details:
+          await _showDetails(entry);
+        case _Action.tags:
+          var tags = entry.tags.join(', ');
+          final result = await showDialog<String>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: Text(l10n.aiHistoryEditTags),
+              scrollable: true,
+              content: TextFormField(
+                initialValue: tags,
+                onChanged: (value) => tags = value,
+                autofocus: true,
+                maxLines: 3,
+                minLines: 1,
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  helperText: l10n.aiHistoryTagHint,
+                  helperMaxLines: 5,
+                ),
+              ),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: Text(l10n.commonCancel)),
+                FilledButton(
+                    onPressed: () => Navigator.pop(ctx, tags),
+                    child: Text(l10n.commonSave)),
+              ],
+            ),
+          );
+          if (mounted && result != null) {
+            await history.setTags(entry.id, [result]);
+          }
         case _Action.rename:
           var title = _title(entry);
           final result = await showDialog<String>(

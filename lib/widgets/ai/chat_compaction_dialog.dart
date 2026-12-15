@@ -14,7 +14,6 @@ class ChatCompactionDialog extends StatefulWidget {
 class _ChatCompactionDialogState extends State<ChatCompactionDialog> {
   bool _busy = false;
   bool _failed = false;
-  late int _capacity = widget.chat.budget;
 
   @override
   void dispose() {
@@ -53,6 +52,7 @@ class _ChatCompactionDialogState extends State<ChatCompactionDialog> {
           Text('${chat.provider.title} · ${chat.provider.model}',
               style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 6),
+          Text('${l.chatCompactBudget} · ${chat.budget} tokens'),
           Text(l.chatCompactSize(chat.size)),
           const SizedBox(height: 6),
           Text(l.chatCompactHint),
@@ -77,27 +77,11 @@ class _ChatCompactionDialogState extends State<ChatCompactionDialog> {
             onChanged: _busy
                 ? null
                 : (enabled) async {
-                    await chat.setBudget(enabled ? _capacity : null);
+                    await chat.setAutomatic(enabled);
                     if (mounted) setState(() {});
                   },
           ),
           Text(l.chatCompactWhen, style: Theme.of(context).textTheme.bodySmall),
-          if (chat.automatic)
-            DropdownButtonFormField<int>(
-              decoration: InputDecoration(labelText: l.chatCompactBudget),
-              initialValue: _capacity,
-              items: [
-                for (final n in ConversationCompaction.budgets)
-                  DropdownMenuItem(value: n, child: Text('$n tokens'))
-              ],
-              onChanged: _busy
-                  ? null
-                  : (value) async {
-                      if (value == null) return;
-                      await chat.setBudget(value);
-                      if (mounted) setState(() => _capacity = value);
-                    },
-            ),
           if (!chat.canCompact) Text(l.chatCompactShort),
           if (_failed)
             Text(l.chatCompactFailed,

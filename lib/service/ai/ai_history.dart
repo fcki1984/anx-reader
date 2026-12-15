@@ -68,6 +68,22 @@ class AiMessageUsage {
       );
 }
 
+/// Keep multi-word tags intact and use the reader's first spelling for display.
+List<String> normalizeChatTags(Iterable<String> values) {
+  final tags = <String, String>{};
+  for (final value in values) {
+    for (final part in value.split(RegExp(r'[,，、;；\n]'))) {
+      final tag = part
+          .trim()
+          .replaceFirst(RegExp(r'^[#＃]+'), '')
+          .trim()
+          .replaceAll(RegExp(r'\s+'), ' ');
+      if (tag.isNotEmpty) tags.putIfAbsent(tag.toLowerCase(), () => tag);
+    }
+  }
+  return tags.values.toList(growable: false);
+}
+
 class AiChatHistoryEntry {
   const AiChatHistoryEntry({
     required this.id,
@@ -81,6 +97,8 @@ class AiChatHistoryEntry {
     this.bookTitle,
     this.customTitle,
     this.generatedTitle,
+    this.generatedTags = const [],
+    this.customTags,
     this.bookKey,
     this.summaryNode,
     this.summaryOrder,
@@ -104,6 +122,10 @@ class AiChatHistoryEntry {
   final String? bookTitle;
   final String? customTitle;
   final String? generatedTitle;
+  final List<String> generatedTags;
+  // An empty manual list is intentional. A late model reply must not refill it.
+  final List<String>? customTags;
+  List<String> get tags => customTags ?? generatedTags;
   final String? bookKey;
   // Stable within an edition. A title can be edited and may occur twice.
   final String? summaryNode;
@@ -162,6 +184,8 @@ class AiChatHistoryEntry {
     bool clearCustomTitle = false,
     bool clearBookId = false,
     String? generatedTitle,
+    List<String>? generatedTags,
+    List<String>? customTags,
     String? bookKey,
     bool? pinned,
     bool? archived,
@@ -184,6 +208,8 @@ class AiChatHistoryEntry {
       summaryNode: summaryNode,
       summaryOrder: summaryOrder,
       generatedTitle: generatedTitle ?? this.generatedTitle,
+      generatedTags: generatedTags ?? this.generatedTags,
+      customTags: customTags ?? this.customTags,
       pinned: pinned ?? this.pinned,
       archived: archived ?? this.archived,
       fieldUpdates: fieldUpdates ?? this.fieldUpdates,
@@ -209,6 +235,8 @@ class AiChatHistoryEntry {
       if (isChapterSummary) 'summaryNode': summaryNode,
       if (summaryOrder != null) 'summaryOrder': summaryOrder,
       if (generatedTitle != null) 'generatedTitle': generatedTitle,
+      if (generatedTags.isNotEmpty) 'generatedTags': generatedTags,
+      if (customTags != null) 'customTags': customTags,
       if (pinned) 'pinned': true,
       if (archived) 'archived': true,
       if (fieldUpdates.isNotEmpty)
@@ -279,6 +307,13 @@ class AiChatHistoryEntry {
     final rawBookTitle = json['bookTitle']?.toString().trim();
     final rawCustomTitle = json['customTitle']?.toString().trim();
     final generated = json['generatedTitle']?.toString().trim();
+    List<String>? tags(String field) {
+      final values = json[field];
+      return values is List
+          ? normalizeChatTags(values.whereType<String>())
+          : null;
+    }
+
     final key = json['bookKey']?.toString().trim();
     final parents = <int, int>{};
     final evidence = <int, BookEvidence>{};
@@ -362,6 +397,8 @@ class AiChatHistoryEntry {
           json['summaryOrder'] is int ? json['summaryOrder'] as int : null,
       bookKey: key == null || key.isEmpty ? null : key,
       generatedTitle: generated == null || generated.isEmpty ? null : generated,
+      generatedTags: tags('generatedTags') ?? const [],
+      customTags: tags('customTags'),
       pinned: json['pinned'] == true,
       archived: json['archived'] == true,
       fieldUpdates: {
@@ -599,6 +636,8 @@ class AiHistoryStore {
           customTitle: existing.customTitle,
           clearCustomTitle: existing.customTitle == null,
           generatedTitle: existing.generatedTitle,
+          generatedTags: existing.generatedTags,
+          customTags: existing.customTags,
           pinned: existing.pinned,
           archived: existing.archived,
           fieldUpdates: existing.fieldUpdates,
@@ -678,21 +717,33 @@ class AiHistoryStore {
   static Future<List<AiChatHistoryEntry>?> setArchived(String id, bool value) =>
       _editField(id, 'archived', (entry) => entry.copyWith(archived: value));
 
+  static Future<List<AiChatHistoryEntry>?> setTags(
+          String id, List<String> tags) =>
+      _editField(id, 'customTags',
+          (entry) => entry.copyWith(customTags: normalizeChatTags(tags)));
+
   static Future<List<AiChatHistoryEntry>?> setGeneratedTitle(
           String id, String title,
-          {required String? expectedTitle}) =>
-      _editField(id, 'generatedTitle', (entry) {
-        if (entry.customTitle != null ||
-            entry.generatedTitle != expectedTitle ||
-            title.trim().isEmpty) {
-          return null;
-        }
-        return entry.copyWith(generatedTitle: title.trim());
+          {required String? expectedTitle,
+          List<String> tags = const [],
+          List<String> expectedTags = const []}) =>
+      _editField(id, null, (entry) {
+        final updateTitle = entry.customTitle == null &&
+            entry.generatedTitle == expectedTitle &&
+            title.trim().isNotEmpty;
+        final updateTags = entry.customTags == null &&
+            listEquals(entry.generatedTags, expectedTags) &&
+            tags.isNotEmpty;
+        if (!updateTitle && !updateTags) return null;
+        return entry.copyWith(
+          generatedTitle: updateTitle ? title.trim() : null,
+          generatedTags: updateTags ? normalizeChatTags(tags) : null,
+        );
       });
 
   static Future<List<AiChatHistoryEntry>?> _editField(
     String id,
-    String field,
+    String? field,
     AiChatHistoryEntry? Function(AiChatHistoryEntry entry) edit,
   ) {
     return _serialized(() async {
@@ -702,12 +753,19 @@ class AiHistoryStore {
       if (idx < 0) return null;
       final changed = edit(history[idx]);
       if (changed == null) return null;
-      final before = changed.fieldUpdates[field] ?? 0;
+      final updates = {...changed.fieldUpdates};
       final now = DateTime.now().microsecondsSinceEpoch;
-      history[idx] = changed.copyWith(fieldUpdates: {
-        ...changed.fieldUpdates,
-        field: now > before ? now : before + 1,
-      });
+      for (final key in [
+        if (field != null) field,
+        if (history[idx].generatedTitle != changed.generatedTitle)
+          'generatedTitle',
+        if (!listEquals(history[idx].generatedTags, changed.generatedTags))
+          'generatedTags',
+      ]) {
+        final before = updates[key] ?? 0;
+        updates[key] = now > before ? now : before + 1;
+      }
+      history[idx] = changed.copyWith(fieldUpdates: updates);
       await _writeHistoryAtomically(file, history);
       SyncDirtyTracker.instance.markAiHistoryDirty();
       return history;

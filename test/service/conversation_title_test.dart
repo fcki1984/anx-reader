@@ -75,6 +75,21 @@ void main() {
     expect(ConversationTitle.clean('📖' * 65), '📖' * 48);
   });
 
+  test('one JSON response gives a title and compact reusable tags', () {
+    final system = ConversationTitle.prompt(entry).first.contentAsString;
+    expect(system, contains('"tags"'));
+    final result = ConversationTitle.parse('<think>hidden</think>\n```json\n'
+        '{"title":"家书", "tags":["#书信","Writing","WRITING","  交流 ",42,"第四项"]}\n```');
+    expect(result.title, '家书');
+    expect(result.tags, ['书信', 'Writing', '交流']);
+    expect(ConversationTitle.parse('Plain title').title, 'Plain title');
+    expect(ConversationTitle.parse('{"title":"broken').title, isEmpty);
+    expect(ConversationTitle.parse('{"title":null,"tags":"诗歌，语法"}').tags,
+        ['诗歌', '语法']);
+    expect(ConversationTitle.parse('<think>Secret').tags, isEmpty);
+    expect(ConversationTitle.parse('{"tags":["${'x' * 100}"]}').tags, isEmpty);
+  });
+
   test('title generation uses the original model or the explicit title route',
       () async {
     Prefs().saveAiProviders([

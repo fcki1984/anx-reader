@@ -58,6 +58,7 @@ const String pendingAiHistoryDeletesKey = 'pendingAiHistoryDeletes';
 
 bool _localOnly(String key) =>
     key == pendingAiHistoryDeletesKey ||
+    key == 'localTavily' ||
     key == 'autoChatTitles' ||
     key.startsWith(localChatSummaryPrefix) ||
     key.startsWith(localChatBudgetPrefix) ||
