@@ -10,6 +10,9 @@ adb shell settings put secure anr_show_background 0 || true
 adb shell settings put global show_first_crash_dialog 0 || true
 
 adb logcat -c
+adb logcat -v threadtime -s flutter AndroidRuntime ActivityManager > android-session.txt &
+LOG_PID=$!
+trap 'kill "$LOG_PID" 2>/dev/null || true' EXIT
 adb install -r "$APK"
 adb shell am start -W -n com.anxcye.anx_reader/.MainActivity
 
@@ -141,6 +144,35 @@ if skip_coords is not None:
     with open("android-home-screenshot.png", "wb") as f:
         subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, check=True)
 
+def tap_tab(name, xml_path):
+    for node in ET.parse(xml_path).iter('node'):
+        label = node.get('content-desc') or node.get('text') or ''
+        if label.startswith(name + '\nTab '):
+            x, y = parse_bounds(node.get('bounds'))
+            adb('shell', 'input', 'tap', str(x), str(y), check=True)
+            return
+    raise RuntimeError(f'{name} tab missing in {xml_path}')
+
+
+# Keep the signed app on the empty dashboard beyond the reported 45–65s
+# disconnect window. Verify it still handles input, not just that a PID exists.
+if ready:
+    original = adb('shell', 'pidof', APP_PKG, check=True).stdout.strip()
+    tap_tab('Statistics', 'android-home-ui-dump.xml' if skip_coords else 'android-ui-dump.xml')
+    for index in range(7):
+        time.sleep(10)
+        assert adb('shell', 'pidof', APP_PKG, check=True).stdout.strip() == original
+        if index in (0, 6):
+            with open(f'android-statistics-{index}.png', 'wb') as screenshot:
+                subprocess.run(['adb', 'exec-out', 'screencap', '-p'], check=True, stdout=screenshot, timeout=15)
+    assert dump_ui('android-statistics.xml')
+    assert 'NaN%' not in open('android-statistics.xml').read()
+    assert any(label in open('android-statistics.xml').read() for label in ('days streak', 'Best streak'))
+    tap_tab('Books', 'android-statistics.xml')
+    time.sleep(2)
+    assert dump_ui('android-returned.xml') and 'Import books' in open('android-returned.xml').read()
+    print('Android release dashboard: PASS 70s empty statistics and return to books')
+
 if not ready:
     print("WARNING: UI dump did not reach labeled Flutter nodes within polling window; checking logcat + screenshot next.")
 PY
@@ -256,8 +288,14 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
       printf '%s\n' "$line"
       if [[ "$line" == *ANX_FOCUS_VISIBLE* ]]; then
         adb exec-out screencap -p </dev/null > android-focus-screenshot.png
+      elif [[ "$line" == *ANX_STATISTICS_VISIBLE* ]]; then
+        adb exec-out screencap -p </dev/null > android-statistics-populated.png
+      elif [[ "$line" == *ANX_READING_SETTINGS_VISIBLE* ]]; then
+        adb exec-out screencap -p </dev/null > android-reading-settings.png
       fi
     done
+  test -s android-statistics-populated.png
+  test -s android-reading-settings.png
   test -s android-focus-screenshot.png
   echo "Android emulator PDF E2E integration test PASSED!"
   echo "Android emulator EPUB page turn test PASSED!"

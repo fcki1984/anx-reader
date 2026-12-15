@@ -50,58 +50,67 @@ class _ReadingStreakContent extends StatelessWidget {
     final fireColor =
         hasReadToday ? theme.colorScheme.primary : theme.colorScheme.outline;
     final l10n = L10n.of(context);
-    final encouragement = hasReadToday
-        ? l10n.tileReadingStreakEncouragementActive
-        : l10n.tileReadingStreakEncouragementInactive;
     final subtitle = hasReadToday
         ? l10n.tileReadingStreakSubtitleActive
         : l10n.tileReadingStreakSubtitleInactive;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Row(
-          children: [
-            Icon(Icons.local_fire_department, color: fireColor),
-            const SizedBox(width: 8),
+    return LayoutBuilder(builder: (context, constraints) {
+      final unit = MediaQuery.textScalerOf(context).scale(16);
+      final showHint =
+          constraints.maxHeight >= unit * 8 && constraints.maxWidth >= unit * 8;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Row(children: [
+              Icon(Icons.local_fire_department, size: 20, color: fireColor),
+              const SizedBox(width: 4),
+              Expanded(
+                  child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(
+                  l10n.tileReadingStreakCurrent(data.currentStreak),
+                  style: theme.textTheme.titleMedium
+                      ?.copyWith(color: fireColor, fontWeight: FontWeight.bold),
+                ),
+              )),
+            ]),
+          ),
+          if (showHint)
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    l10n.tileReadingStreakCurrent(data.currentStreak),
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: fireColor,
-                      fontWeight: FontWeight.bold,
-                    ),
+                child: Text(subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall)),
+          Expanded(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: AlignmentDirectional.centerStart,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(l10n.tileReadingStreakBestLabel,
+                          style: theme.textTheme.labelSmall),
+                      Text(l10n.tileReadingStreakCurrent(data.longestStreak),
+                          style: theme.textTheme.titleSmall),
+                    ],
                   ),
-                  Text(
-                    subtitle,
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ],
+                ),
               ),
-            )
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            _StatPill(
-              label: l10n.tileReadingStreakBestLabel,
-              value: l10n.tileReadingStreakCurrent(data.longestStreak),
             ),
-          ],
-        ),
-        const Spacer(),
-        Text(
-          encouragement,
-          style: theme.textTheme.bodyMedium,
-        ),
-      ],
-    );
+          ),
+        ],
+      );
+    });
   }
 
   bool _isSameDay(DateTime? date1, DateTime? date2) {
@@ -109,35 +118,5 @@ class _ReadingStreakContent extends StatelessWidget {
     return date1.year == date2.year &&
         date1.month == date2.month &&
         date1.day == date2.day;
-  }
-}
-
-class _StatPill extends StatelessWidget {
-  const _StatPill({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: theme.textTheme.labelSmall),
-          Text(
-            value,
-            style: theme.textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.bold),
-          ),
-        ],
-      ),
-    );
   }
 }

@@ -74,18 +74,22 @@ class PeriodSummaryTile extends StatisticsDashboardTileBase {
               : statisticData.readingTime
                   .fold<int>(0, (sum, seconds) => sum + seconds);
           final formatted = convertSeconds(periodSeconds);
+          final fraction = totalSeconds > 0
+              ? (periodSeconds / totalSeconds).clamp(0, 1).toDouble()
+              : 0.0;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(formatted, style: theme.textTheme.headlineSmall),
-              Text(
-                  '${(periodSeconds / totalSeconds * 100).toStringAsFixed(1)}%',
+              Expanded(
+                  child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Text(formatted,
+                          style: theme.textTheme.headlineSmall))),
+              Text('${(fraction * 100).toStringAsFixed(1)}%',
                   style: theme.textTheme.labelMedium),
-              const Spacer(),
               LinearProgressIndicator(
-                value: periodSeconds == 0
-                    ? 0
-                    : (periodSeconds / totalSeconds).clamp(0, 1).toDouble(),
+                value: fraction,
                 minHeight: 6,
               ),
             ],

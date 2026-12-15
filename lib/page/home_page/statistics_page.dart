@@ -30,27 +30,13 @@ class StatisticPage extends StatefulWidget {
 }
 
 class _StatisticPageState extends State<StatisticPage> {
-  int totalNumberOfBook = 0;
-  int totalNumberOfDate = 0;
-  int totalNumberOfNotes = 0;
   late final ScrollController _scrollController =
       widget.controller ?? ScrollController();
 
-  void setNumbers() async {
-    final numberOfBook = await readingTimeDao.selectTotalNumberOfBook();
-    final numberOfDate = await readingTimeDao.selectTotalNumberOfDate();
-    final numberOfNotes = await readingTimeDao.selectTotalNumberOfNotes();
-    setState(() {
-      totalNumberOfBook = numberOfBook;
-      totalNumberOfDate = numberOfDate;
-      totalNumberOfNotes = numberOfNotes;
-    });
-  }
-
   @override
-  void initState() {
-    setNumbers();
-    super.initState();
+  void dispose() {
+    if (widget.controller == null) _scrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -241,11 +227,9 @@ class _DateBooksState extends ConsumerState<DateBooks> {
           children: [
             Padding(
               padding: const EdgeInsets.only(left: 10, top: 10, right: 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: titleStyle),
-                ],
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(title, style: titleStyle, maxLines: 2),
               ),
             ),
             if (books.isEmpty)

@@ -19,23 +19,31 @@ class DashboardMiniMetric extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Row(
-          children: [
-            Icon(icon, size: 20, color: theme.colorScheme.primary),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: theme.textTheme.bodySmall,
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Text(
-          value.toString(),
-          style: theme.textTheme.displaySmall?.copyWith(
-            fontWeight: FontWeight.bold,
-          ),
-        ),
+        Expanded(
+            child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: AlignmentDirectional.centerStart,
+                child: Row(
+                  children: [
+                    Icon(icon, size: 20, color: theme.colorScheme.primary),
+                    const SizedBox(width: 6),
+                    Text(
+                      label,
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ))),
+        Expanded(
+            flex: 2,
+            child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(
+                  value.toString(),
+                  style: theme.textTheme.displaySmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ))),
       ],
     );
   }

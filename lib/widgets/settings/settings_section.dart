@@ -53,7 +53,9 @@ class SettingsSection extends AbstractSettingsSection {
           child: FilledContainer(
             radius: 18,
             padding: EdgeInsetsGeometry.zero,
-            child: tileList,
+            // Custom tiles may contain ListTiles which paint their ink
+            // on the closest Material, above the filled section background.
+            child: Material(type: MaterialType.transparency, child: tileList),
           ),
         ),
       ],

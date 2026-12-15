@@ -28,6 +28,8 @@ class _StatisticChartState extends ConsumerState<StatisticChart> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.readingTime.isEmpty) return const SizedBox.shrink();
+    final peak = widget.readingTime.fold<int>(0, (a, b) => a > b ? a : b);
     return BarChart(
       BarChartData(
         barTouchData: barTouchData,
@@ -36,9 +38,8 @@ class _StatisticChartState extends ConsumerState<StatisticChart> {
         barGroups: barGroups,
         gridData: const FlGridData(show: false),
         alignment: BarChartAlignment.spaceAround,
-        maxY: widget.readingTime
-                .reduce((value, element) => value > element ? value : element) *
-            1.2,
+        minY: 0,
+        maxY: peak > 0 ? peak * 1.2 : 1,
       ),
     );
   }
@@ -129,7 +130,7 @@ class _StatisticChartState extends ConsumerState<StatisticChart> {
               gradient: _barsGradient,
             ),
           ],
-          showingTooltipIndicators: [0],
+          showingTooltipIndicators: touchedIndex == i ? [0] : const [],
         ),
       );
     }

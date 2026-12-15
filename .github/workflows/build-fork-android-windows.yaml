@@ -265,6 +265,11 @@ jobs:
             android-launch-screenshot.png
             android-home-screenshot.png
             android-focus-screenshot.png
+            android-statistics*.png
+            android-statistics.xml
+            android-returned.xml
+            android-reading-settings.png
+            android-session.txt
             android-logcat.txt
             android-app-logcat.txt
             android-gfxinfo.txt
