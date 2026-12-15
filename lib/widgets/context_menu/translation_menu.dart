@@ -344,7 +344,7 @@ class TranslationMenuState extends State<TranslationMenu> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Material(
-                            color: colors.surfaceContainerHigh,
+                            color: colors.surfaceContainer,
                             borderRadius: BorderRadius.circular(12),
                             child: InkWell(
                                 onTap: () =>
@@ -426,14 +426,23 @@ class TranslationMenuState extends State<TranslationMenu> {
                                   label: Text(l.commonRetry)))
                         ] else ...[
                           if (_text.isNotEmpty)
-                            Padding(
-                                padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+                            Container(
+                                key: const ValueKey('selection-result-panel'),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 10),
+                                decoration: BoxDecoration(
+                                    color: colors.primaryContainer,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                        color: colors.primary
+                                            .withValues(alpha: .24))),
                                 child: SelectableText(_text,
                                     key: const ValueKey('selection-output'),
                                     style: TextStyle(
                                         fontSize: 17,
                                         height: 1.55,
-                                        color: colors.onSurface))),
+                                        color: Color.lerp(colors.onSurface,
+                                            colors.onPrimaryContainer, .50)))),
                           if (answer == null)
                             const LinearProgressIndicator(minHeight: 2),
                         ]

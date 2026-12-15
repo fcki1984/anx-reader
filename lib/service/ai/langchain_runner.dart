@@ -331,7 +331,11 @@ class CancelableLangchainRunner {
               _checkToolResult(observationText);
               consecutiveToolErrors = 0;
               toolStep.status = ToolStepStatus.success;
-              toolStep.output = observationText;
+              // The method is transient model context. Keep only the selected
+              // genre on the timeline, so later turns can choose independently.
+              if (agentAction.tool != 'load_reading_skill') {
+                toolStep.output = observationText;
+              }
               toolStep.observation = observationText;
               emit();
               steps.add(

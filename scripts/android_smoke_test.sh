@@ -251,5 +251,5 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
     --dart-define="EPUB_SENTENCE_TEST=$(base64 < test/epub_sentence_test.html | tr -d '\r\n')"
   echo "Android emulator PDF E2E integration test PASSED!"
   echo "Android emulator EPUB page turn test PASSED!"
-  echo "Android emulator EPUB sentence translation test PASSED!"
+  echo "Android emulator EPUB translation and single-passage focus tests PASSED!"
 fi

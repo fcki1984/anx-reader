@@ -66,6 +66,7 @@ bool _localOnly(String key) =>
     key.startsWith('localReadingImage.') ||
     key.startsWith('localBookGlossary.') ||
     key.startsWith('localTxtOutline.') ||
+    key.startsWith('localEpubOutline.') ||
     key.startsWith('localEpubTranslation.') ||
     key.startsWith('localReadingCache.') ||
     key.startsWith('localThoughtDraft.') ||
@@ -1013,6 +1014,9 @@ class Prefs extends ChangeNotifier {
     prefs.remove('aiPrompt_${identifier.name}');
     notifyListeners();
   }
+
+  bool get useReadingSkills => prefs.getBool('useReadingSkills') ?? true;
+  set useReadingSkills(bool value) => prefs.setBool('useReadingSkills', value);
 
   List<String> get enabledAiToolIds {
     final stored = prefs.getStringList(_enabledAiToolsKey);

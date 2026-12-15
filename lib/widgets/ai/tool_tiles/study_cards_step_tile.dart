@@ -79,7 +79,8 @@ class _StudyCardsStepTileState extends State<StudyCardsStepTile> {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final statusColor = ToolTileBase.statusColorFor(widget.step.status);
+    final statusColor =
+        ToolTileBase.statusColorFor(context, widget.step.status);
 
     return ToolTileBase(
       title: _deck?.title ?? l10n.aiToolStudyCardsName,

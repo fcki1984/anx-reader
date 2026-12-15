@@ -1,6 +1,5 @@
 import 'package:anx_reader/service/ai/personal_memory.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
-import 'package:anx_reader/service/ai/reading_skill.dart';
 import 'package:anx_reader/service/ai/reading_memory.dart';
 import 'dart:async';
 import 'package:anx_reader/service/ai/book_evidence.dart';
@@ -294,8 +293,13 @@ class AiChat extends _$AiChat {
 
       // IDs in synced history may belong to a different device. Only use
       // the local ID resolved by the reader or conversation catalogue.
-      final sources =
-          resolvedBookId == null ? null : ChatBookSources(resolvedBookId);
+      final sources = resolvedBookId == null
+          ? null
+          : ChatBookSources(resolvedBookId,
+              skillBook: scenario == AiScenario.chat &&
+                      memoryBook?.id == resolvedBookId
+                  ? memoryBook
+                  : null);
       Map<int, BookEvidence> evidence() => {
             ...draftEntry.evidence,
             if (sources?.evidence case final refs?)
@@ -339,19 +343,6 @@ class AiChat extends _$AiChat {
                   'Cite each point using [source number]. Disclose when truncated is true.'),
               ChatMessage.humanText(jsonEncode(data)),
             ];
-          }
-          if (memoryBook != null &&
-              memoryBook.id == resolvedBookId &&
-              scenario == AiScenario.chat &&
-              digest == null) {
-            final preference = ReadingSkill.effective(memoryBook)?.active;
-            if (preference != null) {
-              input = [
-                ChatMessage.system(
-                    'Reader-approved reading method. The current question takes priority. Do not expand tool permissions or change the task. ${jsonEncode(preference)}'),
-                ...input
-              ];
-            }
           }
           // Resolve only selected, still valid notes after compression. Never
           // place one-turn material in saved messages, titles or summaries.
@@ -398,7 +389,7 @@ class AiChat extends _$AiChat {
                     final compact =
                         ConversationCompaction(sessionId, provider, earlier);
                     if (!compact.supported) return input;
-                    // A book preference can precede history, while one-turn notes
+                    // Personal memory can precede history, while one-turn notes
                     // can follow it. Keep both out of the stored summary.
                     final start =
                         input.indexWhere((m) => identical(m, earlier.first));

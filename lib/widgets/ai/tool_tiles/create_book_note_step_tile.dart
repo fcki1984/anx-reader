@@ -157,7 +157,8 @@ class _CreateBookNoteStepTileState extends State<CreateBookNoteStepTile> {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final statusColor = ToolTileBase.statusColorFor(widget.step.status);
+    final statusColor =
+        ToolTileBase.statusColorFor(context, widget.step.status);
 
     return ToolTileBase(
       title: l10n.aiToolCreateBookNoteName,

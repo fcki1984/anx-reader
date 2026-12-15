@@ -141,6 +141,11 @@ class BookIndex {
   Future<List<BookPassage>> chapter(String key, String locator) =>
       _withStore((store) => store.chapter(key, locator));
 
+  Future<List<BookPassage>> guideSamples(Book book) async {
+    final key = await ensure(book);
+    return _withStore((store) => store.guideSamples(key));
+  }
+
   Future<List<BookPassage>> recent(Book book, String locator,
       {int limit = 8}) async {
     if (!supports(book) || limit <= 0) return const [];

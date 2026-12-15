@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>foliate-view { display:block; width:480px; height:480px }</style>
+<body>LOADING</body>
+<script type="module">
+import { EPUB } from '../assets/foliate-js/src/epub.js'
+import { View } from '../assets/foliate-js/src/view.js'
+import { scanEpubOutline } from '../assets/foliate-js/src/epub-outline.js'
+const check = (v, msg) => { if (!v) throw new Error(msg) }
+try {
+  const xhtml = body => '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>demo</title></head><body>' + body + '</body></html>'
+  const resources = {
+    'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    'book.opf': `<package xmlns="http://www.idpf.org/2007/opf">
+      <metadata/><manifest>
+        <item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+        <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+        <item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>`,
+    'nav.xhtml': xhtml('<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc"><ol><li><a href="a.xhtml">Incomplete</a></li></ol></nav>'),
+    'a.xhtml': xhtml('<h1>第一卷</h1><h2>第一章 旅程</h2><h2>第二章 山河</h2><h2 hidden="">第三章 错误</h2>'),
+    'b.xhtml': xhtml('<section><p>第二卷</p><p><strong>第三章 故乡</strong></p><p>第一节 途中</p><p>正文</p><div id="nested"><p>第二节 归途</p></div><p>他想起第二节课</p></section>'),
+  }
+  const book = await new EPUB({
+    loadText: async path => resources[path],
+    getSize: path => resources[path]?.length,
+    loadBlob: async path => new Blob([resources[path]]),
+  }).init()
+  const view = new View()
+  document.body.append(view)
+  await view.open(book)
+  await view.goTo(0)
+  const before = view.lastLocation?.cfi
+  check(book.toc.length === 1, 'source toc')
+  const h = await scanEpubOutline(view)
+  check(h.length === 3 && h.map(row => row.rank).join() === '1,2,2', 'incomplete headings')
+  const rows = await scanEpubOutline(view, { id: 'default_chapter_rule', pattern: '^第.+章' })
+  check(rows.length === 7 && rows.map(row => row.rank).join() === '1,2,2,1,2,3,3', 'paragraph hierarchy ' + JSON.stringify(rows))
+  check(before && before === view.lastLocation.cfi && book.toc.length === 1, 'preview moved the reader')
+  check(new Set(rows.map(row => row.href)).size === rows.length, 'duplicate CFI')
+  for (const row of rows) {
+    const {index, anchor} = view.resolveCFI(row.href)
+    const target = anchor(await book.sections[index].createDocument())
+    check(target.startContainer.data === row.label, 'wrong target ' + row.href)
+  }
+  await view.goTo(rows.at(-1).href)
+  check(view.renderer.getContents().some(c => c.index === 1), 'jump to ordinary paragraph')
+  view.style.width = '900px'
+  view.style.height = '440px'
+  view.renderer.setAttribute('max-column-count', '2')
+  view.renderer.setAttribute('gap', '6%')
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  const top = view.renderer.shadowRoot.querySelector('#top')
+  check(top.classList.contains('spread'), 'two-page spine missing')
+  check(getComputedStyle(top, '::after').pointerEvents === 'none', 'spine intercepted taps')
+  view.renderer.setAttribute('max-column-count', '1')
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  check(!top.classList.contains('spread'), 'spine over single column')
+  view.close()
+  view.remove()
+  document.body.innerText = 'PASS EPUB headings, paragraph outlines and landscape gutter'
+} catch (error) {
+  document.body.innerText = 'FAIL ' + error.stack
+}
+</script>

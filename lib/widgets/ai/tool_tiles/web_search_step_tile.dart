@@ -70,7 +70,8 @@ class WebSearchStepTile extends StatelessWidget {
                   ? l.tavilyEmpty
                   : '${l.tavilySources} · ${links.length}',
       leadingIcon: Icons.public,
-      statusColor: ToolTileBase.statusColorFor(failed ? 'failed' : step.status),
+      statusColor:
+          ToolTileBase.statusColorFor(context, failed ? 'failed' : step.status),
       contentBuilder: links.isEmpty
           ? null
           : (_) => Material(

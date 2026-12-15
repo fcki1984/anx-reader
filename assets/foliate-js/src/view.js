@@ -192,7 +192,8 @@ export class View extends HTMLElement {
     const progress = this.#sectionProgress?.getProgress(index, fraction, size) ?? {}
     const tocItem = this.#tocProgress?.getProgress(index, range)
     const pageItem = this.#pageProgress?.getProgress(index, range)
-    const cfi = this.getCFI(index, range)
+    const focus = this.#readingFocus?.position(index)
+    const cfi = this.getCFI(index, focus ?? range)
     const totalPages = this.renderer.pages ? this.renderer.pages - 2 : progress.section.total
     const currentPage = this.renderer.page ?? progress.section.current
     const chapterLocation = {
@@ -204,7 +205,7 @@ export class View extends HTMLElement {
     this.#parallel?.relocate()
     this.#thoughts?.relocate()
     this.#readingFocus?.relocate()
-    if (reason === 'snap' || reason === 'page' || reason === 'scroll')
+    if (focus || reason === 'snap' || reason === 'page' || reason === 'scroll')
       this.history.replaceState(cfi)
 
     if (cfi && (!this.#lastCfi || cfi !== this.#lastCfi)) {
@@ -341,7 +342,6 @@ export class View extends HTMLElement {
         return
 
       if (this.#parallel?.handleClick(e)) return
-      if (this.#readingFocus?.handleClick(e)) return
       const position = doc.position
       const scale = doc.scale
       let { clientX, clientY } = e
@@ -566,9 +566,11 @@ export class View extends HTMLElement {
     }
   }
   async prev(distance) {
+    if (this.#readingFocus) return this.#readingFocus.move(-1)
     await this.renderer.prev(distance)
   }
   async next(distance) {
+    if (this.#readingFocus) return this.#readingFocus.move(1)
     await this.renderer.next(distance)
   }
   goLeft() {
@@ -669,9 +671,12 @@ export class View extends HTMLElement {
     return this.mediaOverlay.start(index)
   }
   
-  setReadingFocus(enabled) {
-    if (enabled && !this.isFixedLayout) this.#readingFocus ??= new ReadingFocus(this)
-    else {
+  setReadingFocus(enabled, labels) {
+    if (enabled && !this.isFixedLayout) {
+      if (this.#readingFocus) return true
+      const focus = new ReadingFocus(this, labels)
+      if (focus.open()) this.#readingFocus = focus
+    } else {
       this.#readingFocus?.destroy()
       this.#readingFocus = null
     }

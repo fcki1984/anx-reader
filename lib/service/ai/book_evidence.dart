@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:anx_reader/models/book.dart';
 
 import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:crypto/crypto.dart';
@@ -130,7 +131,8 @@ class BookEvidence {
 /// Per-turn source numbers are assigned here, never by the model. Only
 /// locators, verified offsets and hashes are persisted with the assistant.
 class ChatBookSources {
-  ChatBookSources(this.bookId);
+  ChatBookSources(this.bookId, {this.skillBook});
+  final Book? skillBook;
   final int bookId;
   final _items = <BookCitation>[];
 

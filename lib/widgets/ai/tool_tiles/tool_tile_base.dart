@@ -19,14 +19,14 @@ class ToolTileBase extends StatefulWidget {
 
   bool get expandable => contentBuilder != null;
 
-  static Color statusColorFor(String status) {
+  static Color statusColorFor(BuildContext context, String status) {
     switch (status) {
       case 'success':
-        return Colors.green;
+        return Theme.of(context).colorScheme.primary;
       case 'failed':
-        return Colors.red;
+        return Theme.of(context).colorScheme.error;
       default:
-        return Colors.orange;
+        return Theme.of(context).colorScheme.tertiary;
     }
   }
 

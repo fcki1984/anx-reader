@@ -6,22 +6,11 @@ import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:flutter/material.dart';
 
-/// The reading guide belongs to the reader's editable prompt menu. The home
-/// screen's quick actions send immediately and have no book attached.
-List<AiQuickPromptChip> buildDefaultAiQuickPromptChips(
-  BuildContext context, {
-  bool inReader = false,
-}) {
+List<AiQuickPromptChip> buildDefaultAiQuickPromptChips(BuildContext context) {
   final l10n = L10n.of(context);
   final List<UserPrompt> userPrompts = Prefs().userPrompts;
 
   return [
-    if (inReader)
-      AiQuickPromptChip(
-        icon: Icons.explore_outlined,
-        label: l10n.aiReadingGuide,
-        prompt: l10n.aiReadingGuidePrompt,
-      ),
     AiQuickPromptChip(
       icon: Icons.account_tree_outlined,
       label: l10n.settingsAiPromptMindmap,

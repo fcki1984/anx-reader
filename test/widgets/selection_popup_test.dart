@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/reader_palette.dart';
 import 'dart:async';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/lang_list.dart';
@@ -27,6 +28,7 @@ void main() {
     SelectionRequest request, {
     Size size = const Size(395, 850),
     double scale = 1,
+    ColorScheme? scheme,
     bool autoTranslate = false,
     VoidCallback? outside,
     Axis axis = Axis.horizontal,
@@ -35,6 +37,7 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(MaterialApp(
+        theme: ThemeData(colorScheme: scheme),
         localizationsDelegates: L10n.localizationsDelegates,
         supportedLocales: L10n.supportedLocales,
         locale: const Locale('zh', 'CN'),
@@ -82,6 +85,34 @@ void main() {
     await t.pump(const Duration(milliseconds: 260));
     await t.pump();
   }
+
+  testWidgets(
+      'Translation and explanation follow all light and dark reader palettes',
+      (t) async {
+    for (final palette in ReaderPalette.values) {
+      for (final brightness in Brightness.values) {
+        final scheme =
+            ReaderPalette.scheme(Color(palette.seed), brightness, oled: false);
+        await t.pumpWidget(const SizedBox.shrink());
+        await open(
+            t,
+            (mode, text, {required from, required to, contextText}) =>
+                Stream.value('Sample result'),
+            scheme: scheme);
+        for (final name in ['翻译', '解释']) {
+          await tap(t, name);
+          final panel = t.widget<Container>(
+              find.byKey(const ValueKey('selection-result-panel')));
+          final bg = (panel.decoration! as BoxDecoration).color!;
+          expect(bg, scheme.primaryContainer);
+          expect(bg, isNot(scheme.surfaceContainer));
+          final fg = t.widget<SelectableText>(output).style!.color!;
+          final l = [bg.computeLuminance(), fg.computeLuminance()]..sort();
+          expect((l.last + .05) / (l.first + .05), greaterThanOrEqualTo(4.5));
+        }
+      }
+    }
+  });
 
   test('translation is translation only and explanation uses app language', () {
     String prompt(SelectionMode mode) => selectionPrompt(mode, 'sample',

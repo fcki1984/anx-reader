@@ -3,6 +3,7 @@ import 'package:anx_reader/main.dart';
 import 'package:anx_reader/widgets/reading_page/search_preview.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/reading_guide_button.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/txt_outline_page.dart';
+import 'package:anx_reader/widgets/reading_page/widgets/epub_outline_page.dart';
 import 'package:anx_reader/models/search_result_model.dart';
 import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
@@ -25,7 +26,7 @@ class BookToc extends ConsumerStatefulWidget {
   final GlobalKey<EpubPlayerState> epubPlayerKey;
   final Function hideAppBarAndBottomBar;
   final VoidCallback closeDrawer;
-  final VoidCallback? onReadingGuide;
+  final ValueChanged<List<TocItem>>? onReadingGuide;
 
   @override
   ConsumerState<BookToc> createState() => _BookTocState();
@@ -385,14 +386,17 @@ class _BookTocState extends ConsumerState<BookToc> {
                 tooltip: L10n.of(context).txtOutline,
                 onPressed: () => showTxtOutline(
                     context, currentState!.book, currentState.txtOutline!)),
+          if (!isSearchActive && currentState?.epubOutline != null)
+            IconButton(
+                icon: const Icon(Icons.format_list_numbered_rounded),
+                tooltip: L10n.of(context).epubOutline,
+                onPressed: () => showEpubOutline(context, currentState!.book,
+                    currentState.epubOutline!, currentState.webViewController)),
           if (!isSearchActive) locatingButton,
         ],
       ),
       if (!isSearchActive && widget.onReadingGuide != null)
-        ReadingGuideButton(onPressed: () {
-          widget.closeDrawer();
-          widget.onReadingGuide!();
-        }),
+        ReadingGuideButton(onPressed: () => widget.onReadingGuide!(tocItems)),
     ];
 
     columnChildren.add(
@@ -416,8 +420,8 @@ class _BookTocState extends ConsumerState<BookToc> {
                     depth: entry.depth,
                     isExpanded: entry.isExpanded,
                     isSelected: isSelected,
-                    showProgress: isCurrentLeaf &&
-                        currentState?.txtOutline?.customNavigation != true,
+                    showProgress:
+                        isCurrentLeaf && currentState?.customNavigation != true,
                     progressText: currentProgress,
                     onToggle: tocItem.subitems.isEmpty
                         ? null

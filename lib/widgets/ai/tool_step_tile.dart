@@ -26,7 +26,8 @@ class _ToolStepTileState extends State<ToolStepTile> {
     if (widget.step.name == TavilySearchTool.id) {
       return WebSearchStepTile(step: widget.step);
     }
-    final statusColor = ToolTileBase.statusColorFor(widget.step.status);
+    final statusColor =
+        ToolTileBase.statusColorFor(context, widget.step.status);
     final toolName = AiToolRegistry.displayNameForId(
       widget.step.name,
       l10n: L10n.of(context),

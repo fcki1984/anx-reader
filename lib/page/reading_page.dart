@@ -3,6 +3,7 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/service/book_player/reference_position.dart';
 import 'package:anx_reader/widgets/reading_page/side_by_side.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
+import 'package:anx_reader/widgets/reading_page/widgets/reading_guide_button.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -749,16 +750,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   List<AiQuickPromptChip> _getAiQuickPromptChips() {
-    return buildDefaultAiQuickPromptChips(context, inReader: true);
-  }
-
-  void _openReadingGuide() {
-    final chat = aiChatKey.currentState;
-    if (chat != null) {
-      chat.insertReadingGuide();
-      return;
-    }
-    showAiChat(content: L10n.of(context).aiReadingGuidePrompt);
+    return buildDefaultAiQuickPromptChips(context);
   }
 
   Future<void> showAiChat({
@@ -1188,8 +1180,10 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                   child: SafeArea(
                     child: TocWidget(
                       epubPlayerKey: epubPlayerKey,
-                      onReadingGuide:
-                          EnvVar.enableAIFeature ? _openReadingGuide : null,
+                      onReadingGuide: EnvVar.enableAIFeature
+                          ? (items) => showReadingGuide(
+                              context, _book, items)
+                          : null,
                       hideAppBarAndBottomBar: showOrHideAppBarAndBottomBar,
                       closeDrawer: () {
                         _scaffoldKey.currentState?.closeDrawer();

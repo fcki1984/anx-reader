@@ -37,6 +37,7 @@ import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/book_player/local_book_chapter.dart';
 import 'package:anx_reader/service/convert_to_epub/txt/txt_outline.dart';
+import 'package:anx_reader/service/book_player/epub_outline.dart';
 import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
@@ -112,16 +113,21 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   Future<void> toggleReadingFocus() async {
     if (!_pageReady || !mounted) return;
     final enable = !focusedReading;
-    final result =
-        await webViewController.evaluate('window.setReadingFocus($enable)');
+    final l = L10n.of(context);
+    final labels = jsonEncode({
+      'paragraph': l.readerFocusParagraph,
+      'sentence': l.readerFocusSentence,
+      'next': l.readerFocusNext,
+      'previous': l.readerFocusPrevious,
+      'close': l.readerStopFocus,
+      'help': l.readerFocusHelp,
+    });
+    final result = await webViewController
+        .evaluate('window.setReadingFocus($enable, $labels)');
     if (!mounted) return;
-    focusedReading = result == true || result == 'true';
+    setState(() => focusedReading = result == true || result == 'true');
     widget.updateParent();
-    if (enable) {
-      final l = L10n.of(context);
-      AnxToast.show(
-          focusedReading ? l.readerFocusHelp : l.readerFocusUnavailable);
-    }
+    if (enable && !focusedReading) AnxToast.show(l.readerFocusUnavailable);
   }
 
   void showSelection(Widget Function(Rect) builder) {
@@ -170,23 +176,32 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   List<TocItem> paneToc = const [];
   TxtOutline? txtOutline;
   StreamSubscription<TxtOutline>? _outlineChanges;
+  EpubOutline? epubOutline;
+  StreamSubscription<EpubOutline>? _epubChanges;
+  bool get customNavigation =>
+      txtOutline?.customNavigation == true ||
+      epubOutline?.customNavigation == true;
+  TocItem? _chapterAt(String cfi, {int offset = 0, String? preferredHref}) =>
+      txtOutline?.at(cfi, offset: offset, preferredHref: preferredHref) ??
+      epubOutline?.at(cfi, offset: offset, preferredHref: preferredHref);
   String _nativeTitle = '';
   String _nativeHref = '';
-  String? _txtTarget;
+  String? _outlineTarget;
 
   void _updateChapter() {
-    final current = txtOutline?.at(cfi, preferredHref: _txtTarget);
-    if (_txtTarget != current?.href) _txtTarget = null;
+    final current = _chapterAt(cfi, preferredHref: _outlineTarget);
+    if (_outlineTarget != current?.href) _outlineTarget = null;
     chapterTitle = current?.label ?? _nativeTitle;
     chapterHref = current?.href ?? _nativeHref;
   }
 
-  void _showOutline(TxtOutline outline) {
+  void _showOutline({TxtOutline? txt, EpubOutline? epub}) {
     if (!mounted) return;
     setState(() {
-      txtOutline = outline;
-      _txtTarget = null;
-      paneToc = outline.items;
+      txtOutline = txt;
+      epubOutline = epub;
+      _outlineTarget = null;
+      paneToc = txt?.items ?? epub!.items;
       _updateChapter();
     });
     if (!widget.reference) {
@@ -205,32 +220,47 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     if (!widget.reference) ref.read(bookTocProvider.notifier).setToc(paneToc);
     try {
       final outline = await TxtOutline.open(book, toc);
-      if (!mounted || !identical(paneToc, toc) || outline == null) return;
-      _outlineChanges ??= TxtOutline.changesFor(book).listen(_showOutline);
-      _showOutline(outline);
+      if (!mounted || !identical(paneToc, toc)) return;
+      if (outline != null) {
+        _outlineChanges ??=
+            TxtOutline.changesFor(book).listen((o) => _showOutline(txt: o));
+        _showOutline(txt: outline);
+        return;
+      }
     } catch (error) {
-      // A malformed or unavailable TXT conversion keeps its native contents.
       AnxLog.warning('Could not read TXT chapter headings: $error');
     }
+    if (!mounted ||
+        !identical(paneToc, toc) ||
+        !book.filePath.toLowerCase().endsWith('.epub')) return;
+    _epubChanges ??=
+        EpubOutline.changesFor(book).listen((o) => _showOutline(epub: o));
+    var outline = EpubOutline.original(toc);
+    try {
+      outline = await EpubOutline.open(book, toc, webViewController);
+    } catch (error) {
+      AnxLog.warning('Could not restore the EPUB chapter rule: $error');
+    }
+    if (mounted && identical(paneToc, toc)) _showOutline(epub: outline);
   }
 
-  bool _goToTxtChapter(int offset) {
-    if (txtOutline?.customNavigation != true) return false;
+  bool _goToOutlineChapter(int offset) {
+    if (!customNavigation) return false;
     final target =
-        txtOutline?.at(cfi, offset: offset, preferredHref: _txtTarget);
+        _chapterAt(cfi, offset: offset, preferredHref: _outlineTarget);
     if (target != null) goToHref(target.href);
     return true;
   }
 
   void prevChapter() {
-    if (_goToTxtChapter(-1)) return;
+    if (_goToOutlineChapter(-1)) return;
     webViewController.execute('''
       prevSection()
       ''');
   }
 
   void nextChapter() {
-    if (_goToTxtChapter(1)) return;
+    if (_goToOutlineChapter(1)) return;
     webViewController.execute('''
       nextSection()
       ''');
@@ -391,11 +421,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   }
 
   void goToHref(String href) {
-    final outline = txtOutline;
-    if (outline?.customNavigation == true && href.startsWith('epubcfi(')) {
-      _txtTarget = href;
+    if (customNavigation && href.startsWith('epubcfi(')) {
+      _outlineTarget = href;
       // Foliate sends no relocation when the destination is already visible.
-      if (outline?.at(cfi, preferredHref: href)?.href == href) {
+      if (_chapterAt(cfi, preferredHref: href)?.href == href) {
         setState(_updateChapter);
         if (!widget.reference) {
           ref
@@ -849,6 +878,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
 
   Future<void> setHandler(EpubWebViewController controller) async {
     controller.addJavaScriptHandler(
+        handlerName: 'onReadingFocusClosed',
+        callback: (_) {
+          if (!mounted || controller != webViewController) return;
+          setState(() => focusedReading = false);
+          widget.updateParent();
+        });
+    controller.addJavaScriptHandler(
         handlerName: 'onLoadEnd',
         callback: (args) {
           if (!mounted) return;
@@ -1182,6 +1218,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   }
 
   Future<void> _handlePointerEvents(PointerEvent event) async {
+    if (focusedReading) return;
     if (await isFootNoteOpen() || Prefs().pageTurnStyle == PageTurn.scroll) {
       return;
     }
@@ -1267,6 +1304,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   void dispose() {
     _noteChanges.cancel();
     _outlineChanges?.cancel();
+    _epubChanges?.cancel();
     Prefs().removeListener(_onTranslationSettingsChanged);
     _translation.close();
     Server().unregisterBookHandle(_registeredBookHandle?.handle);
@@ -1554,32 +1592,38 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     String url = _registeredBookHandle!.url;
     String initialCfi = widget.cfi ?? widget.book.lastReadPosition;
 
-    return Listener(
-      onPointerSignal: (event) {
-        _handlePointerEvents(event);
-      },
-      child: Scaffold(
-        resizeToAvoidBottomInset: false,
-        body: Stack(
-          children: [
-            buildWebviewWithIOSWorkaround(context, url, initialCfi),
-            readingInfoWidget(),
-            if (showHistory) _buildHistoryCapsule(),
-            if (_selection case final builder?)
-              Positioned.fill(
-                  child: LayoutBuilder(
-                      builder: (_, constraints) =>
-                          builder(Offset.zero & constraints.biggest))),
-            if (Prefs().openBookAnimation)
-              SizedBox.expand(
-                  child: IgnorePointer(
-                ignoring: true,
-                child: FadeTransition(
-                    opacity: _animation!, child: BookCover(book: widget.book)),
-              )),
-          ],
-        ),
-      ),
-    );
+    return PopScope(
+        canPop: !focusedReading,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && focusedReading) unawaited(toggleReadingFocus());
+        },
+        child: Listener(
+          onPointerSignal: (event) {
+            _handlePointerEvents(event);
+          },
+          child: Scaffold(
+            resizeToAvoidBottomInset: false,
+            body: Stack(
+              children: [
+                buildWebviewWithIOSWorkaround(context, url, initialCfi),
+                readingInfoWidget(),
+                if (!focusedReading && showHistory) _buildHistoryCapsule(),
+                if (_selection case final builder?)
+                  Positioned.fill(
+                      child: LayoutBuilder(
+                          builder: (_, constraints) =>
+                              builder(Offset.zero & constraints.biggest))),
+                if (Prefs().openBookAnimation)
+                  SizedBox.expand(
+                      child: IgnorePointer(
+                    ignoring: true,
+                    child: FadeTransition(
+                        opacity: _animation!,
+                        child: BookCover(book: widget.book)),
+                  )),
+              ],
+            ),
+          ),
+        ));
   }
 }

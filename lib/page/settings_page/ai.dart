@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/reading_skill.dart';
 import 'package:anx_reader/page/settings_page/tavily_search.dart';
 import 'package:anx_reader/widgets/settings/built_in_prompt.dart';
 import 'package:anx_reader/widgets/ai/personal_memory_page.dart';
@@ -220,8 +221,36 @@ class _AISettingsState extends ConsumerState<AISettings> {
         ],
       ),
       SettingsSection(
+        title: Text(l10n.aiSkills),
+        tiles: [
+          SettingsTile.switchTile(
+              title: Text(l10n.aiCallReadingSkill),
+              description: Text(l10n.aiSkillsHelp),
+              initialValue: Prefs().useReadingSkills,
+              onToggle: (v) => setState(() => Prefs().useReadingSkills = v)),
+          CustomSettingsTile(
+              child: Material(
+                  type: MaterialType.transparency,
+                  child: ExpansionTile(
+                      title: Text(
+                          '${l10n.aiSkills} · ${ReadingSkill.values.length}'),
+                      children: [
+                        Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                            child: Text(
+                                ReadingSkill.values
+                                    .map((s) => s.label(l10n))
+                                    .join('  ·  '),
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.copyWith(height: 1.75)))
+                      ]))),
+        ],
+      ),
+      SettingsSection(
         title: Row(children: [
-          Flexible(child: Text(l10n.aiSkills)),
+          Flexible(child: Text(l10n.settingsAiPrompt)),
           IconButton(
               tooltip: l10n.guideHelp,
               icon: const Icon(Icons.info_outline, size: 19),
@@ -242,10 +271,6 @@ class _AISettingsState extends ConsumerState<AISettings> {
                   ))
         ]),
         tiles: [
-          CustomSettingsTile(
-              child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: Text(l10n.aiSkillsHelp))),
           userPromptsTile(),
           promptTile,
         ],

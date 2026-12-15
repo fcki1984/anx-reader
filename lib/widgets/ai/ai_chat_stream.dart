@@ -1,8 +1,10 @@
-import 'package:anx_reader/providers/tb_groups.dart';
+import 'dart:convert';
+import 'package:anx_reader/service/ai/reading_skill.dart';
+import 'package:anx_reader/service/ai/tools/load_reading_skill.dart';
 import 'package:anx_reader/service/ai/reading_memory.dart';
 import 'package:anx_reader/page/settings_page/tavily_search.dart';
 import 'package:anx_reader/widgets/ai/personal_memory_page.dart';
-import 'package:anx_reader/widgets/ai/reading_skill_dialog.dart';
+import 'package:anx_reader/widgets/ai/tool_call_group.dart';
 import 'package:anx_reader/widgets/ai/reading_memory_dialog.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'dart:async';
@@ -518,9 +520,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }));
   }
 
-  void insertReadingGuide() =>
-      _useQuickPrompt(L10n.of(context).aiReadingGuidePrompt);
-
   void _useQuickPrompt(
     String prompt, {
     bool organizeCurrentNotes = false,
@@ -654,25 +653,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     );
   }
 
-  Future<void> _editReadingSkill(Book book,
-      {({String question, String answer})? example}) async {
-    final route = ref.read(aiChatProvider.notifier).sessionRoute;
-    final group = book.groupId <= 0
-        ? null
-        : ref
-            .read(groupDaoProvider)
-            .valueOrNull
-            ?.where((g) => g.id == book.groupId)
-            .firstOrNull;
-    await showDialog<void>(
-        context: context,
-        builder: (_) => ReadingSkillDialog(
-            book: book,
-            groupName: group?.name,
-            example: example,
-            route: route));
-  }
-
   void _cancelStreaming() => ref.read(aiChatProvider.notifier).stopReply();
 
   Future<void> _showFontSizeMenu(BuildContext context) async {
@@ -711,9 +691,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             value: 'tools',
             enabled: !_isStreaming,
             child: Text(l.settingsAiTools)),
-        if (book != null)
-          PopupMenuItem(
-              value: 'skills', enabled: !_isStreaming, child: Text(l.aiSkills)),
         PopupMenuItem(value: 'globalMemory', child: Text(l.aiPersonalMemory)),
         if (book != null && ReadingMemory.hasLegacyEntries)
           PopupMenuItem(
@@ -778,9 +755,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       ],
     );
     if (!mounted || !context.mounted || action == null || _isStreaming) return;
-    if (action == 'skills' && book != null) {
-      await _editReadingSkill(book);
-    } else if (action == 'globalMemory') {
+    if (action == 'globalMemory') {
       await Navigator.push(context,
           MaterialPageRoute<void>(builder: (_) => const PersonalMemoryPage()));
     } else if (action == 'memory' && book != null) {
@@ -1487,10 +1462,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final isUser = message is HumanChatMessage;
     final saved = _activeHistory;
     final evidence = isUser ? null : saved?.evidence[index];
-    final skillBook = widget.readerBook ??
-        (saved?.bookId == null
-            ? null
-            : ref.read(conversationBooksProvider).valueOrNull?.resolve(saved!));
     final usedMemoryIds = ref.read(aiChatProvider.notifier).usedMemories;
     final content = chatMessageDisplayContent(message);
     final userImages =
@@ -1523,7 +1494,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: isUser
-                    ? Theme.of(context).colorScheme.surfaceContainer
+                    ? Theme.of(context).colorScheme.primaryContainer
                     : Theme.of(context).colorScheme.surfaceContainerLow,
                 border: isUser
                     ? null
@@ -1672,22 +1643,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                               tooltip: l10n.more,
                               icon: const Icon(Icons.more_horiz, size: 19),
                               onSelected: (action) {
-                                if (action == 'skill' && skillBook != null) {
-                                  final question = allMessages
-                                      .take(index)
-                                      .whereType<HumanChatMessage>()
-                                      .lastOrNull;
-                                  final answer = parsed.answerTimeline
-                                      .map((e) => e.text ?? '')
-                                      .join('\n')
-                                      .trim();
-                                  _editReadingSkill(skillBook, example: (
-                                    question: question == null
-                                        ? ''
-                                        : chatMessageDisplayContent(question),
-                                    answer: answer,
-                                  ));
-                                } else if (action == 'copy') {
+                                if (action == 'copy') {
                                   _copyMessageContent(content);
                                 } else if (action == 'save') {
                                   _saveAssistantReplyToNote(content);
@@ -1696,12 +1652,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                                 }
                               },
                               itemBuilder: (context) => [
-                                if (skillBook != null &&
-                                    parsed.answerTimeline.any((e) =>
-                                        e.text?.trim().isNotEmpty == true))
-                                  PopupMenuItem(
-                                      value: 'skill',
-                                      child: Text(l10n.readingSkillReuse)),
                                 PopupMenuItem(
                                     value: 'copy',
                                     child: Text(l10n.commonCopy)),
@@ -1853,8 +1803,19 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           }
           break;
         case ParsedReasoningEntryType.tool:
-          if (entry.toolStep != null) {
-            widgets.add(_buildToolTile(entry.toolStep!));
+          if (entry.toolStep case final step?) {
+            final group = [step];
+            if (collapsibleTool(step)) {
+              while (i + 1 < timeline.length) {
+                final next = timeline[i + 1].toolStep;
+                if (next == null || !collapsibleTool(next)) break;
+                group.add(next);
+                i++;
+              }
+            }
+            widgets.add(group.length > 1
+                ? ToolCallGroup(steps: group, buildTile: _buildToolTile)
+                : _buildToolTile(step));
           }
           break;
       }
@@ -1920,6 +1881,27 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   }
 
   Widget _buildToolTile(ParsedToolStep step) {
+    if (step.name == LoadReadingSkill.id && step.status == 'success') {
+      try {
+        final raw = jsonDecode(step.input ?? '');
+        if (raw case {'genre': String genre}) {
+          final skill =
+              ReadingSkill.values.where((s) => s.name == genre).firstOrNull;
+          if (skill != null)
+            return Row(children: [
+              Icon(Icons.auto_stories_outlined,
+                  size: 16, color: Theme.of(context).colorScheme.primary),
+              const SizedBox(width: 6),
+              Flexible(
+                  child: Text(
+                      '${L10n.of(context).aiSkills} · ${skill.label(L10n.of(context))}',
+                      style: Theme.of(context).textTheme.labelMedium))
+            ]);
+        }
+      } on FormatException {
+        /* A partial event still has the standard status tile. */
+      }
+    }
     if (step.name == 'bookshelf_organize') {
       return OrganizeBookshelfStepTile(step: step);
     }

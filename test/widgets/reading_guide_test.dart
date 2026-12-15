@@ -1,21 +1,21 @@
-import 'dart:typed_data';
-
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
-import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/bookmark.dart';
+import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_drawer.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_history.dart';
+import 'package:anx_reader/providers/book_toc.dart';
 import 'package:anx_reader/providers/bookmark.dart';
 import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
-import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
+import 'package:anx_reader/service/ai/reading_guide.dart';
+import 'package:anx_reader/widgets/reading_page/widgets/reading_guide_button.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
@@ -43,26 +43,19 @@ class _History extends StateNotifier<AsyncValue<List<AiChatHistoryEntry>>>
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _Chat extends AiChat {
-  final requests = <(String, int?, AiScenario)>[];
+class _Guide extends ReadingGuideService {
+  String? saved;
+  int calls = 0;
+  bool fail = false;
 
   @override
-  Stream<List<ChatMessage>> sendMessageStream(
-    String message,
-    WidgetRef widgetRef,
-    bool isRegenerate, {
-    required AiScenario scenario,
-    required AiRoute route,
-    bool organizeCurrentNotes = false,
-    bool allowCompaction = false,
-    Book? memoryBook,
-    Set<String> selectedMemories = const {},
-    Uint8List? imageBytes,
-    int? bookId,
-    String? bookTitle,
-  }) async* {
-    requests.add((message, bookId, scenario));
-    yield [ChatMessage.humanText(message)];
+  Future<String?> read(Book book) async => saved;
+
+  @override
+  Future<String> generate(Book book, List<TocItem> toc, String locale) async {
+    calls++;
+    if (fail) throw StateError('offline');
+    return saved = 'Try reading section $calls first.';
   }
 }
 
@@ -73,7 +66,6 @@ Widget _app(Widget child) {
     overrides: [
       BookmarkProvider(_book.id).overrideWith(_Bookmarks.new),
       aiHistoryProvider.overrideWith((_) => _History()),
-      aiChatProvider.overrideWith(_Chat.new),
       conversationBooksProvider
           .overrideWith((_) async => ConversationBooks([_book])),
     ],
@@ -92,17 +84,6 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
     Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
-    Prefs().selectedAiService = 'guide';
-    Prefs().saveAiProviders(const [
-      AiProvider(
-        id: 'guide',
-        title: 'Guide',
-        url: 'https://example.invalid',
-        protocol: AiProtocol.openai,
-        apiKeys: [AiApiKey(id: 'test', key: 'dummy')],
-        model: 'text',
-      ),
-    ]);
     testDocumentsPathOverride = '/unused';
     addTearDown(() => testDocumentsPathOverride = null);
   });
@@ -113,7 +94,8 @@ void main() {
         (tester) async {
       final actions = <String>[];
       void close() => actions.add('close');
-      void guide() => actions.add('guide');
+      void guide(List<TocItem> items) =>
+          actions.add('guide ${items.first.label}');
       final search = PdfTextSearchSession(PdfViewerController());
       addTearDown(search.dispose);
       await tester.pumpWidget(_app(pdf
@@ -143,10 +125,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(actions, isEmpty);
       final button = find.text('Reading guide');
+      final scope = ProviderScope.containerOf(tester.element(button));
+      scope.read(bookTocProvider.notifier).setToc([
+        TocItem(
+            id: '1',
+            href: 'one.html',
+            label: 'New chapter',
+            subitems: const [],
+            level: 0,
+            startPage: 1,
+            startPercentage: 0),
+      ]);
+      await tester.pumpAndSettle();
       await tester.tap(button);
       await tester.pump();
-      expect(actions, ['close', 'guide']);
-      final scope = ProviderScope.containerOf(tester.element(button));
+      expect(actions, ['guide New chapter']);
       scope.read(tocSearchProvider.notifier).start('clue');
       await tester.pump();
       expect(button, findsNothing);
@@ -154,18 +147,24 @@ void main() {
   }
 
   testWidgets(
-      'a guide from the in-book chat stays editable and keeps the reader’s question',
+      'a guide generates once, reopens and retries without touching another conversation',
       (tester) async {
     final key = GlobalKey<AiChatStreamState>();
+    final guide = _Guide();
     await tester.pumpWidget(_app(Builder(
-      builder: (context) => AiChatStream(
-        key: key,
-        readerBook: _book,
-        bookId: _book.id,
-        bookTitle: _book.title,
-        quickPromptChips:
-            buildDefaultAiQuickPromptChips(context, inReader: true),
-      ),
+      builder: (context) => Column(children: [
+        ReadingGuideButton(
+            onPressed: () =>
+                showReadingGuide(context, _book, const [], service: guide)),
+        Expanded(
+            child: AiChatStream(
+          key: key,
+          readerBook: _book,
+          bookId: _book.id,
+          bookTitle: _book.title,
+          quickPromptChips: buildDefaultAiQuickPromptChips(context),
+        )),
+      ]),
     )));
     await tester.pumpAndSettle();
     final context = key.currentContext!;
@@ -173,31 +172,37 @@ void main() {
     expect(buildDefaultAiQuickPromptChips(context).map((c) => c.label),
         isNot(contains(l10n.aiReadingGuide)));
     final scope = ProviderScope.containerOf(context);
+    final chat = scope.read(aiChatProvider.notifier);
+    chat.restore([ChatMessage.humanText('Previous topic')],
+        sessionId: 'original');
+    await tester.pumpAndSettle();
     const draft = 'I get stuck on long sentences.';
     await tester.enterText(find.byType(TextField), draft);
-    await tester.tap(find.byIcon(Icons.more_vert));
+    expect(guide.calls, 0);
+    for (final _ in [1, 2]) {
+      await tester.tap(find.text(l10n.aiReadingGuide));
+      await tester.pumpAndSettle();
+      expect(guide.calls, 1);
+      expect(find.text('Try reading section 1 first.'), findsOneWidget);
+      await tester.tap(find.byType(CloseButton).last);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text(l10n.aiReadingGuide));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.tryAQuickPrompt));
+    guide.fail = true;
+    await tester.tap(find.text(l10n.aiRegenerate));
     await tester.pumpAndSettle();
-    final guide = find.text(l10n.aiReadingGuide);
-    await tester.ensureVisible(guide);
-    await tester.tap(guide);
+    expect(find.text('Try reading section 1 first.'), findsOneWidget);
+    expect(find.text(l10n.aiReadingGuideFailed), findsOneWidget);
+    guide.fail = false;
+    await tester.tap(find.text(l10n.commonRetry));
     await tester.pumpAndSettle();
-    expect(key.currentState!.inputController.text,
-        '${l10n.aiReadingGuidePrompt} $draft');
-    expect(scope.read(aiChatProvider).requireValue, isEmpty);
-    await tester.enterText(find.byType(TextField), draft);
-    key.currentState!.insertReadingGuide();
+    expect(find.text('Try reading section 3 first.'), findsOneWidget);
+    await tester.tap(find.byType(CloseButton).last);
     await tester.pumpAndSettle();
-    expect(key.currentState!.inputController.text,
-        '${l10n.aiReadingGuidePrompt} $draft');
-    expect(scope.read(aiChatProvider).requireValue, isEmpty);
-    final chat = scope.read(aiChatProvider.notifier) as _Chat;
-    expect(chat.requests, isEmpty);
-    const edited = 'I get stuck on long sentences. Where could I start?';
-    await tester.enterText(find.byType(TextField), edited);
-    await tester.tap(find.byIcon(Icons.send));
-    await tester.pumpAndSettle();
-    expect(chat.requests, [(edited, _book.id, AiScenario.chat)]);
+    expect(key.currentState!.inputController.text, draft);
+    expect(chat.currentSessionId, 'original');
+    expect(scope.read(aiChatProvider).requireValue.single.contentAsString,
+        'Previous topic');
   });
 }

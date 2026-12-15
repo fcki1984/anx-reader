@@ -24,6 +24,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 Future<void> showThoughts(
     BuildContext context, Book book, AiReadingQuoteContext quote,
@@ -75,7 +76,8 @@ class ThoughtSheet extends StatefulWidget {
 class _ThoughtSheetState extends State<ThoughtSheet> {
   final input = TextEditingController();
   final focus = FocusNode();
-  final scroll = ScrollController();
+  final scroll = ItemScrollController();
+  final expandedQuotes = <String>{};
   List<BookNote>? notes;
   Map<int?, ThoughtConflict> pending = {};
   BookNote? editing, reply;
@@ -96,7 +98,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
 
   String? error;
   int revision = 0;
-  bool scrollToLast = false;
+  int? revealPost;
   late final StreamSubscription<int> changes;
   late ReadingSelection? selection = widget.selection;
   AiReadingQuoteContext get quote => selection?.quote ?? widget.quote;
@@ -116,7 +118,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
     super.initState();
     changes = bookNoteDao.changesFor(widget.book.id).listen((_) => load());
     restoreDraft();
-    load(last: true);
+    load(reveal: widget.edit?.id);
 
     if (widget.write) focus.requestFocus();
   }
@@ -143,7 +145,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
       anchors = value.anchors;
       notes = null;
     });
-    load(last: true);
+    load();
   }
 
   void restoreDraft() {
@@ -157,12 +159,11 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
     changes.cancel();
     input.dispose();
     focus.dispose();
-    scroll.dispose();
     super.dispose();
   }
 
-  Future<void> load({bool last = false}) async {
-    scrollToLast |= last;
+  Future<void> load({int? reveal}) async {
+    revealPost = reveal ?? revealPost;
     final token = ++revision;
     try {
       final rows = await bookNoteDao.selectBookNotesByBookId(widget.book.id,
@@ -184,12 +185,16 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
               return time != 0 ? time : a.type.compareTo(b.type);
             });
       setState(() => notes = data);
-      if (scrollToLast) {
-        scrollToLast = false;
+      // A reply belongs to its own branch, which can be far above the last
+      // top-level thought. Resolve its index after concurrent database updates.
+      if (revealPost case final id?) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && scroll.hasClients) {
-            scroll.jumpTo(scroll.position.maxScrollExtent);
-          }
+          if (!mounted || token != revision || !scroll.isAttached) return;
+          final index = ThoughtThread(data)
+              .visible(collapsed)
+              .indexWhere((row) => row.post.id == id);
+          revealPost = null;
+          if (index >= 0) scroll.jumpTo(index: index, alignment: .12);
         });
       }
     } catch (_) {
@@ -226,6 +231,16 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
     }
   }
 
+  void detachDraft() {
+    final oldKey = editing == null ? composerKey : editKey(editing!);
+    final text = input.text;
+    restoreDraft();
+    if (text.isEmpty || oldKey == draftKey) return;
+    input.text = input.text.isEmpty ? text : '${input.text}\n\n$text';
+    draft(input.text);
+    unawaited(Prefs().prefs.remove(oldKey));
+  }
+
   Future<void> save({BookNote? remove}) async {
     if (busy) return;
     final l = L10n.of(context);
@@ -239,9 +254,12 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
       if (mounted) setState(restoreDraft);
       return;
     }
-    final branch = original == null
+    final current = original == null
+        ? null
+        : notes?.where((n) => n.id == original.id).firstOrNull;
+    final branch = current == null
         ? <BookNote>[]
-        : ThoughtThread(notes ?? []).branch(original).skip(1).toList();
+        : ThoughtThread(notes!).branch(current).skip(1).toList();
     if ((remove != null || branch.isNotEmpty) &&
         Prefs().prefs.getBool(skipWarning) != true) {
       bool skip = false;
@@ -249,6 +267,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
           context: context,
           builder: (ctx) => StatefulBuilder(
               builder: (ctx, update) => AlertDialog(
+                      scrollable: true,
                       title:
                           Text(remove == null ? l.commonEdit : l.thoughtDelete),
                       content:
@@ -278,7 +297,9 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
       error = null;
     });
     try {
+      int? posted;
       if (original == null) {
+        collapsed.remove(reply?.thoughtId);
         final post = await bookNoteDao.addThought(
             bookId: widget.book.id,
             cfi: reply?.cfi ?? cfi,
@@ -287,6 +308,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
             text: text,
             expectedParent: reply,
             replyTo: reply?.thoughtId);
+        posted = post.id;
         if (canAsk && mention.hasMatch(text)) unawaited(ask(post, l));
       } else {
         await bookNoteDao.changeThought(original,
@@ -298,17 +320,19 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
         await Prefs().prefs.remove(composerKey);
       }
       if (!mounted) return;
-      if (remove == null || remove.id == editing?.id) restoreDraft();
-      if (remove != null && remove.id == reply?.id) reply = null;
-      await load(last: original == null);
+      if (remove == null || remove.id == editing?.id) {
+        restoreDraft();
+      } else if (remove.id == reply?.id ||
+          branch.any((n) => n.id == (reply ?? editing)?.id)) {
+        // Keep unfinished text when the reply target disappears with its parent.
+        detachDraft();
+      }
+      await load(reveal: posted);
     } catch (e) {
       if (!mounted) return;
       if (e is StateError && remove == null) {
         // Preserve the text as a new entry instead of overwriting a synced edit.
-        editing = null;
-        final previous = Prefs().prefs.getString(draftKey) ?? '';
-        if (previous.isNotEmpty) input.text = '$previous\n\n${input.text}';
-        draft(input.text);
+        detachDraft();
       }
       error = e is PendingThoughtReview
           ? l.thoughtReviewFirst
@@ -362,11 +386,12 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
           expectedParent: post);
       if (mounted) await load();
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           failed.add(id);
           error = l.commonFailed;
         });
+      }
     } finally {
       waiting.remove(id);
       if (mounted) setState(() {});
@@ -375,7 +400,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
 
   void insertMention() {
     if (!mention.hasMatch(input.text)) {
-      input.text = '@AI ' + input.text;
+      input.text = '@AI ${input.text}';
       input.selection = TextSelection.collapsed(offset: input.text.length);
       draft(input.text);
     }
@@ -383,10 +408,11 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
   }
 
   String _excerpt(BookNote post, L10n l) =>
-      '[' +
-      (post.isAiThought ? l.thoughtAI : l.readerSelf) +
-      '] ' +
-      ReadingQuestion.text(post);
+      '[${post.isAiThought ? l.thoughtAI : l.readerSelf}] ${ReadingQuestion.text(post)}';
+
+  // Read older snapshots which used a literal backslash-n separator too.
+  bool containsExcerpt(String text, String value) =>
+      '\n\n${text.replaceAll(r'\n\n', '\n\n')}\n\n'.contains('\n\n$value\n\n');
 
   BookNote? _savedNote(BookNote post, L10n l) {
     final value = _excerpt(post, l);
@@ -394,7 +420,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
         ?.where((n) =>
             !n.isThought &&
             n.cfi == post.cfi &&
-            (n.readerNote ?? '').split('\\n\\n').contains(value))
+            containsExcerpt(n.readerNote ?? '', value))
         .firstOrNull;
   }
 
@@ -408,10 +434,8 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                   cfi: post.cfi,
                   chapterTitle: post.chapter), (note) {
             final prior = note.readerNote ?? '';
-            if (prior.split('\\n\\n').contains(snapshot)) return prior;
-            return prior.trim().isEmpty
-                ? snapshot
-                : prior + '\\n\\n' + snapshot;
+            if (containsExcerpt(prior, snapshot)) return prior;
+            return prior.trim().isEmpty ? snapshot : '$prior\n\n$snapshot';
           });
       if (!mounted) return;
       await showDialog<void>(
@@ -432,177 +456,412 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
 
   Widget original(String text, int lines) {
     final colors = Theme.of(context).colorScheme;
-    final label = L10n.of(context).thoughtOriginal;
+    final l = L10n.of(context);
     return Semantics(
-        button: true,
-        label: label,
+      button: true,
+      label: l.thoughtOriginal,
+      child: Material(
+        color: colors.primaryContainer,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
-            onTap: () => showDialog<void>(
-                context: context,
-                builder: (context) => AlertDialog(
-                    title: Row(children: [
-                      Expanded(child: Text(label)),
-                      const CloseButton(),
-                    ]),
-                    content: SingleChildScrollView(
-                        child: SelectableText(text,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodyLarge
-                                ?.copyWith(height: 1.65))))),
-            child: Container(
-                padding: const EdgeInsetsDirectional.only(start: 9, end: 4),
-                decoration: BoxDecoration(
-                    border: BorderDirectional(
-                        start: BorderSide(width: 2, color: colors.primary))),
-                child: Row(children: [
-                  Expanded(
-                      child: Text(text,
-                          maxLines: lines,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodyMedium
-                              ?.copyWith(color: colors.onSurfaceVariant))),
-                  Icon(Icons.open_in_full,
-                      size: 15, color: colors.onSurfaceVariant),
-                ]))));
+          onTap: () => showDialog<void>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: Row(children: [
+                Expanded(child: Text(l.thoughtOriginal)),
+                const CloseButton(),
+              ]),
+              content: SingleChildScrollView(
+                child: SelectableText(text,
+                    style: const TextStyle(fontSize: 17, height: 1.65)),
+              ),
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(children: [
+              Icon(Icons.format_quote_rounded, color: colors.primary, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                  child: Text(text,
+                      maxLines: lines,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          color: colors.onSurface,
+                          fontSize: 15,
+                          height: 1.45))),
+              const SizedBox(width: 6),
+              Tooltip(
+                  message: l.thoughtPassage,
+                  child: Icon(Icons.open_in_full,
+                      size: 16, color: colors.primary)),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String author(BookNote note, L10n l) => note.isAiThought
+      ? l.thoughtAI
+      : note.isThought
+          ? l.readerSelf
+          : l.thoughtOld;
+
+  Widget parentQuote(
+      BookNote note, BookNote parent, L10n l, ColorScheme colors) {
+    final id = note.thoughtId!;
+    final expanded = expandedQuotes.contains(id);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: colors.surfaceContainer,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          key: ValueKey('thought-quote-$id'),
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => setState(() {
+            if (!expandedQuotes.remove(id)) expandedQuotes.add(id);
+          }),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            child: Row(children: [
+              Icon(Icons.subdirectory_arrow_right,
+                  size: 16, color: colors.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                  child: Text.rich(
+                TextSpan(children: [
+                  TextSpan(
+                      text: '${l.thoughtReplyTo(author(parent, l))}  ',
+                      style: TextStyle(
+                          color: colors.primary, fontWeight: FontWeight.w600)),
+                  TextSpan(text: ReadingQuestion.text(parent)),
+                ]),
+                style: TextStyle(
+                    fontSize: 14, color: colors.onSurfaceVariant, height: 1.5),
+                maxLines: expanded ? null : 1,
+                overflow: expanded ? null : TextOverflow.ellipsis,
+              )),
+              Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                  semanticLabel:
+                      expanded ? l.thoughtHideParent : l.thoughtShowParent,
+                  size: 20,
+                  color: colors.onSurfaceVariant),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget actions(BookNote note, L10n l) {
+    if (pending[note.id] case final review?) {
+      return IconButton(
+        tooltip: l.thoughtReview,
+        icon: const Icon(Icons.rate_review_outlined),
+        onPressed: busy
+            ? null
+            : () async {
+                await reviewThought(context, review);
+                if (mounted) await load();
+              },
+      );
+    }
+    return PopupMenuButton<String>(
+      enabled: !busy,
+      icon: const Icon(Icons.more_horiz),
+      onSelected: (action) {
+        switch (action) {
+          case 'mention':
+            setState(() => start(note, edit: false));
+            insertMention();
+          case 'note':
+            takeNote(note, l);
+          case 'delete':
+            save(remove: note);
+          case 'edit':
+            setState(() => start(note, edit: true));
+        }
+      },
+      itemBuilder: (_) => [
+        if (canAsk && note.isThought)
+          PopupMenuItem(value: 'mention', child: Text(l.thoughtInviteAI)),
+        if (note.isThought)
+          PopupMenuItem(
+              value: 'note',
+              child: Text(_savedNote(note, l) == null
+                  ? l.thoughtToNote
+                  : l.thoughtAsNote)),
+        if (!note.isAiThought)
+          PopupMenuItem(value: 'edit', child: Text(l.commonEdit)),
+        PopupMenuItem(
+            value: 'delete',
+            child: Text(l.commonDelete,
+                style: TextStyle(color: Theme.of(context).colorScheme.error))),
+      ],
+    );
   }
 
   Widget item(BookNote note, L10n l, ColorScheme colors, int depth, int floor,
-      ThoughtThread tree) {
+      ThoughtThread tree, BookNote? parent) {
     final when = (note.createTime ?? note.updateTime).toLocal();
-    final parent = note.replyTo == null
-        ? null
-        : notes!.where((n) => n.thoughtId == note.replyTo).firstOrNull;
-    final question = ReadingQuestion.isQuestion(note);
-    final title = note.isAiThought
-        ? l.thoughtAI
-        : !note.isThought
-            ? l.thoughtOld
-            : l.readerSelf;
     final count = tree.branch(note).length - 1;
-    return Container(
-        margin: EdgeInsetsDirectional.only(
-            start: depth.clamp(0, 2) * 14.0, bottom: 10),
-        padding: depth == 0
-            ? EdgeInsets.zero
-            : const EdgeInsets.fromLTRB(12, 0, 6, 10),
-        decoration: depth == 0
-            ? null
-            : BoxDecoration(
-                color: colors.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(12)),
-        child:
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Row(children: [
-            Expanded(
-                child: Text(
-                    [
-                      if (depth == 0) l.thoughtFloor(floor),
-                      title,
-                      if (question)
-                        ReadingQuestion.isResolved(note)
-                            ? l.questionDone
-                            : l.questionPending,
-                      DateFormat('yyyy-MM-dd HH:mm').format(when)
-                    ].join(' · '),
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(color: colors.onSurfaceVariant))),
-            if (note.isThought && !pending.containsKey(note.id))
-              IconButton(
+    final nested = depth != 0;
+    final id = note.thoughtId;
+    final selected = (editing ?? reply)?.id == note.id;
+    final body = ReadingQuestion.text(note);
+    final quoteColor = Color.alphaBlend(
+        colors.primary.withValues(alpha: .055), colors.surfaceContainer);
+    final date = DateFormat(when.year == DateTime.now().year
+            ? 'MM-dd HH:mm'
+            : 'yyyy-MM-dd HH:mm')
+        .format(when);
+    return Padding(
+      key: ValueKey('thought-post-${note.id}'),
+      padding: EdgeInsetsDirectional.only(
+          start: 14 + depth.clamp(0, 2) * 14.0,
+          end: 14,
+          top: nested ? 4 : 10,
+          bottom: 4),
+      child: Material(
+        color: nested ? quoteColor : colors.surfaceContainer,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(
+                color: selected ? colors.primary : colors.outlineVariant,
+                width: selected ? 1.5 : 1)),
+        child: Padding(
+          padding:
+              const EdgeInsetsDirectional.only(start: 12, end: 8, bottom: 4),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              CircleAvatar(
+                radius: 14,
+                backgroundColor:
+                    note.isAiThought ? colors.primary : colors.primaryContainer,
+                foregroundColor:
+                    note.isAiThought ? colors.onPrimary : colors.primary,
+                child: Icon(
+                    note.isAiThought
+                        ? Icons.auto_awesome_outlined
+                        : Icons.person_outline,
+                    size: 18),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(author(note, l),
+                    style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: colors.onSurface)),
+              ),
+              if (!nested)
+                Flexible(
+                    child: Text(l.thoughtFloor(floor),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            color: colors.primary,
+                            fontWeight: FontWeight.w600))),
+              actions(note, l),
+            ]),
+            if (!nested && note.cfi != cfi)
+              Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: original(note.content, 2)),
+            if (parent != null) parentQuote(note, parent, l, colors),
+            if (ReadingQuestion.isQuestion(note))
+              Text(
+                  ReadingQuestion.isResolved(note)
+                      ? l.questionDone
+                      : l.questionPending,
+                  style: TextStyle(color: colors.onSurfaceVariant)),
+            SelectableText(body.isEmpty ? l.readingQuestionSaved : body,
+                style: TextStyle(
+                    fontSize: 17, height: 1.55, color: colors.onSurface)),
+            if (waiting.contains(id)) Text(l.aiReplyInProgress),
+            if (failed.contains(id))
+              TextButton(
+                  onPressed: () => ask(note, l), child: Text(l.commonRetry)),
+            Row(children: [
+              Expanded(
+                child: Text(date,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: colors.onSurfaceVariant, fontSize: 12)),
+              ),
+              if (count > 0 && id != null)
+                Flexible(
+                  child: TextButton.icon(
+                    key: ValueKey('thought-branch-$id'),
+                    icon: Icon(
+                        collapsed.contains(id)
+                            ? Icons.expand_more
+                            : Icons.expand_less,
+                        size: 18),
+                    label: Text(l.thoughtReplyCount(count),
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 4)),
+                    onPressed: () => setState(() {
+                      if (!collapsed.remove(id)) collapsed.add(id);
+                    }),
+                  ),
+                ),
+              if (note.isThought && !pending.containsKey(note.id))
+                IconButton(
+                  key: ValueKey('thought-reply-$id'),
                   tooltip: l.thoughtReply,
-                  icon: const Icon(Icons.reply, size: 20),
+                  icon: const Icon(Icons.reply_rounded),
+                  color: colors.primary,
                   onPressed: busy
                       ? null
-                      : () => setState(() => start(note, edit: false))),
-            if (pending[note.id] case final review?)
-              Flexible(
-                  child: TextButton.icon(
-                      icon: const Icon(Icons.rate_review_outlined, size: 18),
-                      label: Text(l.thoughtReview,
-                          maxLines: 2, overflow: TextOverflow.ellipsis),
-                      onPressed: busy
-                          ? null
-                          : () async {
-                              await reviewThought(context, review);
-                              if (mounted) await load();
-                            }))
-            else
-              PopupMenuButton<String>(
-                  enabled: !busy,
-                  onSelected: (action) {
-                    if (action == 'mention') {
-                      setState(() => start(note, edit: false));
-                      insertMention();
-                      return;
-                    }
-                    if (action == 'note') {
-                      takeNote(note, l);
-                      return;
-                    }
-                    if (action == 'delete') {
-                      save(remove: note);
-                      return;
-                    }
-                    setState(() => start(note, edit: action == 'edit'));
-                  },
-                  itemBuilder: (_) => [
-                        if (canAsk && note.isThought)
-                          const PopupMenuItem(
-                              value: 'mention', child: Text('@AI')),
-                        if (note.isThought)
-                          PopupMenuItem(
-                              value: 'note',
-                              child: Text(_savedNote(note, l) == null
-                                  ? l.thoughtToNote
-                                  : l.thoughtAsNote)),
-                        if (!note.isAiThought)
-                          PopupMenuItem(
-                              value: 'edit', child: Text(l.commonEdit)),
-                        PopupMenuItem(
-                            value: 'delete', child: Text(l.commonDelete)),
-                      ])
+                      : () => setState(() => start(note, edit: false)),
+                ),
+            ]),
           ]),
-          if (depth == 0 && note.cfi != cfi) original(note.content, 2),
-          if (parent != null)
-            Text(
-                l.thoughtReplyTo(
-                        parent.isAiThought ? l.thoughtAI : l.readerSelf) +
-                    ' · ' +
-                    ReadingQuestion.text(parent),
-                maxLines: 1,
+        ),
+      ),
+    );
+  }
+
+  Widget composer(L10n l, ColorScheme colors,
+      {required bool compact,
+      required bool keyboardOnly,
+      required int maxLines}) {
+    final target = editing ?? reply;
+    final canMention = canAsk && editing == null;
+    final hint = reply != null
+        ? l.thoughtReplyHint
+        : notes?.isNotEmpty == true
+            ? l.thoughtAppend
+            : l.thoughtWrite;
+    return Material(
+      color: colors.surfaceContainer,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+            12, keyboardOnly ? 2 : 8, 12, keyboardOnly ? 2 : 10),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (error != null && !keyboardOnly)
+            Text(error!,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: colors.primary)),
-          SelectableText(
-              question
-                  ? (ReadingQuestion.text(note).isEmpty
-                      ? l.readingQuestionSaved
-                      : ReadingQuestion.text(note))
-                  : note.readerNote!,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodyLarge
-                  ?.copyWith(fontSize: 17, height: 1.55)),
-          if (waiting.contains(note.thoughtId)) Text(l.aiReplyInProgress),
-          if (failed.contains(note.thoughtId))
-            TextButton(
-                onPressed: () => ask(note, l), child: Text(l.commonRetry)),
-          if (count > 0)
-            Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton.icon(
-                    icon: Icon(collapsed.contains(note.thoughtId)
-                        ? Icons.expand_more
-                        : Icons.expand_less),
-                    label: Text(l.thoughtReplyCount(count)),
-                    onPressed: () => setState(() {
-                          if (!collapsed.remove(note.thoughtId))
-                            collapsed.add(note.thoughtId!);
-                        }))),
-        ]));
+                style: TextStyle(color: colors.error)),
+          if (target != null && !keyboardOnly)
+            Row(children: [
+              Icon(editing == null ? Icons.reply_rounded : Icons.edit_outlined,
+                  color: colors.primary, size: 20),
+              const SizedBox(width: 6),
+              Expanded(
+                  child: Text.rich(
+                      TextSpan(children: [
+                        TextSpan(
+                            text: editing != null
+                                ? l.commonEdit
+                                : l.thoughtReplyTo(author(target, l)),
+                            style: TextStyle(
+                                color: colors.primary,
+                                fontWeight: FontWeight.w600)),
+                        TextSpan(text: '  ${ReadingQuestion.text(target)}'),
+                      ]),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis)),
+              IconButton(
+                  tooltip: l.commonCancel,
+                  icon: const Icon(Icons.close, size: 19),
+                  onPressed: busy ? null : () => setState(restoreDraft)),
+            ]),
+          Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            if (keyboardOnly)
+              IconButton(
+                  tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                  icon: const Icon(Icons.keyboard_hide_outlined),
+                  onPressed: focus.unfocus)
+            else if (canMention)
+              TextButton(
+                style: TextButton.styleFrom(
+                    minimumSize: const Size(44, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 6)),
+                onPressed: busy ? null : insertMention,
+                child: const Text('@AI',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+            Expanded(
+              child: TextField(
+                controller: input,
+                style: const TextStyle(fontSize: 17, height: 1.45),
+                focusNode: focus,
+                readOnly: busy,
+                minLines: 1,
+                maxLines: maxLines,
+                keyboardType: TextInputType.multiline,
+                textInputAction: TextInputAction.newline,
+                onChanged: draft,
+                decoration: InputDecoration(
+                  isDense: true,
+                  filled: true,
+                  fillColor: colors.surface,
+                  hintText: hint,
+                  hintMaxLines: 1,
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                  enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: colors.outlineVariant)),
+                  focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide:
+                          BorderSide(color: colors.primary, width: 1.5)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            ValueListenableBuilder(
+              valueListenable: input,
+              builder: (_, value, child) {
+                final invite = canMention && mention.hasMatch(value.text);
+                return Tooltip(
+                  message: invite ? l.thoughtMentionHint : l.commonSave,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                        padding: EdgeInsets.zero,
+                        shape: const CircleBorder()),
+                    onPressed:
+                        busy || value.text.trim().isEmpty ? null : () => save(),
+                    child: Icon(
+                        invite
+                            ? Icons.auto_awesome_outlined
+                            : editing != null
+                                ? Icons.check
+                                : Icons.arrow_upward_rounded,
+                        size: 22),
+                  ),
+                );
+              },
+            ),
+          ]),
+          if (canMention && !compact)
+            ValueListenableBuilder(
+              valueListenable: input,
+              builder: (_, value, child) => !mention.hasMatch(value.text)
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Text(l.thoughtMentionHint,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              TextStyle(color: colors.primary, fontSize: 13))),
+            ),
+        ]),
+      ),
+    );
   }
 
   @override
@@ -612,120 +871,98 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
     final list = notes;
     final tree = ThoughtThread(list ?? []);
     final rows = tree.visible(collapsed);
+    final parents = {
+      for (final post in list ?? const <BookNote>[])
+        if (post.thoughtId != null) (post.cfi, post.thoughtId): post
+    };
     return LayoutBuilder(builder: (context, constraints) {
-      final line = MediaQuery.textScalerOf(context).scale(16);
-      final compact = constraints.maxHeight < 150 + 6 * line;
+      final line = MediaQuery.textScalerOf(context).scale(17);
       final composing = editing != null || reply != null;
-      final keyboardOnly = constraints.maxHeight <
-          108 +
-              (composing ? 56 : 0) +
-              (error == null ? 0 : 3 * line) +
-              2 * line;
-      return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
-          child: Column(children: [
-            if (!keyboardOnly)
-              Row(children: [
-                Expanded(
+      final height = constraints.maxHeight;
+      final fixed = 108 + (composing ? 48 : 0) + (error == null ? 0 : 3 * line);
+      final keyboardOnly = height < fixed + 2 * line;
+      final compact = height < fixed + 8 * line;
+      final showScope =
+          !compact && !composing && selection != null && widget.write;
+      final maxLines = compact
+          ? 1
+          : height > fixed + 18 * line
+              ? 4
+              : 2;
+      return ColoredBox(
+        color: colors.surface,
+        child: Column(children: [
+          if (!keyboardOnly)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 16, end: 4),
+              child: Row(children: [
+                Flexible(
                     child: Text('${l.thoughts} · ${list?.length ?? 0}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium)),
-                if (!compact && constraints.maxWidth >= 400)
-                  Flexible(
-                      child: Text(l.thoughtPrivate,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall)),
-                const CloseButton()
-              ]),
-            if (!compact)
-              original(quote.selectedText!, selection == null ? 1 : 2),
-            if (!compact && !composing && selection != null && widget.write)
-              IgnorePointer(
-                  ignoring: busy,
-                  child: SelectionScopeBar(
-                      value: selection!,
-                      onBusy: (value) => setState(() => busy = value),
-                      onChanged: changeRange)),
-            Expanded(
-                child: list == null
-                    ? const Center(child: CircularProgressIndicator())
-                    : list.isEmpty
-                        ? Center(
-                            child: Text(l.thoughtHint,
-                                style:
-                                    TextStyle(color: colors.onSurfaceVariant)))
-                        : ListView.separated(
-                            controller: scroll,
-                            itemCount: rows.length,
-                            padding: EdgeInsets.zero,
-                            itemBuilder: (_, i) => item(rows[i].post, l, colors,
-                                rows[i].depth, rows[i].floor, tree),
-                            separatorBuilder: (_, i) => rows[i + 1].depth == 0
-                                ? Divider(
-                                    height: 1, color: colors.outlineVariant)
-                                : const SizedBox.shrink())),
-            if (error != null && !keyboardOnly)
-              Text(error!,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: colors.error)),
-            if (composing && !keyboardOnly)
-              Row(children: [
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700, fontSize: 19))),
+                const SizedBox(width: 12),
+                Icon(Icons.lock_outline_rounded,
+                    size: 15, color: colors.onSurfaceVariant),
+                const SizedBox(width: 4),
                 Expanded(
-                    child: Text(
-                        '${editing != null ? l.commonEdit : l.thoughtReply} · ${(editing ?? reply)?.readerNote}',
+                    child: Text(l.thoughtPrivate,
                         maxLines: 1,
-                        overflow: TextOverflow.ellipsis)),
-                TextButton(
-                    onPressed: busy ? null : () => setState(restoreDraft),
-                    child: Text(l.commonCancel))
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            color: colors.onSurfaceVariant, fontSize: 13))),
+                const CloseButton(),
               ]),
-            Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              if (keyboardOnly)
-                IconButton(
-                    tooltip:
-                        MaterialLocalizations.of(context).backButtonTooltip,
-                    icon: const Icon(Icons.keyboard_hide_outlined),
-                    onPressed: focus.unfocus),
-              if (canAsk && editing == null && !keyboardOnly)
-                IconButton(
-                    tooltip: '@AI',
-                    icon: const Icon(Icons.alternate_email),
-                    onPressed: busy ? null : insertMention),
-              Expanded(
-                  child: TextField(
-                      controller: input,
-                      style: const TextStyle(fontSize: 17, height: 1.45),
-                      focusNode: focus,
-                      readOnly: busy,
-                      minLines: 1,
-                      maxLines: compact || keyboardOnly ? 1 : 3,
-                      keyboardType: TextInputType.multiline,
-                      textInputAction: TextInputAction.newline,
-                      onChanged: draft,
-                      decoration: InputDecoration(
-                          isDense: true,
-                          filled: true,
-                          hintText: list?.isNotEmpty == true
-                              ? l.thoughtAppend
-                              : l.thoughtWrite,
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(16),
-                              borderSide: BorderSide.none)))),
-              const SizedBox(width: 8),
-              ValueListenableBuilder(
-                  valueListenable: input,
-                  builder: (_, value, child) => FilledButton(
-                      onPressed: busy || value.text.trim().isEmpty
-                          ? null
-                          : () => save(),
-                      child: line > 21
-                          ? Icon(Icons.check, semanticLabel: l.commonSave)
-                          : Text(l.commonSave))),
-            ])
-          ]));
+            ),
+          if (!compact)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: original(
+                  quote.selectedText!, height > 450 || showScope ? 2 : 1),
+            ),
+          if (showScope)
+            IgnorePointer(
+              ignoring: busy,
+              child: SelectionScopeBar(
+                  value: selection!,
+                  onBusy: (value) => setState(() => busy = value),
+                  onChanged: changeRange),
+            ),
+          Expanded(
+            child: list == null
+                ? const Center(child: CircularProgressIndicator())
+                : list.isEmpty
+                    ? Center(
+                        child: Text(l.thoughtHint,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: colors.onSurfaceVariant, fontSize: 16)))
+                    : ScrollablePositionedList.builder(
+                        itemScrollController: scroll,
+                        itemCount: rows.length,
+                        padding: const EdgeInsets.only(bottom: 8),
+                        itemBuilder: (_, i) {
+                          final row = rows[i];
+                          return item(row.post, l, colors, row.depth, row.floor,
+                              tree, parents[(row.post.cfi, row.post.replyTo)]);
+                        },
+                      ),
+          ),
+          Divider(height: 1, color: colors.outlineVariant),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: height > 1 ? height - 1 : 0),
+            child: SingleChildScrollView(
+              reverse: true,
+              child: composer(l, colors,
+                  compact: compact,
+                  keyboardOnly: keyboardOnly,
+                  maxLines: maxLines),
+            ),
+          ),
+        ]),
+      );
     });
   }
 }

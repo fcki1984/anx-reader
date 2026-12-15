@@ -324,6 +324,172 @@ void main() {
     await tester.tap(find.byType(CloseButton));
     await tester.pumpAndSettle();
   });
+  testWidgets(
+      'A quoted reply stays in its branch, with separate drafts and explicit AI opt-in',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    const anchor = 'test:discussion';
+    final passage = quote.copyWith(cfi: anchor);
+    final root = await tester.runAsync(() async {
+      final original = await bookNoteDao.addThought(
+          bookId: 1,
+          cfi: anchor,
+          content: 'An idea',
+          chapter: 'A',
+          text: 'My first interpretation');
+      await bookNoteDao.addThought(
+          bookId: 1,
+          cfi: anchor,
+          content: 'An idea',
+          chapter: 'A',
+          text: 'A different reading',
+          replyTo: original.thoughtId,
+          ai: true);
+      for (int i = 0; i < 7; i++) {
+        await bookNoteDao.addThought(
+            bookId: 1,
+            cfi: anchor,
+            content: 'An idea',
+            chapter: 'A',
+            text: 'Later post $i');
+      }
+      return original;
+    });
+    final first = root!.thoughtId!;
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        theme: ThemeData.dark(),
+        home: Scaffold(
+            body:
+                ThoughtSheet(book: Book.mock(), quote: passage, allowAI: true)),
+      ),
+    ));
+    Future<void> waitFor(Finder finder) async {
+      for (int i = 0; i < 20 && finder.evaluate().isEmpty; i++) {
+        await tester.runAsync(all);
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(finder, findsOneWidget);
+      await tester.pumpAndSettle();
+    }
+
+    await waitFor(find.text('Post 1'));
+    expect(find.text('Private'), findsOneWidget);
+    expect(find.text('AI reply'), findsOneWidget);
+    expect(find.text('Post 2'), findsOneWidget);
+    final branch = find.byKey(ValueKey('thought-branch-$first'));
+    await tester.tap(branch);
+    await tester.pumpAndSettle();
+    expect(find.text('AI reply'), findsNothing);
+    await tester.tap(branch);
+    await tester.pumpAndSettle();
+    final ai = (await tester.runAsync(all))!
+        .singleWhere((post) => post.isAiThought && post.cfi == anchor);
+    final parent = find.byKey(ValueKey('thought-quote-${ai.thoughtId}'));
+    await tester.tap(parent);
+    await tester.pumpAndSettle();
+    expect(
+        find.bySemanticsLabel(RegExp('Collapse quoted post')), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Top-level draft');
+    await tester.tap(find.byKey(ValueKey('thought-reply-$first')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty);
+    await tester.tap(find.text('@AI'));
+    await tester.pumpAndSettle();
+    expect(find.text('Send the passage and this reply chain to AI'),
+        findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Personal reply');
+    await tester.pump();
+    expect(
+        find.text('Send the passage and this reply chain to AI'), findsNothing);
+    await tester.tap(find.byType(FilledButton));
+    await waitFor(find.text('Top-level draft'));
+    final saved = (await tester.runAsync(all))!.where((n) => n.cfi == anchor);
+    expect(saved.where((post) => post.isAiThought), hasLength(1));
+    expect(
+        saved
+            .singleWhere((post) => post.readerNote == 'Personal reply')
+            .replyTo,
+        first);
+    final newPost =
+        saved.singleWhere((post) => post.readerNote == 'Personal reply');
+    final visible = find.byKey(ValueKey('thought-post-${newPost.id}'));
+    await waitFor(visible);
+    final rect = tester.getRect(visible);
+    expect(rect.top,
+        greaterThan(tester.getBottomLeft(find.byIcon(Icons.open_in_full)).dy));
+    expect(rect.bottom, lessThan(tester.getTopLeft(find.byType(TextField)).dy));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      for (final n in saved) {
+        await bookNoteDao.changeThought(n, null);
+      }
+    });
+  });
+
+  testWidgets('Deleting a branch warns first and keeps the unfinished reply',
+      (tester) async {
+    const anchor = 'test:deleting';
+    final passage = quote.copyWith(cfi: anchor);
+    final target = await tester.runAsync(() async {
+      final original = await bookNoteDao.addThought(
+          bookId: 1,
+          cfi: anchor,
+          content: 'An idea',
+          chapter: 'A',
+          text: 'First post');
+      return bookNoteDao.addThought(
+          bookId: 1,
+          cfi: anchor,
+          content: 'An idea',
+          chapter: 'A',
+          text: 'Reply',
+          replyTo: original.thoughtId);
+    });
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      locale: const Locale('en'),
+      home: Scaffold(body: ThoughtSheet(book: Book.mock(), quote: passage)),
+    ));
+    final replyButton =
+        find.byKey(ValueKey('thought-reply-${target!.thoughtId}'));
+    for (int i = 0; i < 20 && replyButton.evaluate().isEmpty; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    await tester.pumpAndSettle();
+    await tester.tap(replyButton);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Unfinished reply');
+    await tester.tap(find.byIcon(Icons.more_horiz).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('remove 1 replies'), findsOneWidget);
+    expect(find.text('Do not ask again'), findsOneWidget);
+    await tester.tap(find.text('Delete'));
+    for (int i = 0; i < 20 && find.text('Post 1').evaluate().isNotEmpty; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('Post 1'), findsNothing);
+    expect(find.text('Unfinished reply'), findsOneWidget);
+    expect(find.byTooltip('Cancel'), findsNothing);
+    expect(
+        (await tester.runAsync(all))!.where((n) => n.cfi == anchor), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('Memory follows confirmed personal text, with local tags, no stale copy',
       () async {
     final book = Book.mock();

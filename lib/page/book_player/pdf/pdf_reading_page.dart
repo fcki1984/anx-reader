@@ -1,4 +1,5 @@
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
+import 'package:anx_reader/widgets/reading_page/widgets/reading_guide_button.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -1567,22 +1568,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     ];
   }
 
-  void _openReadingGuide() {
-    final chat = _aiChatKey.currentState;
-    if (chat != null) {
-      chat.insertReadingGuide();
-      return;
-    }
-    _showAiChat(initialMessage: L10n.of(context).aiReadingGuidePrompt);
-  }
-
   void _showAiChat({
-    String? initialMessage,
     String? content,
     Uint8List? imageBytes,
     AiReadingQuoteContext? quoteContext,
   }) {
-    final quickPrompts = buildDefaultAiQuickPromptChips(context, inReader: true);
+    final quickPrompts = buildDefaultAiQuickPromptChips(context);
     final effectiveQuote = quoteContext ??
         (((content != null && content.trim().isNotEmpty) ||
                 (imageBytes != null && imageBytes.isNotEmpty))
@@ -1625,7 +1616,6 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               Navigator.pop(ctx);
               _openBookSource(passage);
             },
-            initialMessage: initialMessage,
             initialQuoteContext: effectiveQuote,
             initialImageBytes: effectiveQuote == null ? imageBytes : null,
             sendImmediate: false,
@@ -1647,7 +1637,6 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           setState(() => _aiChat = null);
           _openBookSource(passage);
         },
-        initialMessage: initialMessage,
         initialQuoteContext: effectiveQuote,
         initialImageBytes: effectiveQuote == null ? imageBytes : null,
         sendImmediate: false,
@@ -2607,8 +2596,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           child: SafeArea(
             child: PdfDrawer(
               bookId: _book.id,
-              onReadingGuide:
-                  EnvVar.enableAIFeature ? _openReadingGuide : null,
+              onReadingGuide: EnvVar.enableAIFeature
+                  ? (items) => showReadingGuide(
+                      context, _book, items)
+                  : null,
               currentPage: _currentPage,
               totalPages: _totalPages,
               currentChapterHref: _chapterHref,

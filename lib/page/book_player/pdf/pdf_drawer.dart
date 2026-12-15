@@ -64,7 +64,7 @@ class PdfDrawer extends ConsumerStatefulWidget {
   final VoidCallback onCancelSearch;
   final VoidCallback onClearSearch;
   final VoidCallback onCloseDrawer;
-  final VoidCallback? onReadingGuide;
+  final ValueChanged<List<TocItem>>? onReadingGuide;
   final int initialTabIndex;
   final int tabSwitchToken;
   final int focusSearchToken;
@@ -253,10 +253,7 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
           ),
         ] else ...[
           if (widget.isDocumentReady && widget.onReadingGuide != null)
-            ReadingGuideButton(onPressed: () {
-              widget.onCloseDrawer();
-              widget.onReadingGuide!();
-            })
+            ReadingGuideButton(onPressed: () => widget.onReadingGuide!(tocItems))
           else
             const SizedBox(height: 10),
           Expanded(

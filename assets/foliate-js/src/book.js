@@ -2,6 +2,7 @@ console.log('book.js')
 console.log('AnxUA', navigator.userAgent)
 
 import './view.js'
+import { scanEpubOutline } from './epub-outline.js'
 import { selectionText as getSelectionText, isAdjustedSelection } from './sentence.js'
 import { FootnoteHandler } from './footnotes.js'
 import { Overlayer } from './overlayer.js'
@@ -66,7 +67,7 @@ const getPosition = (target) => {
 
 // Reuse the same iframe transform and viewport clipping as a manual drag.
 window.adjustReaderSelection = (cfi, scope) => reader.view.adjustSelection(cfi, scope, getPosition);
-window.setReadingFocus = enabled => window.reader?.view?.setReadingFocus(enabled) ?? false
+window.setReadingFocus = (enabled, labels) => window.reader?.view?.setReadingFocus(enabled, labels) ?? false
 
 const getSelectionRange = (selection) => {
   if (!selection?.rangeCount) return null;
@@ -1348,6 +1349,7 @@ class Reader {
 
     this.view.addEventListener('load', this.#onLoad.bind(this))
     this.view.addEventListener('relocate', this.#onRelocate.bind(this))
+    this.view.addEventListener('reading-focus-close', () => callFlutter('onReadingFocusClosed'))
     this.view.addEventListener('click-view', this.#onClickView.bind(this))
     this.view.addEventListener('doctouchstart', this.#onTouchStart.bind(this))
     this.view.addEventListener('doctouchmove', this.#onTouchMove.bind(this))
@@ -2071,6 +2073,7 @@ const getMetadata = async () => {
 }
 
 window.refreshToc = () => onSetToc()
+window.scanEpubOutline = async rule => JSON.stringify(await scanEpubOutline(reader.view, rule))
 
 window.changeStyle = (newStyle) => {
   const oldStyle = style

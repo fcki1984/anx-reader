@@ -513,6 +513,23 @@ export class Paginator extends HTMLElement {
                 }
             }
         }
+        /* Paint only inside the actual two-page gutter. No DOM changes in
+           the book, no hit target and no effect on line breaks or CFIs. */
+        #top.spread::after {
+            content: "";
+            position: absolute;
+            pointer-events: none;
+            z-index: 1;
+            inset-block: 0;
+            left: 50%;
+            transform: translateX(-50%);
+            width: var(--spine-width);
+            background: linear-gradient(90deg, transparent,
+                rgb(0 0 0 / 3%) 15%, rgb(0 0 0 / 11%) 39%,
+                rgb(0 0 0 / 22%) 48%, rgb(0 0 0 / 32%) 50%,
+                rgb(255 255 255 / 13%) 53%, rgb(0 0 0 / 10%) 60%,
+                rgb(0 0 0 / 3%) 82%, transparent);
+        }
         #background {
             grid-column: 1 / -1;
             grid-row: 1 / -1;
@@ -702,6 +719,12 @@ export class Paginator extends HTMLElement {
     const bottomMargin = parseFloat(style.getPropertyValue('--_bottom-margin'))
 
     const flow = this.getAttribute('flow')
+    const divisor = maxColumnCount == 0
+      ? Math.min(2, Math.ceil(size / maxInlineSize))
+      : maxColumnCount
+    const spread = flow !== 'scrolled' && !vertical && width > height && divisor === 2
+    this.#top.classList.toggle('spread', spread)
+    if (spread) this.#top.style.setProperty('--spine-width', Math.min(56, Math.max(2, gap)) + 'px')
     if (flow === 'scrolled') {
       this.#container.style.overflowX = 'auto'
       this.#container.style.overflowY = 'auto'
@@ -725,10 +748,6 @@ export class Paginator extends HTMLElement {
 
       return { flow, margin, gap, columnWidth, topMargin, bottomMargin }
     }
-
-    const divisor = maxColumnCount == 0
-      ? Math.min(2, Math.ceil(size / maxInlineSize))
-      : maxColumnCount
 
     const columnWidth = (size / divisor) - gap
     this.setAttribute('dir', rtl ? 'rtl' : 'ltr')
@@ -754,7 +773,8 @@ export class Paginator extends HTMLElement {
   }
   render() {
     this.#clearCurl()
-    if (!this.#view) return
+    // ResizeObserver can fire between replacing an iframe and its load event.
+    if (!this.#view?.document?.body) return
     this.#view.render(this.#beforeRender({
       vertical: this.#vertical,
       rtl: this.#rtl,
