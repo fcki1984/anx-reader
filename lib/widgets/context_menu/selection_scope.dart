@@ -8,12 +8,17 @@ typedef RangeResolver = Future<Map?> Function(String cfi, String operation);
 /// Keep the manual selection as the origin of word/sentence/paragraph.
 class ReadingSelection {
   ReadingSelection(this.quote, this.resolve,
-      {this.contextText, this.scope, this.previous, this.anchors = const {}});
+      {this.contextText,
+      this.bounds,
+      this.scope,
+      this.previous,
+      this.anchors = const {}});
 
   final AiReadingQuoteContext quote;
   final RangeResolver resolve;
   final String? contextText;
   final String? scope;
+  final Rect? bounds;
   final ReadingSelection? previous;
   final Set<String> anchors;
   late final String origin = previous?.origin ?? quote.cfi!;
@@ -28,6 +33,7 @@ class ReadingSelection {
     if (base == null) return null;
     final value = await resolve(base, action);
     if (value == null) return null;
+    final pos = value['pos'];
     final cfi = value['cfi'] as String;
     final text = value['text'] as String;
     if (text.isEmpty || cfi.isEmpty) return null;
@@ -35,6 +41,13 @@ class ReadingSelection {
       quote.copyWith(
           cfi: cfi, selectedText: undo ? previous!.quote.selectedText : text),
       resolve,
+      bounds: pos is Map
+          ? Rect.fromLTRB(
+              (pos['left'] as num).toDouble(),
+              (pos['top'] as num).toDouble(),
+              (pos['right'] as num).toDouble(),
+              (pos['bottom'] as num).toDouble())
+          : null,
       contextText:
           undo ? previous!.contextText : value['contextText'] as String?,
       scope: undo ? previous!.scope : action,

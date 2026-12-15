@@ -831,7 +831,12 @@
     "selectionAddPrevious",
     "selectionUndo",
     "selectionUnavailable",
-    "selectionMark"
+    "selectionMark",
+    "selectionTranslateFailed",
+    "selectionExplainFailed",
+    "selectionAudioFailed",
+    "selectionCopyResult",
+    "selectionMeaning"
   ],
 
   "de": [
@@ -1666,7 +1671,12 @@
     "selectionAddPrevious",
     "selectionUndo",
     "selectionUnavailable",
-    "selectionMark"
+    "selectionMark",
+    "selectionTranslateFailed",
+    "selectionExplainFailed",
+    "selectionAudioFailed",
+    "selectionCopyResult",
+    "selectionMeaning"
   ],
 
   "es": [
@@ -2501,7 +2511,12 @@
     "selectionAddPrevious",
     "selectionUndo",
     "selectionUnavailable",
-    "selectionMark"
+    "selectionMark",
+    "selectionTranslateFailed",
+    "selectionExplainFailed",
+    "selectionAudioFailed",
+    "selectionCopyResult",
+    "selectionMeaning"
   ],
 
   "fr": [
@@ -3336,7 +3351,12 @@
     "selectionAddPrevious",
     "selectionUndo",
     "selectionUnavailable",
-    "selectionMark"
+    "selectionMark",
+    "selectionTranslateFailed",
+    "selectionExplainFailed",
+    "selectionAudioFailed",
+    "selectionCopyResult",
+    "selectionMeaning"
   ],
 
   "it": [
@@ -4171,7 +4191,12 @@
     "selectionAddPrevious",
     "selectionUndo",
     "selectionUnavailable",
-    "selectionMark"
+    "selectionMark",
+    "selectionTranslateFailed",
+    "selectionExplainFailed",
+    "selectionAudioFailed",
+    "selectionCopyResult",
+    "selectionMeaning"
   ],
 
   "ja": [
@@ -5006,7 +5031,12 @@
     "selectionAddPrevious",
     "selectionUndo",
     "selectionUnavailable",
-    "selectionMark"
+    "selectionMark",
+    "selectionTranslateFailed",
+    "selectionExplainFailed",
+    "selectionAudioFailed",
+    "selectionCopyResult",
+    "selectionMeaning"
   ],
 
   "ko": [
@@ -5841,7 +5871,12 @@
     "selectionAddPrevious",
     "selectionUndo",
     "selectionUnavailable",
-    "selectionMark"
+    "selectionMark",
+    "selectionTranslateFailed",
+    "selectionExplainFailed",
+    "selectionAudioFailed",
+    "selectionCopyResult",
+    "selectionMeaning"
   ],
 
   "pt": [
@@ -6676,7 +6711,12 @@
     "selectionAddPrevious",
     "selectionUndo",
     "selectionUnavailable",
-    "selectionMark"
+    "selectionMark",
+    "selectionTranslateFailed",
+    "selectionExplainFailed",
+    "selectionAudioFailed",
+    "selectionCopyResult",
+    "selectionMeaning"
   ],
 
   "ro": [
@@ -7511,7 +7551,12 @@
     "selectionAddPrevious",
     "selectionUndo",
     "selectionUnavailable",
-    "selectionMark"
+    "selectionMark",
+    "selectionTranslateFailed",
+    "selectionExplainFailed",
+    "selectionAudioFailed",
+    "selectionCopyResult",
+    "selectionMeaning"
   ],
 
   "ru": [
@@ -8346,7 +8391,12 @@
     "selectionAddPrevious",
     "selectionUndo",
     "selectionUnavailable",
-    "selectionMark"
+    "selectionMark",
+    "selectionTranslateFailed",
+    "selectionExplainFailed",
+    "selectionAudioFailed",
+    "selectionCopyResult",
+    "selectionMeaning"
   ],
 
   "tr": [
@@ -9181,6 +9231,11 @@
     "selectionAddPrevious",
     "selectionUndo",
     "selectionUnavailable",
-    "selectionMark"
+    "selectionMark",
+    "selectionTranslateFailed",
+    "selectionExplainFailed",
+    "selectionAudioFailed",
+    "selectionCopyResult",
+    "selectionMeaning"
   ]
 }

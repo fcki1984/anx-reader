@@ -113,13 +113,12 @@ void main() {
       (tester) async {
     Prefs().setShowHint(HintKey.aiDataSharingConsent, true);
     var taps = 0;
-    await tester.pumpWidget(_app(Row(children: [
+    await tester.pumpWidget(_app(Column(children: [
       ExcerptMenu(
         annoCfi: _quote.cfi!,
         annoContent: _quote.selectedText!,
         onClose: () {},
         footnote: false,
-        decoration: const BoxDecoration(),
         toggleTranslationMenu: (_) {},
         openCompanion: () => fail('Should not open a chat'),
         selection: ReadingSelection(_quote, (base, action) async {
@@ -129,9 +128,6 @@ void main() {
         }),
         onRangeChanged: (_) => taps++,
         toggleSearchMenu: ({show, query}) {},
-        onNoteCreated: (_) {},
-        axis: Axis.horizontal,
-        reverse: false,
       ),
     ])));
     await tester.pumpAndSettle();

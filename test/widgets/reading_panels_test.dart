@@ -51,17 +51,16 @@ void main() {
         tester,
         SizedBox(
             width: 280,
-            child: Row(children: [
-              TranslationMenu(
-                  content: excerpt,
-                  contextText: 'Context',
-                  decoration: const BoxDecoration(),
-                  axis: Axis.horizontal,
-                  translate: (text, {contextText}) {
-                    calls.add('${Prefs().translateTo.code} $contextText');
-                    return Text('Translated: ${calls.last}');
-                  }),
-            ])));
+            child: TranslationMenu(
+                content: excerpt,
+                contextText: 'Context',
+                mode: SelectionMode.translate,
+                onCollapse: () {},
+                request: (mode, text,
+                    {required from, required to, contextText}) {
+                  calls.add('${to.code} $contextText');
+                  return Stream.value('Translated: ${calls.last}');
+                })));
     await tester.pump(const Duration(milliseconds: 330));
     expect(calls, ['fr Context']);
     expect(tester.widget<Text>(find.text(excerpt)).maxLines, 2);

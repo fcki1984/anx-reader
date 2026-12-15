@@ -172,7 +172,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
   late String _annoType;
   late String _annoColor;
   bool _deleteConfirm = false;
-  bool _showTranslation = false;
+  SelectionMode? _selectionMode;
   bool _showSearch = false;
   bool _showNoteEditor = false;
 
@@ -198,8 +198,9 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
     _annoType = Prefs().annotationType;
     _annoColor = Prefs().annotationColor;
     _noteId = widget.existingNoteId;
-    _showTranslation =
-        widget.existingNoteId == null && Prefs().autoTranslateSelection;
+    if (widget.existingNoteId == null && Prefs().autoTranslateSelection) {
+      _selectionMode = SelectionMode.translate;
+    }
     _initNote();
   }
 
@@ -321,7 +322,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
     );
 
     final bool hasExpandedPanel =
-        _showNoteEditor || _showTranslation || _showSearch;
+        _showNoteEditor || _selectionMode != null || _showSearch;
     final placement = PdfContextMenuPlacement.resolve(
       selectionTopCenter: widget.anchorPoint,
       selectionBottomY: widget.selectionBottomY ?? widget.anchorPoint.dy,
@@ -401,7 +402,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                                   setState(() {
                                     _showSearch = !_showSearch;
                                     if (_showSearch) {
-                                      _showTranslation = false;
+                                      _selectionMode = null;
                                       _showNoteEditor = false;
                                     }
                                   });
@@ -420,19 +421,17 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                               }
                             },
                           ),
-                          _actionItem(
-                            icon: Icons.translate,
-                            label: l10n.contextMenuTranslate,
-                            onTap: () {
-                              setState(() {
-                                _showTranslation = !_showTranslation;
-                                if (_showTranslation) {
-                                  _showSearch = false;
-                                  _showNoteEditor = false;
-                                }
-                              });
-                            },
-                          ),
+                          for (final mode in [SelectionMode.translate, if (EnvVar.enableAIFeature) SelectionMode.explain])
+                            _actionItem(
+                              icon: mode == SelectionMode.translate ? Icons.translate : Icons.menu_book_outlined,
+                              label: mode == SelectionMode.translate ? l10n.selectionTranslate : l10n.selectionExplain,
+                              active: _selectionMode == mode,
+                              onTap: () => setState(() {
+                                _selectionMode = mode;
+                                _showSearch = false;
+                                _showNoteEditor = false;
+                              }),
+                            ),
                           _actionItem(
                             icon: Icons.headphones,
                             label: l10n.contextMenuNarrate,
@@ -451,7 +450,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                                 if (!mounted) return;
                                 setState(() {
                                   _showNoteEditor = true;
-                                  _showTranslation = false;
+                                  _selectionMode = null;
                                   _showSearch = false;
                                 });
                                 WidgetsBinding.instance.addPostFrameCallback(
@@ -559,20 +558,17 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                       ),
                     ),
                   ],
-                  if (_showTranslation) ...[
+                  if (_selectionMode case final mode?) ...[
                     const SizedBox(height: 8),
                     Flexible(
-                      child: SizedBox(
-                        height: 240,
-                        child: Column(
-                          children: [
-                            TranslationMenu(
-                              content: widget.selectedText,
-                              contextText: widget.contextText,
-                              decoration: decoration,
-                              axis: Axis.horizontal,
-                            ),
-                          ],
+                      child: Container(
+                        constraints: const BoxConstraints(maxHeight: 360),
+                        decoration: decoration,
+                        child: TranslationMenu(
+                          content: widget.selectedText,
+                          contextText: widget.contextText,
+                          mode: mode,
+                          onCollapse: () => setState(() => _selectionMode = null),
                         ),
                       ),
                     ),
@@ -619,11 +615,16 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
     required IconData icon,
     required String label,
     required VoidCallback onTap,
+    bool active = false,
   }) {
     return InkWell(
       borderRadius: BorderRadius.circular(8),
       onTap: onTap,
-      child: Padding(
+      child: Container(
+        decoration: active ? BoxDecoration(
+          color: Theme.of(context).colorScheme.primaryContainer,
+          borderRadius: BorderRadius.circular(8),
+        ) : null,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         child: Column(
           mainAxisSize: MainAxisSize.min,

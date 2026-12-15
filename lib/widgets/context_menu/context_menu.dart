@@ -6,7 +6,6 @@ import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/ai/reading_question.dart';
 import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
-import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:anx_reader/widgets/context_menu/excerpt_menu.dart';
 import 'package:anx_reader/widgets/context_menu/search_menu.dart';
 import 'package:anx_reader/widgets/context_menu/translation_menu.dart';
@@ -48,66 +47,11 @@ Future<void> showContextMenu(
     isNewNote = true;
   }
 
-  final renderBox =
-      epubPlayerKey.currentContext?.findRenderObject() as RenderBox?;
-  final renderBoxSize = renderBox?.size;
-
-  final mediaQuery = MediaQuery.of(context);
-  final double screenHeight = renderBoxSize?.height ?? mediaQuery.size.height;
-  final double screenWidth = renderBoxSize?.width ?? mediaQuery.size.width;
-  final double keyboardInset = mediaQuery.viewInsets.bottom;
-
-  final Offset localToGlobal =
-      renderBox?.localToGlobal(Offset.zero) ?? Offset.zero;
-
-  final viewportRect = Rect.fromLTWH(
-    localToGlobal.dx,
-    localToGlobal.dy,
-    screenWidth,
-    screenHeight,
-  );
-
-  final selectionRect = Rect.fromLTRB(
-    localToGlobal.dx + left * screenWidth,
-    localToGlobal.dy + top * screenHeight,
-    localToGlobal.dx + right * screenWidth,
-    localToGlobal.dy + bottom * screenHeight,
-  );
-
-  const double horizontalMargin = 16;
-  const double verticalMargin = 16;
-  const double gap = 12;
-
-  final double maxMenuWidth =
-      math.min(350, math.max(120, screenWidth - horizontalMargin * 2));
-  final double effectiveHeight = math.max(0, screenHeight - keyboardInset);
-  final double maxHeightCandidate = effectiveHeight - verticalMargin * 2;
-  final double rawMaxHeight = math.min(
-    footnote ? 350 : 550,
-    math.max(200, maxHeightCandidate),
-  );
-  final double maxMenuHeight = math.max(
-    0,
-    math.min(rawMaxHeight, maxHeightCandidate),
-  );
-
-  final menuConstraints = BoxConstraints(
-    maxWidth: maxMenuWidth,
-    maxHeight: maxMenuHeight,
-  );
-
-  final initialPlacement = _resolveMenuPlacement(
-    axis: axis,
-    selectionRect: selectionRect,
-    viewportRect: viewportRect,
-    menuSize: Size(maxMenuWidth, maxMenuHeight),
-    horizontalMargin: horizontalMargin,
-    verticalMargin: verticalMargin,
-    gap: gap,
-    bottomInset: keyboardInset,
-  );
-
   playerKey.removeOverlay();
+  final selection = annoId == null && !footnote && annoCfi.isNotEmpty
+      ? ReadingSelection(quote, playerKey.adjustSelection,
+          contextText: contextText)
+      : null;
 
   void onClose() {
     playerKey.webViewController.execute('clearSelection()');
@@ -115,368 +59,96 @@ Future<void> showContextMenu(
     playerKey.restoreReaderFocus();
   }
 
-  final decoration = BoxDecoration(
-    color: Prefs().eInkMode
-        ? Colors.white
-        : Theme.of(context).colorScheme.secondaryContainer,
-    borderRadius: BorderRadius.circular(10),
-    boxShadow: [
-      if (!Prefs().eInkMode)
-        BoxShadow(
-          color: Colors.black.withOpacity(0.1),
-          spreadRadius: 5,
-          blurRadius: 7,
-          offset: const Offset(0, 3),
-        ),
-      if (Prefs().eInkMode)
-        const BoxShadow(
-          color: Colors.black,
-          spreadRadius: 1,
-          blurRadius: 0,
-        ),
-    ],
-  );
-
   playerKey.contextMenuEntry = OverlayEntry(builder: (context) {
-    return _ContextMenuOverlay(
+    if (!playerKey.mounted) return const SizedBox.shrink();
+    final box = playerKey.context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return const SizedBox.shrink();
+    return Positioned.fill(
+        child: SelectionPopup(
+      viewport: box.localToGlobal(Offset.zero) & box.size,
+      bounds: Rect.fromLTRB(left, top, right, bottom),
       axis: axis,
-      selectionRect: selectionRect,
-      viewportRect: viewportRect,
       quote: quote,
+      selection: selection,
       annoId: annoId,
       footnote: footnote,
       contextText: contextText,
-      decoration: decoration,
       onClose: onClose,
-      menuConstraints: menuConstraints,
-      initialPlacement: initialPlacement,
-      showTranslationDefault: !isNewNote && Prefs().autoTranslateSelection,
-      horizontalMargin: horizontalMargin,
-      verticalMargin: verticalMargin,
-      gap: gap,
-      initialBottomInset: keyboardInset,
-    );
+      autoTranslate: !isNewNote && Prefs().autoTranslateSelection,
+    ));
   });
-
   Overlay.of(context).insert(playerKey.contextMenuEntry!);
 }
 
-class _MenuPlacement {
-  const _MenuPlacement({required this.offset, required this.shouldReverse});
-
-  final Offset offset;
-  final bool shouldReverse;
-}
-
-double _clampWithin(double value, double min, double max) {
-  if (min > max) {
-    return min;
-  }
-  return value.clamp(min, max);
-}
-
-_MenuPlacement _resolveMenuPlacement({
-  required Axis axis,
-  required Rect selectionRect,
-  required Rect viewportRect,
-  required Size menuSize,
-  required double horizontalMargin,
-  required double verticalMargin,
-  required double gap,
-  required double bottomInset,
-}) {
-  final double menuWidth = menuSize.width;
-  final double menuHeight = menuSize.height;
-
-  final double clampedViewportBottom =
-      math.max(viewportRect.top, viewportRect.bottom - bottomInset);
-
-  if (axis == Axis.horizontal) {
-    final double spaceAbove = selectionRect.top - viewportRect.top;
-    final double spaceBelow = clampedViewportBottom - selectionRect.bottom;
-    final bool placeBelow =
-        (spaceBelow >= menuHeight + gap) || (spaceBelow >= spaceAbove);
-
-    final double minTop = viewportRect.top + verticalMargin;
-    final double maxTop = clampedViewportBottom - menuHeight - verticalMargin;
-    double desiredTop = placeBelow
-        ? selectionRect.bottom + gap
-        : selectionRect.top - menuHeight - gap;
-    desiredTop = _clampWithin(desiredTop, minTop, maxTop);
-
-    final double minLeft = viewportRect.left + horizontalMargin;
-    final double maxLeft = viewportRect.right - menuWidth - horizontalMargin;
-    double desiredLeft = selectionRect.center.dx - menuWidth / 2;
-    desiredLeft = _clampWithin(desiredLeft, minLeft, maxLeft);
-
-    return _MenuPlacement(
-      offset: Offset(desiredLeft, desiredTop),
-      shouldReverse: !placeBelow,
-    );
-  }
-
-  final double spaceLeft = selectionRect.left - viewportRect.left;
-  final double spaceRight = viewportRect.right - selectionRect.right;
-  final bool placeRight =
-      (spaceRight >= menuWidth + gap) || (spaceRight >= spaceLeft);
-
-  final double minLeft = viewportRect.left + horizontalMargin;
-  final double maxLeft = viewportRect.right - menuWidth - horizontalMargin;
-  double desiredLeft = placeRight
-      ? selectionRect.right + gap
-      : selectionRect.left - menuWidth - gap;
-  desiredLeft = _clampWithin(desiredLeft, minLeft, maxLeft);
-
-  final double minTop = viewportRect.top + verticalMargin;
-  final double maxTop = clampedViewportBottom - menuHeight - verticalMargin;
-  double desiredTop = selectionRect.center.dy - menuHeight / 2;
-  desiredTop = _clampWithin(desiredTop, minTop, maxTop);
-
-  return _MenuPlacement(
-    offset: Offset(desiredLeft, desiredTop),
-    shouldReverse: !placeRight,
-  );
-}
-
-class _ContextMenuOverlay extends StatefulWidget {
-  const _ContextMenuOverlay({
-    required this.axis,
-    required this.selectionRect,
-    required this.viewportRect,
+/// Layout and hit testing are limited to the card. The surrounding WebView
+/// still owns the handles, selection drags and taps outside the card.
+class SelectionPopup extends StatefulWidget {
+  const SelectionPopup({
+    super.key,
+    required this.viewport,
+    required this.bounds,
     required this.quote,
-    required this.annoId,
-    required this.footnote,
-    this.contextText,
-    required this.decoration,
     required this.onClose,
-    required this.menuConstraints,
-    required this.initialPlacement,
-    required this.showTranslationDefault,
-    required this.horizontalMargin,
-    required this.verticalMargin,
-    required this.gap,
-    required this.initialBottomInset,
+    this.axis = Axis.horizontal,
+    this.selection,
+    this.annoId,
+    this.footnote = false,
+    this.contextText,
+    this.autoTranslate = false,
+    this.request,
   });
-
+  final Rect viewport;
+  final Rect bounds;
   final Axis axis;
-  final Rect selectionRect;
-  final Rect viewportRect;
   final AiReadingQuoteContext quote;
+  final ReadingSelection? selection;
   final int? annoId;
   final bool footnote;
   final String? contextText;
-  final BoxDecoration decoration;
   final VoidCallback onClose;
-  final BoxConstraints menuConstraints;
-  final _MenuPlacement initialPlacement;
-  final bool showTranslationDefault;
-  final double horizontalMargin;
-  final double verticalMargin;
-  final double gap;
-  final double initialBottomInset;
+  final bool autoTranslate;
+  final SelectionRequest? request;
 
   @override
-  State<_ContextMenuOverlay> createState() => _ContextMenuOverlayState();
+  State<SelectionPopup> createState() => _SelectionPopupState();
 }
 
-class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
-    with WidgetsBindingObserver {
-  final GlobalKey _menuKey = GlobalKey();
-
-  late Offset _position;
-  late bool _reverse;
-  late bool _showTranslationMenu;
-  bool _showSearchMenu = false;
-  String _tab = 'translate';
-  ReadingSelection? _selection;
+class _SelectionPopupState extends State<SelectionPopup> {
+  late ReadingSelection? _selection = widget.selection;
+  late SelectionMode? _mode =
+      widget.autoTranslate ? SelectionMode.translate : null;
+  final _result = GlobalKey<TranslationMenuState>();
   AiReadingQuoteContext get _quote => _selection?.quote ?? widget.quote;
-
-  String _searchQuery = '';
-  bool _waitingForFirstMeasurement = true;
-  late BoxConstraints _menuConstraints;
-  late double _bottomInset;
-  int? _noteId;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _position = widget.initialPlacement.offset;
-    _reverse = widget.initialPlacement.shouldReverse;
-    _showTranslationMenu = widget.showTranslationDefault;
-    _noteId = widget.annoId;
-    final player = epubPlayerKey.currentState;
-    if (_noteId == null &&
-        !widget.footnote &&
-        player != null &&
-        widget.quote.cfi?.isNotEmpty == true) {
-      _selection = ReadingSelection(widget.quote, player.adjustSelection,
-          contextText: widget.contextText);
-    }
-    _bottomInset = widget.initialBottomInset;
-    _menuConstraints = _buildConstraints(widget.initialBottomInset);
-    _scheduleRecalculate();
-  }
+  String? _search;
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    epubPlayerKey.currentState?.setSelectionClearLocked(false);
+    if (_search != null) {
+      epubPlayerKey.currentState?.setSelectionClearLocked(false);
+    }
     super.dispose();
   }
 
-  BoxConstraints _buildConstraints(double bottomInset) {
-    final original = widget.menuConstraints;
-    final double availableHeight = math.max(
-      0,
-      widget.viewportRect.height - bottomInset - widget.verticalMargin * 2,
-    );
-
-    double maxHeight;
-    if (original.hasBoundedHeight) {
-      maxHeight = math.min(original.maxHeight, availableHeight);
-    } else {
-      maxHeight = availableHeight;
-    }
-    maxHeight = math.max(0, maxHeight);
-
-    final double minHeight = math.min(original.minHeight, maxHeight);
-
-    return BoxConstraints(
-      minWidth: original.minWidth,
-      maxWidth: original.maxWidth,
-      minHeight: minHeight,
-      maxHeight: maxHeight,
-    );
-  }
-
-  void _scheduleRecalculate({Duration delay = Duration.zero}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (delay == Duration.zero) {
-        _updatePlacement();
-      } else {
-        Future.delayed(delay, () {
-          if (!mounted) return;
-          _updatePlacement();
-        });
-      }
-    });
-  }
-
-  @override
-  void didChangeMetrics() {
-    if (!mounted) return;
-    _scheduleRecalculate();
-  }
-
-  void _updatePlacement() {
-    final renderBox = _menuKey.currentContext?.findRenderObject() as RenderBox?;
-    final double currentBottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final newConstraints = _buildConstraints(currentBottomInset);
-
-    if (renderBox == null) {
-      final bool needsStateUpdate =
-          (_bottomInset - currentBottomInset).abs() > 0.5 ||
-              _menuConstraints.maxHeight != newConstraints.maxHeight;
-
-      if (needsStateUpdate) {
-        setState(() {
-          _bottomInset = currentBottomInset;
-          _menuConstraints = newConstraints;
-        });
-      }
-      return;
-    }
-
-    final size = renderBox.size;
-    final placement = _resolveMenuPlacement(
-      axis: widget.axis,
-      selectionRect: widget.selectionRect,
-      viewportRect: widget.viewportRect,
-      menuSize: size,
-      horizontalMargin: widget.horizontalMargin,
-      verticalMargin: widget.verticalMargin,
-      gap: widget.gap,
-      bottomInset: currentBottomInset,
-    );
-
-    final bool positionChanged =
-        (_position.dx - placement.offset.dx).abs() > 0.5 ||
-            (_position.dy - placement.offset.dy).abs() > 0.5;
-
-    final bool bottomInsetChanged =
-        (_bottomInset - currentBottomInset).abs() > 0.5;
-
-    final bool constraintsChanged =
-        _menuConstraints.maxHeight != newConstraints.maxHeight;
-
-    final bool shouldUpdate = _waitingForFirstMeasurement ||
-        positionChanged ||
-        _reverse != placement.shouldReverse ||
-        bottomInsetChanged ||
-        constraintsChanged;
-
-    if (shouldUpdate) {
-      setState(() {
-        _position = placement.offset;
-        _reverse = placement.shouldReverse;
-        _bottomInset = currentBottomInset;
-        _menuConstraints = newConstraints;
-        _waitingForFirstMeasurement = false;
-      });
-    }
-  }
-
-  void _rangeChanged(ReadingSelection value) {
-    epubPlayerKey.currentState?.setSelectionClearLocked(false);
-    setState(() {
-      _selection = value;
-      _showTranslationMenu = false;
-      _showSearchMenu = false;
-    });
-    _scheduleRecalculate();
-  }
-
-  void _toggleTranslationMenu(String tab) {
-    if (_showSearchMenu) {
-      epubPlayerKey.currentState?.setSelectionClearLocked(false);
+  void _switch(SelectionMode? mode, {String? search}) {
+    if ((_search != null) != (search != null)) {
+      epubPlayerKey.currentState?.setSelectionClearLocked(search != null);
     }
     setState(() {
-      _showSearchMenu = false;
-      _showTranslationMenu = !_showTranslationMenu || _tab != tab;
-      _tab = tab;
-    });
-    _scheduleRecalculate();
-  }
-
-  void _toggleSearchMenu({bool? show, String? query}) {
-    final target = show ?? !_showSearchMenu;
-    epubPlayerKey.currentState?.setSelectionClearLocked(target);
-    setState(() {
-      _showSearchMenu = target;
-      if (target) _showTranslationMenu = false;
-      if (query != null) _searchQuery = query;
-    });
-    _scheduleRecalculate(
-      delay:
-          _showSearchMenu ? const Duration(milliseconds: 300) : Duration.zero,
-    );
-  }
-
-  void _handleNoteCreated(int noteId) {
-    if (_noteId == noteId) {
-      return;
-    }
-    setState(() {
-      _noteId = noteId;
+      _mode = mode;
+      _search = search;
     });
   }
 
-  void _openCompanion([String? result]) {
-    final quote = _quote.copyWith(existingNoteId: _noteId, inlineTurns: [
-      if (result != null && result.isNotEmpty)
-        (question: L10n.of(context).selectionAskFollowUp, answer: result)
+  void _openCompanion({String? answer}) {
+    final l = L10n.of(context);
+    final quote = _quote.copyWith(existingNoteId: widget.annoId, inlineTurns: [
+      if (answer != null)
+        (
+          question: _mode == SelectionMode.explain
+              ? l.selectionExplain
+              : l.selectionTranslate,
+          answer: answer
+        ),
     ]);
     final reader = readingPageKey.currentState;
     if (reader == null) return;
@@ -487,104 +159,148 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
 
   @override
   Widget build(BuildContext context) {
-    return Positioned(
-      left: _position.dx,
-      top: _position.dy,
+    final media = MediaQuery.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final ink = Prefs().eInkMode;
+    final viewport = widget.viewport;
+    final bounds = _selection?.bounds ?? widget.bounds;
+    final anchor = Rect.fromLTRB(
+        viewport.left + bounds.left * viewport.width,
+        viewport.top + bounds.top * viewport.height,
+        viewport.left + bounds.right * viewport.width,
+        viewport.top + bounds.bottom * viewport.height);
+    final safe = viewport.intersect(Rect.fromLTRB(
+        media.padding.left,
+        media.padding.top,
+        media.size.width - media.padding.right,
+        media.size.height -
+            math.max(media.padding.bottom, media.viewInsets.bottom)));
+    if (safe.isEmpty) return const SizedBox.shrink();
+    return CustomSingleChildLayout(
+      delegate: _PopupPosition(safe, anchor, widget.axis, widget.footnote),
       child: PointerInterceptor(
-        child: Stack(
-          children: [
-            GestureDetector(
-              onTap: widget.onClose,
-              child: IgnorePointer(
-                ignoring: _waitingForFirstMeasurement,
-                child: Opacity(
-                  opacity: _waitingForFirstMeasurement ? 0 : 1,
-                  child: Container(
-                    key: _menuKey,
-                    color: Colors.transparent,
-                    constraints: _menuConstraints,
-                    child: NotificationListener<SizeChangedLayoutNotification>(
-                        onNotification: (_) {
-                          _scheduleRecalculate();
-                          return false;
-                        },
-                        child: SizeChangedLayoutNotifier(
-                            child: AxisFlex(
-                          axis: flipAxis(widget.axis),
-                          reverse: _reverse,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            AxisFlex(
-                              axis: flipAxis(widget.axis),
-                              reverse: _reverse,
-                              children: [
-                                AxisFlex(
-                                  axis: widget.axis,
-                                  children: [
-                                    ExcerptMenu(
-                                      key: ValueKey(_quote.cfi),
-                                      selection: _selection,
-                                      onRangeChanged: _rangeChanged,
-                                      annoCfi: _quote.cfi!,
-                                      annoContent: _quote.selectedText!,
-                                      id: widget.annoId,
-                                      onClose: widget.onClose,
-                                      footnote: widget.footnote,
-                                      decoration: widget.decoration,
-                                      toggleTranslationMenu:
-                                          _toggleTranslationMenu,
-                                      openCompanion: _openCompanion,
-                                      toggleSearchMenu: _toggleSearchMenu,
-                                      onNoteCreated: _handleNoteCreated,
-                                      axis: widget.axis,
-                                      reverse: _reverse,
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                            if (_showTranslationMenu) ...[
-                              const SizedBox.square(dimension: 10),
-                              Flexible(
-                                  child: AxisFlex(
-                                axis: widget.axis,
-                                children: [
-                                  TranslationMenu(
-                                    content: _quote.selectedText!,
-                                    decoration: widget.decoration,
-                                    axis: widget.axis,
-                                    contextText: _selection?.contextText ??
-                                        widget.contextText,
-                                    scope: _selection?.scope,
-                                    initialTab: _tab,
-                                    onAskFollowUp: _openCompanion,
-                                  ),
-                                ],
-                              )),
-                            ],
-                            if (_showSearchMenu) ...[
-                              const SizedBox.square(dimension: 10),
-                              Flexible(
-                                  child: AxisFlex(
-                                axis: widget.axis,
-                                children: [
-                                  SearchMenu(
-                                    query: _searchQuery,
-                                    decoration: widget.decoration,
-                                    axis: widget.axis,
-                                  ),
-                                ],
-                              )),
-                            ],
-                          ],
-                        ))),
-                  ),
-                ),
-              ),
-            ),
-          ],
+        child: Material(
+          key: const ValueKey('selection-card'),
+          color: ink ? Colors.white : colors.surface,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(
+                  color: ink ? Colors.black : colors.outlineVariant)),
+          clipBehavior: Clip.antiAlias,
+          elevation: ink ? 0 : 4,
+          shadowColor: Colors.black.withValues(alpha: .30),
+          child: LayoutBuilder(builder: (context, constraints) {
+            final tools = ExcerptMenu(
+              key: ValueKey(_quote.cfi),
+              selection: _selection,
+              onRangeChanged: (value) {
+                _selection = value;
+                _switch(null);
+              },
+              annoCfi: _quote.cfi!,
+              annoContent: _quote.selectedText!,
+              id: widget.annoId,
+              onClose: widget.onClose,
+              footnote: widget.footnote,
+              mode: _mode,
+              toggleTranslationMenu: _switch,
+              openCompanion: _openCompanion,
+              followUp: () {
+                final answer = _result.currentState?.completedResult;
+                return answer == null
+                    ? null
+                    : () => _openCompanion(answer: answer);
+              },
+              toggleSearchMenu: ({show, query}) =>
+                  _switch(null, search: show == true ? query : null),
+              showRanges: _mode == null && _search == null,
+            );
+            final content = _mode != null
+                ? TranslationMenu(
+                    key: _result,
+                    content: _quote.selectedText!,
+                    contextText: _selection?.contextText ?? widget.contextText,
+                    scope: _selection?.scope,
+                    mode: _mode!,
+                    request: widget.request,
+                    onCollapse: () => _switch(null))
+                : _search != null
+                    ? Row(children: [
+                        SearchMenu(
+                            query: _search!,
+                            decoration: const BoxDecoration(),
+                            axis: Axis.horizontal)
+                      ])
+                    : null;
+            return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ConstrainedBox(
+                      constraints: BoxConstraints(
+                          maxHeight: constraints.maxHeight *
+                              (content == null ? 1 : .50)),
+                      child: SingleChildScrollView(child: tools)),
+                  if (content != null) Flexible(child: content),
+                ]);
+          }),
         ),
       ),
     );
   }
+}
+
+class _PopupPosition extends SingleChildLayoutDelegate {
+  _PopupPosition(this.safe, this.anchor, this.axis, this.footnote);
+  final Rect safe;
+  final Rect anchor;
+  final Axis axis;
+  final bool footnote;
+  // Leave the native selection handle below the last line unobstructed.
+  double get _below => safe.bottom - anchor.bottom - 44;
+  double get _above => anchor.top - safe.top - 26;
+  double get _left => anchor.left - safe.left - 32;
+  double get _right => safe.right - anchor.right - 32;
+  bool get _side => axis == Axis.vertical && math.max(_left, _right) >= 300;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    final available = _side ? math.max(_left, _right) : safe.width - 24;
+    final width = available.clamp(0.0, 384.0);
+    final height = math.max(0.0, safe.height - 24);
+    final space = math.max(_above, _below);
+    // If neither side has room to read, allow overlap but keep the excerpt
+    // accessible in the panel. Keep a fixed side while results stream in.
+    final limit = !_side && space >= 268 ? space : height;
+    return BoxConstraints(
+        maxHeight: math.min(footnote ? 360.0 : 520.0, math.min(height, limit)),
+        minWidth: width,
+        maxWidth: width);
+  }
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final x = _side
+        ? (_left > _right
+            ? anchor.left - childSize.width - 20
+            : anchor.right + 20)
+        : anchor.center.dx - childSize.width / 2;
+    final y = _side
+        ? anchor.center.dy - childSize.height / 2
+        : _below >= _above
+            ? anchor.bottom + 32
+            : anchor.top - childSize.height - 14;
+    return Offset(
+        x.clamp(safe.left + 12,
+            math.max(safe.left + 12, safe.right - childSize.width - 12)),
+        y.clamp(safe.top + 12,
+            math.max(safe.top + 12, safe.bottom - childSize.height - 12)));
+  }
+
+  @override
+  bool shouldRelayout(_PopupPosition old) =>
+      safe != old.safe ||
+      anchor != old.anchor ||
+      axis != old.axis ||
+      footnote != old.footnote;
 }

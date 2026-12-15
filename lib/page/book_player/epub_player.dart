@@ -704,7 +704,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   Future<Map?> adjustSelection(String cfi, String operation) async {
     if (!mounted || !_pageReady) return null;
     final raw = await webViewController.evaluate(
-        'JSON.stringify(reader.view.adjustSelection(${jsonEncode(cfi)}, ${jsonEncode(operation)}))');
+        'JSON.stringify(adjustReaderSelection(${jsonEncode(cfi)}, ${jsonEncode(operation)}))');
     final data = raw is String ? jsonDecode(raw) : raw;
     return mounted && data is Map ? data : null;
   }

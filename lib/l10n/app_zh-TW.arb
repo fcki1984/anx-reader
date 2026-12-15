@@ -1707,5 +1707,10 @@
   "selectionAddPrevious": "加上段",
   "selectionUndo": "復原選取範圍",
   "selectionUnavailable": "此處無法繼續調整選取範圍",
-  "selectionMark": "標記"
+  "selectionMark": "標記",
+  "selectionTranslateFailed": "暫時無法翻譯這段文字。",
+  "selectionExplainFailed": "暫時無法解釋這段文字。",
+  "selectionAudioFailed": "暫時無法播放語音。",
+  "selectionCopyResult": "複製結果",
+  "selectionMeaning": "在這裡的意思"
 }

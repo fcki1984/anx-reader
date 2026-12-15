@@ -1819,5 +1819,10 @@
   "selectionAddPrevious": "加上段",
   "selectionUndo": "撤回选区调整",
   "selectionUnavailable": "此处无法继续调整选区",
-  "selectionMark": "标记"
+  "selectionMark": "标记",
+  "selectionTranslateFailed": "暂时无法翻译这段文字。",
+  "selectionExplainFailed": "暂时无法解释这段文字。",
+  "selectionAudioFailed": "暂时无法播放语音。",
+  "selectionCopyResult": "复制结果",
+  "selectionMeaning": "在这里的意思"
 }

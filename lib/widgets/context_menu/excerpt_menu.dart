@@ -9,8 +9,7 @@ import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/book_share/excerpt_share_service.dart';
-import 'package:anx_reader/widgets/common/axis_flex.dart';
-import 'package:anx_reader/widgets/icon_and_text.dart';
+import 'package:anx_reader/widgets/context_menu/translation_menu.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
@@ -22,15 +21,14 @@ class ExcerptMenu extends StatefulWidget {
   final int? id;
   final Function() onClose;
   final bool footnote;
-  final BoxDecoration decoration;
-  final ValueChanged<String> toggleTranslationMenu;
+  final SelectionMode? mode;
+  final ValueChanged<SelectionMode> toggleTranslationMenu;
   final VoidCallback openCompanion;
   final ReadingSelection? selection;
   final ValueChanged<ReadingSelection> onRangeChanged;
   final void Function({bool? show, String? query}) toggleSearchMenu;
-  final void Function(int noteId) onNoteCreated;
-  final Axis axis;
-  final bool reverse;
+  final VoidCallback? Function()? followUp;
+  final bool showRanges;
 
   const ExcerptMenu({
     super.key,
@@ -39,15 +37,14 @@ class ExcerptMenu extends StatefulWidget {
     this.id,
     required this.onClose,
     required this.footnote,
-    required this.decoration,
+    this.mode,
     required this.toggleTranslationMenu,
     required this.openCompanion,
     required this.selection,
     required this.onRangeChanged,
     required this.toggleSearchMenu,
-    required this.onNoteCreated,
-    required this.axis,
-    required this.reverse,
+    this.followUp,
+    this.showRanges = true,
   });
 
   @override
@@ -133,7 +130,6 @@ class ExcerptMenuState extends State<ExcerptMenu> {
 
     final id = await bookNoteDao.save(bookNote);
     bookNote.setId(id);
-    widget.onNoteCreated(id);
 
     if (mounted) {
       setState(() {
@@ -249,175 +245,185 @@ class ExcerptMenuState extends State<ExcerptMenu> {
     );
   }
 
+  void _more(String choice) {
+    if (choice == 'follow') {
+      widget.followUp?.call()?.call();
+      return;
+    }
+    if (choice == 'share') {
+      final player = epubPlayerKey.currentState;
+      if (player == null) return;
+      ExcerptShareService.showShareExcerpt(
+        context: context,
+        bookTitle: player.book.title,
+        author: player.book.author,
+        excerpt: widget.annoContent,
+        chapter: player.chapterTitle,
+      );
+      widget.onClose();
+      return;
+    }
+    final displayMode = Prefs().searchDisplayMode;
+    final engine = Prefs().selectedSearchEngine;
+    final query = widget.annoContent;
+
+    switch (displayMode) {
+      case SearchDisplayMode.popup:
+        widget.toggleSearchMenu(show: true, query: query);
+        break;
+      case SearchDisplayMode.fullScreen:
+        widget.onClose();
+        launchUrl(
+          Uri.parse(engine.buildUrl(query)),
+          mode: LaunchMode.inAppWebView,
+        );
+        break;
+      case SearchDisplayMode.external:
+        widget.onClose();
+        launchUrl(
+          Uri.parse(engine.buildUrl(query)),
+          mode: LaunchMode.externalApplication,
+        );
+        break;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    Widget annotationMenu = Container(
-      padding: const EdgeInsets.all(6),
-      decoration: widget.decoration,
-      child: AxisFlex(
-        axis: widget.axis,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          iconButton(
-            onPressed: deleteHandler,
-            icon: deleteIcon(),
-          ),
-          for (final type in notesType) typeButton(type.type, type.icon),
-          for (String color in notesColors) colorButton(color),
+    final colors = Theme.of(context).colorScheme;
+    final l = L10n.of(context);
+    final labels = Prefs().showActionLabels;
+    Widget item(IconData icon, String label,
+        {bool active = false, VoidCallback? onTap}) {
+      final foreground = active ? colors.onPrimary : colors.onSurface;
+      return Semantics(
+          selected: active,
+          button: true,
+          child: Tooltip(
+              message: label,
+              excludeFromSemantics: labels,
+              child: Material(
+                color: active ? colors.primary : Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  onTap: onTap,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    padding:
+                        const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+                    child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(icon, size: 22, color: foreground),
+                          if (labels) ...[
+                            const SizedBox(height: 3),
+                            FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(label,
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                        fontSize: 13,
+                                        height: 1.25,
+                                        color: foreground,
+                                        fontWeight: active
+                                            ? FontWeight.w600
+                                            : FontWeight.w500))),
+                          ],
+                        ]),
+                  ),
+                ),
+              )));
+    }
+
+    final actions = [
+      item(Icons.copy_outlined, l.contextMenuCopy, onTap: () {
+        Clipboard.setData(ClipboardData(text: widget.annoContent));
+        AnxToast.show(l.notesPageCopied);
+        widget.onClose();
+      }),
+      if (!widget.footnote && widget.annoCfi.trim().isNotEmpty)
+        item(Icons.edit_note_rounded, l.thoughtWrite, onTap: () {
+          final player = epubPlayerKey.currentState;
+          player?.removeOverlay();
+          player?.openThoughts(widget.annoCfi, widget.annoContent,
+              write: true, selection: widget.selection);
+        }),
+      item(Icons.translate, l.selectionTranslate,
+          active: widget.mode == SelectionMode.translate,
+          onTap: () => widget.toggleTranslationMenu(SelectionMode.translate)),
+      if (EnvVar.enableAIFeature) ...[
+        item(Icons.menu_book_outlined, l.selectionExplain,
+            active: widget.mode == SelectionMode.explain,
+            onTap: () => widget.toggleTranslationMenu(SelectionMode.explain)),
+        item(Icons.chat_bubble_outline, l.navBarAI,
+            onTap: widget.openCompanion),
+      ],
+      if (widget.selection != null)
+        item(Icons.border_color_outlined, l.selectionMark, onTap: () async {
+          if (adjusting) return;
+          setState(() => adjusting = true);
+          try {
+            await onColorSelected(annoColor);
+          } catch (_) {
+            if (mounted) AnxToast.show(l.inlineCompanionSaveFailed);
+          } finally {
+            if (mounted) setState(() => adjusting = false);
+          }
+        }),
+      PopupMenuButton<String>(
+        key: const ValueKey('selection-more'),
+        tooltip: l.more,
+        padding: EdgeInsets.zero,
+        position: PopupMenuPosition.under,
+        onSelected: _more,
+        itemBuilder: (_) => [
+          if (EnvVar.enableAIFeature && widget.followUp?.call() != null)
+            PopupMenuItem(value: 'follow', child: Text(l.selectionAskFollowUp)),
+          PopupMenuItem(value: 'search', child: Text(l.contextMenuSearch)),
+          PopupMenuItem(value: 'share', child: Text(l.contextMenuShare)),
         ],
+        child: item(Icons.more_horiz, l.more),
       ),
-    );
-
-    Widget operatorMenu = IgnorePointer(
-        ignoring: adjusting,
-        child: Container(
-          // width: 48,
-          decoration: widget.decoration,
-          child: AxisFlex(
-            axis: widget.axis,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // copy
-              IconAndText(
-                compact: true,
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: widget.annoContent));
-                  AnxToast.show(L10n.of(context).notesPageCopied);
-                  widget.onClose();
-                },
-                icon: const Icon(EvaIcons.copy),
-                text: L10n.of(context).contextMenuCopy,
-              ),
-              if (!widget.footnote && widget.annoCfi.trim().isNotEmpty)
-                IconAndText(
-                  compact: true,
-                  onTap: () {
-                    final player = epubPlayerKey.currentState;
-                    player?.removeOverlay();
-                    player?.openThoughts(widget.annoCfi, widget.annoContent,
-                        write: true, selection: widget.selection);
-                  },
-                  icon: const Icon(EvaIcons.edit_2_outline),
-                  text: L10n.of(context).thoughtWrite,
-                ),
-              // toggle translation menu
-              IconAndText(
-                compact: true,
-                onTap: () => widget.toggleTranslationMenu('translate'),
-                icon: const Icon(Icons.translate),
-                text: L10n.of(context).contextMenuTranslate,
-              ),
-              if (EnvVar.enableAIFeature)
-                IconAndText(
-                  compact: true,
-                  onTap: () => widget.toggleTranslationMenu('explain'),
-                  icon: const Icon(Icons.menu_book_outlined),
-                  text: L10n.of(context).selectionExplain,
-                ),
-              if (EnvVar.enableAIFeature &&
-                  widget.annoContent.trim().isNotEmpty)
-                IconAndText(
-                  compact: true,
-                  onTap: widget.openCompanion,
-                  icon: const Icon(EvaIcons.message_circle_outline),
-                  text: L10n.of(context).navBarAI,
-                ),
-              PopupMenuButton<String>(
-                tooltip: MaterialLocalizations.of(context).moreButtonTooltip,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 132),
-                itemBuilder: (_) => [
-                  PopupMenuItem(
-                      value: 'search',
-                      child: Text(L10n.of(context).contextMenuSearch)),
-                  PopupMenuItem(
-                      value: 'share',
-                      child: Text(L10n.of(context).contextMenuShare)),
-                ],
-                onSelected: (choice) {
-                  if (choice == 'share') {
-                    final player = epubPlayerKey.currentState;
-                    if (player == null) return;
-                    ExcerptShareService.showShareExcerpt(
-                      context: context,
-                      bookTitle: player.book.title,
-                      author: player.book.author,
-                      excerpt: widget.annoContent,
-                      chapter: player.chapterTitle,
-                    );
-                    widget.onClose();
-                    return;
-                  }
-                  final displayMode = Prefs().searchDisplayMode;
-                  final engine = Prefs().selectedSearchEngine;
-                  final query = widget.annoContent;
-
-                  switch (displayMode) {
-                    case SearchDisplayMode.popup:
-                      widget.toggleSearchMenu(show: true, query: query);
-                      break;
-                    case SearchDisplayMode.fullScreen:
-                      widget.onClose();
-                      launchUrl(
-                        Uri.parse(engine.buildUrl(query)),
-                        mode: LaunchMode.inAppWebView,
-                      );
-                      break;
-                    case SearchDisplayMode.external:
-                      widget.onClose();
-                      launchUrl(
-                        Uri.parse(engine.buildUrl(query)),
-                        mode: LaunchMode.externalApplication,
-                      );
-                      break;
-                  }
-                },
-              ),
-              if (widget.selection != null)
-                IconAndText(
-                  compact: true,
-                  onTap: () => onColorSelected(annoColor),
-                  icon: const Icon(Icons.border_color_outlined),
-                  text: L10n.of(context).selectionMark,
-                ),
-            ],
-          ),
-        ));
-
-    return Expanded(
-      child: AxisFlex(
-        reverse: widget.reverse,
-        axis: flipAxis(widget.axis),
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.start,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AxisFlex(
-            axis: flipAxis(widget.axis),
-            reverse: widget.reverse,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SingleChildScrollView(
-                  scrollDirection: widget.axis, child: operatorMenu),
-              if (!widget.footnote) const SizedBox.square(dimension: 6),
-              if (widget.selection case final selection?)
-                Container(
-                    decoration: widget.decoration,
-                    child: SelectionScopeBar(
-                        value: selection,
-                        axis: widget.axis,
-                        onBusy: (value) => setState(() => adjusting = value),
-                        onChanged: widget.onRangeChanged))
-              else if (!widget.footnote && widget.id != null)
-                SingleChildScrollView(
-                  scrollDirection: widget.axis,
-                  child: annotationMenu,
-                ),
-            ],
-          ),
+    ];
+    return IgnorePointer(
+      ignoring: adjusting,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Padding(
+            padding: const EdgeInsets.all(6),
+            child: Row(children: [
+              for (final action in actions) Expanded(child: action)
+            ])),
+        if (widget.showRanges &&
+            !widget.footnote &&
+            (widget.selection != null || widget.id != null)) ...[
+          Divider(height: 1, color: colors.outlineVariant),
+          ColoredBox(
+              color: colors.surfaceContainerLow,
+              child: SizedBox(
+                  width: double.infinity,
+                  child: Center(
+                      child: widget.selection != null
+                          ? SelectionScopeBar(
+                              value: widget.selection!,
+                              onBusy: (value) =>
+                                  setState(() => adjusting = value),
+                              onChanged: widget.onRangeChanged)
+                          : SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.all(4),
+                              child: Row(children: [
+                                iconButton(
+                                    onPressed: deleteHandler,
+                                    icon: deleteIcon()),
+                                for (final type in notesType)
+                                  typeButton(type.type, type.icon),
+                                for (final color in notesColors)
+                                  colorButton(color),
+                              ]))))),
         ],
-      ),
+      ]),
     );
   }
 }

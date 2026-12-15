@@ -1882,5 +1882,10 @@
   "selectionAddPrevious": "+ Previous",
   "selectionUndo": "Undo selection change",
   "selectionUnavailable": "Cannot adjust the selection here",
-  "selectionMark": "Mark"
+  "selectionMark": "Mark",
+  "selectionTranslateFailed": "Could not translate this selection.",
+  "selectionExplainFailed": "Could not explain this selection.",
+  "selectionAudioFailed": "Could not play audio.",
+  "selectionCopyResult": "Copy result",
+  "selectionMeaning": "Meaning here"
 }

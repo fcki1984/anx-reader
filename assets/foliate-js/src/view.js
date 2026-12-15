@@ -676,7 +676,7 @@ export class View extends HTMLElement {
     return this.#thoughts?.anchors(cfi) ?? []
   }
 
-  adjustSelection(cfi, scope) {
+  adjustSelection(cfi, scope, measure) {
     const { index, anchor } = this.resolveCFI(cfi)
     const page = this.renderer.getContents().find(x => x.index === index)
     if (!page || typeof anchor !== 'function') return null
@@ -687,7 +687,7 @@ export class View extends HTMLElement {
     if (!text) return null
     const next = this.getCFI(index, range)
     const context = sourceSelection(range, 'paragraph')
-    const result = { cfi: next, text, anchors: this.thoughtAnchors(next),
+    const result = { cfi: next, text, pos: measure?.(range), anchors: this.thoughtAnchors(next),
       contextText: context ? sourceQuote(context).slice(0, 2000) : text }
     const selection = doc.getSelection()
     doc.__anxAdjustedRange = range.cloneRange()
