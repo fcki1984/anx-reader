@@ -40,6 +40,7 @@ import 'package:provider/provider.dart' as provider;
 
 import 'book_sources.dart';
 import 'epub_page_curl.dart';
+import 'selection_panes.dart';
 
 /// Builds a valid 3-page PDF 1.4 binary with exact xref offsets:
 /// - Page 1: text layer with wide horizontal margins (tests search & auto-crop)
@@ -485,4 +486,5 @@ void main() {
     debugPrint('EPUB scoped references: PASS');
   });
   registerPageCurlTest();
+  registerSelectionPaneTest();
 }

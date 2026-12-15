@@ -53,7 +53,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(getScenarioEffort(AiScenario.translate), choice.$2);
       expect(getAiRoute(AiScenario.translate), isNull);
-      expect(resolveAiProvider([provider], AiScenario.book)?.reasoningEffort,
+      expect(resolveAiProvider([provider], AiScenario.summary)?.reasoningEffort,
           AiReasoningEffort.high);
       expect(
           resolveAiProvider([provider], AiScenario.translate)?.reasoningEffort,
@@ -61,7 +61,7 @@ void main() {
     }
     await tester.drag(find.byType(ListView), const Offset(0, -1800));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey(AiScenario.embedding)), findsNothing);
+    expect(AiScenario.values.map((s) => s.name), isNot(contains('embedding')));
     expect(find.byKey(const ValueKey('effort-embedding')), findsNothing);
     expect(tester.takeException(), isNull);
   });

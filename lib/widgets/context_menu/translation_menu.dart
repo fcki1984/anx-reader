@@ -2,6 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
+import 'package:anx_reader/service/reading_cache.dart';
+import 'package:anx_reader/service/translate/epub_translation.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
@@ -52,12 +56,14 @@ class TranslationMenu extends StatefulWidget {
   const TranslationMenu(
       {super.key,
       required this.content,
+      this.bookId,
       this.contextText,
       this.scope,
       required this.mode,
       this.request,
       required this.onCollapse});
   final String content;
+  final int? bookId;
   final String? contextText;
   final String? scope;
   final SelectionMode mode;
@@ -70,7 +76,7 @@ class TranslationMenu extends StatefulWidget {
 
 class TranslationMenuState extends State<TranslationMenu> {
   final _runner = CancelableLangchainRunner();
-  final _cache = <Object, String>{};
+  final _cache = <String, String>{};
   Timer? _timer;
   StreamSubscription<String>? _subscription;
   int _revision = 0;
@@ -99,7 +105,8 @@ class TranslationMenuState extends State<TranslationMenu> {
   @override
   void didUpdateWidget(TranslationMenu oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.content != oldWidget.content ||
+    if (widget.bookId != oldWidget.bookId ||
+        widget.content != oldWidget.content ||
         widget.contextText != oldWidget.contextText ||
         widget.scope != oldWidget.scope) {
       _cache.clear();
@@ -122,6 +129,21 @@ class TranslationMenuState extends State<TranslationMenu> {
     super.dispose();
   }
 
+  Future<String?> _bookHash() async {
+    final book = ActiveReaderRegistry.current?.book;
+    final id = widget.bookId;
+    if (book != null && (id == null || id == book.id)) {
+      return cacheBookHash(book);
+    }
+    if (id == null) return null;
+    try {
+      return cacheBookHash(await bookDao.selectBookById(id));
+    } catch (_) {
+      // A detached preview can still use the chosen service without caching.
+      return null;
+    }
+  }
+
   void _request() {
     _cancel();
     final revision = _revision;
@@ -133,7 +155,13 @@ class TranslationMenuState extends State<TranslationMenu> {
     final prefs = Prefs();
     final service = prefs.translateService;
     final from = prefs.translateFrom, to = prefs.translateTo;
-    final key = _translate ? (service, from, to) : SelectionMode.explain;
+    final key = _translate
+        ? readingDigest([
+            'selection',
+            translationProfile(service, from, to),
+            widget.content
+          ])
+        : SelectionMode.explain.name;
     final saved = _cache[key];
     if (saved != null) {
       _complete = _text = saved;
@@ -144,10 +172,25 @@ class TranslationMenuState extends State<TranslationMenu> {
       if (current()) setState(() => _failed = true);
     }
 
-    _timer = Timer(const Duration(milliseconds: 180), () {
+    _timer = Timer(const Duration(milliseconds: 180), () async {
       if (!current()) return;
       try {
         final override = widget.request;
+        final store = ReadingCache.instance;
+        final cacheRevision = store.revision;
+        final book = _translate && override == null && !service.isWebView
+            ? await _bookHash()
+            : null;
+        if (!current()) return;
+        if (book != null) {
+          final hit = await store.read(book, key, null);
+          if (!current()) return;
+          if (hit is String) {
+            setState(() => _cache[key] = _complete = _text = hit);
+            return;
+          }
+        }
+        if (!mounted) return;
         final Stream<String> stream;
         if (override != null) {
           stream = override(widget.mode, widget.content,
@@ -184,6 +227,10 @@ class TranslationMenuState extends State<TranslationMenu> {
               if (!current()) return;
               if (_text.isEmpty) return fail();
               setState(() => _cache[key] = _complete = _text);
+              if (book != null) {
+                unawaited(
+                    store.write(book, key, _text, revision: cacheRevision));
+              }
             });
       } catch (_) {
         fail();
@@ -241,7 +288,9 @@ class TranslationMenuState extends State<TranslationMenu> {
           : () async {
               setState(() => _speaking = true);
               try {
-                await TtsHandler().tts.speakPreview(text);
+                final hash = await _bookHash();
+                if (!mounted) return;
+                await TtsHandler().tts.speakPreview(text, bookHash: hash);
               } catch (_) {
                 if (mounted) {
                   AnxToast.show(L10n.of(context).selectionAudioFailed);

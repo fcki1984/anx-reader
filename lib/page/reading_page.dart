@@ -1,5 +1,7 @@
-import 'package:anx_reader/service/ai/section_summary.dart';
-import 'package:anx_reader/service/ai/ai_history.dart';
+import 'dart:io';
+import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/service/book_player/reference_position.dart';
+import 'package:anx_reader/widgets/reading_page/side_by_side.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'dart:async';
 import 'dart:math' as math;
@@ -17,7 +19,6 @@ import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/models/ai_quick_prompt_chip.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/read_theme.dart';
 import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
@@ -72,6 +73,155 @@ final epubPlayerKey = GlobalKey<EpubPlayerState>();
 
 class ReadingPageState extends ConsumerState<ReadingPage>
     with WidgetsBindingObserver, TickerProviderStateMixin {
+  Book? _reference;
+  var _referenceKey = GlobalKey<EpubPlayerState>();
+  bool _usingReference = false;
+  bool _promoting = false;
+
+  EpubPlayerState? get _activePane =>
+      _usingReference ? _referenceKey.currentState : epubPlayerKey.currentState;
+
+  void mirrorMark(EpubPlayerState source, String command) {
+    if (_reference?.id != _book.id) return;
+    final other = source.widget.reference
+        ? epubPlayerKey.currentState
+        : _referenceKey.currentState;
+    if (other != null && other.ready && source.book.id == other.book.id) {
+      other.webViewController.execute(command);
+    }
+  }
+
+  void _activatePane(bool reference) {
+    if (_usingReference == reference) return;
+    final previous = _activePane;
+    if (previous != null && previous.hasSelection) {
+      previous.removeOverlay();
+      previous.webViewController.execute('clearSelection()');
+    }
+    _usingReference = reference;
+    requestReaderFocus();
+  }
+
+  Future<void> _compare() async {
+    hideBottomBar();
+    final selected = await chooseReference(context, _book);
+    if (!mounted || selected == null || _reference?.id == selected.id) return;
+    if (!await File(selected.fileFullPath).exists()) {
+      if (mounted) AnxToast.show(L10n.of(context).readerReferenceMissing);
+      return;
+    }
+    if (!mounted) return;
+    final same = selected.id == _book.id;
+    final initial = ReferencePosition.read(selected) ??
+        (same ? epubPlayerKey.currentState?.cfi : null);
+    _activatePane(true);
+    setState(() {
+      _aiChat = null;
+      _referenceKey = GlobalKey<EpubPlayerState>();
+      _reference = selected.copyWith(lastReadPosition: initial);
+    });
+  }
+
+  void _endCompare() {
+    _activatePane(false);
+    setState(() => _reference = null);
+  }
+
+  Future<void> _continueHere() async {
+    final pane = _referenceKey.currentState;
+    if (pane == null || !pane.ready || pane.cfi.isEmpty || _promoting) return;
+    final at = pane.cfi;
+    if (pane.book.id == _book.id && widget.cfi == null) {
+      _endCompare();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) epubPlayerKey.currentState?.goToCfi(at);
+      });
+      return;
+    }
+    _promoting = true;
+    try {
+      final current = await bookDao.selectBookById(pane.book.id);
+      if (!mounted || !pane.mounted) return;
+      if (current.isDeleted ||
+          current.filePath != pane.book.filePath ||
+          current.md5 != pane.book.md5 ||
+          !File(current.fileFullPath).existsSync()) {
+        AnxToast.show(L10n.of(context).readerReferenceMissing);
+        return;
+      }
+      Navigator.pop(
+          context,
+          current.copyWith(
+              lastReadPosition: at, readingPercentage: pane.percentage));
+    } catch (_) {
+      if (mounted) AnxToast.show(L10n.of(context).readerReferenceMissing);
+    } finally {
+      _promoting = false;
+    }
+  }
+
+  Future<void> _referenceToc() async {
+    final pane = _referenceKey.currentState;
+    if (pane == null || !pane.ready) return;
+    final item =
+        await chooseReferenceChapter(context, pane.paneToc, pane.chapterHref);
+    if (item != null && pane.mounted) pane.goToHref(item.href);
+  }
+
+  Future<void> _referenceSearch() async {
+    final pane = _referenceKey.currentState;
+    if (pane == null || !pane.ready) return;
+    await showBookLookup(context, pane.book, allowQuote: false,
+        onOpen: (passage) async {
+      if (!pane.mounted) return;
+      final found = await pane.showBookPassage(passage);
+      if (!found && mounted) {
+        AnxToast.show(L10n.of(context).bookPassageUnavailable);
+      }
+    });
+  }
+
+  Widget _panes(Widget primary) {
+    final reference = _reference;
+    final pane = _referenceKey.currentState;
+    final ready = pane?.ready == true;
+    return ReadingPanes(
+      primary: primary,
+      onPrimary: () => _activatePane(false),
+      onReference: () => _activatePane(true),
+      reference: reference == null
+          ? null
+          : EpubPlayer(
+              key: _referenceKey,
+              book: reference,
+              reference: true,
+              cfi: reference.lastReadPosition,
+              initialThemes: widget.initialThemes,
+              onReferenceMoved: (at) => ReferencePosition.save(reference, at),
+              showOrHideAppBarAndBottomBar: (bool show) {
+                if (show) _referenceToc();
+              },
+              onLoadEnd: updateState,
+              updateParent: updateState,
+            ),
+      toolbar: reference == null
+          ? null
+          : ReferenceToolbar(
+              title: reference.id == _book.id &&
+                      (pane?.chapterTitle.isNotEmpty ?? false)
+                  ? pane!.chapterTitle
+                  : reference.title,
+              onToc: ready && pane!.paneToc.isNotEmpty ? _referenceToc : null,
+              onSearch: ready && BookIndex.supports(reference)
+                  ? _referenceSearch
+                  : null,
+              onContinue: ready && pane!.cfi.isNotEmpty ? _continueHere : null,
+              onClose: _endCompare,
+              onChange: _compare,
+            ),
+    );
+  }
+
   static const empty = SizedBox.shrink();
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   late Book _book;
@@ -276,6 +426,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
 
   KeyEventResult _handleReaderKeyEvent(FocusNode node, KeyEvent event,
       {bool requireFocus = true}) {
+    if (ModalRoute.of(context)?.isCurrent != true)
+      return KeyEventResult.ignored;
     if (requireFocus && !_readerFocusNode.hasFocus) {
       return KeyEventResult.ignored;
     }
@@ -291,14 +443,14 @@ class ReadingPageState extends ConsumerState<ReadingPage>
         logicalKey == LogicalKeyboardKey.pageDown ||
         logicalKey == LogicalKeyboardKey.space) {
       // Clear any active text selection so keys turn pages instead of panning (#966).
-      epubPlayerKey.currentState?.nextPage();
+      _activePane?.nextPage();
       return KeyEventResult.handled;
     }
 
     if (logicalKey == LogicalKeyboardKey.arrowLeft ||
         logicalKey == LogicalKeyboardKey.arrowUp ||
         logicalKey == LogicalKeyboardKey.pageUp) {
-      epubPlayerKey.currentState?.prevPage();
+      _activePane?.prevPage();
       return KeyEventResult.handled;
     }
 
@@ -311,32 +463,32 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     if (Prefs().keyboardShortcutTurnPage) {
       final isControlPressed = HardwareKeyboard.instance.isControlPressed;
       if (isControlPressed && logicalKey == LogicalKeyboardKey.bracketLeft) {
-        epubPlayerKey.currentState?.prevPage();
+        _activePane?.prevPage();
         return KeyEventResult.handled;
       }
       if (isControlPressed && logicalKey == LogicalKeyboardKey.bracketRight) {
-        epubPlayerKey.currentState?.nextPage();
+        _activePane?.nextPage();
         return KeyEventResult.handled;
       }
       final bool isSimulatedCtrlLeft = event.character == '\u001b';
       final bool isSimulatedCtrlRight = event.character == '\u001d';
       if (isSimulatedCtrlLeft) {
-        epubPlayerKey.currentState?.prevPage();
+        _activePane?.prevPage();
         return KeyEventResult.handled;
       }
       if (isSimulatedCtrlRight) {
-        epubPlayerKey.currentState?.nextPage();
+        _activePane?.nextPage();
         return KeyEventResult.handled;
       }
     }
 
     if (Prefs().volumeKeyTurnPage) {
       if (event.physicalKey == PhysicalKeyboardKey.audioVolumeUp) {
-        epubPlayerKey.currentState?.prevPage();
+        _activePane?.prevPage();
         return KeyEventResult.handled;
       }
       if (event.physicalKey == PhysicalKeyboardKey.audioVolumeDown) {
-        epubPlayerKey.currentState?.nextPage();
+        _activePane?.nextPage();
         return KeyEventResult.handled;
       }
     }
@@ -582,7 +734,6 @@ class ReadingPageState extends ConsumerState<ReadingPage>
             bookTitle: _book.title,
             key: aiChatKey,
             readerBook: _book,
-            currentLocator: () => epubPlayerKey.currentState?.cfi,
             onOpenPassage: (passage) {
               setState(() => _aiChat = null);
               _openBookSource(passage);
@@ -602,23 +753,10 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   Future<void> showAiChat({
-    SectionSummary? summary,
-    AiChatHistoryEntry? summaryEntry,
-    bool chapterPrompt = false,
-    bool openDiscussions = false,
     String? content,
     AiReadingQuoteContext? quoteContext,
     bool sendImmediate = false,
   }) async {
-    if ((summary != null || summaryEntry != null) &&
-        aiChatKey.currentState != null) {
-      await aiChatKey.currentState!.openSummary(summary, summaryEntry);
-      return;
-    }
-    if (chapterPrompt && aiChatKey.currentState != null && content != null) {
-      aiChatKey.currentState!.insertChapterPrompt(content);
-      return;
-    }
     List<AiQuickPromptChip> quickPrompts = _getAiQuickPromptChips();
 
     // Determine display mode
@@ -642,7 +780,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
         break;
     }
 
-    if (shouldShowAsPopup) {
+    if (shouldShowAsPopup || _reference != null) {
       showModalBottomSheet(
           context: navigatorKey.currentContext!,
           isScrollControlled: true,
@@ -660,17 +798,12 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                       bookId: _book.id,
                       bookTitle: _book.title,
                       key: aiChatKey,
-                      initialSummary: summary,
-                      summaryEntry: summaryEntry,
-                      openDiscussions: openDiscussions,
                       readerBook: _book,
-                      currentLocator: () => epubPlayerKey.currentState?.cfi,
                       onOpenPassage: (passage) {
                         Navigator.pop(context);
                         _openBookSource(passage);
                       },
                       initialMessage: content,
-                      chapterPrompt: chapterPrompt,
                       initialQuoteContext: quoteContext,
                       sendImmediate: sendImmediate,
                       quickPromptChips: quickPrompts,
@@ -692,17 +825,12 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                 bookId: _book.id,
                 bookTitle: _book.title,
                 key: aiChatKey,
-                initialSummary: summary,
-                summaryEntry: summaryEntry,
-                openDiscussions: openDiscussions,
                 readerBook: _book,
-                currentLocator: () => epubPlayerKey.currentState?.cfi,
                 onOpenPassage: (passage) {
                   setState(() => _aiChat = null);
                   _openBookSource(passage);
                 },
                 initialMessage: content,
-                chapterPrompt: chapterPrompt,
                 initialQuoteContext: quoteContext,
                 sendImmediate: sendImmediate,
                 quickPromptChips: quickPrompts,
@@ -720,15 +848,9 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     }
   }
 
-  Future<void> findInBook({ReadingComparison? comparison}) async {
-    final quote = await showBookLookup(context, _book,
-        comparison: comparison, onOpen: _openBookSource);
+  Future<void> findInBook() async {
+    final quote = await showBookLookup(context, _book, onOpen: _openBookSource);
     if (mounted && quote != null) await showAiChat(quoteContext: quote);
-  }
-
-  void openReadingQuestion(BookNote note) {
-    hideBottomBar();
-    epubPlayerKey.currentState?.goToCfi(note.cfi);
   }
 
   Future<void> _openBookSource(BookPassage passage) async {
@@ -742,7 +864,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   void updateState() {
     if (mounted) {
       setState(() {
-        bookmarkExists = epubPlayerKey.currentState!.bookmarkExists;
+        bookmarkExists = epubPlayerKey.currentState?.bookmarkExists ?? false;
       });
     }
   }
@@ -905,6 +1027,11 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                         switch (action) {
                           case 'find':
                             findInBook();
+                          case 'compare':
+                            _compare();
+                          case 'focus':
+                            hideBottomBar();
+                            player?.toggleReadingFocus();
                           case 'copy':
                             _copyChapter();
                           case 'bookmark':
@@ -930,6 +1057,24 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                               child: ListTile(
                                   leading: bookmarkIcon,
                                   title: Text(l.readingPageBookmark))),
+                        if (_book.filePath.toLowerCase().endsWith('.epub')) ...[
+                          PopupMenuItem(
+                              value: 'compare',
+                              child: ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  leading:
+                                      const Icon(Icons.view_agenda_outlined),
+                                  title: Text(l.readerCompare))),
+                          PopupMenuItem(
+                              value: 'focus',
+                              child: ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: const Icon(
+                                      Icons.center_focus_strong_outlined),
+                                  title: Text(player?.focusedReading == true
+                                      ? l.readerStopFocus
+                                      : l.readerFocus))),
+                        ],
                         PopupMenuItem(
                             value: 'copy',
                             child: Text(l.readingPageCopyChapterContent)),
@@ -1065,7 +1210,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                             onKeyEvent: _handleReaderKeyEvent,
                             child: Stack(
                               children: [
-                                EpubPlayer(
+                                Positioned.fill(
+                                    child: _panes(EpubPlayer(
                                   key: epubPlayerKey,
                                   book: _book,
                                   cfi: widget.cfi,
@@ -1074,7 +1220,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                                   onLoadEnd: onLoadEnd,
                                   initialThemes: widget.initialThemes,
                                   updateParent: updateState,
-                                ),
+                                ))),
                                 if (_isResizingAiChat)
                                   SizedBox.expand(
                                     child: Container(

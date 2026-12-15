@@ -8,6 +8,9 @@ import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/ai/topic_record.dart';
+import 'package:anx_reader/service/book_index/book_memory.dart';
+import 'package:anx_reader/widgets/ai/topic_records.dart';
 import 'package:anx_reader/service/ai/conversation_title.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
@@ -105,7 +108,9 @@ class ConversationBooks {
   }
 }
 
-enum _View { recent, summaries, byBook, pinned, archived }
+enum _View { recent, byBook, pinned, archived }
+
+enum _GlobalAction { topics, savedSummaries, clear }
 
 enum _Action { pin, archive, rename, generate, copy, export, delete }
 
@@ -118,12 +123,10 @@ class ConversationDrawer extends ConsumerStatefulWidget {
     required this.onClear,
     this.bookId,
     this.bookTitle,
-    this.initialWithSources = false,
   });
 
   final int? bookId;
   final String? bookTitle;
-  final bool initialWithSources;
   final Future<void> Function(AiChatHistoryEntry) onOpen;
   final VoidCallback? onNewTopic;
   final Future<void> Function(AiChatHistoryEntry) onDelete;
@@ -138,15 +141,6 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
   final _generating = <String>{};
   final _expanded = <String>{};
   _View _view = _View.recent;
-  late bool _withSources = widget.initialWithSources;
-
-  @override
-  void didUpdateWidget(covariant ConversationDrawer oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.initialWithSources != oldWidget.initialWithSources) {
-      _withSources = widget.initialWithSources;
-    }
-  }
 
   late Future<List<AiChatHistoryEntry>> _pending =
       AiHistoryStore.readPendingReviews();
@@ -196,6 +190,57 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     }
   }
 
+  late Future<({bool topics, bool summaries})> _legacy = _checkLegacy();
+
+  Future<({bool topics, bool summaries})> _checkLegacy() async => (
+        topics: await TopicRecordStore.hasRecords().catchError((_) => false),
+        summaries: await BookMemory.instance
+            .hasSavedSummaries()
+            .catchError((_) => false),
+      );
+
+  Future<void> _showSavedSummaries(ConversationBooks? catalog) async {
+    final l = L10n.of(context);
+    try {
+      final entries = await BookMemory.instance.savedSummaries();
+      if (!mounted) return;
+      await showModalBottomSheet<void>(
+          context: context,
+          useSafeArea: true,
+          isScrollControlled: true,
+          builder: (ctx) => SafeArea(
+                  child: FractionallySizedBox(
+                heightFactor: .82,
+                child: Column(children: [
+                  ListTile(
+                      title: Text(l.bookFromMemory),
+                      trailing: const CloseButton()),
+                  Expanded(
+                      child: ListView.separated(
+                          padding: const EdgeInsets.all(16),
+                          itemCount: entries.length,
+                          separatorBuilder: (_, __) =>
+                              const Divider(height: 32),
+                          itemBuilder: (_, i) {
+                            final item = entries[i];
+                            final book = catalog?._byKey['md5:${item.bookKey}'];
+                            return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(book?.title ?? l.aiHistoryUnlinked,
+                                      style:
+                                          Theme.of(ctx).textTheme.titleMedium),
+                                  const SizedBox(height: 6),
+                                  SelectableText(item.text),
+                                ]);
+                          })),
+                ]),
+              )));
+    } catch (_) {
+      if (mounted) AnxToast.show(l.commonFailed);
+    }
+  }
+
   bool _opening = false;
 
   @override
@@ -217,10 +262,9 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     final history = ref.watch(aiHistoryProvider);
     final views = {
       _View.recent: l10n.aiHistoryRecent,
-      if (scoped) _View.summaries: l10n.aiSummaryTab,
       if (!scoped) _View.byBook: l10n.aiHistoryByBook,
       _View.pinned: l10n.aiHistoryPinned,
-      _View.archived: l10n.aiHistoryArchived,
+      if (!scoped) _View.archived: l10n.aiHistoryArchived,
     };
 
     return SafeArea(
@@ -246,19 +290,48 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                   label: Text(l10n.aiHistoryNewTopic),
                 ),
                 if (!scoped)
-                  PopupMenuButton(
-                    itemBuilder: (_) => [
-                      PopupMenuItem(
-                        value: true,
-                        child: Text(l10n.aiHistoryDeleteAll),
-                      ),
-                    ],
-                    onSelected: (_) async {
-                      if (await _confirm(l10n.aiHistoryDeleteAll,
-                          l10n.aiHistoryDeleteAllPrompt)) {
-                        await widget.onClear();
-                      }
-                    },
+                  FutureBuilder(
+                    future: _legacy,
+                    builder: (_, legacy) => PopupMenuButton<_GlobalAction>(
+                      itemBuilder: (_) => [
+                        if (legacy.data?.topics == true)
+                          PopupMenuItem(
+                            value: _GlobalAction.topics,
+                            child: Text(l10n.topicRecords),
+                          ),
+                        if (legacy.data?.summaries == true)
+                          PopupMenuItem(
+                            value: _GlobalAction.savedSummaries,
+                            child: Text(l10n.bookFromMemory),
+                          ),
+                        PopupMenuItem(
+                          value: _GlobalAction.clear,
+                          child: Text(l10n.aiHistoryDeleteAll),
+                        ),
+                      ],
+                      onSelected: (action) async {
+                        switch (action) {
+                          case _GlobalAction.topics:
+                            await showModalBottomSheet<void>(
+                              context: context,
+                              isScrollControlled: true,
+                              useSafeArea: true,
+                              builder: (_) => TopicRecordsSheet(
+                                  history: history.valueOrNull ?? const []),
+                            );
+                            if (mounted) {
+                              setState(() => _legacy = _checkLegacy());
+                            }
+                          case _GlobalAction.savedSummaries:
+                            await _showSavedSummaries(books.valueOrNull);
+                          case _GlobalAction.clear:
+                            if (await _confirm(l10n.aiHistoryDeleteAll,
+                                l10n.aiHistoryDeleteAllPrompt)) {
+                              await widget.onClear();
+                            }
+                        }
+                      },
+                    ),
                   ),
               ],
             ),
@@ -301,15 +374,6 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  if (scoped)
-                    FilterChip(
-                      selected: _withSources,
-                      label: Text(l10n.discussionsWithSources),
-                      onSelected: (v) => setState(() {
-                        _withSources = v;
-                        if (v && _view == _View.summaries) _view = _View.recent;
-                      }),
-                    ),
                   for (final view in views.entries)
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -320,7 +384,6 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                         showCheckmark: false,
                         onSelected: (_) => setState(() {
                           _view = view.key;
-                          if (_view == _View.summaries) _withSources = false;
                         }),
                       ),
                     ),
@@ -356,8 +419,6 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
       if (widget.bookId != null && books?.resolve(entry)?.id != widget.bookId) {
         return false;
       }
-      if (_withSources && entry.evidence.isEmpty) return false;
-      if (_view == _View.summaries && !entry.isChapterSummary) return false;
       if (_view == _View.pinned && !entry.pinned) return false;
       if (entry.archived != (_view == _View.archived)) return false;
       return query.isEmpty ||
@@ -377,11 +438,6 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
       );
     }
     filtered.sort((a, b) {
-      if (_view == _View.summaries) {
-        final byOrder = (a.summaryOrder ?? 0x7fffffff)
-            .compareTo(b.summaryOrder ?? 0x7fffffff);
-        return byOrder != 0 ? byOrder : b.createdAt.compareTo(a.createdAt);
-      }
       if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
       return b.updatedAt.compareTo(a.updatedAt);
     });
@@ -491,8 +547,9 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     );
     final menu = {
       _Action.pin: entry.pinned ? l10n.aiHistoryUnpin : l10n.aiHistoryPin,
-      _Action.archive:
-          entry.archived ? l10n.aiHistoryUnarchive : l10n.aiHistoryArchive,
+      if (widget.bookId == null)
+        _Action.archive:
+            entry.archived ? l10n.aiHistoryUnarchive : l10n.aiHistoryArchive,
       _Action.rename: l10n.aiHistoryRename,
       if (entry.customTitle == null && !_generating.contains(entry.id))
         _Action.generate: l10n.aiHistoryGenerate,
@@ -561,13 +618,10 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                               ?.copyWith(color: theme.colorScheme.primary)),
                     if (widget.bookId == null)
                       Text(
-                          [
-                            bookTitle ??
-                                (entry.bookKey == null && entry.bookId == null
-                                    ? l10n.aiHistoryGeneral
-                                    : l10n.aiHistoryUnlinked),
-                            if (entry.isChapterSummary) l10n.aiSummaryTab
-                          ].join(' · '),
+                          bookTitle ??
+                              (entry.bookKey == null && entry.bookId == null
+                                  ? l10n.aiHistoryGeneral
+                                  : l10n.aiHistoryUnlinked),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelMedium

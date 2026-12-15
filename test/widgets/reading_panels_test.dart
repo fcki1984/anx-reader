@@ -1,10 +1,8 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
-import 'package:anx_reader/widgets/ai/inline_companion.dart';
 import 'package:anx_reader/widgets/context_menu/translation_menu.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:anx_reader/widgets/reading_page/translation_button.dart';
@@ -103,39 +101,5 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ReaderPanel), findsNothing);
     expect(session.running, isFalse);
-  });
-
-  testWidgets(
-      'Follow-up stays visible with long answers, landscape and keyboard',
-      (tester) async {
-    await phone(
-        tester,
-        ReaderPanel(
-            child: InlineCompanion(
-          book: Book.mock(),
-          quote: const AiReadingQuoteContext(
-              bookId: 1,
-              bookTitle: 'Demo',
-              selectedText: 'Excerpt',
-              cfi: 'cfi'),
-          onExpand: (_) {},
-          onClose: () {},
-          allowMemory: true,
-          loadNearby: () async => [],
-          generate: (_) => Stream.value('Answer ' * 500),
-        )));
-    final field = find.byType(TextField);
-    await tester.enterText(field, 'Why?');
-    await tester.testTextInput.receiveAction(TextInputAction.send);
-    await tester.pumpAndSettle();
-    expect(find.byType(SelectableText), findsOneWidget);
-    expect(tester.getBottomLeft(field).dy, lessThanOrEqualTo(680));
-    await tester.enterText(field, 'Follow up');
-    tester.view.physicalSize = const Size(640, 320);
-    tester.view.viewInsets = const FakeViewPadding(bottom: 218);
-    await tester.pumpAndSettle();
-    expect(tester.getBottomLeft(field).dy, lessThanOrEqualTo(102));
-    expect(find.text('Follow up'), findsOneWidget);
-    expect(tester.takeException(), isNull);
   });
 }

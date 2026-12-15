@@ -1,8 +1,4 @@
-import 'package:anx_reader/providers/book_toc.dart';
-import 'package:anx_reader/page/reading_page.dart' show epubPlayerKey;
 import 'package:anx_reader/widgets/ai/personal_memory_page.dart';
-import 'package:anx_reader/service/ai/section_summary.dart';
-import 'package:anx_reader/widgets/ai/chapter_summary.dart';
 import 'package:anx_reader/widgets/ai/reading_skill_dialog.dart';
 import 'package:anx_reader/widgets/ai/reading_memory_dialog.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
@@ -20,8 +16,6 @@ import 'package:anx_reader/service/ai/conversation_compaction.dart';
 import 'package:anx_reader/widgets/ai/chat_compaction_dialog.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
-import 'package:anx_reader/page/thematic_reading_page.dart';
-import 'package:anx_reader/service/ai/topic_record.dart';
 import 'package:anx_reader/models/ai_quick_prompt_chip.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
@@ -58,18 +52,12 @@ class AiChatStream extends ConsumerStatefulWidget {
   const AiChatStream({
     super.key,
     this.showBackButton = false,
-    this.showThematicReading = false,
     this.readerBook,
-    this.openDiscussions = false,
-    this.currentLocator,
     this.onOpenPassage,
     this.bookId,
     this.bookTitle,
     this.initialMessage,
-    this.initialSummary,
-    this.summaryEntry,
     this.initialTask,
-    this.chapterPrompt = false,
     this.initialImageBytes,
     this.initialQuoteContext,
     this.sendImmediate = false,
@@ -80,17 +68,11 @@ class AiChatStream extends ConsumerStatefulWidget {
 
   final Book? readerBook;
   final bool showBackButton;
-  final bool showThematicReading;
-  final bool openDiscussions;
-  final String? Function()? currentLocator;
   final ValueChanged<BookPassage>? onOpenPassage;
   final int? bookId;
   final String? bookTitle;
   final String? initialMessage;
-  final SectionSummary? initialSummary;
-  final AiChatHistoryEntry? summaryEntry;
   final AiScenario? initialTask;
-  final bool chapterPrompt;
   final Uint8List? initialImageBytes;
   final AiReadingQuoteContext? initialQuoteContext;
   final bool sendImmediate;
@@ -128,13 +110,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     return id == null
         ? null
         : ref.read(aiHistoryProvider.notifier).findById(id);
-  }
-
-  bool _withSources = false;
-  void showDiscussions() {
-    if (!mounted) return;
-    setState(() => _withSources = true);
-    if (!_opening) _scaffoldKey.currentState?.openDrawer();
   }
 
   Future<void> resumeBookChat() async {
@@ -207,10 +182,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         'prompt': L10n.of(context).aiQuickPromptOpinionText,
       },
       {
-        'label': L10n.of(context).aiQuickPromptSummary,
-        'prompt': L10n.of(context).aiQuickPromptSummaryText,
-      },
-      {
         'label': L10n.of(context).aiQuickPromptAnalyze,
         'prompt': L10n.of(context).aiQuickPromptAnalyzeText,
       },
@@ -245,9 +216,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         : null;
     _pendingImageBytes =
         widget.initialImageBytes ?? widget.initialQuoteContext?.imageBytes;
-    if (widget.chapterPrompt) _templateScenario = AiScenario.summary;
     inputController.text = widget.initialMessage ?? '';
-    _withSources = widget.openDiscussions;
     _opening = _scopeBookId != null || _quoteContext != null;
 
     if (_opening || widget.sendImmediate) {
@@ -262,36 +231,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     _scrollToBottom(force: true);
   }
 
-  Future<void> openSummary(
-      SectionSummary? request, AiChatHistoryEntry? entry) async {
-    await ref.read(aiChatProvider.future);
-    if (!mounted) return;
-    final chat = ref.read(aiChatProvider.notifier);
-    setState(() {
-      _opening = false;
-      _resetComposer();
-    });
-    if (entry != null) {
-      final loaded = await AiHistoryStore.hydrateEntry(entry);
-      if (!mounted ||
-          ref.read(aiHistoryProvider.notifier).findById(entry.id) == null)
-        return;
-      chat.loadHistoryEntry(loaded);
-    } else if (request != null) {
-      chat.clear();
-      _sendMessage(
-          overrideMessage:
-              L10n.of(context).aiSummaryRequest(request.target.title),
-          scenario: AiScenario.summary,
-          summary: request);
-    }
-    _scrollToBottom(force: true);
-  }
-
   Future<void> _openConversation() async {
-    if (widget.initialSummary != null || widget.summaryEntry != null) {
-      return openSummary(widget.initialSummary, widget.summaryEntry);
-    }
     final id = _scopeBookId;
     await ref.read(aiChatProvider.future);
     if (!mounted) return;
@@ -340,11 +280,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       if (mounted) setState(() => _opening = false);
     }
     if (!mounted) return;
-    if (_withSources) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _withSources) _scaffoldKey.currentState?.openDrawer();
-      });
-    }
     if (widget.sendImmediate) _sendMessage();
     _scrollToBottom(force: true);
   }
@@ -458,7 +393,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   // ==================== Sending & Contextual Actions ====================
 
   void _sendMessage({
-    SectionSummary? summary,
     List<ChatMessage>? regenerateHistory,
     bool organizeCurrentNotes = false,
     String? overrideMessage,
@@ -483,11 +417,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
     final chat = ref.read(aiChatProvider.notifier);
     final effectiveScenario = chat.scenarioFor(
-      summary != null
-          ? AiScenario.summary
-          : isRegenerate
-              ? chat.lastScenario
-              : (_templateScenario ?? scenario),
+      isRegenerate ? chat.lastScenario : (_templateScenario ?? scenario),
       hasImage: pendingImage?.isNotEmpty == true,
     );
     final provider = resolveAiProvider(
@@ -544,7 +474,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       appRef,
       isRegenerate,
       scenario: effectiveScenario,
-      summary: summary,
       organizeCurrentNotes: digest,
       allowCompaction: true,
       memoryBook: widget.readerBook ?? linkedBook,
@@ -580,12 +509,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             Text(error is StateError ? l.aiSessionChooseModel : l.commonFailed),
       ));
     }));
-  }
-
-  void insertChapterPrompt(String prompt) {
-    if (!mounted || _isStreaming) return;
-    _clearMessage();
-    setState(() => _useQuickPrompt(prompt, scenario: AiScenario.summary));
   }
 
   void _useQuickPrompt(
@@ -688,29 +611,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       return;
     }
 
-    final entry = _activeHistory;
-    if (entry != null && entry.isChapterSummary && messages.length == 2) {
-      final book = widget.readerBook ??
-          ref.read(conversationBooksProvider).valueOrNull?.resolve(entry);
-      final target =
-          book == null ? null : ChapterTarget.fromEntry(entry, book.title);
-      if (book == null || target == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(L10n.of(context).aiSummaryMissing)));
-        return;
-      }
-      final request = await prepareChapterSummary(context, book, target);
-      if (!mounted ||
-          request == null ||
-          _activeHistory?.id != entry.id ||
-          _isStreaming) return;
-      _sendMessage(
-          overrideMessage: chatMessageDisplayContent(messages.first),
-          summary: request,
-          regenerateHistory: const [],
-          applyQuoteEnvelope: false);
-      return;
-    }
     for (int i = messages.length - 1; i >= 0; i--) {
       final message = messages[i];
       if (message is HumanChatMessage) {
@@ -924,43 +824,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                       onTap: () => Navigator.pop(ctx, chip)),
               ]));
       if (mounted && choice != null) {
-        if (book != null &&
-            choice.scenario == AiScenario.summary &&
-            choice.label == l.settingsAiPromptSummaryTheChapter) {
-          final player = epubPlayerKey.currentState;
-          if (player != null &&
-              player.book.id == book.id &&
-              book.filePath.toLowerCase().endsWith('.epub')) {
-            final targets = ChapterTarget.fromToc(ref.read(bookTocProvider));
-            final match = targets.entries
-                .where((e) => e.key.href == player.chapterHref)
-                .firstOrNull
-                ?.value;
-            if (match != null) {
-              final saved = ref
-                  .read(aiHistoryProvider)
-                  .valueOrNull
-                  ?.where((e) =>
-                      e.summaryNode == match.key &&
-                      ConversationBooks([book]).resolve(e) != null)
-                  .firstOrNull;
-              if (saved != null) {
-                await openSummary(null, saved);
-                return;
-              }
-              if (!mounted) return;
-              final request =
-                  await prepareChapterSummary(this.context, book, match);
-              if (mounted && request != null) await openSummary(request, null);
-              return;
-            }
-          }
-          if (await reviewSavedSummary(
-              this.context, book, widget.currentLocator?.call())) return;
-        }
-        if (!mounted) return;
         setState(() {});
-        if (choice.scenario == AiScenario.summary) _clearMessage();
         _useQuickPrompt(choice.prompt,
             scenario: choice.scenario,
             organizeCurrentNotes: choice.organizeCurrentNotes);
@@ -1374,22 +1238,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           onPressed: () => _scaffoldKey.currentState?.openDrawer(),
         ),
         actions: [
-          if (widget.showThematicReading)
-            TextButton.icon(
-              icon: const Icon(Icons.library_books_outlined, size: 19),
-              label: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 92),
-                child: Text(l10n.topicRead,
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
-              ),
-              onPressed: _isStreaming
-                  ? null
-                  : () => Navigator.of(context, rootNavigator: true).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const ThematicReadingPage(),
-                        ),
-                      ),
-            ),
           IconButton(
             icon: const Icon(Icons.edit_document),
             tooltip: l10n.aiHistoryNewTopic,
@@ -1404,12 +1252,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           if (widget.trailing != null) ...widget.trailing!,
         ],
       ),
-      onDrawerChanged: (open) {
-        if (!open && _withSources) setState(() => _withSources = false);
-      },
       drawer: Drawer(
         child: ConversationDrawer(
-          initialWithSources: _withSources,
           bookId: _scopeBookId,
           bookTitle: _scopeBookTitle,
           onOpen: _handleHistoryTap,
@@ -1613,6 +1457,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final isLastAssistant = !isUser &&
         (identical(message, lastAssistantMessage) ||
             index == allMessages.length - 1);
+    // The source text for a legacy generated summary was never saved with
+    // the conversation. Replaying only its short request would lose context.
+    final canRegenerate =
+        isLastAssistant && !(index == 1 && saved?.isChapterSummary == true);
 
     return Padding(
       padding: EdgeInsets.only(
@@ -1690,17 +1538,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                               return catalog.resolve(saved);
                             },
                             onOpen: widget.onOpenPassage),
-                        if (index == 1 && !_isStreaming)
-                          if (TopicRecord.fromChat(saved) case final record?)
-                            TextButton.icon(
-                              icon: const Icon(Icons.library_books_outlined),
-                              label: Text(L10n.of(context).topicContinue),
-                              onPressed: () =>
-                                  Navigator.of(context, rootNavigator: true)
-                                      .push(MaterialPageRoute<void>(
-                                          builder: (_) => ThematicReadingPage(
-                                              record: record, fromChat: true))),
-                            ),
                       ],
                       if (isUser && !_isStreaming)
                         Wrap(alignment: WrapAlignment.end, children: [
@@ -1760,7 +1597,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                               icon: const Icon(Icons.bookmark_add_outlined,
                                   size: 19),
                             ),
-                            if (isLastAssistant)
+                            if (canRegenerate)
                               IconButton(
                                 tooltip: l10n.aiRegenerate,
                                 visualDensity: VisualDensity.compact,
@@ -1808,7 +1645,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                                 PopupMenuItem(
                                     value: 'save',
                                     child: Text(l10n.aiSaveToNote)),
-                                if (isLastAssistant)
+                                if (canRegenerate)
                                   PopupMenuItem(
                                       value: 'regenerate',
                                       child: Text(l10n.aiRegenerate)),

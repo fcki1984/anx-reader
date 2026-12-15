@@ -1,7 +1,6 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/book_index/reader_search.dart';
@@ -9,13 +8,9 @@ import 'package:anx_reader/utils/env_var.dart';
 import 'package:flutter/material.dart';
 
 import 'book_evidence_view.dart';
-import 'reading_questions.dart';
-
-typedef ReadingComparison = ({BookNote note, AiReadingQuoteContext current});
 
 Future<AiReadingQuoteContext?> showBookLookup(BuildContext context, Book book,
-        {required ValueChanged<BookPassage> onOpen,
-        ReadingComparison? comparison}) =>
+        {required ValueChanged<BookPassage> onOpen, bool allowQuote = true}) =>
     showModalBottomSheet<AiReadingQuoteContext>(
       context: context,
       isScrollControlled: true,
@@ -29,7 +24,7 @@ Future<AiReadingQuoteContext?> showBookLookup(BuildContext context, Book book,
             heightFactor: .78,
             child: BookLookup(
                 book: book,
-                comparison: comparison,
+                allowQuote: allowQuote,
                 onOpen: (p) {
                   Navigator.pop(ctx);
                   onOpen(p);
@@ -39,10 +34,13 @@ Future<AiReadingQuoteContext?> showBookLookup(BuildContext context, Book book,
 
 class BookLookup extends StatefulWidget {
   const BookLookup(
-      {super.key, required this.book, required this.onOpen, this.comparison});
+      {super.key,
+      required this.book,
+      required this.onOpen,
+      this.allowQuote = true});
   final Book book;
   final ValueChanged<BookPassage> onOpen;
-  final ReadingComparison? comparison;
+  final bool allowQuote;
   @override
   State<BookLookup> createState() => _BookLookupState();
 }
@@ -114,7 +112,7 @@ class _BookLookupState extends State<BookLookup> {
     BookEvidenceView.preview(context, citation,
         book: () async => widget.book,
         onOpen: widget.onOpen,
-        onQuote: !EnvVar.enableAIFeature
+        onQuote: !widget.allowQuote || !EnvVar.enableAIFeature
             ? null
             : (passage) {
                 Navigator.pop(
@@ -131,42 +129,6 @@ class _BookLookupState extends State<BookLookup> {
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
-    final pair = widget.comparison;
-    if (pair != null) {
-      return ListView(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          children: [
-            Text(l.bookCompare, style: Theme.of(context).textTheme.titleLarge),
-            for (final (chapter, text) in [
-              (pair.note.chapter, pair.note.content),
-              (pair.current.chapterTitle ?? '', pair.current.selectedText ?? '')
-            ])
-              ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(chapter),
-                  subtitle: SelectableText(text)),
-            TextButton.icon(
-                icon: const Icon(Icons.edit_note_outlined),
-                label: Text(l.readingQuestionReflection),
-                onPressed: () => showReadingQuestions(context, widget.book,
-                    reflectOn: pair.note,
-                    onOpenSource: () => Navigator.pop(context))),
-            if (EnvVar.enableAIFeature)
-              FilledButton(
-                  onPressed: () => Navigator.pop(
-                      context,
-                      AiReadingQuoteContext(
-                          bookId: widget.book.id,
-                          bookTitle: widget.book.title,
-                          selectedText: [
-                            pair.note.chapter,
-                            pair.note.content,
-                            pair.current.chapterTitle,
-                            pair.current.selectedText
-                          ].whereType<String>().join('\n'))),
-                  child: Text(l.readerSearchQuestion)),
-          ]);
-    }
     final result = _matches;
     return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),

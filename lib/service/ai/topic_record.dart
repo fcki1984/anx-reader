@@ -1,15 +1,34 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
-import 'package:anx_reader/service/ai/thematic_reading.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:path/path.dart' as p;
-import 'package:uuid/uuid.dart';
+
+/// Use the actual indexed file even if the library has stale metadata.
+Future<String> topicFingerprint(Book book) async =>
+    (await BookIndex.instance.ensure(book)).split(':').last;
+
+Future<Book?> resolveTopicBook(CitationBook source) async {
+  final books = await bookDao.selectNotDeleteBooks();
+  for (final book in books.where(BookIndex.supports)) {
+    final digest = book.md5?.trim().toLowerCase();
+    if (digest != source.fingerprint && book.title != source.title) {
+      continue;
+    }
+    try {
+      if (await topicFingerprint(book) == source.fingerprint) return book;
+    } catch (_) {
+      // Another local copy may still be available.
+    }
+  }
+  return null;
+}
 
 typedef TopicAnchor = ({String locator, String digest});
 
@@ -21,21 +40,6 @@ class TopicSelection {
   final CitationBook book;
   final String term;
   final List<TopicAnchor> anchors;
-
-  factory TopicSelection.capture(TopicSource source, String term) =>
-      TopicSelection(source.book, term, [
-        for (final passage in source.passages)
-          (locator: passage.locator, digest: BookCitation.hash(passage))
-      ]);
-
-  Map<String, Object> toJson() => {
-        'title': book.title,
-        'fingerprint': book.fingerprint,
-        'term': term,
-        'anchors': [
-          for (final a in anchors) {'locator': a.locator, 'digest': a.digest}
-        ]
-      };
 
   factory TopicSelection.fromJson(Object? value) {
     if (value
@@ -65,7 +69,7 @@ class TopicSelection {
     throw const FormatException('Invalid book');
   }
 
-  Future<({Book book, TopicSource source})?> restore() async {
+  Future<List<BookPassage>?> restore() async {
     final match = await resolveTopicBook(book);
     if (match == null) return null;
     final passages = <BookPassage>[];
@@ -79,7 +83,7 @@ class TopicSelection {
       }
     }
     if (await topicFingerprint(match) != book.fingerprint) return null;
-    return (book: match, source: (book: book, passages: passages));
+    return passages;
   }
 }
 
@@ -90,10 +94,8 @@ class TopicRecord {
       required this.b,
       this.thoughts = '',
       this.chatId,
-      String? id,
-      DateTime? savedAt})
-      : id = id ?? const Uuid().v4(),
-        savedAt = savedAt ?? DateTime.now();
+      required this.id,
+      required this.savedAt});
 
   final String id;
   final DateTime savedAt;
@@ -102,17 +104,6 @@ class TopicRecord {
   final TopicSelection b;
   final String thoughts;
   final String? chatId;
-
-  Map<String, Object> toJson() => {
-        'version': 1,
-        'id': id,
-        'time': savedAt.millisecondsSinceEpoch,
-        'question': question,
-        'a': a.toJson(),
-        'b': b.toJson(),
-        'thoughts': thoughts,
-        if (chatId != null) 'chat': chatId!,
-      };
 
   static final _validId =
       RegExp(r'^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$');
@@ -148,45 +139,30 @@ class TopicRecord {
     throw const FormatException('Invalid reading record');
   }
 
-  /// Legacy and synced chats have only the actually cited subset. Verify the
-  /// original pair and its user message before offering to continue it.
-  static TopicRecord? fromChat(AiChatHistoryEntry entry) {
+  /// Do not attach a different chat to a local note after an import.
+  bool includesChat(AiChatHistoryEntry entry) {
+    if (chatId != entry.id || entry.messages.length < 2) return false;
     final quotes = entry.evidence[1]?.citations;
-    if (entry.messages.length < 2 ||
-        quotes == null ||
+    if (quotes == null ||
         quotes.isEmpty ||
         quotes.length.isOdd ||
-        quotes.length > 6) return null;
-    final left = quotes.first.source;
-    final right = quotes[1].source;
-    if (left == null || right == null || left.fingerprint == right.fingerprint)
-      return null;
-    final text = chatMessageDisplayContent(entry.messages.first);
-    final suffix = '\n\nA · ${left.title}\nB · ${right.title}';
-    if (!text.endsWith(suffix)) return null;
-    final question = text.substring(0, text.length - suffix.length).trim();
-    if (question.isEmpty) return null;
-    final anchors = [<TopicAnchor>{}, <TopicAnchor>{}];
-    for (final (i, c) in quotes.indexed) {
-      if (c.source != (i.isEven ? left : right) || c.number != i + 1)
-        return null;
-      anchors[i % 2].add((locator: c.locator, digest: c.digest));
+        quotes.length > 6) {
+      return false;
     }
-    return TopicRecord(
-        question: question,
-        a: TopicSelection(left, '', anchors.first.toList()),
-        b: TopicSelection(right, '', anchors.last.toList()),
-        chatId: entry.id);
+    final text = chatMessageDisplayContent(entry.messages.first);
+    if (text != '$question\n\nA · ${a.book.title}\nB · ${b.book.title}') {
+      return false;
+    }
+    for (final (i, c) in quotes.indexed) {
+      final side = i.isEven ? a : b;
+      if (c.source != side.book ||
+          c.number != i + 1 ||
+          !side.anchors.contains((locator: c.locator, digest: c.digest))) {
+        return false;
+      }
+    }
+    return true;
   }
-
-  bool includesChat(TopicRecord cited) =>
-      chatId != null &&
-      chatId == cited.chatId &&
-      question == cited.question &&
-      a.book == cited.a.book &&
-      b.book == cited.b.book &&
-      cited.a.anchors.every(a.anchors.contains) &&
-      cited.b.anchors.every(b.anchors.contains);
 }
 
 typedef TopicRecords = ({List<TopicRecord> items, bool unreadable});
@@ -197,16 +173,12 @@ class TopicRecordStore {
   static Future<Directory> _folder() async =>
       Directory(p.join(await getAnxDataBasesPath(), 'topic_readings'));
 
-  static Future<void> save(TopicRecord record) async {
-    final data = record.toJson();
-    TopicRecord.fromJson(data);
+  static Future<bool> hasRecords() async {
     final folder = await _folder();
-    await folder.create(recursive: true);
-    final file = File(p.join(folder.path, '${record.id}.json'));
-    if (await file.exists()) throw StateError('Reading already saved');
-    final pending = File('${file.path}.tmp');
-    await pending.writeAsString(jsonEncode(data), flush: true);
-    await pending.rename(file.path);
+    return await folder.exists() &&
+        await folder.list(followLinks: false).any(
+              (entry) => entry is File && entry.path.endsWith('.json'),
+            );
   }
 
   static Future<TopicRecords> load() async {
@@ -234,8 +206,9 @@ class TopicRecordStore {
   }
 
   static Future<void> delete(TopicRecord record) async {
-    if (!TopicRecord._validId.hasMatch(record.id))
+    if (!TopicRecord._validId.hasMatch(record.id)) {
       throw const FormatException();
+    }
     final folder = await _folder();
     final file = File(p.join(folder.path, '${record.id}.json'));
     if (await file.exists()) await file.delete();

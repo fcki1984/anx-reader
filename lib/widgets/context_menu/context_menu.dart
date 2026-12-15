@@ -4,6 +4,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/service/ai/reading_question.dart';
 import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'package:anx_reader/widgets/context_menu/excerpt_menu.dart';
@@ -13,7 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
 Future<void> showContextMenu(
-    BuildContext context,
+    EpubPlayerState playerKey,
     double left,
     double top,
     double right,
@@ -24,8 +25,8 @@ Future<void> showContextMenu(
     bool footnote,
     Axis axis,
     {String? contextText}) async {
-  final playerKey = epubPlayerKey.currentState;
-  if (playerKey == null) return;
+  if (!playerKey.mounted) return;
+  final revision = playerKey.selectionRevision;
   bool isNewNote = false;
 
   final quote = AiReadingQuoteContext(
@@ -41,13 +42,12 @@ Future<void> showContextMenu(
       quote.hasText &&
       annoCfi.trim().isNotEmpty) {
     final note = await editSelectionNote(quote, (latest) => latest.readerNote);
-    if (!context.mounted || playerKey != epubPlayerKey.currentState) return;
+    if (!playerKey.mounted || revision != playerKey.selectionRevision) return;
     playerKey.addAnnotation(note);
     annoId = note.id;
     isNewNote = true;
   }
 
-  playerKey.removeOverlay();
   final selection = annoId == null && !footnote && annoCfi.isNotEmpty
       ? ReadingSelection(quote, playerKey.adjustSelection,
           contextText: contextText)
@@ -59,25 +59,20 @@ Future<void> showContextMenu(
     playerKey.restoreReaderFocus();
   }
 
-  playerKey.contextMenuEntry = OverlayEntry(builder: (context) {
-    if (!playerKey.mounted) return const SizedBox.shrink();
-    final box = playerKey.context.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return const SizedBox.shrink();
-    return Positioned.fill(
-        child: SelectionPopup(
-      viewport: box.localToGlobal(Offset.zero) & box.size,
-      bounds: Rect.fromLTRB(left, top, right, bottom),
-      axis: axis,
-      quote: quote,
-      selection: selection,
-      annoId: annoId,
-      footnote: footnote,
-      contextText: contextText,
-      onClose: onClose,
-      autoTranslate: !isNewNote && Prefs().autoTranslateSelection,
-    ));
-  });
-  Overlay.of(context).insert(playerKey.contextMenuEntry!);
+  playerKey.showSelection((viewport) => SelectionPopup(
+        key: ValueKey(revision),
+        owner: playerKey,
+        viewport: viewport,
+        bounds: Rect.fromLTRB(left, top, right, bottom),
+        axis: axis,
+        quote: quote,
+        selection: selection,
+        annoId: annoId,
+        footnote: footnote,
+        contextText: contextText,
+        onClose: onClose,
+        autoTranslate: !isNewNote && Prefs().autoTranslateSelection,
+      ));
 }
 
 /// Layout and hit testing are limited to the card. The surrounding WebView
@@ -85,6 +80,7 @@ Future<void> showContextMenu(
 class SelectionPopup extends StatefulWidget {
   const SelectionPopup({
     super.key,
+    this.owner,
     required this.viewport,
     required this.bounds,
     required this.quote,
@@ -97,6 +93,7 @@ class SelectionPopup extends StatefulWidget {
     this.autoTranslate = false,
     this.request,
   });
+  final EpubPlayerState? owner;
   final Rect viewport;
   final Rect bounds;
   final Axis axis;
@@ -120,20 +117,22 @@ class _SelectionPopupState extends State<SelectionPopup> {
   final _result = GlobalKey<TranslationMenuState>();
   AiReadingQuoteContext get _quote => _selection?.quote ?? widget.quote;
   String? _search;
+  bool _more = false;
 
   @override
   void dispose() {
     if (_search != null) {
-      epubPlayerKey.currentState?.setSelectionClearLocked(false);
+      widget.owner?.setSelectionClearLocked(false);
     }
     super.dispose();
   }
 
   void _switch(SelectionMode? mode, {String? search}) {
     if ((_search != null) != (search != null)) {
-      epubPlayerKey.currentState?.setSelectionClearLocked(search != null);
+      widget.owner?.setSelectionClearLocked(search != null);
     }
     setState(() {
+      _more = false;
       _mode = mode;
       _search = search;
     });
@@ -176,77 +175,95 @@ class _SelectionPopupState extends State<SelectionPopup> {
         media.size.height -
             math.max(media.padding.bottom, media.viewInsets.bottom)));
     if (safe.isEmpty) return const SizedBox.shrink();
-    return CustomSingleChildLayout(
-      delegate: _PopupPosition(safe, anchor, widget.axis, widget.footnote),
-      child: PointerInterceptor(
-        child: Material(
-          key: const ValueKey('selection-card'),
-          color: ink ? Colors.white : colors.surface,
-          shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-              side: BorderSide(
-                  color: ink ? Colors.black : colors.outlineVariant)),
-          clipBehavior: Clip.antiAlias,
-          elevation: ink ? 0 : 4,
-          shadowColor: Colors.black.withValues(alpha: .30),
-          child: LayoutBuilder(builder: (context, constraints) {
-            final tools = ExcerptMenu(
-              key: ValueKey(_quote.cfi),
-              selection: _selection,
-              onRangeChanged: (value) {
-                _selection = value;
-                _switch(null);
-              },
-              annoCfi: _quote.cfi!,
-              annoContent: _quote.selectedText!,
-              id: widget.annoId,
-              onClose: widget.onClose,
-              footnote: widget.footnote,
-              mode: _mode,
-              toggleTranslationMenu: _switch,
-              openCompanion: _openCompanion,
-              followUp: () {
-                final answer = _result.currentState?.completedResult;
-                return answer == null
-                    ? null
-                    : () => _openCompanion(answer: answer);
-              },
-              toggleSearchMenu: ({show, query}) =>
-                  _switch(null, search: show == true ? query : null),
-              showRanges: _mode == null && _search == null,
-            );
-            final content = _mode != null
-                ? TranslationMenu(
-                    key: _result,
-                    content: _quote.selectedText!,
-                    contextText: _selection?.contextText ?? widget.contextText,
-                    scope: _selection?.scope,
-                    mode: _mode!,
-                    request: widget.request,
-                    onCollapse: () => _switch(null))
-                : _search != null
-                    ? Row(children: [
-                        SearchMenu(
-                            query: _search!,
-                            decoration: const BoxDecoration(),
-                            axis: Axis.horizontal)
-                      ])
-                    : null;
-            return Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  ConstrainedBox(
-                      constraints: BoxConstraints(
-                          maxHeight: constraints.maxHeight *
-                              (content == null ? 1 : .50)),
-                      child: SingleChildScrollView(child: tools)),
-                  if (content != null) Flexible(child: content),
-                ]);
-          }),
-        ),
-      ),
-    );
+    return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (popped, _) {
+          if (popped) return;
+          if (_more) {
+            setState(() => _more = false);
+          } else if (_search != null || _mode != null) {
+            _switch(null);
+          } else {
+            widget.onClose();
+          }
+        },
+        child: CustomSingleChildLayout(
+          delegate: _PopupPosition(safe, anchor, widget.axis, widget.footnote),
+          child: PointerInterceptor(
+            child: Material(
+              key: const ValueKey('selection-card'),
+              color: ink ? Colors.white : colors.surface,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                  side: BorderSide(
+                      color: ink ? Colors.black : colors.outlineVariant)),
+              clipBehavior: Clip.antiAlias,
+              elevation: ink ? 0 : 4,
+              shadowColor: Colors.black.withValues(alpha: .30),
+              child: LayoutBuilder(builder: (context, constraints) {
+                final tools = ExcerptMenu(
+                  key: ValueKey(_quote.cfi),
+                  owner: widget.owner,
+                  expanded: _more,
+                  onExpand: (show) => setState(() => _more = show),
+                  selection: _selection,
+                  onRangeChanged: (value) {
+                    _selection = value;
+                    _switch(null);
+                  },
+                  annoCfi: _quote.cfi!,
+                  annoContent: _quote.selectedText!,
+                  id: widget.annoId,
+                  onClose: widget.onClose,
+                  footnote: widget.footnote,
+                  mode: _mode,
+                  toggleTranslationMenu: _switch,
+                  openCompanion: _openCompanion,
+                  followUp: () {
+                    final answer = _result.currentState?.completedResult;
+                    return answer == null
+                        ? null
+                        : () => _openCompanion(answer: answer);
+                  },
+                  toggleSearchMenu: ({show, query}) =>
+                      _switch(null, search: show == true ? query : null),
+                  showRanges: _mode == null && _search == null,
+                );
+                final content = _mode != null
+                    ? TranslationMenu(
+                        key: _result,
+                        bookId: _quote.bookId,
+                        content: _quote.selectedText!,
+                        contextText:
+                            _selection?.contextText ?? widget.contextText,
+                        scope: _selection?.scope,
+                        mode: _mode!,
+                        request: widget.request,
+                        onCollapse: () => _switch(null))
+                    : _search != null
+                        ? Row(children: [
+                            SearchMenu(
+                                query: _search!,
+                                onCollapse: () => _switch(null),
+                                decoration: const BoxDecoration(),
+                                axis: Axis.horizontal)
+                          ])
+                        : null;
+                return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ConstrainedBox(
+                          constraints: BoxConstraints(
+                              maxHeight: constraints.maxHeight *
+                                  (content == null ? 1 : .50)),
+                          child: SingleChildScrollView(child: tools)),
+                      if (content != null) Flexible(child: content),
+                    ]);
+              }),
+            ),
+          ),
+        ));
   }
 }
 

@@ -34,8 +34,7 @@ List<AiProvider> loadAiProviders() {
   if (providers.isEmpty) return providers;
   final referenced = {
     prefs.prefs.get('selectedAiService'),
-    for (final scenario in AiScenario.values)
-      if (scenario != AiScenario.embedding) getAiRoute(scenario)?.providerId,
+    for (final scenario in AiScenario.values) getAiRoute(scenario)?.providerId,
   };
   providers.removeWhere((provider) {
     if (!provider.isBuiltin || referenced.contains(provider.id)) return false;

@@ -102,6 +102,7 @@ void main() {
     await a.setString('aiRoute_translate', route);
     await a.setString('aiEffort_translate', 'low');
     await a.setString('aiEffort_book', 'high');
+    await a.setString('aiEffort_embedding', 'low');
     await a.setString('aiEffort_chat', 'invalid-secret');
     await a.setString('aiTranslateProviderId', 'custom');
     await a.setString('aiVisionProviderId', 'vision');
@@ -124,6 +125,7 @@ void main() {
     expect(b.getString('aiRoute_translate'), route);
     expect(b.getString('aiEffort_translate'), 'low');
     expect(b.getString('aiEffort_book'), 'high');
+    expect(b.containsKey('aiEffort_embedding'), isFalse);
     expect(b.getString('readStyle'), '{"fontSize":18}');
     expect(b.getString('pageTurnStyle'), 'slide');
     expect(b.getBool('pageCurlEnabled'), isTrue);

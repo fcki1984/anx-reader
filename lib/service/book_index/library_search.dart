@@ -4,7 +4,6 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/book_index/local_model_settings.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
-import 'package:anx_reader/service/ai/topic_record.dart';
 
 import 'book_index.dart';
 import 'local_index.dart';
@@ -19,7 +18,6 @@ class LibraryExcerpt {
   final String key;
   final String query;
   final BookPassage passage;
-  String get fingerprint => key.split(':').last;
 
   Future<Book?> currentBook() async {
     try {
@@ -175,48 +173,5 @@ class LibrarySearch {
       active = null;
       if (!stopped) changed();
     }
-  }
-}
-
-/// Kept only for the lifetime of the search page. A duplicate import of the
-/// same file is one source, even if its database ID or title differs.
-class LibrarySelection {
-  final _books = <String, List<LibraryExcerpt>>{};
-  int get bookCount => _books.length;
-  Iterable<LibraryExcerpt> get items => _books.values.expand((e) => e);
-
-  bool contains(LibraryExcerpt hit) =>
-      _books[hit.fingerprint]
-          ?.any((e) => e.passage.locator == hit.passage.locator) ??
-      false;
-
-  bool toggle(LibraryExcerpt hit) {
-    final book = _books[hit.fingerprint];
-    if (book == null) {
-      if (_books.length == 2) return false;
-      _books[hit.fingerprint] = [hit];
-    } else if (contains(hit)) {
-      book.removeWhere((e) => e.passage.locator == hit.passage.locator);
-      if (book.isEmpty) _books.remove(hit.fingerprint);
-    } else {
-      if (book.length == 4) return false;
-      book.add(hit);
-    }
-    return true;
-  }
-
-  TopicRecord draft() {
-    if (bookCount != 2) throw StateError('Select two books');
-    TopicSelection source(List<LibraryExcerpt> hits) => TopicSelection.capture((
-          book: (
-            title: hits.first.book.title,
-            fingerprint: hits.first.fingerprint
-          ),
-          passages: hits.map((h) => h.passage).toList(),
-        ), hits.first.query);
-    return TopicRecord(
-        question: items.first.query,
-        a: source(_books.values.first),
-        b: source(_books.values.last));
   }
 }

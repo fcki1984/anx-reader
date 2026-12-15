@@ -1,4 +1,3 @@
-import 'package:anx_reader/service/ai/section_summary.dart';
 import 'package:anx_reader/models/book.dart';
 import 'dart:async';
 import 'dart:typed_data';
@@ -48,7 +47,6 @@ class _RecordingChat extends AiChat {
     bool isRegenerate, {
     required AiScenario scenario,
     required AiRoute route,
-    SectionSummary? summary,
     bool organizeCurrentNotes = false,
     bool allowCompaction = false,
     Book? memoryBook,
@@ -159,13 +157,11 @@ void main() {
     final chips =
         tester.widget<AiChatStream>(find.byType(AiChatStream)).quickPromptChips;
     expect(chips.map((chip) => chip.scenario), [
-      AiScenario.summary,
-      AiScenario.summary,
       AiScenario.mindmap,
       AiScenario.cards,
       AiScenario.summary,
     ]);
-    await tester.tap(find.text(chips[2].label));
+    await tester.tap(find.text(chips.first.label));
     await tester.pump();
     expect(chat.requests.single.scenario, AiScenario.mindmap);
     expect(chat.requests.single.route.providerId, 'beta');
@@ -177,7 +173,7 @@ void main() {
     await tester.pumpAndSettle();
     chat.selectSessionRoute(AiRoute(providerId: 'alpha', model: 'text'));
     await tester.pump();
-    await tester.tap(find.text(chips[2].label));
+    await tester.tap(find.text(chips.first.label));
     await tester.pumpAndSettle();
     expect(chat.requests.last.scenario, AiScenario.mindmap);
     expect(chat.requests.last.route.providerId, 'alpha');

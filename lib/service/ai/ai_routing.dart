@@ -6,7 +6,6 @@ import 'package:anx_reader/models/ai_provider.dart';
 
 enum AiScenario {
   chat,
-  book,
   inline,
   summary,
   translate,
@@ -14,7 +13,6 @@ enum AiScenario {
   vision,
   mindmap,
   cards,
-  embedding,
   title
 }
 
@@ -43,14 +41,12 @@ String _key(AiScenario scenario) => 'aiRoute_${scenario.name}';
 String _effortKey(AiScenario scenario) => 'aiEffort_${scenario.name}';
 
 AiReasoningEffort? getScenarioEffort(AiScenario scenario) {
-  if (scenario == AiScenario.embedding) return null;
   final raw = Prefs().prefs.get(_effortKey(scenario));
   return AiReasoningEffort.values.where((e) => e.code == raw).firstOrNull;
 }
 
 Future<void> setScenarioEffort(
     AiScenario scenario, AiReasoningEffort? effort) async {
-  if (scenario == AiScenario.embedding) return;
   await Prefs().prefs.setString(_effortKey(scenario), effort?.code ?? '');
 }
 
@@ -99,7 +95,7 @@ final _withoutEffort = RegExp(
 
 bool supportsScenarioEffort(
     AiScenario scenario, AiProvider provider, String model) {
-  if (scenario == AiScenario.embedding || model.trim().isEmpty) return false;
+  if (model.trim().isEmpty) return false;
   final protocol = provider.protocolFor(model);
   return (protocol == AiProtocol.openai || protocol == AiProtocol.responses) &&
       !_withoutEffort.hasMatch(model.trim());
@@ -113,8 +109,7 @@ void migrateScenarioEfforts(List<AiProvider> providers) {
     return;
   }
   for (final scenario in AiScenario.values) {
-    if (scenario == AiScenario.embedding ||
-        getScenarioEffort(scenario) != null ||
+    if (getScenarioEffort(scenario) != null ||
         (scenario == AiScenario.title && getAiRoute(scenario) == null)) {
       continue;
     }
@@ -130,8 +125,6 @@ AiProvider? resolveAiProvider(
   AiScenario scenario, {
   AiRoute? override,
 }) {
-  // The retired enum value remains readable for older preference snapshots.
-  if (scenario == AiScenario.embedding) return null;
   final route = override ?? getAiRoute(scenario);
   final prefs = Prefs();
   final id = route?.providerId ?? prefs.selectedAiService;

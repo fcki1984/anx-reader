@@ -3,6 +3,7 @@ import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/page/settings_page/reading_cache.dart';
 import 'package:anx_reader/service/translate/index.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
@@ -84,6 +85,7 @@ class _TranslateSettingState extends State<TranslateSetting> {
         SettingsSection(
           title: Text(L10n.of(context).fullTextTranslation),
           tiles: [
+            const ReadingCacheTile(),
             CustomSettingsTile(
               child: FilledContainer(
                 margin: const EdgeInsets.all(2.0),

@@ -4,18 +4,17 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/page/thematic_reading_page.dart';
-import 'package:anx_reader/service/ai/ai_history.dart';
-import 'package:anx_reader/service/ai/thematic_reading.dart';
 import 'package:anx_reader/service/ai/topic_record.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/page/settings_page/subpage/ai_chat_page.dart';
+import 'package:anx_reader/service/book_index/book_memory.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -59,45 +58,60 @@ void main() {
     for (final book in [a, b]) {
       await BookIndex.instance.remove(book.id);
     }
+    await BookMemory.instance.close();
     await DBHelper.close();
     testDocumentsPathOverride = null;
     testCacheDirOverride = null;
     await root.delete(recursive: true);
   });
 
-  test(
-      'equal chapter names and locations resolve in the right file or fail closed',
-      () async {
-    final left = await findTopicPassages(a, 'personal');
-    final right = await findTopicPassages(b, 'hearing');
-    expect(left.passages.single.locator, right.passages.single.locator);
-    expect((await resolveTopicBook(left.book))!.id, a.id);
-    expect((await resolveTopicBook(right.book))!.id, b.id);
-    await File(a.fileFullPath).copy(b.fileFullPath);
-    expect(await resolveTopicBook(right.book), isNull);
-    expect((await resolveTopicBook(left.book))!.id, a.id);
-  });
+  Future<TopicRecord> legacyRecord() async {
+    Future<Map<String, Object>> selection(Book book, String term) async {
+      final key = await BookIndex.instance.ensure(book);
+      final hit = (await BookIndex.instance.search(book, term)).single;
+      return {
+        'term': term,
+        'title': book.title,
+        'fingerprint': key.split(':').last,
+        'anchors': [
+          {'locator': hit.locator, 'digest': BookCitation.hash(hit)}
+        ],
+      };
+    }
 
-  test('a broken record or a replaced file cannot corrupt other readings',
+    const id = '12345678-bbbb-cccc-dddd-123456abcdef';
+    final data = {
+      'version': 1,
+      'time': 10000000,
+      'id': id,
+      'question': 'Why?',
+      'thoughts': 'First',
+      'a': await selection(a, 'personal'),
+      'b': await selection(b, 'hearing'),
+    };
+    final file = File('${root.path}/databases/topic_readings/$id.json');
+    await file.parent.create();
+    await file.writeAsString(jsonEncode(data));
+    return TopicRecord.fromJson(data);
+  }
+
+  test(
+      'resolve equal locations from the correct copy, reject replacements and isolate broken records',
       () async {
-    final left = await findTopicPassages(a, 'personal');
-    final right = await findTopicPassages(b, 'hearing');
-    final round = TopicRecord(
-        question: 'Why?',
-        a: TopicSelection.capture(left, 'personal'),
-        b: TopicSelection.capture(right, 'hearing'),
-        thoughts: 'First');
-    await TopicRecordStore.save(round);
+    expect(await TopicRecordStore.hasRecords(), isFalse);
+    final round = await legacyRecord();
+    expect(await TopicRecordStore.hasRecords(), isTrue);
+    expect(round.a.anchors.single.locator, round.b.anchors.single.locator);
     final file = File('${root.path}/databases/topic_readings/bad.json');
     await file.writeAsString('{invalid');
     final records = await TopicRecordStore.load();
     expect(records.unreadable, isTrue);
     expect(records.items.single.id, round.id);
-    expect((await round.a.restore())!.source.passages.single.text,
-        left.passages.single.text);
-    final broken = TopicSelection(left.book, '',
-        [(locator: left.passages.single.locator, digest: '0' * 64)]);
-    expect((await broken.restore())!.source.passages, isEmpty);
+    expect((await round.a.restore())!.single.text, contains('personal choice'));
+    expect((await round.b.restore())!.single.text, contains('fair hearing'));
+    final broken = TopicSelection(round.a.book, '',
+        [(locator: round.a.anchors.single.locator, digest: '0' * 64)]);
+    expect((await broken.restore())!, isEmpty);
     await File(a.fileFullPath).copy(b.fileFullPath);
     expect(await round.b.restore(), isNull);
     expect((await TopicRecordStore.load()).items.single.thoughts, 'First');
@@ -108,7 +122,7 @@ void main() {
   });
 
   testWidgets(
-      'save without AI, reopen locally, refine and keep the original round',
+      'saved local thoughts and excerpts open read-only without generation',
       (t) async {
     await t.binding.setSurfaceSize(const Size(320, 680));
     addTearDown(() => t.binding.setSurfaceSize(null));
@@ -120,245 +134,56 @@ void main() {
       }
     }
 
-    Future<void> show() async {
+    Future<void> openMenu() async {
       await t.pumpWidget(ProviderScope(
           key: UniqueKey(),
           child: const MaterialApp(
               localizationsDelegates: L10n.localizationsDelegates,
               supportedLocales: L10n.supportedLocales,
               locale: Locale('en'),
-              home: ThematicReadingPage())));
+              home: AiChatPage())));
+      await wait(12);
+      await t.tap(find.byTooltip('Show menu').first);
       await wait();
     }
 
-    Future<void> tap(Finder f) async {
-      await t.ensureVisible(f);
-      await t.pump(const Duration(milliseconds: 300));
-      await t.tap(f);
-      await wait();
-    }
-
-    Future<void> until(Finder f) async {
-      for (var i = 0; i < 20 && f.evaluate().isEmpty; i++) {
-        await wait();
-      }
-      expect(f, findsWidgets);
-    }
-
-    await show();
-    await t.enterText(find.byType(TextField).first, 'Freedom');
-    await tap(find.text('Choose the first book'));
-    await tap(find.text('Liberty').last);
-    await tap(find.text('Choose the second book'));
-    await tap(find.text('Citizens').last);
-    await tap(find.text('Find passages locally'));
-    await until(find.byType(Checkbox));
-    final notes = find.byKey(const ValueKey('topic-thoughts'));
-    await t.enterText(notes, 'First thought');
-    await tap(find.text('Save this round'));
-    await until(find.text('Saved on this device'));
-    await show();
-    await tap(find.text('Saved readings'));
-    await until(find.text('First thought'));
-    await tap(find.text('First thought'));
-    await until(find.byType(Checkbox));
-    expect(find.text('First thought'), findsOneWidget);
-    expect(find.text('Freedom'), findsOneWidget);
-    expect(find.byType(Checkbox), findsNWidgets(2));
-    await tap(find.text('Use different search terms'));
-    await t.enterText(find.byType(TextField).at(1), 'personal');
-    await t.enterText(find.byType(TextField).at(2), 'hearing');
-    await tap(find.text('Find passages locally'));
-    await until(find.byType(Checkbox));
-    expect(find.text('First thought'), findsOneWidget);
-    await t.enterText(notes, 'Revised thought');
-    await tap(find.byType(Checkbox).last);
-    await tap(find.text('Save this round'));
-    await until(find.text('Saved on this device'));
-    final saved = await t.runAsync(TopicRecordStore.load);
-    expect(saved!.items.map((r) => r.thoughts),
-        ['Revised thought', 'First thought']);
-    expect(saved.items.first.b.anchors, isEmpty);
-    expect(saved.items.last.b.anchors, hasLength(1));
-    expect(saved.items.first.a.term, 'personal');
-    expect(saved.items.last.a.term, isEmpty);
-    expect((await t.runAsync(AiHistoryStore.readHistory))!, isEmpty);
-    await t.runAsync(() => File(a.fileFullPath).copy(b.fileFullPath));
-    await show();
-    await tap(find.text('Saved readings'));
-    await until(find.text('First thought'));
-    await tap(find.text('First thought'));
-    await until(find.textContaining('This edition is unavailable'));
-    expect(find.text('First thought'), findsOneWidget);
-    expect(find.byType(Checkbox), findsOneWidget);
-    expect(
-        t
-            .widget<FilledButton>(
-                find.widgetWithText(FilledButton, 'Compare with AI'))
-            .onPressed,
-        isNull);
-    expect(t.takeException(), isNull);
-  });
-
-  testWidgets(
-      'phone: keyword search, explicit consent, paired answer and history',
-      (t) async {
-    await t.binding.setSurfaceSize(const Size(320, 680));
-    addTearDown(() => t.binding.setSurfaceSize(null));
-    final previous = HttpOverrides.current;
-    HttpOverrides.global = null;
-    final server = (await t
-        .runAsync(() => HttpServer.bind(InternetAddress.loopbackIPv4, 0)))!;
-    addTearDown(() async {
-      HttpOverrides.global = previous;
-      await server.close(force: true);
+    await openMenu();
+    expect(find.text('Saved readings'), findsNothing);
+    expect(find.text('Saved summary'), findsNothing);
+    await t.runAsync(() async {
+      final record = await legacyRecord();
+      await BookMemory.instance.write(
+          record.a.book.fingerprint, 'summary:v1:aaa', 'Cached chapter.');
     });
-    final calls = <String>[];
-    server.listen((req) async {
-      calls.add(await utf8.decoder.bind(req).join());
-      req.response.headers.contentType = ContentType.json;
-      req.response.write(jsonEncode({
-        'status': 'completed',
-        'output_text': jsonEncode({
-          'points': [
-            {
-              'text': 'Each author values a different guarantee.',
-              'a': 1,
-              'b': 1,
-              'quoteA': 'personal choice',
-              'quoteB': 'fair hearing'
-            }
-          ]
-        })
-      }));
-      await req.response.close();
-    });
-    Prefs().saveAiProviders([
-      AiProvider(
-          id: 'local',
-          title: 'Local',
-          protocol: AiProtocol.responses,
-          model: 'test',
-          url: 'http://127.0.0.1:${server.port}/v1',
-          apiKeys: const [AiApiKey(id: 'k', key: 'test')])
-    ]);
-    await t.pumpWidget(const ProviderScope(
-        child: MaterialApp(
-            localizationsDelegates: L10n.localizationsDelegates,
-            supportedLocales: L10n.supportedLocales,
-            locale: Locale('en'),
-            home: ThematicReadingPage())));
-    Future<void> wait([int n = 5]) async {
-      for (int i = 0; i < n; i++) {
-        await t.pump(const Duration(milliseconds: 120));
-        await t.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 12)));
-      }
-    }
-
-    Future<void> tap(Finder f) async {
-      await t.ensureVisible(f);
-      await t.pump(const Duration(milliseconds: 300));
-      await t.tap(f);
-      await wait();
-    }
-
+    await openMenu();
+    await t.tap(find.text('Saved summary'));
     await wait();
-    await t.enterText(find.byType(TextField).first, 'Freedom');
-    await tap(find.text('Choose the first book'));
-    await tap(find.text('Liberty').last);
-    await tap(find.text('Choose the second book'));
-    expect(
-        find.descendant(
-            of: find.byType(ListView), matching: find.text('Liberty')),
-        findsNothing);
-    await tap(find.text('Citizens').last);
-    await tap(find.text('Use different search terms'));
-    await t.enterText(find.byType(TextField).at(1), 'personal');
-    await t.enterText(find.byType(TextField).last, 'hearing');
-    await tap(find.text('Find passages locally'));
-    for (int i = 0; i < 15 && find.byType(Checkbox).evaluate().isEmpty; i++) {
+    expect(find.text('Cached chapter.'), findsOneWidget);
+    await t.tap(find.byType(CloseButton).last);
+    await wait();
+    await t.tap(find.byTooltip('Show menu').first);
+    await wait();
+    await t.tap(find.text('Saved readings'));
+    await wait();
+    for (var i = 0; i < 15 && find.text('Why?').evaluate().isEmpty; i++) {
       await wait();
     }
-    expect(find.byType(Checkbox), findsNWidgets(2));
-    await tap(find.byType(Checkbox).first);
-    expect(
-        t
-            .widget<FilledButton>(
-                find.widgetWithText(FilledButton, 'Compare with AI'))
-            .onPressed,
-        isNull);
-    await tap(find.byType(Checkbox).first);
-    const privateNote = 'Only I should see my tentative judgment.';
-    await t.enterText(
-        find.byKey(const ValueKey('topic-thoughts')), privateNote);
-    await tap(find.text('Compare with AI'));
-    expect(calls, isEmpty);
-    await tap(find.descendant(
-        of: find.byType(AlertDialog), matching: find.text('Cancel')));
-    expect(calls, isEmpty);
-    await tap(find.text('Compare with AI'));
-    await tap(find.text(
-        L10n.of(t.element(find.byType(AlertDialog))).inlineCompanionSend));
-    for (int i = 0;
-        i < 30 &&
-            find.textContaining('Saved to your AI chats').evaluate().isEmpty;
+    await t.tap(find.text('Why?'));
+    await wait();
+    for (var i = 0;
+        i < 20 && find.byType(SelectableText).evaluate().length < 3;
         i++) {
       await wait();
     }
-    expect(calls, hasLength(1));
-    expect(calls.single, contains('personal choice'));
-    expect(calls.single, contains('fair hearing'));
-    expect(calls.single, isNot(contains('Liberty.epub')));
-    expect(calls.single, isNot(contains(privateNote)));
-    // Chat persistence completes before the separate local topic snapshot.
-    final localSaved = find.text('Saved on this device');
-    for (int i = 0; i < 30 && localSaved.evaluate().isEmpty; i++) {
-      await wait();
-    }
-    expect(localSaved, findsOneWidget);
-    final records = await t.runAsync(TopicRecordStore.load);
-    final round = records!.items.single;
-    expect(round.thoughts, privateNote);
-    expect(round.a.term, 'personal');
-    expect(round.b.term, 'hearing');
-    expect(find.textContaining('Saved to your AI chats'), findsOneWidget);
-    final history = await t.runAsync(AiHistoryStore.readHistory);
-    expect(history!.single.evidence[1]!.citations, hasLength(2));
-    await tap(find.textContaining('[2] Citizens'));
-    await wait(12);
-    expect(find.text('Continue reading here'), findsOneWidget);
-    expect(find.text('View chapter'), findsOneWidget);
-    await t.pumpWidget(const SizedBox.shrink());
-    final chat = TopicRecord.fromChat(history.single)!;
-    expect(round.includesChat(chat), isTrue);
-    Future<void> reopen() async {
-      await t.pumpWidget(ProviderScope(
-          key: UniqueKey(),
-          child: MaterialApp(
-              localizationsDelegates: L10n.localizationsDelegates,
-              supportedLocales: L10n.supportedLocales,
-              locale: const Locale('en'),
-              home: ThematicReadingPage(record: chat, fromChat: true))));
-      for (var i = 0;
-          i < 30 && find.text('Previous comparison').evaluate().isEmpty;
-          i++) {
-        await wait();
-      }
-    }
-
-    await reopen();
-    expect(find.text(privateNote), findsOneWidget);
-    expect(find.text('personal'), findsOneWidget);
-    expect(find.byType(Checkbox), findsNWidgets(2));
-    await tap(find.text('Previous comparison'));
-    expect(find.textContaining('Each author values'), findsOneWidget);
-    await t.runAsync(() => TopicRecordStore.delete(round));
-    await reopen();
-    expect(find.text(privateNote), findsNothing);
-    expect(find.textContaining('Recovered the question'), findsOneWidget);
-    expect(find.byType(Checkbox), findsNWidgets(2));
-    expect(calls, hasLength(1));
+    expect(find.text('First'), findsWidgets);
+    expect(find.textContaining('personal choice'), findsOneWidget);
+    expect(find.textContaining('fair hearing'), findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.byType(AlertDialog), matching: find.byType(TextField)),
+        findsNothing);
+    expect(find.text('Compare with AI'), findsNothing);
+    expect(find.text('Save this round'), findsNothing);
     expect(t.takeException(), isNull);
   });
 }

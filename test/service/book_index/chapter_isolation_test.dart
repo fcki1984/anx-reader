@@ -1,15 +1,12 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/service/book_index/book_answer.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/book_index/epub_extractor.dart';
 import 'package:anx_reader/service/book_index/passage_store.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:archive/archive.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -26,7 +23,7 @@ void main() {
   });
   tearDown(() => dir.deleteSync(recursive: true));
 
-  test('same-title TOC entries isolate summaries and keep their subheadings',
+  test('same-title TOC entries remain distinct and keep their subheadings',
       () async {
     _writeEpub(path, '''
       <section id="one"><h1>开头</h1><p>第一段文字</p>
@@ -61,10 +58,6 @@ void main() {
       expect(
           store.chapter(key, locator).map((p) => p.text), b.map((p) => p.text));
     }
-    expect(summaryKey(a.first, 'zh'), summaryKey(first, 'zh'));
-    expect(summaryKey(a.first, 'zh'), isNot(summaryKey(b.first, 'zh')));
-    expect(summaryKey(a.first, 'zh'), isNot(summaryKey(a.first, 'en')));
-    expect(summaryKey(a.first, 'zh'), startsWith('summary:v2:'));
     expect((await extractEpub(path)).map((p) => p.chapterId),
         passages.map((p) => p.chapterId));
   });
@@ -172,9 +165,6 @@ void main() {
     expect(upgraded.hasBook('999:pdf'), isTrue);
     final page = upgraded.chapter('999:pdf', 'epubcfi(/6/14)');
     expect(page, hasLength(2));
-    final v1 =
-        sha256.convert(utf8.encode(jsonEncode([pdf.first.locator, 'zh'])));
-    expect(summaryKey(page.first, 'zh'), 'summary:v1:$v1');
     upgraded.close();
     expect(await index.ensure(book), fingerprint);
     final hit = (await index.search(book, '乙内容')).single;

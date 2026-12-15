@@ -66,6 +66,7 @@ const getPosition = (target) => {
 
 // Reuse the same iframe transform and viewport clipping as a manual drag.
 window.adjustReaderSelection = (cfi, scope) => reader.view.adjustSelection(cfi, scope, getPosition);
+window.setReadingFocus = enabled => window.reader?.view?.setReadingFocus(enabled) ?? false
 
 const getSelectionRange = (selection) => {
   if (!selection?.rangeCount) return null;
@@ -292,6 +293,7 @@ const handleSelection = (view, doc, index) => {
 
   const contextText = buildRangeContextText(range);
 
+  view.focusRange(range)
   onSelectionEnd({
     index,
     range,

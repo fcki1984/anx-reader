@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/config/service_provider.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
+import 'package:anx_reader/service/reading_cache.dart';
 import 'package:flutter/widgets.dart';
 
 // Re-export ConfigItem for convenience
@@ -36,6 +37,23 @@ abstract class TtsServiceProvider extends ServiceProvider<dynamic> {
   Future<Uint8List> speak(
       String text, String? voice, double rate, double pitch) async {
     throw UnimplementedError('speak() not implemented for $service');
+  }
+
+  /// Keep API credentials, source text and provider URLs out of storage.
+  /// A key rotation does not change the sound of the selected voice.
+  String voiceDigest(String text, double rate, double pitch) {
+    final config = getConfig();
+    return readingDigest([
+      serviceId,
+      config['url'],
+      config['region'],
+      config['model'],
+      getSelectedVoice(),
+      config['instructions'],
+      rate,
+      pitch,
+      text,
+    ]);
   }
 
   /// Get available voices for this TTS service.

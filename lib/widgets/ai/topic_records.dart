@@ -1,15 +1,79 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/ai/topic_record.dart';
+import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:flutter/material.dart';
 
 class TopicRecordsSheet extends StatefulWidget {
-  const TopicRecordsSheet({super.key});
+  const TopicRecordsSheet({super.key, required this.history});
+  final List<AiChatHistoryEntry> history;
   @override
   State<TopicRecordsSheet> createState() => _TopicRecordsSheetState();
 }
 
 class _TopicRecordsSheetState extends State<TopicRecordsSheet> {
   Future<TopicRecords> _loading = TopicRecordStore.load();
+
+  Future<void> _showRecord(TopicRecord record) {
+    final l = L10n.of(context);
+    final theme = Theme.of(context);
+    final answers = widget.history.where(record.includesChat);
+    final reply = answers.firstOrNull?.messages[1];
+    final selections = [record.a, record.b];
+    final passages = selections.map((s) => s.restore()).toList();
+    return showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(record.question),
+        insetPadding: const EdgeInsets.all(16),
+        scrollable: true,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (record.thoughts.isNotEmpty) ...[
+              Text(l.topicNotes, style: theme.textTheme.titleSmall),
+              SelectableText(record.thoughts),
+            ],
+            for (final (i, side) in selections.indexed) ...[
+              const Divider(height: 28),
+              Text(side.book.title, style: theme.textTheme.titleMedium),
+              if (side.term.isNotEmpty)
+                Text(side.term, style: theme.textTheme.labelMedium),
+              FutureBuilder(
+                  future: passages[i],
+                  builder: (_, snapshot) {
+                    if (snapshot.connectionState != ConnectionState.done) {
+                      return const LinearProgressIndicator();
+                    }
+                    final sources = snapshot.data;
+                    return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (sources == null ||
+                              sources.length != side.anchors.length)
+                            Text(l.bookEvidenceMissing),
+                          if (sources != null)
+                            for (final item in sources) ...[
+                              const SizedBox(height: 8),
+                              Text(item.chapter,
+                                  style: theme.textTheme.labelLarge),
+                              SelectableText(item.text),
+                            ]
+                        ]);
+                  }),
+            ],
+            if (reply != null) ...[
+              const Divider(height: 28),
+              Text(l.topicPastAnswer, style: theme.textTheme.titleSmall),
+              SelectableText(reasoningContentToPlainText(
+                  chatMessageDisplayContent(reply))),
+            ]
+          ],
+        ),
+        actions: [const CloseButton()],
+      ),
+    );
+  }
 
   Future<void> _remove(TopicRecord record) async {
     final l = L10n.of(context);
@@ -104,7 +168,7 @@ class _TopicRecordsSheetState extends State<TopicRecordsSheet> {
                                           '$date  $time  ·  A × ${item.a.anchors.length}   B × ${item.b.anchors.length}',
                                           style: theme.textTheme.bodySmall),
                                     ]),
-                                onTap: () => Navigator.pop(context, item),
+                                onTap: () => _showRecord(item),
                                 trailing: IconButton(
                                     tooltip: l.commonDelete,
                                     icon: const Icon(Icons.delete_outline),

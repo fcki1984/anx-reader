@@ -324,39 +324,35 @@ class ReaderTranslationButton extends StatelessWidget {
                                 await session.reset();
                                 refresh();
                               }),
-                          if (session.isAi)
-                            ListTile(
-                                contentPadding: EdgeInsets.zero,
-                                leading: const Icon(Icons.delete_outline),
-                                title: Text(l.readerTranslateClear),
-                                onTap: () async {
-                                  final confirmed = await showDialog<bool>(
-                                      context: context,
-                                      builder: (c) => AlertDialog(
-                                              title:
-                                                  Text(l.readerTranslateClear),
-                                              content: Text(book.title),
-                                              actions: [
-                                                TextButton(
-                                                    onPressed: () =>
-                                                        Navigator.pop(c, false),
-                                                    child:
-                                                        Text(l.commonCancel)),
-                                                FilledButton(
-                                                    onPressed: () =>
-                                                        Navigator.pop(c, true),
-                                                    child:
-                                                        Text(l.commonConfirm)),
-                                              ]));
-                                  if (confirmed != true || !context.mounted)
-                                    return;
-                                  try {
-                                    await session.clearCache();
-                                  } catch (_) {
-                                    AnxToast.show(l.commonFailed);
-                                  }
-                                  refresh(resetCache: true);
-                                }),
+                          ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: const Icon(Icons.delete_outline),
+                              title: Text(l.readerTranslateClear),
+                              onTap: () async {
+                                final confirmed = await showDialog<bool>(
+                                    context: context,
+                                    builder: (c) => AlertDialog(
+                                            title: Text(l.readerTranslateClear),
+                                            content: Text(book.title),
+                                            actions: [
+                                              TextButton(
+                                                  onPressed: () =>
+                                                      Navigator.pop(c, false),
+                                                  child: Text(l.commonCancel)),
+                                              FilledButton(
+                                                  onPressed: () =>
+                                                      Navigator.pop(c, true),
+                                                  child: Text(l.commonConfirm)),
+                                            ]));
+                                if (confirmed != true || !context.mounted)
+                                  return;
+                                try {
+                                  await session.clearCache();
+                                } catch (_) {
+                                  AnxToast.show(l.commonFailed);
+                                }
+                                refresh(resetCache: true);
+                              }),
                         ])),
                   ]);
                 },

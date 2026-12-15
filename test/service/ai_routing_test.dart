@@ -65,7 +65,7 @@ void main() {
 
   for (final protocol in [AiProtocol.responses, AiProtocol.openai]) {
     test(
-        'same model uses low for translation and high for book via ${protocol.name}',
+        'same model uses low for translation and high for note digests via ${protocol.name}',
         () async {
       final previous = HttpOverrides.current;
       HttpOverrides.global = null;
@@ -96,7 +96,7 @@ void main() {
       await store.setString('aiPrompt_translate', 'Translate {text}');
       await store.setString('aiPrompt_fullTextTranslate', 'Translate {text}');
       await setScenarioEffort(AiScenario.translate, AiReasoningEffort.low);
-      await setScenarioEffort(AiScenario.book, AiReasoningEffort.high);
+      await setScenarioEffort(AiScenario.summary, AiReasoningEffort.high);
       for (final full in [false, true]) {
         final response = await AiTranslateProvider()
             .translateStream(
@@ -105,7 +105,7 @@ void main() {
             .last;
         expect(response, 'ok');
       }
-      await aiGenerateStream(input, scenario: AiScenario.book).drain<void>();
+      await aiGenerateStream(input, scenario: AiScenario.summary).drain<void>();
       await setScenarioEffort(AiScenario.translate, AiReasoningEffort.auto);
       await aiGenerateStream(input,
               scenario: AiScenario.translate, route: _route('default'))
@@ -255,12 +255,12 @@ void main() {
     ]);
     Prefs().aiCustomSystemPrompt = 'reader-preference';
     await setAiRoute(AiScenario.ocr, _route('image'));
-    await setAiRoute(AiScenario.book, _route('image'));
+    await setAiRoute(AiScenario.summary, _route('image'));
     expect(
         await AiOcrService.recognizeImageStream(Uint8List.fromList([1, 2, 3]))
             .last,
         'ok');
-    await aiGenerateStream(input, scenario: AiScenario.book).drain<void>();
+    await aiGenerateStream(input, scenario: AiScenario.summary).drain<void>();
     expect(requests.first['model'], 'image');
     expect(requests.first['store'], isFalse);
     expect(jsonEncode(requests.first), contains('input_image'));

@@ -122,6 +122,7 @@ void main() {
         modules: {
           SyncV2Module.library: SyncV2Status.completed,
           SyncV2Module.bookMemory: SyncV2Status.disabled,
+          SyncV2Module.settings: SyncV2Status.disabled,
           SyncV2Module.aiHistory: SyncV2Status.failed,
           SyncV2Module.manifest: SyncV2Status.completed,
         },
@@ -136,6 +137,7 @@ void main() {
     expect(find.textContaining('Other devices may still need'), findsOneWidget);
     expect(find.text('Retry needed'), findsOneWidget);
     expect(find.text('Off'), findsOneWidget);
+    expect(find.text('Sync legacy chapter summaries'), findsNothing);
     await tester.tap(find.text('Sync again'));
     expect(retries, 1);
     expect(tester.takeException(), isNull);

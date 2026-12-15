@@ -82,6 +82,15 @@ void main() {
     await temp.delete(recursive: true);
   });
 
+  test('legacy viewer ignores other local entries and empty storage', () async {
+    expect(await a.hasSavedSummaries(), isFalse);
+    await a.write(_book, 'not-a-summary', 'Private');
+    expect(await a.hasSavedSummaries(), isFalse);
+    await a.write(_book, _chapter, 'Legacy');
+    expect(await a.hasSavedSummaries(), isTrue);
+    expect(await a.savedSummaries(), [(bookKey: _book, text: 'Legacy')]);
+  });
+
   test('cache survives reopen and isolates books, prompt versions and kinds',
       () async {
     expect(await a.read(_book, _chapter), isNull);

@@ -1,147 +1,102 @@
 import 'dart:convert';
-import 'package:anx_reader/models/ai_provider.dart';
+
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
-import 'package:anx_reader/service/ai/thematic_reading.dart';
 import 'package:anx_reader/service/ai/topic_record.dart';
-import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:langchain_core/chat_models.dart';
 
 void main() {
   const x = BookPassage(
-      chapter: 'One',
-      locator: 'same',
-      text: 'Seek the common good. Let citizens deliberate.');
+      chapter: 'One', locator: 'same', text: 'Seek the common good.');
   const y = BookPassage(
-      chapter: 'One',
-      locator: 'same',
-      text: 'Protect individual liberty. Be wary of coercion.');
-  final a = (book: (title: 'Politics', fingerprint: 'a' * 32), passages: [x]);
-  final b =
-      (book: (title: 'Civil rights', fingerprint: 'b' * 32), passages: [y]);
-  final topic = ThematicReading('What is freedom?', a, b);
-  const point = {
-    'text': 'The accounts emphasize different aims.',
-    'a': 1,
-    'b': 1,
-    'quoteA': 'the common good',
-    'quoteB': 'individual liberty'
+      chapter: 'One', locator: 'same', text: 'Protect individual liberty.');
+  final a = (title: 'Politics', fingerprint: 'a' * 32);
+  final b = (title: 'Civil rights', fingerprint: 'b' * 32);
+  const question = 'What is freedom?';
+  Map<String, Object> selection(CitationBook book, BookPassage passage) => {
+        'title': book.title,
+        'fingerprint': book.fingerprint,
+        'term': 'A term',
+        'anchors': [
+          {'locator': passage.locator, 'digest': BookCitation.hash(passage)}
+        ]
+      };
+  final snapshot = {
+    'version': 1,
+    'id': '00000000-0000-0000-0000-000000000001',
+    'time': 10000000,
+    'question': question,
+    'chat': '123',
+    'thoughts': 'Look for exceptions',
+    'a': selection(a, x),
+    'b': selection(b, y)
   };
-  String reply(List<Object> points) => jsonEncode({'points': points});
 
-  test('each comparison has two separately numbered, versioned citations', () {
-    final points = topic.check(reply([
-      point,
-      {...point, 'quoteA': 'citizens deliberate', 'quoteB': 'wary of coercion'}
-    ]));
-    expect(points.last.b.number, 4);
-    expect(points.first.a.source, a.book);
-    expect(points.first.b.source, b.book);
-    expect(points.first.a.quote(y), isNull);
-    expect(points.last.a.quote(x), 'citizens deliberate');
-    final entry = topic.history(
-        AiProvider(
-            id: 'p',
-            title: 'Provider',
-            model: 'test',
-            url: 'http://localhost',
-            protocol: AiProtocol.responses),
-        points,
-        'Reading');
-    expect(entry.bookId, isNull);
+  test('legacy readings link to the original chat and verified pair only', () {
+    final entry = AiChatHistoryEntry(
+        id: '123',
+        createdAt: 123,
+        updatedAt: 123,
+        serviceId: 'p',
+        model: 'test',
+        messages: [
+          ChatMessage.humanText('$question\n\nA · Politics\nB · Civil rights'),
+          ChatMessage.ai('The authors disagree [1] [2].')
+        ],
+        completed: true,
+        evidence: {
+          1: BookEvidence(scope: 'whole', citations: [
+            BookCitation.match(1, x, 'common good', source: a),
+            BookCitation.match(2, y, 'individual liberty', source: b)
+          ])
+        });
     final raw = jsonEncode(entry.toJson());
-    expect(raw, isNot(contains('citizens deliberate')));
-    expect(raw, isNot(contains('Protect individual')));
+    expect(raw, isNot(contains('individual liberty')));
     final loaded = AiChatHistoryEntry.fromSyncJson(jsonDecode(raw));
     final cites = loaded.evidence[1]!.citations;
-    expect(cites.map((c) => c.source), [a.book, b.book, a.book, b.book]);
-    expect(cites.last.quote(y), 'wary of coercion');
-    expect(loaded.generatedTitle, contains(topic.question));
-    final legacy = TopicRecord.fromChat(loaded)!;
-    expect(legacy.question, topic.question);
-    expect(legacy.a.anchors.single.digest, BookCitation.hash(x));
-    expect(legacy.b.anchors.single.digest, BookCitation.hash(y));
-    expect(legacy.thoughts, isEmpty);
-    expect(legacy.a.term, isEmpty);
-    expect(legacy.includesChat(legacy), isTrue);
-    expect(TopicRecord.fromChat(loaded.copyWith(evidence: const {})), isNull);
+    expect(cites.first.quote(y), isNull);
+    expect(cites.last.quote(y), 'individual liberty');
+    final record = TopicRecord.fromJson(snapshot);
+    expect(record.includesChat(loaded), isTrue);
+    expect(record.includesChat(loaded.copyWith(evidence: const {})), isFalse);
     expect(
-        TopicRecord.fromChat(loaded.copyWith(evidence: {
+        record.includesChat(loaded.copyWith(evidence: {
           1: BookEvidence(scope: 'whole', citations: [cites[0], cites[0]])
         })),
-        isNull);
-  });
-
-  test(
-      'a missing, invented, swapped or out-of-range citation invalidates the comparison',
-      () {
-    for (final invalid in [
-      {...point}..remove('b'),
-      {...point, 'quoteA': point['quoteB']},
-      {...point, 'quoteB': 'An invented quotation'},
-      {...point, 'quoteA': 'good'},
-      {...point, 'text': 'This is correct [5]'},
-      {...point, 'a': 0},
-      {...point, 'b': 2},
-    ]) {
-      expect(() => topic.check(reply([point, invalid])), throwsFormatException);
-    }
+        isFalse);
     expect(
-        () => topic.check(reply(List.filled(4, point))), throwsFormatException);
-    expect(topic.check('{"points":[]}'), isEmpty);
-    expect(() => topic.check('Not a response'), throwsFormatException);
+        record.includesChat(loaded.copyWith(messages: [
+          ChatMessage.humanText('Changed question'),
+          loaded.messages.last
+        ])),
+        isFalse);
   });
 
-  test(
-      'snapshots store selected anchors and private notes, never the source text',
-      () {
-    final record = TopicRecord(
-        question: topic.question,
-        a: TopicSelection.capture(a, 'good'),
-        b: TopicSelection.capture(b, 'liberty'),
-        thoughts: 'Look for exceptions');
-    final raw = jsonEncode(record.toJson());
-    expect(raw, isNot(contains(x.text)));
-    expect(raw, isNot(contains(y.text)));
-    final round = TopicRecord.fromJson(jsonDecode(raw));
-    expect(round.thoughts, record.thoughts);
-    expect(round.a.term, 'good');
-    expect(round.b.term, 'liberty');
-    expect(round.a.book, a.book);
-    expect(round.b.anchors, record.b.anchors);
-    expect(() => TopicRecord.fromJson({...record.toJson(), 'id': '../old'}),
+  test('local snapshots preserve private thoughts and reject unsafe data', () {
+    final record = TopicRecord.fromJson(snapshot);
+    expect(record.thoughts, 'Look for exceptions');
+    expect(record.a.book, a);
+    expect(record.b.anchors.single.digest, BookCitation.hash(y));
+    expect(() => TopicRecord.fromJson({...snapshot, 'id': '../old'}),
         throwsFormatException);
-    expect(
-        () =>
-            TopicRecord.fromJson({...record.toJson(), 'b': record.a.toJson()}),
+    expect(() => TopicRecord.fromJson({...snapshot, 'b': snapshot['a']}),
         throwsFormatException);
     expect(
         () => TopicRecord.fromJson({
-              ...record.toJson(),
+              ...snapshot,
               'a': {
-                ...record.a.toJson(),
+                ...selection(a, x),
                 'anchors': [
-                  {'locator': 'file', 'digest': 'bad'}
-                ]
+                  {'locator': 'same', 'digest': 'invalid'}
+                ],
               }
             }),
         throwsFormatException);
   });
 
-  test('empty evidence and copies of the same book cannot form a pair', () {
-    expect(() => ThematicReading('why?', a, a), throwsArgumentError);
-    expect(
-        () => ThematicReading(
-            'why?', a, (book: b.book, passages: <BookPassage>[])),
-        throwsArgumentError);
-    expect(() => ThematicReading(' ', a, b), throwsArgumentError);
-    expect(topic.prompt('en'), isNot(contains(a.book.fingerprint)));
-    expect(topic.prompt('en'), isNot(contains(x.locator)));
-    expect(topic.prompt('zh-CN'), contains('不要强求分歧'));
-  });
-
-  test(
-      'existing single-book citations stay readable and corrupt identities fail closed',
+  test('single-book citations stay readable and corrupt identities fail closed',
       () {
     final old = BookCitation.match(1, x, 'common good');
     expect(old.toJson().containsKey('source'), isFalse);

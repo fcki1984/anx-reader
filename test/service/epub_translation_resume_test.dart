@@ -6,7 +6,7 @@ import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
-import 'package:anx_reader/service/translate/epub_translation_cache.dart';
+import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/service/translate/index.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -71,7 +71,7 @@ void main() {
     prefs.fullTextTranslateTo = LangListEnum.simplifiedChinese;
     final temp = await Directory.systemTemp.createTemp('reader-translations-');
     addTearDown(() => temp.delete(recursive: true));
-    final cache = EpubTranslationCache(path: '${temp.path}/test.db');
+    final cache = ReadingCache(path: '${temp.path}/test.db');
     addTearDown(cache.close);
     EpubTranslationSession open([String key = 'book']) =>
         EpubTranslationSession(1, bookKey: key, cache: cache);

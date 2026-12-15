@@ -5,6 +5,15 @@ import 'package:anx_reader/models/chapter_split_rule.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:flutter/material.dart';
 
+String chapterRuleName(L10n l, ChapterSplitRule rule) => switch (rule.id) {
+      kDefaultChapterSplitRuleId => l.txtOutlineMixed,
+      'cn_only_numeric' => l.txtOutlineChinese,
+      'cn_sections' => l.txtOutlineSection,
+      'en_chapter_number' => l.txtOutlineEnglish,
+      'en_volume_number' => l.txtOutlineVolume,
+      _ => rule.name,
+    };
+
 class ChapterSplitRulesPage extends StatefulWidget {
   const ChapterSplitRulesPage({super.key});
 
@@ -175,7 +184,7 @@ class _ChapterSplitRulesPageState extends State<ChapterSplitRulesPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        rule.name,
+                        chapterRuleName(L10n.of(context), rule),
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       const SizedBox(height: 4),

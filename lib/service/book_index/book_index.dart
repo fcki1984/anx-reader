@@ -14,7 +14,6 @@ import 'package:pdfrx/pdfrx.dart';
 import 'book_passage.dart';
 import 'epub_extractor.dart';
 import 'passage_store.dart';
-import 'recall.dart';
 
 export 'book_passage.dart';
 
@@ -139,36 +138,8 @@ class BookIndex {
     return _withStore((store) => store.selection(key, locator, text));
   }
 
-  Future<List<BookPassage>> comparison(
-      Book book,
-      ({String locator, String text}) earlier,
-      ({String locator, String text}) current) async {
-    final key = await ensure(book);
-    return _withStore((store) {
-      final first = store.selection(key, earlier.locator, earlier.text);
-      final second = store.selection(key, current.locator, current.text);
-      if (first == null || second == null) return <BookPassage>[];
-      return [first, second];
-    });
-  }
-
   Future<List<BookPassage>> chapter(String key, String locator) =>
       _withStore((store) => store.chapter(key, locator));
-
-  Future<RecallResult?> recall(
-      Book book, String locator, RecallQuery query) async {
-    if (locator.isEmpty) return null;
-    final key = await ensure(book);
-    return _withStore((store) => store.recall(key, locator, query));
-  }
-
-  Future<GuideContext> guideContext(
-      Book book, String locator, PassageScope scope,
-      {List<GuideAnchor> anchors = const []}) async {
-    final key = await ensure(book);
-    return _withStore(
-        (store) => store.guideContext(key, locator, scope, anchors));
-  }
 
   Future<List<BookPassage>> recent(Book book, String locator,
       {int limit = 8}) async {

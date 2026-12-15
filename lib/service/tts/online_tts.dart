@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/openai_tts_backend.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
@@ -112,7 +114,6 @@ class OnlineTts extends BaseTts {
   @override
   double get rate => Prefs().ttsRate;
 
-  @override
   @override
   bool get isPlaying => ttsStateNotifier.value == TtsStateEnum.playing;
 
@@ -312,6 +313,28 @@ class OnlineTts extends BaseTts {
     }
   }
 
+  Future<Uint8List> _audio(String text, String? bookHash,
+      {required bool Function() current}) {
+    final provider = backend;
+    final speed = rate, tone = pitch;
+    final digest = provider.voiceDigest(text, speed, tone);
+    Future<Uint8List> load() {
+      // Settings and playback may have changed during a cache lookup.
+      if (!current() || digest != backend.voiceDigest(text, rate, pitch)) {
+        return Future.value(Uint8List(0));
+      }
+      final request = provider.speak(text, null, speed, tone);
+      // The OpenAI client has its own timeout and cancellation.
+      return provider is OpenAiTtsProvider
+          ? request
+          : request.timeout(const Duration(seconds: _fetchTimeoutSeconds));
+    }
+
+    return bookHash == null
+        ? load()
+        : ReadingCache.instance.audio(bookHash, digest, load);
+  }
+
   Future<void> _fetchAudioForSegment(TtsSegment segment) async {
     if (_shouldStop) return;
     if (segment.isReady) return;
@@ -324,14 +347,12 @@ class OnlineTts extends BaseTts {
       if (segment.isReady) return;
 
       try {
-        final provider = backend;
-        final request =
-            provider.speak(segment.sentence.text, null, rate, pitch);
-        // OpenAI closes its client on timeout, including during a voice test.
-        final bytes = provider is OpenAiTtsProvider
-            ? await request
-            : await request
-                .timeout(const Duration(seconds: _fetchTimeoutSeconds));
+        final book = ActiveReaderRegistry.current?.book ??
+            epubPlayerKey.currentState?.book;
+        final bytes = await _audio(
+            segment.sentence.text, book == null ? null : cacheBookHash(book),
+            current: () =>
+                !_shouldStop && segment.fetchVersion == targetVersion);
 
         // Check if version is still valid (settings haven't changed during fetch)
         if (segment.fetchVersion != targetVersion) {
@@ -351,8 +372,7 @@ class OnlineTts extends BaseTts {
         if (segment.fetchVersion == targetVersion) segment.error = error;
         return;
       } on TimeoutException {
-        AnxLog.severe(
-            'Fetch timeout (attempt ${attempt + 1}/$_maxRetries): "${segment.sentence.text.substring(0, segment.sentence.text.length.clamp(0, 20))}..."');
+        AnxLog.severe('Fetch timeout (attempt ${attempt + 1}/$_maxRetries)');
         if (attempt == _maxRetries) {
           // Check version before marking as silent
           if (segment.fetchVersion == targetVersion) {
@@ -584,10 +604,10 @@ class OnlineTts extends BaseTts {
   }
 
   @override
-  Future<void> speakPreview(String content) async {
+  Future<void> speakPreview(String content, {String? bookHash}) async {
     if (content.trim().isEmpty) return;
     // Use a dedicated player so a selection never stops the reader's queue.
-    final bytes = await backend.speak(content, null, rate, pitch);
+    final bytes = await _audio(content, bookHash, current: () => true);
     if (bytes.isEmpty) return;
     final previewPlayer = AudioPlayer();
     try {

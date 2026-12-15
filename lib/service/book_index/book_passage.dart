@@ -8,12 +8,6 @@ typedef BookIndexInfo = ({
   Map<String, int> models,
 });
 
-typedef GuideAnchor = ({int id, String locator, String text});
-typedef GuideContext = ({
-  List<BookPassage> passages,
-  Map<int, BookPassage> marked,
-});
-
 class BookPassage {
   const BookPassage({
     required this.text,

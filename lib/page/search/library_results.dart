@@ -1,6 +1,5 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
-import 'package:anx_reader/page/thematic_reading_page.dart';
 import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
 import 'package:flutter/material.dart';
@@ -10,14 +9,12 @@ class LibraryResults extends ConsumerStatefulWidget {
   const LibraryResults(
       {super.key,
       required this.job,
-      required this.selection,
       required this.semantic,
       required this.onSemantic,
       required this.onSubmit,
       required this.onStop});
 
   final LibrarySearch? job;
-  final LibrarySelection selection;
   final bool semantic;
   final ValueChanged<bool> onSemantic;
   final VoidCallback? onSubmit;
@@ -28,7 +25,6 @@ class LibraryResults extends ConsumerStatefulWidget {
 }
 
 class _LibraryResultsState extends ConsumerState<LibraryResults> {
-  LibrarySelection get selection => widget.selection;
   L10n get l => L10n.of(context);
   bool _opening = false;
 
@@ -53,58 +49,6 @@ class _LibraryResultsState extends ConsumerState<LibraryResults> {
     } finally {
       _opening = false;
     }
-  }
-
-  void _toggle(LibraryExcerpt hit) {
-    if (!selection.toggle(hit)) _message(l.libraryLimit);
-    setState(() {});
-  }
-
-  void _review() {
-    FocusScope.of(context).unfocus();
-    showModalBottomSheet<void>(
-        context: context,
-        useSafeArea: true,
-        isScrollControlled: true,
-        builder: (ctx) => StatefulBuilder(
-            builder: (ctx, refresh) => SafeArea(
-                    child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                      maxHeight: MediaQuery.sizeOf(ctx).height * .72),
-                  child: ListView(
-                      shrinkWrap: true,
-                      padding: const EdgeInsets.all(16),
-                      children: [
-                        Text(l.libraryLimit,
-                            style: Theme.of(ctx).textTheme.bodySmall),
-                        for (final hit in selection.items)
-                          ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(hit.book.title,
-                                  maxLines: 1, overflow: TextOverflow.ellipsis),
-                              subtitle: _excerpt(hit),
-                              trailing: IconButton(
-                                  icon: const Icon(Icons.remove_circle_outline),
-                                  tooltip: MaterialLocalizations.of(ctx)
-                                      .deleteButtonTooltip,
-                                  onPressed: () {
-                                    _toggle(hit);
-                                    if (selection.bookCount == 0) {
-                                      Navigator.pop(ctx);
-                                    } else {
-                                      refresh(() {});
-                                    }
-                                  })),
-                      ]),
-                ))));
-  }
-
-  void _compare() {
-    FocusScope.of(context).unfocus();
-    widget.onStop();
-    final draft = selection.draft();
-    Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => ThematicReadingPage(record: draft, fromLibrary: true)));
   }
 
   void _skipped(LibrarySearch job) {
@@ -155,36 +99,27 @@ class _LibraryResultsState extends ConsumerState<LibraryResults> {
         overflow: TextOverflow.ellipsis);
   }
 
-  Widget _passage(LibraryExcerpt hit) => Row(children: [
-        Expanded(
-            child: Semantics(
-                hint: l.libraryOpen,
-                button: true,
-                child: InkWell(
-                    onTap: () => _open(hit),
-                    child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(hit.passage.chapter,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .labelMedium
-                                      ?.copyWith(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .primary)),
-                              const SizedBox(height: 4),
-                              _excerpt(hit),
-                            ]))))),
-        Checkbox(
-            value: selection.contains(hit),
-            onChanged: (_) => _toggle(hit),
-            semanticLabel: l.topicRead),
-      ]);
+  Widget _passage(LibraryExcerpt hit) => Semantics(
+      hint: l.libraryOpen,
+      button: true,
+      child: InkWell(
+          onTap: () => _open(hit),
+          child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(hit.passage.chapter,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context)
+                            .textTheme
+                            .labelMedium
+                            ?.copyWith(
+                                color: Theme.of(context).colorScheme.primary)),
+                    const SizedBox(height: 4),
+                    _excerpt(hit),
+                  ]))));
 
   Future<void> _more(LibraryBookHits group) async {
     final load = group.more();
@@ -326,10 +261,6 @@ class _LibraryResultsState extends ConsumerState<LibraryResults> {
                                             const SizedBox(height: 12),
                                             if (widget.semantic)
                                               Text(l.librarySemanticHint),
-                                            Text(l.libraryHow,
-                                                style: Theme.of(context)
-                                                    .textTheme
-                                                    .bodySmall),
                                           ])
                                     : _summary(job))),
                         if (job != null) ...[
@@ -354,24 +285,6 @@ class _LibraryResultsState extends ConsumerState<LibraryResults> {
                                 ])),
                         ],
                       ])),
-                  if (selection.bookCount > 0)
-                    Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        child: Row(children: [
-                          Expanded(
-                              child: TextButton(
-                                  onPressed: _review,
-                                  child: Text(l.librarySelected(
-                                      selection.bookCount,
-                                      selection.items.length)))),
-                          Flexible(
-                              child: FilledButton.tonal(
-                                  onPressed: selection.bookCount == 2
-                                      ? _compare
-                                      : null,
-                                  child: Text(l.topicRead))),
-                        ])),
                 ]))));
   }
 }

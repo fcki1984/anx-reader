@@ -1,5 +1,4 @@
 import 'package:anx_reader/service/ai/personal_memory.dart';
-import 'package:anx_reader/service/ai/section_summary.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/service/ai/reading_skill.dart';
 import 'package:anx_reader/service/ai/reading_memory.dart';
@@ -13,8 +12,6 @@ import 'package:anx_reader/service/ai/conversation_title.dart';
 import 'package:anx_reader/service/ai/conversation_compaction.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/service/ai/book_discussion.dart';
-import 'package:anx_reader/service/book_index/book_answer.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -177,42 +174,12 @@ class AiChat extends _$AiChat {
     state = AsyncData(history);
   }
 
-  /// Only commit checked answers. Cancelled or empty lookups do not create
-  /// topics, and the retrieval prompt never becomes a user message.
-  Future<AiChatHistoryEntry?> saveBookAnswer(
-      Book book, BookDiscussion turn, CheckedAnswer answer,
-      {required bool newTopic, List<ChatMessage>? prior}) async {
-    final history = ref.read(aiHistoryProvider.notifier);
-    final sessionId = newTopic ? null : _currentSessionId;
-    final entry = sessionId == null ? null : history.findById(sessionId);
-    if (sessionId != null &&
-        (entry == null || _deletedSessionIds.contains(sessionId))) return null;
-    final saved = turn.append(
-        book: book,
-        answer: answer,
-        entry: entry,
-        history: newTopic ? const [] : prior ?? state.requireValue);
-    final before = revision;
-    await history.upsert(saved);
-    if (!newTopic &&
-        revision == before &&
-        !_deletedSessionIds.contains(saved.id)) {
-      loadHistoryEntry(saved);
-      _lastScenario = AiScenario.book;
-      _revision++;
-    }
-    if (entry == null && Prefs().autoChatTitles)
-      unawaited(generateTitle(saved));
-    return saved;
-  }
-
   Stream<List<ChatMessage>> sendMessageStream(
     String message,
     WidgetRef widgetRef,
     bool isRegenerate, {
     required AiScenario scenario,
     required AiRoute route,
-    SectionSummary? summary,
     bool organizeCurrentNotes = false,
     bool allowCompaction = false,
     Book? memoryBook,
@@ -289,8 +256,8 @@ class AiChat extends _$AiChat {
               ? SyncKeyBuilder.bookKey(
                   fileMd5: activeBook.md5, filePath: activeBook.filePath)
               : null),
-      summaryNode: entry?.summaryNode ?? summary?.target.key,
-      summaryOrder: entry?.summaryOrder ?? summary?.target.order,
+      summaryNode: entry?.summaryNode,
+      summaryOrder: entry?.summaryOrder,
       generatedTitle: entry?.generatedTitle,
       pinned: entry?.pinned ?? false,
       archived: entry?.archived ?? false,
@@ -310,7 +277,7 @@ class AiChat extends _$AiChat {
           for (final pair in entry.messageParents.entries)
             if (pair.key < messages.length - 1) pair.key: pair.value,
       },
-      customTitle: entry?.customTitle ?? summary?.target.title,
+      customTitle: entry?.customTitle,
     );
 
     Stream<List<ChatMessage>> run() async* {
@@ -355,10 +322,6 @@ class AiChat extends _$AiChat {
       try {
         Stream<String> generate() async* {
           if (!current()) return;
-          if (summary != null) {
-            yield* summary.generate(route, job.runner, current);
-            return;
-          }
           var input = messages;
           if (allowCompaction &&
               digest == null &&

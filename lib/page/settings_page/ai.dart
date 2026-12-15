@@ -65,21 +65,6 @@ class _AISettingsState extends ConsumerState<AISettings> {
         "variables": ["language_locale"],
       },
       {
-        "identifier": AiPrompts.summaryTheChapter,
-        "title": l10n.settingsAiPromptSummaryTheChapter,
-        "variables": [],
-      },
-      {
-        "identifier": AiPrompts.summaryTheBook,
-        "title": l10n.settingsAiPromptSummaryTheBook,
-        "variables": [],
-      },
-      {
-        "identifier": AiPrompts.summaryThePreviousContent,
-        "title": l10n.settingsAiPromptSummaryThePreviousContent,
-        "variables": ["previous_content"],
-      },
-      {
         "identifier": AiPrompts.mindmap,
         "title": l10n.settingsAiPromptMindmap,
         "variables": [],
@@ -888,15 +873,13 @@ class _AiScenarioSettingsPageState
   String _title(L10n l10n, AiScenario scenario) => switch (scenario) {
         AiScenario.chat => l10n.aiChat,
         AiScenario.title => l10n.aiTitleScene,
-        AiScenario.book => l10n.topicCompare,
         AiScenario.inline => l10n.inlineCompanionAsk,
-        AiScenario.summary => l10n.aiSceneSummary,
+        AiScenario.summary => l10n.aiNotesDigestSummary,
         AiScenario.translate => l10n.aiSceneTranslation,
         AiScenario.ocr => l10n.aiSceneOcr,
         AiScenario.vision => l10n.aiSceneVision,
         AiScenario.mindmap => l10n.aiToolMindmapName,
         AiScenario.cards => l10n.settingsAiPromptStudyCards,
-        AiScenario.embedding => l10n.aiSceneEmbedding,
       };
 
   String _default(L10n l10n, AiScenario scenario) =>
@@ -923,8 +906,7 @@ class _AiScenarioSettingsPageState
         child: ListView(
           children: [
             for (final scenario in AiScenario.values)
-              if (scenario != AiScenario.embedding &&
-                  scenario != AiScenario.inline)
+              if (scenario != AiScenario.inline)
                 _tile(l10n, providers, scenario),
           ],
         ),

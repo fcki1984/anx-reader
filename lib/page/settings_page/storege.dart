@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/page/settings_page/reading_cache.dart';
 import 'package:anx_reader/providers/storage_info.dart';
 
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
@@ -189,6 +190,7 @@ class _StorageSettingsState extends ConsumerState<StorageSettings>
       SettingsSection(
         title: Text(L10n.of(context).storageInfo),
         tiles: [
+          const ReadingCacheTile(),
           CustomSettingsTile(
             child: Column(
               children: [

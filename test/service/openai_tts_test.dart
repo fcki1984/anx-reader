@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/settings_page/narrate.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
@@ -37,6 +38,8 @@ class _PendingClient extends http.BaseClient {
 }
 
 class _Reader extends Fake implements ActiveReaderBridge {
+  @override
+  final book = Book.mock();
   int advanced = 0;
 
   @override

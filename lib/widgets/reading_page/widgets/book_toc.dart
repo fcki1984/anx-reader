@@ -1,14 +1,7 @@
-import 'package:anx_reader/service/ai/prompt_generate.dart';
-import 'package:anx_reader/service/ai/section_summary.dart';
-import 'package:anx_reader/providers/ai_history.dart';
-import 'package:anx_reader/service/ai/ai_history.dart';
-import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/page/reading_page.dart';
-import 'package:anx_reader/utils/env_var.dart';
-import 'package:anx_reader/widgets/ai/chapter_summary.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/widgets/reading_page/search_preview.dart';
+import 'package:anx_reader/widgets/reading_page/widgets/txt_outline_page.dart';
 import 'package:anx_reader/models/search_result_model.dart';
 import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
@@ -39,35 +32,6 @@ class _BookTocState extends ConsumerState<BookToc> {
   final TextEditingController searchBarController = TextEditingController();
   final ScrollController searchResultsScrollController = ScrollController();
   late List<TocItem> tocItems;
-  bool _preparing = false;
-
-  Future<void> _summary(ChapterTarget target, AiChatHistoryEntry? saved) async {
-    if (_preparing) return;
-    final reader = readingPageKey.currentState;
-    final book = widget.epubPlayerKey.currentState?.book;
-    if (reader == null || book == null || reader.widget.book.id != book.id)
-      return;
-    final l = L10n.of(context);
-    setState(() => _preparing = true);
-    try {
-      SectionSummary? request;
-      if (saved == null) {
-        request = await prepareChapterSummary(context, book, target);
-        if (request == null) return;
-      }
-      if (!mounted || !reader.mounted || reader.widget.book.id != book.id)
-        return;
-      widget.closeDrawer();
-      await reader.showAiChat(summary: request, summaryEntry: saved);
-    } catch (_) {
-      if (mounted)
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(l.aiSummaryMissing)));
-    } finally {
-      if (mounted) setState(() => _preparing = false);
-    }
-  }
-
   List<_VisibleTocEntry> _visibleItems = const [];
   final Set<String> _expandedItemKeys = {};
   final ItemScrollController _itemScrollController = ItemScrollController();
@@ -341,23 +305,6 @@ class _BookTocState extends ConsumerState<BookToc> {
 
     final selectedKeys = currentPath.map(_keyForItem).toSet();
     final currentState = widget.epubPlayerKey.currentState;
-    final perSection = currentState != null &&
-        EnvVar.enableAIFeature &&
-        currentState.book.filePath.toLowerCase().endsWith('.epub');
-    final targets = perSection
-        ? ChapterTarget.fromToc(tocItems)
-        : <TocItem, ChapterTarget>{};
-    final summaries = <String, AiChatHistoryEntry>{};
-    if (perSection) {
-      final books = ref.watch(conversationBooksProvider).valueOrNull;
-      for (final entry in ref.watch(aiHistoryProvider).valueOrNull ??
-          <AiChatHistoryEntry>[]) {
-        if (entry.isChapterSummary &&
-            books?.resolve(entry)?.id == currentState.book.id) {
-          summaries.putIfAbsent(entry.summaryNode!, () => entry);
-        }
-      }
-    }
     final currentProgress = currentState == null
         ? ''
         : '${currentState.chapterCurrentPage} / ${currentState.chapterTotalPages}';
@@ -429,25 +376,12 @@ class _BookTocState extends ConsumerState<BookToc> {
       Row(
         children: [
           Expanded(child: searchBox),
-          if (!isSearchActive &&
-              currentState != null &&
-              EnvVar.enableAIFeature &&
-              targets.isEmpty)
+          if (!isSearchActive && currentState?.txtOutline != null)
             IconButton(
-                tooltip: L10n.of(context).settingsAiPromptSummaryTheChapter,
-                icon: const Icon(Icons.summarize_outlined),
-                onPressed: () async {
-                  final reader = readingPageKey.currentState;
-                  if (reader == null ||
-                      reader.widget.book.id != currentState.book.id) return;
-                  if (await reviewSavedSummary(
-                      context, currentState.book, currentState.cfi)) return;
-                  if (!mounted || !reader.mounted) return;
-                  widget.closeDrawer();
-                  reader.showAiChat(
-                      content: generatePromptSummaryTheChapter().buildString(),
-                      chapterPrompt: true);
-                }),
+                icon: const Icon(Icons.format_list_numbered_rounded),
+                tooltip: L10n.of(context).txtOutline,
+                onPressed: () => showTxtOutline(
+                    context, currentState!.book, currentState.txtOutline!)),
           if (!isSearchActive) locatingButton,
         ],
       ),
@@ -469,33 +403,13 @@ class _BookTocState extends ConsumerState<BookToc> {
                   final isCurrentLeaf =
                       currentHref == tocItem.href && tocItem.subitems.isEmpty;
 
-                  final target = targets[tocItem];
-                  final saved = summaries[target?.key];
-                  final l = L10n.of(context);
                   return TocItemWidget(
-                    summaryButton: target == null
-                        ? null
-                        : IconButton(
-                            tooltip: saved == null
-                                ? l.aiSummaryMake
-                                : l.aiSummaryView,
-                            icon: Icon(
-                                saved == null
-                                    ? Icons.summarize_outlined
-                                    : Icons.summarize,
-                                size: 20,
-                                color: saved == null
-                                    ? null
-                                    : Theme.of(context).colorScheme.primary),
-                            onPressed: _preparing
-                                ? null
-                                : () => _summary(target, saved),
-                          ),
                     tocItem: tocItem,
                     depth: entry.depth,
                     isExpanded: entry.isExpanded,
                     isSelected: isSelected,
-                    showProgress: isCurrentLeaf,
+                    showProgress: isCurrentLeaf &&
+                        currentState?.txtOutline?.customNavigation != true,
                     progressText: currentProgress,
                     onToggle: tocItem.subitems.isEmpty
                         ? null
@@ -589,7 +503,6 @@ Widget searchResultWidget({
 class TocItemWidget extends StatelessWidget {
   const TocItemWidget({
     super.key,
-    this.summaryButton,
     required this.tocItem,
     required this.depth,
     required this.isExpanded,
@@ -600,7 +513,6 @@ class TocItemWidget extends StatelessWidget {
     required this.onTap,
   });
 
-  final Widget? summaryButton;
   final TocItem tocItem;
   final int depth;
   final bool isExpanded;
@@ -691,7 +603,6 @@ class TocItemWidget extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (summaryButton != null) summaryButton!,
               ],
             ),
           ),

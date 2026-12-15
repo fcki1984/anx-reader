@@ -112,7 +112,7 @@ void main() {
     final migrated = loadAiProviders().single;
     expect(migrated.currentApiKey, 'old');
     expect(migrated.model, 'custom');
-    expect(getScenarioEffort(AiScenario.book), AiReasoningEffort.medium);
+    expect(getScenarioEffort(AiScenario.summary), AiReasoningEffort.medium);
     Prefs().saveAiProviders([]);
     expect(loadAiProviders(), isEmpty);
   });
@@ -142,7 +142,7 @@ void main() {
     expect(getScenarioEffort(AiScenario.translate), AiReasoningEffort.low);
     expect(getScenarioEffort(AiScenario.summary), AiReasoningEffort.auto);
     expect(getScenarioEffort(AiScenario.inline), AiReasoningEffort.medium);
-    expect(getScenarioEffort(AiScenario.embedding), isNull);
+    expect(Prefs().prefs.containsKey('aiEffort_embedding'), isFalse);
     expect(getScenarioEffort(AiScenario.title), isNull);
     expect(
         resolveAiProvider(providers, AiScenario.title, override: route)
@@ -156,7 +156,6 @@ void main() {
         AiReasoningEffort.high);
     expect(resolveAiProvider(reloaded, AiScenario.translate)?.reasoningEffort,
         AiReasoningEffort.low);
-    expect(resolveAiProvider(reloaded, AiScenario.embedding), isNull);
     expect(
         resolveAiProvider(reloaded, AiScenario.chat,
                 override:

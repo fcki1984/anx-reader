@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
@@ -55,20 +57,20 @@ void main() {
   testWidgets('filter, choose, dismiss and clear a single model assignment',
       (tester) async {
     await open(tester);
-    await tap(tester, tile(AiScenario.book));
+    await tap(tester, tile(AiScenario.summary));
     await tester.enterText(find.byType(TextField), 'OTHER');
     await tester.pumpAndSettle();
     expect(find.text('First · main'), findsNothing);
     expect(find.text('Off · other'), findsNothing);
     await tap(tester, find.text('First · other'));
-    expect(getAiRoute(AiScenario.book), route);
+    expect(getAiRoute(AiScenario.summary), route);
     expect(getAiRoute(AiScenario.chat), isNull);
-    await tap(tester, tile(AiScenario.book));
+    await tap(tester, tile(AiScenario.summary));
     await tap(tester, find.text('Cancel'));
-    expect(getAiRoute(AiScenario.book), route);
-    await tap(tester, tile(AiScenario.book));
+    expect(getAiRoute(AiScenario.summary), route);
+    await tap(tester, tile(AiScenario.summary));
     await tap(tester, find.text('Use global model'));
-    expect(getAiRoute(AiScenario.book), isNull);
+    expect(getAiRoute(AiScenario.summary), isNull);
   });
 
   testWidgets('disabled and missing selections stay visible until changed',
@@ -107,14 +109,16 @@ void main() {
   testWidgets(
       'a legacy embedding route has no UI and leaves other settings intact',
       (tester) async {
-    await setAiRoute(AiScenario.embedding, route);
+    await Prefs()
+        .prefs
+        .setString('aiRoute_embedding', jsonEncode(route.toJson()));
     await open(tester);
     await tester.drag(find.byType(ListView), const Offset(0, -1800));
     await tester.pumpAndSettle();
-    expect(tile(AiScenario.embedding), findsNothing);
+    expect(AiScenario.values.map((s) => s.name), isNot(contains('embedding')));
     expect(find.textContaining('Only used after you enable remote search'),
         findsNothing);
-    expect(getAiRoute(AiScenario.book), isNull);
+    expect(getAiRoute(AiScenario.summary), isNull);
     expect(Prefs().selectedAiService, provider.id);
   });
 }

@@ -1,5 +1,6 @@
 import { sourceSelection, sourceQuote } from './sentence.js'
 import { ThoughtMarkers } from './thoughts.js'
+import { ReadingFocus } from './reading-focus.js'
 import * as CFI from './epubcfi.js'
 import { TOCProgress, SectionProgress } from './progress.js'
 import { Overlayer } from './overlayer.js'
@@ -83,6 +84,7 @@ export class View extends HTMLElement {
   #parallel
   #parallelOptions
   #thoughts
+  #readingFocus
   constructor() {
     super()
     this.history.addEventListener('popstate', ({ detail }) => {
@@ -147,6 +149,7 @@ export class View extends HTMLElement {
     }
   }
   close() {
+    this.setReadingFocus(false)
     this.#thoughts?.destroy()
     this.#thoughts = null
     this.#parallel?.destroy()
@@ -200,6 +203,7 @@ export class View extends HTMLElement {
     this.lastLocation = { ...progress, tocItem, pageItem, cfi, range, chapterLocation }
     this.#parallel?.relocate()
     this.#thoughts?.relocate()
+    this.#readingFocus?.relocate()
     if (reason === 'snap' || reason === 'page' || reason === 'scroll')
       this.history.replaceState(cfi)
 
@@ -337,6 +341,7 @@ export class View extends HTMLElement {
         return
 
       if (this.#parallel?.handleClick(e)) return
+      if (this.#readingFocus?.handleClick(e)) return
       const position = doc.position
       const scale = doc.scale
       let { clientX, clientY } = e
@@ -495,6 +500,7 @@ export class View extends HTMLElement {
         || el.style?.display === 'none' || el.style?.visibility === 'hidden') el.remove()
     const normalize = value => value.replace(/\s+/gu, '')
     if (normalize(fragment.textContent) !== normalize(text)) return false
+    this.focusRange(range)
 
     // Fixed-layout pages have no annotation layer. Keep the temporary layer
     // separate from notes, search results and the active narration sentence.
@@ -652,6 +658,7 @@ export class View extends HTMLElement {
           this.oldValue = value;
         }
         this.renderer.scrollToAnchor(range);
+        this.focusRange(range)
         return value;
       },
       (range) => this.getCFI(this.#index, range),
@@ -662,6 +669,19 @@ export class View extends HTMLElement {
     return this.mediaOverlay.start(index)
   }
   
+  setReadingFocus(enabled) {
+    if (enabled && !this.isFixedLayout) this.#readingFocus ??= new ReadingFocus(this)
+    else {
+      this.#readingFocus?.destroy()
+      this.#readingFocus = null
+    }
+    return !!this.#readingFocus
+  }
+
+  focusRange(range) {
+    this.#readingFocus?.follow(range)
+  }
+
   setThoughtCounts(counts, label, visible = true) {
     if (!Object.keys(counts).length) {
       this.#thoughts?.destroy()
@@ -693,6 +713,7 @@ export class View extends HTMLElement {
     doc.__anxAdjustedRange = range.cloneRange()
     selection.removeAllRanges()
     selection.addRange(range)
+    this.focusRange(range)
     return result
   }
 
@@ -709,7 +730,10 @@ export class View extends HTMLElement {
       this.#parallel ??= new ParallelReader(this, this.#translator, this.#parallelOptions)
       if (options) this.#parallel.setStacked(options.stacked === true)
     }
-    return result.then(() => this.#thoughts?.relocate())
+    return result.then(() => {
+      this.#thoughts?.relocate()
+      this.#readingFocus?.relocate()
+    })
   }
   
   getTranslationMode() {

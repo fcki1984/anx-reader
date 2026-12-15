@@ -29,7 +29,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   bool _fullText = false;
   bool _semantic = false;
   LibrarySearch? _job;
-  final _selection = LibrarySelection();
 
   void _cancelSearch() {
     _debounce?.cancel();
@@ -143,7 +142,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           body: _fullText
               ? LibraryResults(
                   job: _job,
-                  selection: _selection,
                   semantic: _semantic,
                   onSemantic: (value) => setState(() {
                     _cancelSearch();

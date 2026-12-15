@@ -84,6 +84,43 @@ async function exercise() {
   }
   const second = cfi(4, 6), full = cfi(0, 8)
   const resolve = value => view.resolveCFI(value).anchor(doc)
+  window.isFootNoteOpen = () => false
+  const spot = () => view.renderer.shadowRoot.querySelector('#anx-reading-focus')
+  const focused = el => {
+    const frame = el.ownerDocument.defaultView.frameElement.getBoundingClientRect()
+    const light = spot()?.getBoundingClientRect()
+    if (!light?.width) return false
+    const rect = el.getClientRects()[0]
+    return rect && rect.top + frame.top >= light.top - 1 && rect.bottom + frame.top <= light.bottom + 1
+  }
+  const beforeFocus = view.lastLocation.cfi
+  check(view.setReadingFocus(true) && view.setReadingFocus(true), 'enable focus twice')
+  await waitFor(() => focused(first), 'first visible paragraph', calls)
+  check(view.renderer.shadowRoot.querySelectorAll('#anx-reading-focus').length === 1 &&
+    getComputedStyle(spot()).pointerEvents === 'none', 'one inert focus layer')
+  let pageClicks = 0
+  const countClick = () => pageClicks++
+  view.addEventListener('click-view', countClick)
+  const tap = el => {
+    const range = doc.createRange()
+    range.selectNodeContents(el.firstChild)
+    const rect = range.getClientRects()[0]
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true,
+      clientX: rect.left + rect.width * .5, clientY: rect.top + rect.height * .5 }))
+  }
+  doc.getSelection().addRange(resolve(second))
+  tap(fallback)
+  await wait(35)
+  check(focused(first) && !pageClicks, 'selecting text does not move focus or turn a page')
+  doc.getSelection().removeAllRanges()
+  tap(fallback)
+  await waitFor(() => focused(fallback), 'tap a different paragraph', calls)
+  check(!pageClicks, 'focus tap stays on the page')
+  tap(fallback)
+  check(pageClicks === 1, 'tap focused text still opens reader controls')
+  view.removeEventListener('click-view', countClick)
+  check(doc.body.innerHTML === original && view.lastLocation.cfi === beforeFocus &&
+    !calls.length, 'focus leaves original, progress and bridge untouched')
   const counts = { [second]: 2, [full]: 1 }
   view.setThoughtCounts(counts, '想法')
   const markers = () => view.shadowRoot.querySelectorAll('#anx-thoughts button')
@@ -94,14 +131,18 @@ async function exercise() {
   check(view.thoughtAnchors(second).includes(full), 'same paragraph, different selections')
   check(!calls.length && doc.body.innerHTML === original, 'private markers leave original and bridge untouched')
   markers()[0].click()
-  const tap = calls.pop()
-  check(tap?.name === 'onThoughtClick' && Object.hasOwnProperty.call(counts, tap.text), 'open only the requested location')
+  const markerClick = calls.pop()
+  check(markerClick?.name === 'onThoughtClick' && Object.hasOwnProperty.call(counts, markerClick.text), 'open only the requested location')
   view.setThoughtCounts(counts, '想法', false)
   check(!markers().length && view.thoughtAnchors(full).length === 2, 'hide counts but keep selection access')
   view.setThoughtCounts({}, '想法')
   check(!view.shadowRoot.querySelector('#anx-thoughts'), 'remove layer after last deletion')
   check(!calls.length, 'off makes no requests')
   await view.setTranslationMode('sentence')
+  await waitFor(() => focused(fallback), 'keep focus on translated paragraph after reflow', calls)
+  const translatedAt = view.lastLocation.cfi
+  check(!view.setReadingFocus(false) && !spot() && view.lastLocation.cfi === translatedAt,
+    'exit focus without moving progress')
   check(calls.every(c => c.name === 'translateText'), 'bridge')
   const checkWash = () => {
     const css = doc.defaultView.getComputedStyle(first.querySelector('.translated-text'))
@@ -203,6 +244,8 @@ async function parallel(view, doc, mixed, original, second, resolve) {
   }
   const labels = { title: '译文', loading: '…', retry: '重试', uncached: '无缓存' }
   await view.setTranslationMode('parallel', false, labels)
+  view.setReadingFocus(true)
+  const spot = () => view.renderer.shadowRoot.querySelector('#anx-reading-focus')
   let panel = view.shadowRoot.querySelector('#anx-parallel')
   const rows = () => [...panel.querySelectorAll('main button')]
   const current = () => panel.querySelector('[aria-current=true]')?.textContent
@@ -223,6 +266,9 @@ async function parallel(view, doc, mixed, original, second, resolve) {
   range.selectNodeContents(mixed.querySelector('em').firstChild)
   click(range)
   await until(() => current() === '译 Dr. Smith paid 3.14.', 'tap through inline markup')
+  await until(() => Math.abs(spot().getBoundingClientRect().top -
+    mixed.getBoundingClientRect().top - doc.defaultView.frameElement.getBoundingClientRect().top) < 5,
+    'focus follows the tapped parallel sentence')
   click(resolve(second))
   check(calls.length === 2, 'reuse tapped sentence')
   view.style.maxWidth = 'none'
@@ -286,16 +332,23 @@ async function parallel(view, doc, mixed, original, second, resolve) {
   await until(() => rows()[0]?.textContent === '译 甲😀。', 'open wide')
   await view.goTo(1)
   await until(() => rows()[0]?.textContent === '译 第1行。', 'chapter change')
+  await until(() => !spot().hidden, 'focus follows chapter changes')
   check(!calls.flat().includes('第60行。'), 'do not prefetch distant pages')
   await view.next()
   await until(() => rows()[0]?.textContent.startsWith('译 第') &&
     rows()[0].textContent !== '译 第1行。', 'follow next page')
+  await until(() => !spot().hidden && spot().getBoundingClientRect().right <=
+    view.renderer.getBoundingClientRect().right + 8, 'focus stays inside the paginated source')
   const visible = view.lastLocation.range.toString()
   check(visible.includes(rows()[0].textContent.slice(2)), 'first translation follows visible text')
   view.renderer.setAttribute('flow', 'scrolled')
   const later = view.renderer.getContents()[0].doc.querySelectorAll('p')[40]
   await view.renderer.scrollToAnchor(later)
   await until(() => rows().some(r => r.textContent === '译 第41行。'), 'follow scrolled text')
+  await until(() => {
+    const bounds = view.renderer.readingBounds, light = spot().getBoundingClientRect()
+    return !spot().hidden && Math.abs(light.top + light.height / 2 - bounds.top - bounds.height / 2) < 40
+  }, 'focus follows the middle paragraph while scrolling')
   check(!rows().some(r => r.textContent === '译 第1行。'), 'clear previous page')
   view.style.width = '320px'
   await until(() => panel.hidden, 'no floating sheet without a selected sentence')
@@ -307,6 +360,8 @@ async function parallel(view, doc, mixed, original, second, resolve) {
   const long = longDoc.querySelector('p')
   long.textContent = '这一段跨过好几页。'.repeat(160) + '末句。'
   await wait(350)
+  await until(() => !spot().hidden && spot().offsetHeight < view.renderer.clientHeight / 2,
+    'focus limits very long paragraphs to several lines')
   const start = longDoc.createRange()
   start.setStart(long.firstChild, 0)
   start.setEnd(long.firstChild, 4)

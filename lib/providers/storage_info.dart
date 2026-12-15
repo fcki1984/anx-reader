@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:anx_reader/models/storege_info_model.dart';
 import 'package:anx_reader/providers/font_list.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/reading_cache.dart';
+import 'package:path/path.dart' as p;
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
@@ -37,8 +39,16 @@ class StorageInfo extends _$StorageInfo {
       }
 
       await AiHistoryStore.ensureMigrated();
+      // Keep SQLite's live connection intact when clearing the whole cache.
+      final reading = p.join(cacheDir.path, ReadingCache.fileName);
+      if (await File(reading).exists()) {
+        await ReadingCache.instance.clear();
+      }
       final entities = await cacheDir.list(recursive: true).toList();
       for (var entity in entities) {
+        if (entity.path == reading || entity.path.startsWith('$reading-')) {
+          continue;
+        }
         if (entity.existsSync()) {
           if (entity is File) {
             entity.deleteSync();

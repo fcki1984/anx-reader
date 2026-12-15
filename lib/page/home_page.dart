@@ -181,7 +181,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         if (Prefs().bottomNavigatorShowStatistics)
           StatisticPage(controller: controller),
         if (Prefs().bottomNavigatorShowAI && EnvVar.enableAIFeature)
-          AiChatStream(showThematicReading: true),
+          const AiChatStream(),
         if (Prefs().bottomNavigatorShowNote) NotesPage(controller: controller),
         SettingsPage(controller: controller),
       ];

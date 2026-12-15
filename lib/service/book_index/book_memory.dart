@@ -73,6 +73,30 @@ class BookMemory {
     await (await _db).delete('receipts');
   }
 
+  /// Previous releases cached generated chapter summaries outside of chats.
+  /// Avoid creating a database when checking for them on a fresh install.
+  Future<bool> hasSavedSummaries() async {
+    final path =
+        dbPathOverride ?? p.join(await getAnxDataBasesPath(), 'book_memory.db');
+    if (!await File(path).exists()) return false;
+    return (await (await _db).query('entries',
+            columns: ['revision'],
+            where: "entryKey LIKE 'summary:%'",
+            limit: 1))
+        .isNotEmpty;
+  }
+
+  Future<List<({String bookKey, String text})>> savedSummaries() async {
+    final rows = await (await _db).query('entries',
+        columns: ['bookKey', 'value'],
+        where: "entryKey LIKE 'summary:%'",
+        orderBy: 'updatedAt DESC');
+    return [
+      for (final row in rows)
+        (bookKey: row['bookKey'] as String, text: row['value'] as String)
+    ];
+  }
+
   Future<String?> read(String bookKey, String entryKey) async {
     final rows = await (await _db).query(
       'entries',

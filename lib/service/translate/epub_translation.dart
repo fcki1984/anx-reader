@@ -5,14 +5,39 @@ import 'package:anx_reader/enums/ai_prompts.dart';
 import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
-import 'package:anx_reader/service/translate/epub_translation_cache.dart';
-import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/service/reading_cache.dart';
+import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/service/translate/ai.dart';
 import 'package:anx_reader/service/translate/index.dart';
 
-String glossaryBookKey(Book book) => book.md5?.trim().isNotEmpty == true
-    ? 'md5:${book.md5!.trim().toLowerCase()}'
-    : '${book.id}:${book.filePath}';
+export 'package:anx_reader/service/reading_cache.dart' show glossaryBookKey;
+
+String translationProfile(
+    TranslateService service, LangListEnum from, LangListEnum to,
+    {String? bookKey}) {
+  final prefs = Prefs();
+  final ai = service == TranslateService.ai;
+  final target =
+      ai ? resolveAiProvider(loadAiProviders(), AiScenario.translate) : null;
+  final config = ai ? null : prefs.getTranslateServiceConfig(service);
+  return readingDigest([
+    service.name,
+    from.code,
+    to.code,
+    if (ai) ...[
+      target?.id,
+      target?.url,
+      target?.protocol.name,
+      target?.model,
+      target?.reasoningEffort.name,
+      prefs.getAiPrompt(AiPrompts.fullTextTranslate),
+      if (bookKey != null) prefs.bookGlossary(bookKey, to),
+    ] else ...[
+      config?['api_url'],
+      config?['region'],
+    ],
+  ]);
+}
 
 Map<String, String> decodeBookGlossary(String? raw) {
   if (raw == null) return {};
@@ -52,8 +77,8 @@ class EpubTranslationSession {
 
   final int bookId;
   final String bookKey;
-  final EpubTranslationCache? cache;
-  late final String _bookHash = translationDigest(bookKey);
+  final ReadingCache? cache;
+  late final String _bookHash = readingDigest(bookKey);
   String get _key => 'localEpubTranslation.$_bookHash';
   late String _settings;
   int _revision = 0;
@@ -82,24 +107,9 @@ class EpubTranslationSession {
 
   String get _currentSettings {
     final prefs = Prefs();
-    final to = prefs.fullTextTranslateTo;
-    final target = isAi
-        ? resolveAiProvider(loadAiProviders(), AiScenario.translate)
-        : null;
-    return translationDigest([
-      prefs.fullTextTranslateService.name,
-      prefs.fullTextTranslateFrom.code,
-      to.code,
-      if (isAi) ...[
-        target?.id,
-        target?.url,
-        target?.protocol.name,
-        target?.model,
-        target?.reasoningEffort.name,
-        prefs.getAiPrompt(AiPrompts.fullTextTranslate),
-        prefs.bookGlossary(bookKey, to),
-      ]
-    ]);
+    return translationProfile(prefs.fullTextTranslateService,
+        prefs.fullTextTranslateFrom, prefs.fullTextTranslateTo,
+        bookKey: bookKey);
   }
 
   void _restore() {
@@ -212,7 +222,7 @@ class EpubTranslationSession {
 
   Future<void> clearCache() async {
     mode = TranslationModeEnum.off;
-    await cache?.clear(_bookHash);
+    await cache?.clear(book: _bookHash, kind: ReadingCacheKind.translations);
   }
 
   void close() {
@@ -228,98 +238,99 @@ class EpubTranslationSession {
         sentences.any((s) => s.trim().isEmpty)) {
       return null;
     }
-    final revision = _revision;
-    bool valid() =>
-        !_closed &&
-        revision == _revision &&
-        mode == TranslationModeEnum.parallel &&
-        _settings == _currentSettings;
-    if (!valid()) return null;
-
-    final prefs = Prefs();
-    final to = prefs.fullTextTranslateTo;
-    final from = prefs.fullTextTranslateFrom;
-    final service = prefs.fullTextTranslateService;
-    final store = isAi ? cache : null;
-    final values = <String, String>{};
-    String key(String text) => translationDigest([_settings, text, null]);
-    final missing = <String>[];
-    for (final text in sentences.toSet()) {
-      final hit = await store?.read(_bookHash, key(text), null);
-      if (!valid()) return null;
-      if (hit is String) {
-        values[text] = hit;
-      } else {
-        missing.add(text);
-      }
-    }
-
-    if (missing.isNotEmpty && !cachedOnly) {
-      final provider = isAi
-          ? AiTranslateProvider(
-              isCurrent: valid,
-              glossary: decodeBookGlossary(prefs.bookGlossary(bookKey, to)))
-          : service.provider;
-      final results = missing.length == 1
-          ? [
-              await provider.translateTextOnly(missing.single, from, to,
-                  isFullText: true)
-            ]
-          : await provider.translateSentences(missing, from, to);
-      if (!valid()) return null;
-      if (results != null && results.length == missing.length) {
-        for (final (i, text) in missing.indexed) {
-          if (results[i].trim().isEmpty) continue;
-          values[text] = results[i];
-          await store?.write(_bookHash, key(text), results[i]);
-          if (!valid()) return null;
-        }
-      }
-    }
-    return [for (final text in sentences) values[text]];
+    if (mode != TranslationModeEnum.parallel) return null;
+    final result = await _translate('', sentences);
+    return result is List<String?> ? result : null;
   }
 
   Future<Object?> translate(String text, {List<String>? sentences}) async {
-    final current = mode;
-    if (_closed ||
-        current == TranslationModeEnum.parallel ||
-        !current.showsTranslation ||
-        text.trim().isEmpty) {
+    if (mode == TranslationModeEnum.parallel || text.trim().isEmpty) {
       return null;
     }
+    return _translate(
+        text, mode == TranslationModeEnum.sentence ? sentences : null);
+  }
+
+  Future<Object?> _translate(String text, List<String>? parts) async {
+    final current = mode;
+    final parallel = current == TranslationModeEnum.parallel;
     final revision = _revision;
+    final cacheRevision = cache?.revision;
     bool valid() =>
         !_closed &&
+        current.showsTranslation &&
         revision == _revision &&
         mode == current &&
         _settings == _currentSettings;
     if (!valid()) return null;
+
     final prefs = Prefs();
     final to = prefs.fullTextTranslateTo;
     final from = prefs.fullTextTranslateFrom;
-    final service = prefs.fullTextTranslateService;
-    final parts = current == TranslationModeEnum.sentence ? sentences : null;
-    final store = isAi ? cache : null;
-    final digest =
-        store == null ? '' : translationDigest([_settings, text, parts]);
-    if (store != null) {
-      final hit = await store.read(_bookHash, digest, parts?.length);
-      if (!valid()) return null;
-      if (hit != null) return hit;
-    }
-    if (cachedOnly) return null;
-    final provider = service == TranslateService.ai
+    final provider = isAi
         ? AiTranslateProvider(
             isCurrent: valid,
             glossary: decodeBookGlossary(prefs.bookGlossary(bookKey, to)))
-        : service.provider;
-    final result =
-        await provider.translateParagraph(text, from, to, sentences: parts);
+        : prefs.fullTextTranslateService.provider;
+    String key(String source, [List<String>? lines]) =>
+        readingDigest([_settings, source, lines]);
+    final digest = key(text, parts);
+    if (!parallel && cache != null) {
+      // Preserve whole-paragraph entries and v1 aligned batches.
+      final hit = await cache!.read(_bookHash, digest, parts?.length);
+      if (!valid()) return null;
+      if (hit != null) return hit;
+    }
+
+    // Aligned sentence translations are reusable in both layouts. Do not
+    // assemble a paragraph from unrelated parts on a stale reader callback.
+    String compact(String s) => s.replaceAll(RegExp(r'\s+'), '');
+    final aligned = parts != null &&
+        parts.length > 1 &&
+        compact(parts.join()) == compact(text);
+    if (parts != null && (parallel || aligned)) {
+      final values = <String, String>{};
+      final missing = <String>[];
+      for (final line in parts.toSet()) {
+        final hit = await cache?.read(_bookHash, key(line), null);
+        if (!valid()) return null;
+        if (hit is String) {
+          values[line] = hit;
+        } else {
+          missing.add(line);
+        }
+      }
+      if (missing.isNotEmpty && !cachedOnly) {
+        final results = missing.length == 1
+            ? [
+                await provider.translateTextOnly(missing.single, from, to,
+                    isFullText: true)
+              ]
+            : await provider.translateSentences(missing, from, to,
+                contextText: parallel ? null : text);
+        if (!valid()) return null;
+        if (results != null && results.length == missing.length) {
+          for (final (i, line) in missing.indexed) {
+            if (results[i].trim().isEmpty) continue;
+            values[line] = results[i];
+            await cache?.write(_bookHash, key(line), results[i],
+                revision: cacheRevision!);
+            if (!valid()) return null;
+          }
+        }
+      }
+      if (parallel) return [for (final line in parts) values[line]];
+      if (parts.every(values.containsKey)) {
+        return [for (final line in parts) values[line]!];
+      }
+    }
+
+    if (cachedOnly) return null;
+    final result = await provider.translateParagraph(text, from, to,
+        sentences: aligned ? null : parts);
     if (!valid()) return null;
-    if (store != null &&
-        result != null &&
-        (result is! String || result.trim().isNotEmpty)) {
-      await store.write(_bookHash, digest, result);
+    if (result != null && (result is! String || result.trim().isNotEmpty)) {
+      await cache?.write(_bookHash, digest, result, revision: cacheRevision!);
     }
     return valid() ? result : null;
   }

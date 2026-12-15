@@ -95,7 +95,7 @@ Stream<String> aiGenerateStream(
   final reading = includeReadingPreferences &&
       !useAgent &&
       explicitProvider == null &&
-      const {AiScenario.book, AiScenario.inline, AiScenario.summary}
+      const {AiScenario.inline, AiScenario.summary}
           .contains(scenario);
   final input = [
     if (reading)

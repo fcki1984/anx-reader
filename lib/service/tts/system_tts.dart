@@ -211,7 +211,7 @@ class SystemTts extends BaseTts {
   }
 
   @override
-  Future<void> speakPreview(String content) async {
+  Future<void> speakPreview(String content, {String? bookHash}) async {
     // The system engine is shared by audiobook playback. Keep selection
     // pronunciation from stopping or replacing an active/paused book utterance.
     if (ttsStateNotifier.value != TtsStateEnum.stopped ||

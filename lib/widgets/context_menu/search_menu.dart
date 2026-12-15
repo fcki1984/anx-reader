@@ -8,11 +8,13 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 class SearchMenu extends StatefulWidget {
   const SearchMenu({
     super.key,
+    this.onCollapse,
     required this.query,
     required this.decoration,
     required this.axis,
   });
 
+  final VoidCallback? onCollapse;
   final String query;
   final BoxDecoration decoration;
   final Axis axis;
@@ -70,6 +72,12 @@ class _SearchMenuState extends State<SearchMenu> {
                       );
                     },
                   ),
+                  if (widget.onCollapse != null)
+                    IconButton(
+                      tooltip: L10n.of(context).aiHintCollapse,
+                      onPressed: widget.onCollapse,
+                      icon: const Icon(Icons.keyboard_arrow_up_rounded),
+                    ),
                 ],
               ),
               const SizedBox(height: 4),

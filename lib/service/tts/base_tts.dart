@@ -23,7 +23,7 @@ abstract class BaseTts {
   Future<void> speak({String? content});
 
   /// Speak a short selection without changing the reader's playback state.
-  Future<void> speakPreview(String content);
+  Future<void> speakPreview(String content, {String? bookHash});
 
   Future<dynamic> stop();
 

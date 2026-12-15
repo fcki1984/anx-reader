@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:anx_reader/service/ai/section_summary.dart';
 import 'package:anx_reader/service/ai/personal_memory.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'dart:convert';
@@ -163,21 +162,19 @@ void main() {
     expect(PersonalMemory.relevant('summer', null), isEmpty);
     expect(PersonalMemory.relevant('Winter', null).single.text, memory.text);
     chat.clear();
-    const target = ChapterTarget('node', 3, 'Part A', 'a.xhtml', null);
     final waiting = chat.startReply(
-        chat.sendMessageStream('Summary', first, false,
-            summary: SectionSummary(target, 'Short', 'source-only material'),
-            scenario: AiScenario.summary,
+        chat.sendMessageStream('Describe the ferry', first, false,
+            scenario: AiScenario.chat,
             route: route,
             bookId: book.id,
             bookTitle: book.title),
         route);
     await reached.future.timeout(const Duration(seconds: 5));
-    final summaryId = chat.currentSessionId;
+    final backgroundId = chat.currentSessionId;
     expect(chat.isReplying, isTrue);
     chat.clear();
     expect(chat.isReplying, isFalse);
-    expect(requests.last['input'].toString(), contains('source-only material'));
+    expect(requests.last['input'].toString(), contains('Describe the ferry'));
     expect(requests.last['input'].toString(), isNot(contains('Does Lin die?')));
     await chat.startReply(
         chat.sendMessageStream('Winter', first, false,
@@ -189,26 +186,24 @@ void main() {
     await waiting;
     expect(chat.currentSessionId, freeId);
     final records = await AiHistoryStore.readHistory();
-    final summary = records.singleWhere((e) => e.id == summaryId);
-    expect(summary.completed, isTrue);
-    expect(summary.summaryNode, 'node');
-    expect(summary.summaryOrder, 3);
-    expect(summary.messages, hasLength(2));
-    expect(
-        summary.toJson().toString(), isNot(contains('source-only material')));
+    final background = records.singleWhere((e) => e.id == backgroundId);
+    expect(background.completed, isTrue);
+    expect(background.messages, hasLength(2));
+    expect(background.messages.first.contentAsString, 'Describe the ferry');
     final free = records.singleWhere((e) => e.id == freeId);
     expect(free.bookId, isNull);
     expect(free.toJson().toString(), isNot(contains(memory.text)));
     await memory.forget();
     expect(PersonalMemory.relevant('winter', null), isEmpty);
 
-    chat.loadHistoryEntry(summary);
+    chat.loadHistoryEntry(background);
     await chat.startReply(
         chat.sendMessageStream('What else?', first, false,
             scenario: AiScenario.chat, route: route, bookId: book.id),
         route);
-    final latest = first.read(aiHistoryProvider.notifier).findById(summary.id)!;
-    expect(latest.summaryNode, 'node');
+    final latest =
+        first.read(aiHistoryProvider.notifier).findById(background.id)!;
+    expect(latest.bookId, book.id);
     expect(latest.messages, hasLength(4));
     expect((await AiHistoryStore.readHistory()).length, 3);
     chat.clear();

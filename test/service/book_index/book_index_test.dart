@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/service/book_index/book_answer.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
@@ -85,12 +84,6 @@ void main() {
       testCacheDirOverride = null;
       dir.deleteSync(recursive: true);
     }
-  });
-
-  test('only real source numbers can be followed', () {
-    final parts = citationParts('A[1][2] B[0] [9] C', 2).toList();
-    expect(parts.where((p) => p.index != null).map((p) => p.index), [0, 1]);
-    expect(parts.map((p) => p.text).join(), 'A[1][2] B[0] [9] C');
   });
 
   test('PDF passages preserve page offsets and surrogate pairs', () {

@@ -1,87 +1,11 @@
-import 'package:anx_reader/models/ai_provider.dart';
-import 'package:anx_reader/service/ai/thematic_reading.dart';
+import 'package:anx_reader/service/ai/topic_record.dart';
 import 'package:anx_reader/service/book.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/providers/ai_providers.dart';
-import 'package:anx_reader/service/ai/ai_routing.dart';
-import 'package:anx_reader/service/ai/book_discussion.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:flutter/material.dart';
-
-String scopeName(L10n l, PassageScope scope, bool pdf) => switch (scope) {
-      PassageScope.read => l.bookReadScope,
-      PassageScope.chapter => pdf ? l.bookPageScope : l.bookChapterScope,
-      PassageScope.whole => l.bookWholeScope,
-    };
-
-Future<bool> confirmBookQuestion(
-    BuildContext context, BookDiscussion turn, bool pdf) async {
-  final l = L10n.of(context);
-  return confirmSourceRequest(
-      context,
-      turn.target,
-      '${turn.selections == null ? scopeName(l, turn.scope, pdf) : l.bookCompare} · ${l.bookSources} (${turn.sources.length})',
-      [
-        Text(turn.question),
-        if (turn.previous != null)
-          Text('${l.bookEvidenceHistory}\n${turn.previous}'),
-        if (turn.previousAnswer != null)
-          Text('${l.bookPreviousAnswer}\n${turn.previousAnswer}'),
-        if (turn.scope == PassageScope.read) Text(l.bookReadHint),
-        for (final (i, p) in turn.sources.indexed)
-          sourceDetails('[${i + 1}] ${p.chapter}', p),
-      ]);
-}
-
-Widget sourceDetails(String label, BookPassage p) => ExpansionTile(
-    tilePadding: EdgeInsets.zero,
-    title: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis),
-    children: [SelectableText(p.text)]);
-
-Future<bool> confirmSourceRequest(BuildContext context, AiProvider target,
-    String title, List<Widget> details) async {
-  final l = L10n.of(context);
-  final consent = Prefs().shouldShowHint(HintKey.aiDataSharingConsent);
-  final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-            title: Text(title),
-            content: SingleChildScrollView(
-                child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  if (consent) Text(l.aiDataSharingContent),
-                  Text(l.bookEvidenceSend),
-                  Text('${target.title} · ${target.model}',
-                      style: Theme.of(ctx).textTheme.titleSmall),
-                  ...details,
-                ])),
-            actions: [
-              TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: Text(l.commonCancel)),
-              FilledButton(
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: Text(l.inlineCompanionSend)),
-            ],
-          ));
-  if (ok != true || !context.mounted) return false;
-  final current = resolveAiProvider(loadAiProviders(), AiScenario.book,
-      override: AiRoute(providerId: target.id, model: target.model));
-  if (current == null ||
-      current.url != target.url ||
-      current.protocol != target.protocol) {
-    throw StateError('AI destination changed');
-  }
-  if (consent) Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
-  return true;
-}
 
 class BookEvidenceView extends StatelessWidget {
   const BookEvidenceView(

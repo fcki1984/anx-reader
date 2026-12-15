@@ -49,32 +49,6 @@ PromptTemplatePayload generatePromptTest() {
   );
 }
 
-PromptTemplatePayload generatePromptSummaryTheChapter() {
-  final prompt = Prefs().getAiPrompt(AiPrompts.summaryTheChapter);
-  final normalized = _normalizePrompt(prompt);
-  final template = ChatPromptTemplate.fromPromptMessages([
-    HumanChatMessagePromptTemplate.fromTemplate(normalized),
-  ]);
-  return PromptTemplatePayload(
-    template: template,
-    variables: {},
-    identifier: AiPrompts.summaryTheChapter,
-  );
-}
-
-PromptTemplatePayload generatePromptSummaryTheBook() {
-  final prompt = Prefs().getAiPrompt(AiPrompts.summaryTheBook);
-  final normalized = _normalizePrompt(prompt);
-  final template = ChatPromptTemplate.fromPromptMessages([
-    HumanChatMessagePromptTemplate.fromTemplate(normalized),
-  ]);
-  return PromptTemplatePayload(
-    template: template,
-    variables: {},
-    identifier: AiPrompts.summaryTheBook,
-  );
-}
-
 PromptTemplatePayload generatePromptMindmap() {
   final prompt = Prefs().getAiPrompt(AiPrompts.mindmap);
   final normalized = _normalizePrompt(prompt);
@@ -124,22 +98,6 @@ PromptTemplatePayload generatePromptNotesDigest() {
     template: template,
     variables: {},
     identifier: AiPrompts.notesDigest,
-  );
-}
-
-PromptTemplatePayload generatePromptSummaryThePreviousContent(
-    String previousContent) {
-  final prompt = Prefs().getAiPrompt(AiPrompts.summaryThePreviousContent);
-  final normalized = _normalizePrompt(prompt);
-  final template = ChatPromptTemplate.fromPromptMessages([
-    HumanChatMessagePromptTemplate.fromTemplate(normalized),
-  ]);
-  return PromptTemplatePayload(
-    template: template,
-    variables: {
-      'previous_content': previousContent.trim(),
-    },
-    identifier: AiPrompts.summaryThePreviousContent,
   );
 }
 

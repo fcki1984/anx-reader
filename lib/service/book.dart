@@ -469,44 +469,40 @@ Future<void> pushToReadingPage(
       return;
     }
   }
-  ref.read(aiChatProvider.notifier).clear();
-  final initialThemes = await themeDao.selectThemes();
-  ref.read(currentReadingProvider.notifier).start(
-        CurrentReadingState(
-          book: book,
-          cfi: cfi,
-        ),
-      );
-
+  final chat = ref.read(aiChatProvider.notifier);
   final currentReading = ref.read(currentReadingProvider.notifier);
   final chapterContentBridge = ref.read(chapterContentBridgeProvider.notifier);
   final tocSearch = ref.read(tocSearchProvider.notifier);
+  final initialThemes = await themeDao.selectThemes();
 
-  await Navigator.push(
-    navigatorKey.currentContext!,
-    CupertinoPageRoute(
-      builder: (c) => book.isPdf
-          ? PdfReadingPage(
-              book: book,
-              cfi: cfi,
-              initialThemes: initialThemes,
-              heroTag: heroTag,
-            )
-          : ReadingPage(
-              key: readingPageKey,
-              book: book,
-              cfi: cfi,
-              initialThemes: initialThemes,
-              heroTag: heroTag,
-            ),
-    ),
-  ).then((_) {
-    AnxLog.info('ReadingPage: poped: ${book.title}');
+  while (true) {
+    chat.clear();
+    currentReading.start(CurrentReadingState(book: book, cfi: cfi));
+    final route = CupertinoPageRoute<Book>(
+        builder: (c) => book.isPdf
+            ? PdfReadingPage(
+                book: book,
+                cfi: cfi,
+                initialThemes: initialThemes,
+                heroTag: heroTag)
+            : ReadingPage(
+                key: readingPageKey,
+                book: book,
+                cfi: cfi,
+                initialThemes: initialThemes,
+                heroTag: heroTag));
+    final next = await Navigator.push(navigatorKey.currentContext!, route);
     currentReading.finish();
     chapterContentBridge.state = null;
     tocSearch.clear();
-    AnxLog.info('Pop successfully ReadingPage: ${book.title}');
-  });
+    if (next == null) return;
+    // The reference was explicitly promoted. Wait for the old platform view
+    // and its reader key to detach before starting a new reading session.
+    await route.completed;
+    book = next;
+    cfi = null;
+    heroTag = null;
+  }
 }
 
 void updateBookRating(Book book, double rating) {

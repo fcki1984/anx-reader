@@ -1,10 +1,8 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/reading_skill.dart';
-import 'package:anx_reader/widgets/ai/inline_companion.dart';
 import 'package:anx_reader/widgets/ai/reading_skill_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -53,7 +51,8 @@ void main() {
     expect(read().active, 'Recovered');
   });
 
-  testWidgets('Only accepted approaches accompany passage questions',
+  testWidgets(
+      'Only accepted reading approaches persist after closing the dialog',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(340, 670));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -64,27 +63,22 @@ void main() {
       supportedLocales: L10n.supportedLocales,
       locale: const Locale('en'),
       home: Scaffold(
-          body: InlineCompanion(
-        book: book,
-        quote: const AiReadingQuoteContext(
-            bookId: 1,
-            bookTitle: 'Mock Book',
-            selectedText: 'Private selection',
-            chapterTitle: 'Secret chapter',
-            cfi: 'a'),
-        allowMemory: true,
-        loadNearby: () async => [],
-        onExpand: (_) {},
-        onClose: () {},
-        generate: (messages) {
-          final input = messages.map((m) => m.contentAsString).join(' ');
-          prompts.add(input);
-          if (input.contains('feedback')) {
-            return Stream.fromIterable(['Start', 'Start with definitions']);
-          }
-          return Stream.value('Reply number ${prompts.length}');
-        },
-      )),
+          body: Builder(
+              builder: (context) => TextButton(
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => ReadingSkillDialog(
+                        book: book,
+                        generate: (messages) {
+                          prompts.add(
+                              messages.map((m) => m.contentAsString).join(' '));
+                          return Stream.fromIterable(
+                              ['Start', 'Start with definitions']);
+                        },
+                      ),
+                    ),
+                    child: const Text('Open'),
+                  ))),
     )));
     await tester.pumpAndSettle();
     Future<void> tap(Finder f) async {
@@ -94,45 +88,36 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    final l = L10n.of(tester.element(find.byType(InlineCompanion)));
+    final l = L10n.of(tester.element(find.text('Open')));
     final fields = find.descendant(
         of: find.byType(ReadingSkillDialog), matching: find.byType(TextField));
-    await tap(find.text(l.readingSkill));
+    await tap(find.text('Open'));
     expect(prompts, isEmpty);
     await tester.enterText(fields.first, 'Focus on definitions');
     await tester.pumpAndSettle();
     await tap(find.text(l.readingSkillGenerate));
     expect(prompts.single, contains('Focus on definitions'));
-    expect(prompts.single, isNot(contains('Private selection')));
-    expect(prompts.single, isNot(contains('Secret chapter')));
     expect(read().current, isNull);
     expect(find.text('Start with definitions'), findsOneWidget);
     await tester.enterText(fields.last, 'Separate facts from interpretation');
     await tester.pumpAndSettle();
     await tap(find.text(l.readingSkillAdopt));
-    await tap(find.text(l.aiQuickPromptExplain));
-    expect(prompts.last, contains('Separate facts from interpretation'));
-    expect(prompts.last, isNot(contains('Focus on definitions')));
-    await tap(find.text(l.contextMenuTranslate));
-    expect(prompts.last, isNot(contains('readingApproach')));
-    expect(prompts.last, isNot(contains('Reply number 2')));
-    await tap(find.text(l.readingSkillOn));
+    expect(read().active, 'Separate facts from interpretation');
+    await tap(find.text('Open'));
     await tester.enterText(fields.first, 'Please revise');
     await tester.pumpAndSettle();
     await tap(find.text(l.readingSkillGenerate));
     expect(prompts.last, contains('Separate facts from interpretation'));
     expect(read().current, 'Separate facts from interpretation');
     await tap(find.text(l.readingSkillAdopt));
-    await tap(find.text(l.readingSkillOn));
+    await tap(find.text('Open'));
     await tap(find.text(l.readingSkillHistory));
     await tap(find.text(l.readingSkillRestore));
     expect(read().active, 'Separate facts from interpretation');
-    await tap(find.text(l.readingSkillOn));
+    await tap(find.text('Open'));
     await tap(find.text(l.readingSkillEnable));
-    await tap(find.text(l.aiQuickPromptExplain));
-    expect(prompts.last, isNot(contains('readingApproach')));
-    expect(prompts.last, isNot(contains('Reply number 2')));
-    await tap(find.text(l.readingSkill));
+    expect(read().active, isNull);
+    await tap(find.text('Open'));
     await tap(find.text(l.commonDelete));
     await tap(find.text(l.commonDelete).last);
     expect(read().current, isNull);

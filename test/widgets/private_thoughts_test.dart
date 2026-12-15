@@ -15,7 +15,7 @@ import 'package:anx_reader/service/ai/reading_question.dart';
 import 'package:anx_reader/service/notes/import_notes.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
-import 'package:anx_reader/widgets/ai/inline_companion.dart';
+import 'package:anx_reader/widgets/ai/reading_memory_dialog.dart';
 import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
@@ -105,7 +105,7 @@ void main() {
   });
   test('Separate entries preserve legacy highlights, visibility and identity',
       () async {
-    final old = await saveInlineReply(quote, 'old');
+    final old = await editSelectionNote(quote, (_) => 'old');
     final first = await post('private text');
     final second =
         await post('retained answer', ai: true, replyTo: first.thoughtId);
@@ -139,20 +139,20 @@ void main() {
       () async {
     const other = AiReadingQuoteContext(
         bookId: 2, selectedText: 'Other', cfi: 'epubcfi(/6/4!/4/2:5)');
-    final old = await saveInlineReply(other, 'What changes?');
-    final q = await ReadingQuestion.remember(other);
+    final q = await editSelectionNote(other, (_) => '[?] Anx\nWhat changes?');
     await bookNoteDao.removeEpubMark(2, q.id!, q.cfi);
     expect(await bookNoteDao.selectBookNotesByBookId(2), isEmpty);
-    final detached = (await ReadingQuestion.list(2)).single;
+    final detached =
+        (await bookNoteDao.selectBookNotesByBookId(2, includeThoughts: true))
+            .single;
     expect(detached.isThought, isTrue);
-    expect(detached.createTime, old.createTime);
+    expect(detached.createTime, q.createTime);
     expect(ReadingQuestion.text(detached), 'What changes?');
-    final resolved = await ReadingQuestion.resolve(detached, true);
-    expect(ReadingQuestion.isResolved(resolved), isTrue);
     await expectLater(
         bookNoteDao.removeEpubMark(2, q.id!, q.cfi), throwsStateError);
-    await bookNoteDao.changeThought(resolved, null);
-    expect(await ReadingQuestion.list(2), isEmpty);
+    await bookNoteDao.changeThought(detached, null);
+    expect(await bookNoteDao.selectBookNotesByBookId(2, includeThoughts: true),
+        isEmpty);
   });
 
   testWidgets(
@@ -324,55 +324,6 @@ void main() {
     await tester.tap(find.byType(CloseButton));
     await tester.pumpAndSettle();
   });
-  testWidgets('A short AI answer stays transient until explicitly kept',
-      (tester) async {
-    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
-    final handwritten = await tester.runAsync(() => post('private diary'));
-    var requests = 0;
-    BookNote? kept;
-    await tester.pumpWidget(ProviderScope(
-        child: MaterialApp(
-      localizationsDelegates: L10n.localizationsDelegates,
-      supportedLocales: L10n.supportedLocales,
-      locale: const Locale('en'),
-      home: Scaffold(
-          body: InlineCompanion(
-              book: Book.mock(),
-              quote: quote,
-              separateReply: true,
-              loadNearby: () async => [],
-              onExpand: (_) {},
-              onClose: () {},
-              onNoteSaved: (note) => kept = note,
-              generate: (messages) {
-                requests++;
-                final payload =
-                    messages.map((m) => m.contentAsString).join(' ');
-                expect(payload, contains(quote.selectedText!));
-                expect(payload, isNot(contains('private diary')));
-                return Stream.value('Only this answer.');
-              })),
-    )));
-    await tester.pumpAndSettle();
-    expect(requests, 0);
-    await tester.tap(find.text('Explain'));
-    await tester.pumpAndSettle();
-    expect(requests, 1);
-    expect(kept, isNull);
-    expect((await tester.runAsync(all))!.where((n) => n.isAiThought), isEmpty);
-    await tester.tap(find.text('Keep in thoughts'));
-    for (int i = 0; i < 10 && kept == null; i++) {
-      await tester.pump();
-      await tester.runAsync(all);
-    }
-    await tester.pumpAndSettle();
-    expect(kept?.isAiThought, isTrue);
-    expect(kept?.readerNote, 'Only this answer.');
-    final rows = (await tester.runAsync(all))!;
-    expect(rows.singleWhere((n) => n.id == handwritten!.id).readerNote,
-        'private diary');
-    expect(rows.where((n) => n.isAiThought), hasLength(1));
-  });
   test('Memory follows confirmed personal text, with local tags, no stale copy',
       () async {
     final book = Book.mock();
@@ -411,8 +362,7 @@ void main() {
         'changed after approval');
   });
 
-  testWidgets(
-      'Only a checked memory reaches one question, never translation or follow-up',
+  testWidgets('Choosing memories returns only the selected entry, without tags',
       (tester) async {
     Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
     final book = Book.mock();
@@ -420,25 +370,19 @@ void main() {
     final other = await tester.runAsync(() => post('unselected thought'));
     await ReadingMemory.save(book, note!, 'private_tag');
     await ReadingMemory.save(book, other!, 'test');
-    final prompts = <String>[];
+    Set<String>? selected;
     await tester.pumpWidget(ProviderScope(
         child: MaterialApp(
       localizationsDelegates: L10n.localizationsDelegates,
       supportedLocales: L10n.supportedLocales,
       locale: const Locale('en'),
       home: Scaffold(
-          body: InlineCompanion(
-              book: book,
-              quote: quote,
-              separateReply: true,
-              allowMemory: true,
-              loadNearby: () async => [],
-              onExpand: (_) {},
-              onClose: () {},
-              generate: (messages) {
-                prompts.add(messages.map((m) => m.contentAsString).join(' '));
-                return Stream.value('generated ${prompts.length}');
-              })),
+          body: Builder(
+              builder: (ctx) => TextButton(
+                  onPressed: () async {
+                    selected = await chooseReadingMemories(ctx, book, {});
+                  },
+                  child: const Text('Attach memories')))),
     )));
     await tester.pumpAndSettle();
     Future<void> tap(String text) async {
@@ -456,15 +400,8 @@ void main() {
     await tap('Attach memories');
     await tap('my secret reading');
     await tap('Confirm');
-    expect(prompts, isEmpty);
-    await tap('Translate');
-    expect(prompts.single, isNot(contains('my secret reading')));
-    await tap('Explain');
-    expect(prompts[1], contains('my secret reading'));
-    expect(prompts[1], isNot(contains('private_tag')));
-    expect(prompts[1], isNot(contains('unselected thought')));
-    await tap('Explain');
-    expect(prompts.last, isNot(contains('my secret reading')));
-    expect(prompts.last, isNot(contains('generated 2')));
+    expect(selected, hasLength(1));
+    expect(await tester.runAsync(() => ReadingMemory.material(book, selected!)),
+        ['my secret reading']);
   });
 }

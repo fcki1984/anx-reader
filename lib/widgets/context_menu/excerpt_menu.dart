@@ -4,7 +4,7 @@ import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/enums/search_display_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book_note.dart';
-import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
@@ -29,9 +29,15 @@ class ExcerptMenu extends StatefulWidget {
   final void Function({bool? show, String? query}) toggleSearchMenu;
   final VoidCallback? Function()? followUp;
   final bool showRanges;
+  final EpubPlayerState? owner;
+  final bool expanded;
+  final ValueChanged<bool> onExpand;
 
   const ExcerptMenu({
     super.key,
+    required this.owner,
+    required this.expanded,
+    required this.onExpand,
     required this.annoCfi,
     required this.annoContent,
     this.id,
@@ -115,12 +121,10 @@ class ExcerptMenuState extends State<ExcerptMenu> {
 
     final BookNote bookNote = BookNote(
       id: existingNote?.id ?? widget.id,
-      bookId:
-          existingNote?.bookId ?? epubPlayerKey.currentState!.widget.book.id,
+      bookId: existingNote?.bookId ?? widget.owner!.widget.book.id,
       content: resolvedContent,
       cfi: existingNote?.cfi ?? widget.annoCfi,
-      chapter:
-          existingNote?.chapter ?? epubPlayerKey.currentState!.chapterTitle,
+      chapter: existingNote?.chapter ?? widget.owner!.chapterTitle,
       type: resolvedType,
       color: resolvedColor,
       readerNote: existingNote?.readerNote,
@@ -160,7 +164,7 @@ class ExcerptMenuState extends State<ExcerptMenu> {
   Future<void> deleteHandler() async {
     if (deleteConfirm) {
       if (widget.id != null) {
-        final player = epubPlayerKey.currentState;
+        final player = widget.owner;
         if (player == null) return;
         try {
           await bookNoteDao.removeEpubMark(
@@ -192,7 +196,8 @@ class ExcerptMenuState extends State<ExcerptMenu> {
       annoColor = color;
     }
     final bookNote = await _persistNote(color: color);
-    epubPlayerKey.currentState!.addAnnotation(bookNote);
+    if (!mounted || widget.owner?.mounted != true) return;
+    widget.owner!.addAnnotation(bookNote);
     if (close) {
       widget.onClose();
     }
@@ -208,7 +213,8 @@ class ExcerptMenuState extends State<ExcerptMenu> {
       annoType = type;
     }
     final bookNote = await _persistNote(type: type);
-    epubPlayerKey.currentState!.addAnnotation(bookNote);
+    if (!mounted || widget.owner?.mounted != true) return;
+    widget.owner!.addAnnotation(bookNote);
   }
 
   Widget iconButton({required Icon icon, required Function() onPressed}) {
@@ -246,12 +252,13 @@ class ExcerptMenuState extends State<ExcerptMenu> {
   }
 
   void _more(String choice) {
+    widget.onExpand(false);
     if (choice == 'follow') {
       widget.followUp?.call()?.call();
       return;
     }
     if (choice == 'share') {
-      final player = epubPlayerKey.currentState;
+      final player = widget.owner;
       if (player == null) return;
       ExcerptShareService.showShareExcerpt(
         context: context,
@@ -345,7 +352,7 @@ class ExcerptMenuState extends State<ExcerptMenu> {
       }),
       if (!widget.footnote && widget.annoCfi.trim().isNotEmpty)
         item(Icons.edit_note_rounded, l.thoughtWrite, onTap: () {
-          final player = epubPlayerKey.currentState;
+          final player = widget.owner;
           player?.removeOverlay();
           player?.openThoughts(widget.annoCfi, widget.annoContent,
               write: true, selection: widget.selection);
@@ -357,8 +364,9 @@ class ExcerptMenuState extends State<ExcerptMenu> {
         item(Icons.menu_book_outlined, l.selectionExplain,
             active: widget.mode == SelectionMode.explain,
             onTap: () => widget.toggleTranslationMenu(SelectionMode.explain)),
-        item(Icons.chat_bubble_outline, l.navBarAI,
-            onTap: widget.openCompanion),
+        if (widget.owner?.widget.reference != true)
+          item(Icons.chat_bubble_outline, l.navBarAI,
+              onTap: widget.openCompanion),
       ],
       if (widget.selection != null)
         item(Icons.border_color_outlined, l.selectionMark, onTap: () async {
@@ -372,20 +380,11 @@ class ExcerptMenuState extends State<ExcerptMenu> {
             if (mounted) setState(() => adjusting = false);
           }
         }),
-      PopupMenuButton<String>(
-        key: const ValueKey('selection-more'),
-        tooltip: l.more,
-        padding: EdgeInsets.zero,
-        position: PopupMenuPosition.under,
-        onSelected: _more,
-        itemBuilder: (_) => [
-          if (EnvVar.enableAIFeature && widget.followUp?.call() != null)
-            PopupMenuItem(value: 'follow', child: Text(l.selectionAskFollowUp)),
-          PopupMenuItem(value: 'search', child: Text(l.contextMenuSearch)),
-          PopupMenuItem(value: 'share', child: Text(l.contextMenuShare)),
-        ],
-        child: item(Icons.more_horiz, l.more),
-      ),
+      KeyedSubtree(
+          key: const ValueKey('selection-more'),
+          child: item(Icons.more_horiz, l.more,
+              active: widget.expanded,
+              onTap: () => widget.onExpand(!widget.expanded))),
     ];
     return IgnorePointer(
       ignoring: adjusting,
@@ -395,7 +394,28 @@ class ExcerptMenuState extends State<ExcerptMenu> {
             child: Row(children: [
               for (final action in actions) Expanded(child: action)
             ])),
-        if (widget.showRanges &&
+        if (widget.expanded) ...[
+          Divider(height: 1, color: colors.outlineVariant),
+          Material(
+            key: const ValueKey('selection-extra-actions'),
+            color: colors.surfaceContainerLow,
+            child: Wrap(alignment: WrapAlignment.spaceEvenly, children: [
+              for (final (id, icon, label) in [
+                ('search', Icons.search, l.contextMenuSearch),
+                ('share', Icons.ios_share, l.contextMenuShare),
+                if (widget.owner?.widget.reference != true &&
+                    EnvVar.enableAIFeature &&
+                    widget.followUp?.call() != null)
+                  ('follow', Icons.chat_bubble_outline, l.selectionAskFollowUp),
+              ])
+                TextButton.icon(
+                  onPressed: () => _more(id),
+                  icon: Icon(icon, size: 18),
+                  label: Text(label),
+                ),
+            ]),
+          ),
+        ] else if (widget.showRanges &&
             !widget.footnote &&
             (widget.selection != null || widget.id != null)) ...[
           Divider(height: 1, color: colors.outlineVariant),

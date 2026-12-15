@@ -9,8 +9,6 @@ import 'package:anx_reader/service/book_index/local_index.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:flutter/services.dart';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/page/thematic_reading_page.dart';
-import 'package:anx_reader/service/ai/topic_record.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
@@ -102,8 +100,7 @@ void main() {
     expect(second.related, isEmpty);
   });
 
-  test('load more, duplicate files, selection limits and changed page',
-      () async {
+  test('load more and reject changed pages', () async {
     final multi = await add('Long',
         List.generate(8, (i) => '<h1>Chapter $i</h1><p>Example $i</p>').join());
     final search = LibrarySearch('Example');
@@ -113,22 +110,6 @@ void main() {
     expect(result.shown.length, 1);
     await Future.wait([result.more(), result.more()]);
     expect(result.shown.length, 6);
-    final selection = LibrarySelection();
-    for (final hit in result.shown.take(4)) {
-      expect(selection.toggle(hit), isTrue);
-    }
-    expect(selection.toggle(result.shown.last), isFalse);
-    final first = result.shown.first;
-    final duplicate = LibraryExcerpt(
-        b, '${b.id}:${first.fingerprint}', 'Chapter', first.passage);
-    expect(selection.contains(duplicate), isTrue);
-    expect(selection.toggle(duplicate), isTrue);
-    expect(selection.items.length, 3);
-    final both = LibrarySearch('Freedom');
-    await both.run(() {});
-    expect(selection.toggle(both.results.first.shown.first), isTrue);
-    expect(selection.toggle(both.results.last.shown.first), isFalse);
-    expect(selection.draft().a.anchors.length, 3);
     await File(a.fileFullPath).copy(multi.fileFullPath);
     await expectLater(result.more(), throwsStateError);
   });
@@ -158,8 +139,7 @@ void main() {
     expect(plain.count, search.count);
   }, skip: models == null ? 'Set ANX_TEST_MODELS' : false);
 
-  testWidgets(
-      'phone: submit, select from two queries, edit question and save offline',
+  testWidgets('phone: search twice without thematic checkboxes or actions',
       (t) async {
     await t.binding.setSurfaceSize(const Size(320, 680));
     addTearDown(() => t.binding.setSurfaceSize(null));
@@ -197,45 +177,17 @@ void main() {
     await wait();
     expect((await t.runAsync(() => BookIndex.instance.inventory())), isEmpty);
     await tap(find.text('Search'));
-    await until(find.byType(Checkbox));
+    await until(find.text('Books checked · 2/2'));
     expect(find.text('Liberty'), findsOneWidget);
-    await tap(find.byType(Checkbox));
+    expect(find.byType(Checkbox), findsNothing);
     await t.enterText(find.byType(TextField), 'hearing');
     await t.testTextInput.receiveAction(TextInputAction.search);
     await wait();
-    await until(find.text('Citizens'));
-    await tap(find.byType(Checkbox));
-    await tap(find.text('2/2 books · 2 selected'));
-    expect(find.text('Liberty'), findsOneWidget);
-    await tap(find.byIcon(Icons.remove_circle_outline).last);
-    await t.binding.handlePopRoute();
-    await wait();
-    await tap(find.byType(Checkbox));
-    await tap(find.text('Thematic reading'));
-    await until(find.byType(ThematicReadingPage));
-    await until(find.text('Save this round'));
-    expect(find.byType(Checkbox), findsNWidgets(2));
-    await t.enterText(find.byType(TextField).first, '');
-    await wait();
-    expect(
-        t
-            .widget<OutlinedButton>(
-                find.widgetWithText(OutlinedButton, 'Save this round'))
-            .onPressed,
-        isNull);
-    await t.enterText(
-        find.byType(TextField).first, 'How do the two authors define freedom?');
-    await wait();
-    expect(find.byType(Checkbox), findsNWidgets(2));
-    await tap(find.text('Save this round'));
-    await until(find.text('Saved on this device'));
-    final round = (await t.runAsync(TopicRecordStore.load))!.items.single;
-    expect(round.question, contains('authors'));
-    expect(round.a.term, 'personal');
-    expect(round.b.term, 'hearing');
-    expect(round.a.anchors, hasLength(1));
-    expect(round.b.anchors, hasLength(1));
-    expect(round.chatId, isNull);
+    await until(find.text('Books checked · 2/2'));
+    expect(find.text('Citizens'), findsOneWidget);
+    expect(find.text('Liberty'), findsNothing);
+    expect(find.byType(Checkbox), findsNothing);
+    expect(find.text('Thematic reading'), findsNothing);
     expect(t.takeException(), isNull);
   });
 }

@@ -133,8 +133,19 @@ void main() {
     await t.tap(more);
     await t.pumpAndSettle();
     expect(find.text('就此追问'), findsOneWidget);
-    await t.tapAt(const Offset(2, 2));
+    expect(
+        find.descendant(of: card, matching: find.text('搜索')), findsOneWidget);
+    expect(
+        find.descendant(of: card, matching: find.text('分享')), findsOneWidget);
+    expect(ModalRoute.of(t.element(card)),
+        same(ModalRoute.of(t.element(find.text('搜索')))));
+    expect(find.byType(PopupMenuButton<String>), findsNothing);
+    expect(t.getRect(card).contains(t.getCenter(find.text('分享'))), isTrue);
+    await t.binding.handlePopRoute();
     await t.pumpAndSettle();
+    expect(find.text('搜索'), findsNothing);
+    expect(find.text('Traduction'), findsOneWidget);
+    expect(taps, 0);
     await t.tap(find.byIcon(Icons.keyboard_arrow_up_rounded));
     await t.pumpAndSettle();
     expect(output, findsNothing);

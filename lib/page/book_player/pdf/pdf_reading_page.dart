@@ -1568,7 +1568,6 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }
 
   void _showAiChat({
-    bool openDiscussions = false,
     String? content,
     Uint8List? imageBytes,
     AiReadingQuoteContext? quoteContext,
@@ -1611,9 +1610,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
             bookId: _book.id,
             bookTitle: _book.title,
             key: _aiChatKey,
-                openDiscussions: openDiscussions,
             readerBook: _book,
-            currentLocator: () => PdfLocator.encodePageCfi(_currentPage),
             onOpenPassage: (passage) {
               Navigator.pop(ctx);
               _openBookSource(passage);
@@ -1634,9 +1631,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         bookId: _book.id,
         bookTitle: _book.title,
         key: _aiChatKey,
-                openDiscussions: openDiscussions,
         readerBook: _book,
-        currentLocator: () => PdfLocator.encodePageCfi(_currentPage),
         onOpenPassage: (passage) {
           setState(() => _aiChat = null);
           _openBookSource(passage);

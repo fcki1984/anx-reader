@@ -64,10 +64,13 @@ bool _localOnly(String key) =>
     key.startsWith('localVectorCloud.') ||
     key.startsWith('localReadingImage.') ||
     key.startsWith('localBookGlossary.') ||
+    key.startsWith('localTxtOutline.') ||
     key.startsWith('localEpubTranslation.') ||
+    key.startsWith('localReadingCache.') ||
     key.startsWith('localThoughtDraft.') ||
     key.startsWith('localReadingMemory.') ||
     key.startsWith('localReadingSkill.') ||
+    key.startsWith('localReferencePosition.') ||
     key.startsWith('localBookChapter.');
 const String _prefsBackupEntryTypeKey = 'type';
 const String _prefsBackupEntryValueKey = 'value';

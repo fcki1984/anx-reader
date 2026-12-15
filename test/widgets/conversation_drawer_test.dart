@@ -220,7 +220,7 @@ void main() {
   });
 
   testWidgets(
-      'summaries follow TOC order independently of activity and edition',
+      'old summaries remain in recent chats without reader-only filters',
       (tester) async {
     AiChatHistoryEntry section(String title, int index, String key) =>
         AiChatHistoryEntry(
@@ -241,11 +241,58 @@ void main() {
       section('Part One', 1, 'md5:abc'),
       section('Foreign', 0, 'md5:xyz')
     ]);
-    await _tap(tester, 'Summaries');
-    expect(find.text(_letters.id), findsNothing);
+    expect(find.text('Summaries'), findsNothing);
+    expect(find.text('With sources'), findsNothing);
+    expect(find.text('Archived'), findsNothing);
+    expect(find.text(_letters.id), findsOneWidget);
     expect(find.text('Foreign'), findsNothing);
-    expect(tester.getTopLeft(find.text('Part One')).dy,
-        lessThan(tester.getTopLeft(find.text('Part Two')).dy));
+    expect(find.text('Part One'), findsOneWidget);
+    expect(find.text('Part Two'), findsOneWidget);
+    await _options(tester, _letters);
+    expect(find.text('Archive'), findsNothing);
+    expect(find.text('Pin'), findsOneWidget);
+  });
+
+  testWidgets(
+      'an old chapter answer can be reopened without running its old prompt',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    testDocumentsPathOverride = '/unused';
+    addTearDown(() => testDocumentsPathOverride = null);
+    final entry = AiChatHistoryEntry(
+      id: 'chapter',
+      updatedAt: 1,
+      createdAt: 1,
+      bookKey: 'md5:abc',
+      serviceId: 'offline',
+      model: 'old',
+      customTitle: 'Part One',
+      messages: _letters.messages,
+      completed: true,
+      summaryNode: 'previous',
+      summaryOrder: 1,
+    );
+    await tester.pumpWidget(ProviderScope(
+        overrides: [
+          aiHistoryProvider.overrideWith((ref) => _History([entry])),
+          conversationBooksProvider.overrideWith((ref) async => _catalog),
+        ],
+        child: MaterialApp(
+          navigatorKey: navigatorKey,
+          locale: const Locale('en'),
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: L10n.supportedLocales,
+          home: const AiChatPage(),
+        )));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Part One');
+    final scope =
+        ProviderScope.containerOf(tester.element(find.byType(AiChatStream)));
+    expect(scope.read(aiChatProvider).requireValue.last.contentAsString,
+        'Inside the drawer');
+    expect(scope.read(aiChatProvider.notifier).isReplying, isFalse);
+    expect(find.byTooltip('Regenerate'), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
   });
 
   testWidgets('group related chats and still open unlinked transcripts',
@@ -309,8 +356,7 @@ void main() {
     expect(actions, ['open Folding the letter', 'new']);
   });
 
-  testWidgets(
-      'reader directly opens sourced discussions and filters by chapter',
+  testWidgets('reader searches chapters alongside ordinary conversations',
       (tester) async {
     Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
     testDocumentsPathOverride = '/unused';
@@ -341,24 +387,13 @@ void main() {
             supportedLocales: L10n.supportedLocales,
             locale: const Locale('en'),
             home: AiChatStream(
-                bookId: 1,
-                bookTitle: book.title,
-                readerBook: book,
-                openDiscussions: true))));
+                bookId: 1, bookTitle: book.title, readerBook: book))));
     await tester.pumpAndSettle();
-    expect(
-        tester
-            .widget<FilterChip>(find.widgetWithText(FilterChip, 'With sources'))
-            .selected,
-        isTrue);
+    tester.state<ScaffoldState>(find.byType(Scaffold).last).openDrawer();
+    await tester.pumpAndSettle();
+    expect(find.text('With sources'), findsNothing);
     expect(find.text('Postscript'), findsOneWidget);
     expect(find.text('Other edition'), findsNothing);
-    expect(
-        find.descendant(
-            of: find.byType(ConversationDrawer),
-            matching: find.text('Free chat')),
-        findsNothing);
-    await _tap(tester, 'With sources');
     expect(
         find.descendant(
             of: find.byType(ConversationDrawer),

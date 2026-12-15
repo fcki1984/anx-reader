@@ -3,7 +3,7 @@ import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book_note.dart';
 
-/// Use the same highlight for automatic marking, questions and inline replies.
+/// Reuse an existing highlight when automatically marking a selection.
 Future<BookNote> editSelectionNote(
   AiReadingQuoteContext quote,
   String? Function(BookNote latest) edit,
@@ -30,7 +30,7 @@ Future<BookNote> editSelectionNote(
   );
 }
 
-/// Questions are ordinary reader notes with a visible, editable first line.
+/// Preserve the prefix of older question notes when displaying or editing them.
 abstract final class ReadingQuestion {
   static const _open = '[?] Anx';
   static const _resolved = '[✓] Anx';
@@ -53,58 +53,4 @@ abstract final class ReadingQuestion {
     if (!isQuestion(note)) return text;
     return '${isResolved(note) ? _resolved : _open}\n$text';
   }
-
-  static Future<void> mark(BookNote note) =>
-      bookNoteDao.changeThought(note, '$_open\n${note.readerNote}');
-
-  static Future<List<BookNote>> list(int bookId) async {
-    final notes = await bookNoteDao.selectBookNotesByBookId(bookId,
-        includeThoughts: true);
-    return notes.where(isQuestion).toList();
-  }
-
-  static Future<BookNote> remember(
-    AiReadingQuoteContext quote, {
-    ({BookNote note, String text})? draft,
-  }) =>
-      editSelectionNote(quote, (latest) {
-        // The reader may already be typing in the annotation editor.
-        if (draft != null &&
-            (draft.note.id != latest.id ||
-                draft.note.readerNote != latest.readerNote)) {
-          throw StateError('The annotation changed while editing');
-        }
-        final previous = draft?.text ?? latest.readerNote ?? '';
-        if (_marker.hasMatch(previous)) return previous;
-        return previous.isEmpty ? _open : '$_open\n$previous';
-      });
-
-  static Future<BookNote> _edit(
-      BookNote note, String Function(String) change) async {
-    if (note.isThought) {
-      if (!isQuestion(note)) throw StateError('This question no longer exists');
-      await bookNoteDao.changeThought(note, change(note.readerNote!));
-      return bookNoteDao.selectBookNoteById(note.id!);
-    }
-    return bookNoteDao.editReaderNote(
-      bookId: note.bookId,
-      cfi: note.cfi,
-      edit: (latest) {
-        if (note.id != latest.id || !isQuestion(latest)) {
-          throw StateError('This question no longer exists');
-        }
-        return change(latest.readerNote!);
-      },
-    );
-  }
-
-  static Future<BookNote> resolve(BookNote note, bool resolved) => _edit(
-      note, (raw) => raw.replaceFirst(_marker, resolved ? _resolved : _open));
-
-  static Future<BookNote> reflect(BookNote note, String text) =>
-      _edit(note, (raw) {
-        final addition = text.trim();
-        if (addition.isEmpty || raw.endsWith('\n$addition')) return raw;
-        return raw.contains('\n') ? '$raw\n\n$addition' : '$raw\n$addition';
-      });
 }

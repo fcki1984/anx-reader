@@ -746,8 +746,9 @@ class SyncOptionalModules {
     final value = entry['value'];
     if (key.startsWith('aiEffort_')) {
       return entry['type'] == 'string' &&
-          AiScenario.values.any((s) =>
-              s != AiScenario.embedding && key == 'aiEffort_${s.name}') &&
+          // Older clients still use the per-book question effort setting.
+          (key == 'aiEffort_book' ||
+              AiScenario.values.any((s) => key == 'aiEffort_${s.name}')) &&
           (value == '' || AiReasoningEffort.values.any((e) => e.code == value));
     }
     if (key.startsWith('aiRoute_')) {

@@ -235,6 +235,7 @@ export class ParallelReader {
     this.#selected?.button?.removeAttribute('aria-current')
     this.#selected = entry
     if (!entry) return
+    this.#view.focusRange(entry.range)
     const doc = entry.range.startContainer.ownerDocument
     this.#overlayer = this.#view.renderer.getContents().find(x => x.doc === doc)?.overlayer
     this.#overlayer?.add(key, entry.range, Overlayer.highlight, { color: '#46c4a0', interactive: false })

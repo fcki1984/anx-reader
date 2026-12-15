@@ -36,6 +36,18 @@ final List<ChapterSplitRule> builtinChapterSplitRules = [
     multiLine: true,
   ),
   ChapterSplitRule(
+    id: 'cn_sections',
+    name: 'Chinese (节, 回, 篇)',
+    pattern: r'^[ 　\t]*第[一二三四五六七八九十零〇百千万萬两兩0-9０-９]+[节節回篇](?:[ 　\t：:.、—-].*)?$',
+    samples: [
+      '第一节 出发',
+      '第十二回　故人相见',
+      '第３篇：归途',
+      '他想起第二节课',
+    ],
+    isBuiltin: true,
+  ),
+  ChapterSplitRule(
     id: 'en_chapter_number',
     name: 'English (Chapter N)',
     pattern: r'^\s*chapter\s+\d+(?:[ .:-].*)?$',
