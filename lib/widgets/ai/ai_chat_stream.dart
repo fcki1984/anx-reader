@@ -114,7 +114,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   late List<String> _suggestedPrompts;
   late List<String> _starterPrompts;
-  double _fontSize = 14.0;
+  double _fontSize = 17.0;
   Uint8List? _pendingImageBytes;
   AiReadingQuoteContext? _quoteContext;
   int? get _scopeBookId => widget.bookId ?? widget.initialQuoteContext?.bookId;
@@ -1536,6 +1536,64 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     );
   }
 
+  Widget _buildMessageUsage(int index, AiChatHistoryEntry? history) {
+    final theme = Theme.of(context);
+    final l10n = L10n.of(context);
+    final usage = ref.read(aiChatProvider.notifier).usageForMessage(index) ??
+        history?.usageForMessage(index);
+    String amount(int? value) =>
+        value?.toString() ?? l10n.aiReplyUsageUnavailable;
+    Widget row(String label, String value, {bool nested = false}) => Padding(
+          padding: EdgeInsets.only(left: nested ? 12 : 0, top: 3, bottom: 3),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Flexible(
+                  child: Text(label,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: nested
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurface,
+                      ))),
+              const SizedBox(width: 8),
+              Flexible(
+                  child: Text(value,
+                      textAlign: TextAlign.end,
+                      style: theme.textTheme.bodyMedium)),
+            ],
+          ),
+        );
+    final total = usage?.inputTokens != null && usage?.outputTokens != null
+        ? usage!.inputTokens! + usage.outputTokens!
+        : null;
+    return Container(
+      margin: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Column(
+        children: [
+          row(l10n.aiReplyInput, amount(usage?.inputTokens)),
+          row(l10n.aiReplyCacheHit, amount(usage?.cacheReadTokens),
+              nested: true),
+          row(l10n.aiReplyOutput, amount(usage?.outputTokens)),
+          const Divider(height: 12),
+          row(l10n.aiReplyTotal, amount(total)),
+          const SizedBox(height: 3),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Text(l10n.aiReplyUsageCacheIncluded,
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMessageItem(
     ChatMessage message,
     int index,
@@ -1574,160 +1632,233 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               decoration: BoxDecoration(
                 color: isUser
                     ? Theme.of(context).colorScheme.surfaceContainer
-                    : Theme.of(context).colorScheme.surface,
+                    : Theme.of(context).colorScheme.surfaceContainerLow,
+                border: isUser
+                    ? null
+                    : Border.all(
+                        color: Theme.of(context).colorScheme.outlineVariant),
                 borderRadius: BorderRadius.only(
-                  topLeft: isUser ? const Radius.circular(12) : Radius.zero,
-                  topRight: isUser ? Radius.zero : const Radius.circular(12),
-                  bottomLeft: isUser ? Radius.zero : const Radius.circular(12),
-                  bottomRight: isUser ? const Radius.circular(12) : Radius.zero,
+                  topLeft: isUser ? const Radius.circular(18) : Radius.zero,
+                  topRight: isUser ? Radius.zero : const Radius.circular(18),
+                  bottomLeft: isUser ? Radius.zero : const Radius.circular(18),
+                  bottomRight: isUser ? const Radius.circular(18) : Radius.zero,
                 ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Stack(
+                clipBehavior: Clip.none,
                 children: [
-                  if (isUser && userImages.isNotEmpty) ...[
-                    for (final imgBytes in userImages)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              maxHeight: 180,
-                              maxWidth: 260,
-                            ),
-                            child: Image.memory(
-                              imgBytes,
-                              fit: BoxFit.contain,
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (isUser && userImages.isNotEmpty) ...[
+                        for (final imgBytes in userImages)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxHeight: 180,
+                                  maxWidth: 260,
+                                ),
+                                child: Image.memory(
+                                  imgBytes,
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                  ],
-                  isUser
-                      ? (content.isNotEmpty
-                          ? _buildCollapsibleText(content, isLongMessage)
-                          : const SizedBox.shrink())
-                      : _buildAssistantTimeline(parsed, isStreaming),
-                  if (evidence != null &&
-                      saved != null &&
-                      index < saved.messages.length &&
-                      chatMessageDisplayContent(saved.messages[index]) ==
-                          content) ...[
-                    BookEvidenceView(
-                        evidence: evidence,
-                        book: () async {
-                          final book = widget.readerBook;
-                          final catalog = book == null
-                              ? await ref.read(conversationBooksProvider.future)
-                              : ConversationBooks([book]);
-                          return catalog.resolve(saved);
-                        },
-                        onOpen: widget.onOpenPassage),
-                    if (index == 1 && !_isStreaming)
-                      if (TopicRecord.fromChat(saved) case final record?)
-                        TextButton.icon(
-                          icon: const Icon(Icons.library_books_outlined),
-                          label: Text(L10n.of(context).topicContinue),
-                          onPressed: () =>
-                              Navigator.of(context, rootNavigator: true).push(
-                                  MaterialPageRoute<void>(
-                                      builder: (_) => ThematicReadingPage(
-                                          record: record, fromChat: true))),
-                        ),
-                  ],
-                  if (isUser && !_isStreaming)
-                    Wrap(alignment: WrapAlignment.end, children: [
-                      if (content.trim().isNotEmpty)
-                        TextButton.icon(
-                            icon: const Icon(Icons.lightbulb_outline, size: 14),
-                            label: Text(l10n.aiRemember,
-                                style: Theme.of(context).textTheme.labelSmall),
-                            onPressed: () => editPersonalMemory(context,
-                                initial: content, source: saved?.displayTitle)),
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          minimumSize: const Size(0, 28),
-                        ),
-                        onPressed: () =>
-                            _editAndResendUserMessage(index, allMessages),
-                        icon: const Icon(Icons.edit_outlined, size: 14),
-                        label: Text(
-                          l10n.aiEditAndResend,
-                          style: Theme.of(context).textTheme.labelSmall,
-                        ),
-                      ),
-                    ]),
-                  if (!isUser && !isStreaming) ...[
-                    if (isLastAssistant &&
-                        ref.read(aiChatProvider.notifier).memoryCount > 0)
-                      TextButton(
-                          onPressed: () => Navigator.push(
-                              context,
-                              MaterialPageRoute<void>(
-                                  builder: (_) => const PersonalMemoryPage())),
-                          child: Text(l10n.aiMemoryActive(
-                              ref.read(aiChatProvider.notifier).memoryCount))),
-                    Wrap(
-                      alignment: WrapAlignment.end,
-                      spacing: 4,
-                      children: [
-                        TextButton.icon(
-                          onPressed: () => _saveAssistantReplyToNote(content),
-                          icon:
-                              const Icon(Icons.bookmark_add_outlined, size: 15),
-                          label: Text(l10n.aiSaveToNote),
-                        ),
-                        if (isLastAssistant)
-                          TextButton(
-                            onPressed: _regenerateLastMessage,
-                            child: Text(l10n.aiRegenerate),
-                          ),
-                        TextButton(
-                          onPressed: () => _copyMessageContent(content),
-                          child: Text(l10n.commonCopy),
-                        ),
                       ],
-                    ),
-                    if (isLastAssistant &&
-                        Prefs().aiShowFollowUpSuggestions &&
-                        parsed.followUpSuggestions.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        l10n.aiFollowUpTitle,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurfaceVariant,
+                      isUser
+                          ? (content.isNotEmpty
+                              ? _buildCollapsibleText(content, isLongMessage)
+                              : const SizedBox.shrink())
+                          : _buildAssistantTimeline(parsed, isStreaming),
+                      if (evidence != null &&
+                          saved != null &&
+                          index < saved.messages.length &&
+                          chatMessageDisplayContent(saved.messages[index]) ==
+                              content) ...[
+                        BookEvidenceView(
+                            evidence: evidence,
+                            book: () async {
+                              final book = widget.readerBook;
+                              final catalog = book == null
+                                  ? await ref
+                                      .read(conversationBooksProvider.future)
+                                  : ConversationBooks([book]);
+                              return catalog.resolve(saved);
+                            },
+                            onOpen: widget.onOpenPassage),
+                        if (index == 1 && !_isStreaming)
+                          if (TopicRecord.fromChat(saved) case final record?)
+                            TextButton.icon(
+                              icon: const Icon(Icons.library_books_outlined),
+                              label: Text(L10n.of(context).topicContinue),
+                              onPressed: () =>
+                                  Navigator.of(context, rootNavigator: true)
+                                      .push(MaterialPageRoute<void>(
+                                          builder: (_) => ThematicReadingPage(
+                                              record: record, fromChat: true))),
                             ),
-                      ),
-                      const SizedBox(height: 4),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final question in parsed.followUpSuggestions)
-                            ActionChip(
-                              avatar: const Icon(
-                                Icons.subdirectory_arrow_right,
-                                size: 14,
-                              ),
-                              label: Text(
-                                question,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
+                      ],
+                      if (isUser && !_isStreaming)
+                        Wrap(alignment: WrapAlignment.end, children: [
+                          if (content.trim().isNotEmpty)
+                            TextButton.icon(
+                                icon: const Icon(Icons.lightbulb_outline,
+                                    size: 14),
+                                label: Text(l10n.aiRemember,
+                                    style:
+                                        Theme.of(context).textTheme.labelSmall),
+                                onPressed: () => editPersonalMemory(context,
+                                    initial: content,
+                                    source: saved?.displayTitle)),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
                               visualDensity: VisualDensity.compact,
-                              onPressed: () => _sendMessage(
-                                overrideMessage: question,
-                                applyQuoteEnvelope: false,
-                              ),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 6),
+                              minimumSize: const Size(0, 28),
                             ),
+                            onPressed: () =>
+                                _editAndResendUserMessage(index, allMessages),
+                            icon: const Icon(Icons.edit_outlined, size: 14),
+                            label: Text(
+                              l10n.aiEditAndResend,
+                              style: Theme.of(context).textTheme.labelSmall,
+                            ),
+                          ),
+                        ]),
+                      if (!isUser && !isStreaming) ...[
+                        if (isLastAssistant &&
+                            ref.read(aiChatProvider.notifier).memoryCount > 0)
+                          TextButton(
+                              onPressed: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute<void>(
+                                      builder: (_) =>
+                                          const PersonalMemoryPage())),
+                              child: Text(l10n.aiMemoryActive(ref
+                                  .read(aiChatProvider.notifier)
+                                  .memoryCount))),
+                        const Divider(height: 17),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            IconButton(
+                              tooltip: l10n.commonCopy,
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => _copyMessageContent(content),
+                              icon: const Icon(Icons.copy_outlined, size: 19),
+                            ),
+                            IconButton(
+                              tooltip: l10n.aiSaveToNote,
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () =>
+                                  _saveAssistantReplyToNote(content),
+                              icon: const Icon(Icons.bookmark_add_outlined,
+                                  size: 19),
+                            ),
+                            if (isLastAssistant)
+                              IconButton(
+                                tooltip: l10n.aiRegenerate,
+                                visualDensity: VisualDensity.compact,
+                                onPressed: _regenerateLastMessage,
+                                icon: const Icon(Icons.refresh, size: 19),
+                              ),
+                            IconButton(
+                              tooltip: l10n.aiReplyUsage,
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () {
+                                final panel = _buildMessageUsage(index, saved);
+                                showDialog<void>(
+                                    context: context,
+                                    builder: (context) => AlertDialog(
+                                        title: Row(children: [
+                                          Expanded(
+                                              child: Text(l10n.aiReplyUsage)),
+                                          const CloseButton()
+                                        ]),
+                                        scrollable: true,
+                                        insetPadding: const EdgeInsets.all(16),
+                                        contentPadding:
+                                            const EdgeInsets.fromLTRB(
+                                                12, 4, 12, 16),
+                                        content: panel));
+                              },
+                              icon: const Icon(Icons.info_outline, size: 19),
+                            ),
+                            PopupMenuButton<String>(
+                              tooltip: l10n.more,
+                              icon: const Icon(Icons.more_horiz, size: 19),
+                              onSelected: (action) {
+                                if (action == 'copy') {
+                                  _copyMessageContent(content);
+                                } else if (action == 'save') {
+                                  _saveAssistantReplyToNote(content);
+                                } else if (action == 'regenerate') {
+                                  _regenerateLastMessage();
+                                }
+                              },
+                              itemBuilder: (context) => [
+                                PopupMenuItem(
+                                    value: 'copy',
+                                    child: Text(l10n.commonCopy)),
+                                PopupMenuItem(
+                                    value: 'save',
+                                    child: Text(l10n.aiSaveToNote)),
+                                if (isLastAssistant)
+                                  PopupMenuItem(
+                                      value: 'regenerate',
+                                      child: Text(l10n.aiRegenerate)),
+                              ],
+                            ),
+                          ],
+                        ),
+                        if (isLastAssistant &&
+                            Prefs().aiShowFollowUpSuggestions &&
+                            parsed.followUpSuggestions.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            l10n.aiFollowUpTitle,
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelSmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final question in parsed.followUpSuggestions)
+                                ActionChip(
+                                  avatar: const Icon(
+                                    Icons.subdirectory_arrow_right,
+                                    size: 14,
+                                  ),
+                                  label: Text(
+                                    question,
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall,
+                                  ),
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => _sendMessage(
+                                    overrideMessage: question,
+                                    applyQuoteEnvelope: false,
+                                  ),
+                                ),
+                            ],
+                          ),
                         ],
-                      ),
+                      ],
                     ],
-                  ],
+                  ),
                 ],
               ),
             ),

@@ -5,7 +5,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/ai/reading_question.dart';
-import 'package:anx_reader/utils/toast/common.dart';
+import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:anx_reader/widgets/context_menu/excerpt_menu.dart';
 import 'package:anx_reader/widgets/context_menu/search_menu.dart';
@@ -287,6 +287,9 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
   late bool _reverse;
   late bool _showTranslationMenu;
   bool _showSearchMenu = false;
+  String _tab = 'translate';
+  ReadingSelection? _selection;
+  AiReadingQuoteContext get _quote => _selection?.quote ?? widget.quote;
 
   String _searchQuery = '';
   bool _waitingForFirstMeasurement = true;
@@ -302,6 +305,14 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
     _reverse = widget.initialPlacement.shouldReverse;
     _showTranslationMenu = widget.showTranslationDefault;
     _noteId = widget.annoId;
+    final player = epubPlayerKey.currentState;
+    if (_noteId == null &&
+        !widget.footnote &&
+        player != null &&
+        widget.quote.cfi?.isNotEmpty == true) {
+      _selection = ReadingSelection(widget.quote, player.adjustSelection,
+          contextText: widget.contextText);
+    }
     _bottomInset = widget.initialBottomInset;
     _menuConstraints = _buildConstraints(widget.initialBottomInset);
     _scheduleRecalculate();
@@ -417,13 +428,24 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
     }
   }
 
-  void _toggleTranslationMenu() {
+  void _rangeChanged(ReadingSelection value) {
+    epubPlayerKey.currentState?.setSelectionClearLocked(false);
+    setState(() {
+      _selection = value;
+      _showTranslationMenu = false;
+      _showSearchMenu = false;
+    });
+    _scheduleRecalculate();
+  }
+
+  void _toggleTranslationMenu(String tab) {
     if (_showSearchMenu) {
       epubPlayerKey.currentState?.setSelectionClearLocked(false);
     }
     setState(() {
       _showSearchMenu = false;
-      _showTranslationMenu = !_showTranslationMenu;
+      _showTranslationMenu = !_showTranslationMenu || _tab != tab;
+      _tab = tab;
     });
     _scheduleRecalculate();
   }
@@ -451,28 +473,11 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
     });
   }
 
-  bool _remembering = false;
-
-  Future<void> _rememberQuestion() async {
-    if (_remembering) return;
-    _remembering = true;
-    final l10n = L10n.of(context);
-    try {
-      final note = await ReadingQuestion.remember(widget.quote);
-      final player = epubPlayerKey.currentState;
-      if (player?.book.id == note.bookId) player?.addAnnotation(note);
-      if (!mounted) return;
-      AnxToast.show(l10n.readingQuestionSaved);
-      widget.onClose();
-    } catch (_) {
-      if (mounted) AnxToast.show(l10n.inlineCompanionSaveFailed);
-    } finally {
-      _remembering = false;
-    }
-  }
-
-  void _openCompanion() {
-    final quote = widget.quote.copyWith(existingNoteId: _noteId);
+  void _openCompanion([String? result]) {
+    final quote = _quote.copyWith(existingNoteId: _noteId, inlineTurns: [
+      if (result != null && result.isNotEmpty)
+        (question: L10n.of(context).selectionAskFollowUp, answer: result)
+    ]);
     final reader = readingPageKey.currentState;
     if (reader == null) return;
     reader.releaseReaderFocusForChrome();
@@ -498,69 +503,81 @@ class _ContextMenuOverlayState extends State<_ContextMenuOverlay>
                     key: _menuKey,
                     color: Colors.transparent,
                     constraints: _menuConstraints,
-                    child: AxisFlex(
-                            axis: flipAxis(widget.axis),
-                            reverse: _reverse,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              AxisFlex(
-                                axis: flipAxis(widget.axis),
-                                reverse: _reverse,
+                    child: NotificationListener<SizeChangedLayoutNotification>(
+                        onNotification: (_) {
+                          _scheduleRecalculate();
+                          return false;
+                        },
+                        child: SizeChangedLayoutNotifier(
+                            child: AxisFlex(
+                          axis: flipAxis(widget.axis),
+                          reverse: _reverse,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            AxisFlex(
+                              axis: flipAxis(widget.axis),
+                              reverse: _reverse,
+                              children: [
+                                AxisFlex(
+                                  axis: widget.axis,
+                                  children: [
+                                    ExcerptMenu(
+                                      key: ValueKey(_quote.cfi),
+                                      selection: _selection,
+                                      onRangeChanged: _rangeChanged,
+                                      annoCfi: _quote.cfi!,
+                                      annoContent: _quote.selectedText!,
+                                      id: widget.annoId,
+                                      onClose: widget.onClose,
+                                      footnote: widget.footnote,
+                                      decoration: widget.decoration,
+                                      toggleTranslationMenu:
+                                          _toggleTranslationMenu,
+                                      openCompanion: _openCompanion,
+                                      toggleSearchMenu: _toggleSearchMenu,
+                                      onNoteCreated: _handleNoteCreated,
+                                      axis: widget.axis,
+                                      reverse: _reverse,
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                            if (_showTranslationMenu) ...[
+                              const SizedBox.square(dimension: 10),
+                              Flexible(
+                                  child: AxisFlex(
+                                axis: widget.axis,
                                 children: [
-                                  AxisFlex(
+                                  TranslationMenu(
+                                    content: _quote.selectedText!,
+                                    decoration: widget.decoration,
                                     axis: widget.axis,
-                                    children: [
-                                      ExcerptMenu(
-                                        annoCfi: widget.quote.cfi!,
-                                        annoContent: widget.quote.selectedText!,
-                                        id: widget.annoId,
-                                        onClose: widget.onClose,
-                                        footnote: widget.footnote,
-                                        decoration: widget.decoration,
-                                        toggleTranslationMenu:
-                                            _toggleTranslationMenu,
-                                        openCompanion: _openCompanion,
-                                        rememberQuestion: _rememberQuestion,
-                                        toggleSearchMenu: _toggleSearchMenu,
-                                        onNoteCreated: _handleNoteCreated,
-                                        axis: widget.axis,
-                                        reverse: _reverse,
-                                      ),
-                                    ],
+                                    contextText: _selection?.contextText ??
+                                        widget.contextText,
+                                    scope: _selection?.scope,
+                                    initialTab: _tab,
+                                    onAskFollowUp: _openCompanion,
                                   ),
                                 ],
-                              ),
-                              if (_showTranslationMenu) ...[
-                                const SizedBox.square(dimension: 10),
-                                Flexible(
-                                    child: AxisFlex(
-                                  axis: widget.axis,
-                                  children: [
-                                    TranslationMenu(
-                                      content: widget.quote.selectedText!,
-                                      decoration: widget.decoration,
-                                      axis: widget.axis,
-                                      contextText: widget.contextText,
-                                    ),
-                                  ],
-                                )),
-                              ],
-                              if (_showSearchMenu) ...[
-                                const SizedBox.square(dimension: 10),
-                                Flexible(
-                                    child: AxisFlex(
-                                  axis: widget.axis,
-                                  children: [
-                                    SearchMenu(
-                                      query: _searchQuery,
-                                      decoration: widget.decoration,
-                                      axis: widget.axis,
-                                    ),
-                                  ],
-                                )),
-                              ],
+                              )),
                             ],
-                          ),
+                            if (_showSearchMenu) ...[
+                              const SizedBox.square(dimension: 10),
+                              Flexible(
+                                  child: AxisFlex(
+                                axis: widget.axis,
+                                children: [
+                                  SearchMenu(
+                                    query: _searchQuery,
+                                    decoration: widget.decoration,
+                                    axis: widget.axis,
+                                  ),
+                                ],
+                              )),
+                            ],
+                          ],
+                        ))),
                   ),
                 ),
               ),

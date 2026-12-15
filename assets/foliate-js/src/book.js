@@ -2,7 +2,7 @@ console.log('book.js')
 console.log('AnxUA', navigator.userAgent)
 
 import './view.js'
-import { selectionText as getSelectionText } from './sentence.js'
+import { selectionText as getSelectionText, isAdjustedSelection } from './sentence.js'
 import { FootnoteHandler } from './footnotes.js'
 import { Overlayer } from './overlayer.js'
 import { collapse, compare, fromRange, toRange } from './epubcfi.js'
@@ -258,7 +258,7 @@ const handleSelection = (view, doc, index) => {
   const selection = doc.getSelection();
   let range = getSelectionRange(selection);
 
-  if (!range) return;
+  if (!range || isAdjustedSelection(doc, range)) return;
 
   // Linux CEF: nudge endpoints that landed one char inside a word.
   const isLinuxDesktop = typeof navigator !== 'undefined'
@@ -375,6 +375,7 @@ const setSelectionHandler = (view, doc, index) => {
   // Notify Flutter when the selection collapses so it can hide the context menu.
   const handleSelectionStateChange = () => {
     const selectionRange = getSelectionRange(doc.getSelection());
+    if (!isAdjustedSelection(doc, selectionRange)) doc.__anxAdjustedRange = null;
     if (selectionRange) {
       hasActiveSelection = true;
       doc.__anxSelectionClearedAt = 0;
@@ -620,7 +621,7 @@ const setSelectionHandler = (view, doc, index) => {
       if (!lastLocation) return
 
       const selRange = getSelectionRange(doc.getSelection())
-      if (!selRange) return
+      if (!selRange || isAdjustedSelection(doc, selRange)) return
       if (!lastLocation.range) return;
 
       const container = view.shadowRoot.querySelector('foliate-paginator').shadowRoot.querySelector("#container");

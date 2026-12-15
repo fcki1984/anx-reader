@@ -17,6 +17,57 @@ import 'package:path/path.dart' as p;
 
 part 'ai_history_review.dart';
 
+/// Usage reported by the provider for one assistant transcript message.
+/// Null means the provider did not report that field.
+class AiMessageUsage {
+  const AiMessageUsage(
+      {this.inputTokens, this.outputTokens, this.cacheReadTokens});
+
+  final int? inputTokens;
+  final int? outputTokens;
+  final int? cacheReadTokens;
+
+  bool get isEmpty =>
+      inputTokens == null && outputTokens == null && cacheReadTokens == null;
+
+  Map<String, int> toJson() => {
+        if (inputTokens != null) 'inputTokens': inputTokens!,
+        if (outputTokens != null) 'outputTokens': outputTokens!,
+        if (cacheReadTokens != null) 'cacheReadTokens': cacheReadTokens!,
+      };
+
+  factory AiMessageUsage.fromJson(Map raw) => AiMessageUsage(
+        inputTokens:
+            raw['inputTokens'] is int ? raw['inputTokens'] as int : null,
+        outputTokens:
+            raw['outputTokens'] is int ? raw['outputTokens'] as int : null,
+        cacheReadTokens: raw['cacheReadTokens'] is int
+            ? raw['cacheReadTokens'] as int
+            : null,
+      );
+
+  AiMessageUsage plus(AiMessageUsage other) => AiMessageUsage(
+        inputTokens: inputTokens == null && other.inputTokens == null
+            ? null
+            : (inputTokens ?? 0) + (other.inputTokens ?? 0),
+        outputTokens: outputTokens == null && other.outputTokens == null
+            ? null
+            : (outputTokens ?? 0) + (other.outputTokens ?? 0),
+        cacheReadTokens:
+            cacheReadTokens == null && other.cacheReadTokens == null
+                ? null
+                : (cacheReadTokens ?? 0) + (other.cacheReadTokens ?? 0),
+      );
+
+  /// Combine partial provider reports for one request. Some protocols report
+  /// input and output usage in separate stream events.
+  AiMessageUsage mergeReported(AiMessageUsage other) => AiMessageUsage(
+        inputTokens: other.inputTokens ?? inputTokens,
+        outputTokens: other.outputTokens ?? outputTokens,
+        cacheReadTokens: other.cacheReadTokens ?? cacheReadTokens,
+      );
+}
+
 class AiChatHistoryEntry {
   const AiChatHistoryEntry({
     required this.id,
@@ -39,6 +90,7 @@ class AiChatHistoryEntry {
     this.messageParents = const {},
     this.attachmentHashes = const {},
     this.evidence = const {},
+    this.usage = const {},
   });
 
   final String id;
@@ -94,6 +146,11 @@ class AiChatHistoryEntry {
   /// Citations attached to assistant messages by their transcript index.
   final Map<int, BookEvidence> evidence;
 
+  /// Provider usage keyed by transcript message index (assistant messages only).
+  final Map<int, AiMessageUsage> usage;
+
+  AiMessageUsage? usageForMessage(int index) => usage[index];
+
   AiChatHistoryEntry copyWith({
     List<ChatMessage>? messages,
     int? updatedAt,
@@ -112,6 +169,7 @@ class AiChatHistoryEntry {
     Map<int, int>? messageParents,
     Map<int, String>? attachmentHashes,
     Map<int, BookEvidence>? evidence,
+    Map<int, AiMessageUsage>? usage,
   }) {
     return AiChatHistoryEntry(
       id: id,
@@ -132,6 +190,7 @@ class AiChatHistoryEntry {
       messageParents: messageParents ?? this.messageParents,
       attachmentHashes: attachmentHashes ?? this.attachmentHashes,
       evidence: evidence ?? this.evidence,
+      usage: usage ?? this.usage,
       bookTitle: bookTitle ?? this.bookTitle,
       customTitle: clearCustomTitle ? null : (customTitle ?? this.customTitle),
     );
@@ -171,6 +230,11 @@ class AiChatHistoryEntry {
         'evidence': {
           for (final pair in evidence.entries)
             pair.key.toString(): pair.value.toJson(),
+        },
+      if (usage.isNotEmpty)
+        'usage': {
+          for (final pair in usage.entries)
+            if (!pair.value.isEmpty) pair.key.toString(): pair.value.toJson(),
         },
       if (bookTitle != null && bookTitle!.isNotEmpty) 'bookTitle': bookTitle,
       if (customTitle != null && customTitle!.isNotEmpty)
@@ -219,6 +283,7 @@ class AiChatHistoryEntry {
     final parents = <int, int>{};
     final evidence = <int, BookEvidence>{};
     final attachments = <int, String>{};
+    final usage = <int, AiMessageUsage>{};
     if (json['attachmentHashes'] is Map) {
       for (final item in (json['attachmentHashes'] as Map).entries) {
         final index = int.tryParse(item.key.toString());
@@ -266,6 +331,18 @@ class AiChatHistoryEntry {
         }
       }
     }
+    if (json['usage'] is Map) {
+      for (final pair in (json['usage'] as Map).entries) {
+        final index = int.tryParse(pair.key.toString());
+        if (index == null ||
+            index < 0 ||
+            index >= messages.length ||
+            messages[index] is! AIChatMessage ||
+            pair.value is! Map) continue;
+        final value = AiMessageUsage.fromJson(pair.value as Map);
+        if (!value.isEmpty) usage[index] = value;
+      }
+    }
 
     return AiChatHistoryEntry(
       id: json['id']?.toString() ?? '',
@@ -295,6 +372,7 @@ class AiChatHistoryEntry {
       messageParents: parents,
       attachmentHashes: attachments,
       evidence: evidence,
+      usage: usage,
       bookTitle:
           (rawBookTitle == null || rawBookTitle.isEmpty) ? null : rawBookTitle,
       customTitle: (rawCustomTitle == null || rawCustomTitle.isEmpty)

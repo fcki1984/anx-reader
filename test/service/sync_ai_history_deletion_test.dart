@@ -532,6 +532,9 @@ void main() {
       ChatMessage.ai('A!')
     ], evidence: {
       3: citationA
+    }, usage: {
+      3: const AiMessageUsage(
+          inputTokens: 21, outputTokens: 5, cacheReadTokens: 4)
     }));
     select('b');
     await AiHistoryStore.upsertEntry(shared.copyWith(updatedAt: 3, messages: [
@@ -540,6 +543,8 @@ void main() {
       ChatMessage.ai('B!')
     ], evidence: {
       3: citationB
+    }, usage: {
+      3: const AiMessageUsage(inputTokens: 18, outputTokens: 7)
     }));
     await sync('a');
     server.failUpload = true;
@@ -557,6 +562,9 @@ void main() {
     expect(merged.evidence[positions['B!']]?.toJson(), citationB.toJson(),
         reason:
             '${merged.messages.map((m) => m.contentAsString)} ${merged.evidence}');
+    expect(merged.usage[positions['A!']]?.inputTokens, 21);
+    expect(merged.usage[positions['A!']]?.cacheReadTokens, 4);
+    expect(merged.usage[positions['B!']]?.outputTokens, 7);
     final encoded = jsonEncode(server.payload('b'));
     expect(encoded, contains('epubcfi(/6/2)'));
     expect(encoded, contains('epubcfi(/6/4)'));
@@ -569,6 +577,11 @@ void main() {
           .evidence
           .map((key, value) => MapEntry(key, value.toJson())),
       merged.evidence.map((key, value) => MapEntry(key, value.toJson())),
+    );
+    final syncedBack = (await AiHistoryStore.readHistory()).single;
+    expect(
+      syncedBack.usage.map((key, value) => MapEntry(key, value.toJson())),
+      merged.usage.map((key, value) => MapEntry(key, value.toJson())),
     );
   });
 

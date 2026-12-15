@@ -584,6 +584,23 @@ class OnlineTts extends BaseTts {
   }
 
   @override
+  Future<void> speakPreview(String content) async {
+    if (content.trim().isEmpty) return;
+    // Use a dedicated player so a selection never stops the reader's queue.
+    final bytes = await backend.speak(content, null, rate, pitch);
+    if (bytes.isEmpty) return;
+    final previewPlayer = AudioPlayer();
+    try {
+      await previewPlayer.setReleaseMode(ReleaseMode.stop);
+      final complete = previewPlayer.onPlayerComplete.first;
+      await previewPlayer.play(BytesSource(bytes, mimeType: 'audio/mp3'));
+      await complete;
+    } finally {
+      await previewPlayer.dispose();
+    }
+  }
+
+  @override
   Future<void> dispose() async {
     await stop();
     isInit = false;

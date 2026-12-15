@@ -652,6 +652,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           clipBehavior: Clip.hardEdge,
           builder: (context) => PointerInterceptor(
                 child: ReaderPanel(
+                  initial: .62,
                   avoidKeyboard: false, // AiChatStream has its own Scaffold.
                   child: Padding(
                     padding: const EdgeInsets.only(top: 8.0),

@@ -322,6 +322,7 @@ class SyncOptionalModules {
         local.bookKey != null || remote.bookKey == null ? local : remote;
     final transcript = _mergeMessages(local, remote);
     final evidenceByMessage = <String, BookEvidence>{};
+    final usageByMessage = <String, AiMessageUsage>{};
     for (final entry in [local, remote]) {
       final ids = entry.messageVersions;
       for (final item in entry.evidence.entries) {
@@ -337,11 +338,18 @@ class SyncOptionalModules {
           evidenceByMessage[id] = candidate;
         }
       }
+      for (final item in entry.usage.entries) {
+        if (item.key < 0 || item.key >= ids.length) continue;
+        usageByMessage.putIfAbsent(ids[item.key], () => item.value);
+      }
     }
     final evidence = <int, BookEvidence>{};
+    final usage = <int, AiMessageUsage>{};
     for (var i = 0; i < transcript.ids.length; i++) {
       final citation = evidenceByMessage[transcript.ids[i]];
       if (citation != null) evidence[i] = citation;
+      final messageUsage = usageByMessage[transcript.ids[i]];
+      if (messageUsage != null) usage[i] = messageUsage;
     }
     final merged = latest.copyWith(
       customTitle: title,
@@ -358,6 +366,7 @@ class SyncOptionalModules {
       messageParents: transcript.parents,
       attachmentHashes: transcript.attachments,
       evidence: evidence,
+      usage: usage,
     );
     return jsonEncode(local.toJson()) == jsonEncode(merged.toJson())
         ? local

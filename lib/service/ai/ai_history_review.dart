@@ -43,6 +43,7 @@ class _HistoryReviews {
     final messages = <ChatMessage>[];
     final parents = <int, int>{};
     final evidence = <int, BookEvidence>{};
+    final usage = <int, AiMessageUsage>{};
     final attachments = <int, String>{};
     for (var i = 0; i < ids.length; ++i) {
       if (seen.contains(ids[i])) continue;
@@ -50,6 +51,7 @@ class _HistoryReviews {
       final index = positions[i] = messages.length;
       if (parent != index - 1) parents[index] = parent;
       if (source.evidence[i] case final citation?) evidence[index] = citation;
+      if (source.usage[i] case final messageUsage?) usage[index] = messageUsage;
       if (source.attachmentHashes[i] case final hash?) {
         attachments[index] = hash;
       }
@@ -72,6 +74,7 @@ class _HistoryReviews {
       messages: messages,
       messageParents: parents,
       evidence: evidence,
+      usage: usage,
       attachmentHashes: attachments,
     );
   }

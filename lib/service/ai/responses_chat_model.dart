@@ -378,7 +378,12 @@ class _Output {
         responseTokens: usage?['output_tokens'] as int?,
         totalTokens: usage?['total_tokens'] as int?,
       ),
-      metadata: const {},
+      metadata: {
+        if (usage?['input_tokens_details'] is Map &&
+            (usage!['input_tokens_details'] as Map)['cached_tokens'] is int)
+          'cacheReadTokens':
+              (usage['input_tokens_details'] as Map)['cached_tokens'] as int,
+      },
       finishReason: calls.isEmpty ? FinishReason.stop : FinishReason.toolCalls,
     );
   }

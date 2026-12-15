@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book_note.dart';
@@ -108,7 +109,7 @@ void main() {
     expect(saved.createTime, original.createTime);
   });
 
-  testWidgets('question menu works directly, before any AI consent',
+  testWidgets('Selection controls work locally, without flagging questions',
       (tester) async {
     Prefs().setShowHint(HintKey.aiDataSharingConsent, true);
     var taps = 0;
@@ -119,9 +120,14 @@ void main() {
         onClose: () {},
         footnote: false,
         decoration: const BoxDecoration(),
-        toggleTranslationMenu: () {},
+        toggleTranslationMenu: (_) {},
         openCompanion: () => fail('Should not open a chat'),
-        rememberQuestion: () => taps++,
+        selection: ReadingSelection(_quote, (base, action) async {
+          expect(base, _quote.cfi);
+          expect(action, 'sentence');
+          return {'cfi': 'expanded', 'text': 'A whole sentence.'};
+        }),
+        onRangeChanged: (_) => taps++,
         toggleSearchMenu: ({show, query}) {},
         onNoteCreated: (_) {},
         axis: Axis.horizontal,
@@ -129,7 +135,11 @@ void main() {
       ),
     ])));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Flag question'));
+    expect(find.text('Flag question'), findsNothing);
+    expect(find.text('Mark'), findsOneWidget);
+    expect(find.byIcon(Icons.headphones), findsNothing);
+    await tester.tap(find.text('Sentence'));
+    await tester.pump();
     expect(taps, 1);
     expect(find.byType(TextField), findsNothing);
 
@@ -277,7 +287,8 @@ void main() {
     expect(find.text('draft question'), findsOneWidget);
   });
 
-  testWidgets('PDF selection opens book chat directly and preserves its exact anchor',
+  testWidgets(
+      'PDF selection opens book chat directly and preserves its exact anchor',
       (tester) async {
     final anchor = PdfLocator.encodeSelectionAnchor(
       startPage: 3,

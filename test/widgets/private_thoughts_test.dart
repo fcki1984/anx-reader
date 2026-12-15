@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'package:anx_reader/models/thought_thread.dart';
 import 'dart:io';
 
@@ -155,6 +156,79 @@ void main() {
   });
 
   testWidgets(
+      'Adjusting while writing keeps the draft and saves the displayed range',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const expanded = 'epubcfi(/6/2!/4/2:12)';
+    const paragraph = 'An idea in a longer paragraph.';
+    final selection = ReadingSelection(quote, (cfi, action) async {
+      expect(cfi, quote.cfi);
+      if (action == 'restore') return {'text': 'An idea', 'cfi': quote.cfi};
+      expect(action, 'paragraph');
+      return {
+        'text': paragraph,
+        'cfi': expanded,
+        'anchors': [expanded]
+      };
+    });
+    final book = Book.mock();
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('en'),
+            home: Scaffold(
+                body: ReaderPanel(
+                    child: ThoughtSheet(
+                        book: book,
+                        quote: quote,
+                        write: true,
+                        selection: selection))))));
+    for (int i = 0; i < 10 && find.byType(TextField).evaluate().isEmpty; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)));
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+    await tester.enterText(find.byType(TextField), 'Draft for the paragraph');
+    for (final name in ['Paragraph', 'undo', 'Paragraph']) {
+      final button =
+          name == 'undo' ? find.byIcon(Icons.undo_rounded) : find.text(name);
+      await tester.ensureVisible(button);
+      await tester.pump();
+      await tester.tap(button);
+      await tester.pump();
+      expect(find.text('Draft for the paragraph'), findsOneWidget);
+      expect(find.text(name == 'undo' ? quote.selectedText! : paragraph),
+          findsOneWidget);
+    }
+    await tester.tap(find.byType(FilledButton));
+    await tester.pump();
+    final saved = await tester.runAsync(() async {
+      for (int i = 0; i < 30; i++) {
+        final rows = await bookNoteDao.selectBookNotesByBookId(book.id,
+            includeThoughts: true);
+        final post = rows
+            .where((n) => n.readerNote == 'Draft for the paragraph')
+            .firstOrNull;
+        if (post != null) return post;
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      return null;
+    });
+    expect(saved?.cfi, expanded);
+    expect(saved?.content, paragraph);
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      await bookNoteDao.changeThought(saved!, null);
+    });
+  });
+
+  testWidgets(
       'A short panel expands, restores a local draft and avoids the keyboard',
       (tester) async {
     tester.view.physicalSize = const Size(360, 780);
@@ -170,7 +244,7 @@ void main() {
                     builder: (context) => TextButton(
                         onPressed: () => showThoughts(
                             context, Book.mock(), quote,
-                            expand: (_) {}),
+                            allowAI: true),
                         child: const Text('open'))))));
     await tester.pumpWidget(app);
     await tester.pumpAndSettle();

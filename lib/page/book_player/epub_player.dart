@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'package:anx_reader/providers/book_notes.dart';
 import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
@@ -700,8 +701,16 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
         'reader.view.setThoughtCounts(${jsonEncode(counts)}, ${jsonEncode(label)}, $visible)');
   }
 
+  Future<Map?> adjustSelection(String cfi, String operation) async {
+    if (!mounted || !_pageReady) return null;
+    final raw = await webViewController.evaluate(
+        'JSON.stringify(reader.view.adjustSelection(${jsonEncode(cfi)}, ${jsonEncode(operation)}))');
+    final data = raw is String ? jsonDecode(raw) : raw;
+    return mounted && data is Map ? data : null;
+  }
+
   Future<void> openThoughts(String anchor, String text,
-      {bool write = false}) async {
+      {bool write = false, ReadingSelection? selection}) async {
     if (_showingThoughts || anchor.isEmpty || !mounted || !_pageReady) return;
     _showingThoughts = true;
     try {
@@ -727,12 +736,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
             cfi: anchor,
           ),
           anchors: anchors,
+          selection: selection,
           write: write,
-          expand: (quote) =>
-              readingPageKey.currentState?.showAiChat(quoteContext: quote));
+          allowAI: true);
       if (mounted) ref.invalidate(bookNotesControllerProvider(book));
     } finally {
       _showingThoughts = false;
+      if (mounted && write) webViewController.execute('clearSelection()');
     }
   }
 

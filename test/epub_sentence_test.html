@@ -109,6 +109,23 @@ async function exercise() {
     check(parseFloat(css.marginBlockEnd) > parseFloat(css.marginBlockStart), 'more space between pairs')
     return css.backgroundColor
   }
+  const before = calls.length
+  const name = doc.createRange()
+  name.setStart(mixed.querySelector('em').firstChild, 6)
+  name.setEnd(name.startContainer, 7)
+  const word = view.adjustSelection(view.getCFI(0, name), 'word')
+  check(word.text === 'Smith' && doc.getSelection().toString() === 'Smith', 'word selection')
+  const phrase = view.adjustSelection(word.cfi, 'sentence')
+  check(phrase.text === 'Dr. Smith paid 3.14.', 'sentence across inline markup')
+  const para = view.adjustSelection(second, 'paragraph')
+  check(para.text === '甲😀。乙！丙？' && selectionText(resolve(para.cfi)) === para.text, 'paragraph skips translated sentences')
+  const pair = view.adjustSelection(word.cfi, 'previous')
+  check(pair.text.startsWith(para.text + '\nDr. Smith') && pair.text.endsWith('明天见')
+    && !pair.text.includes('译'), 'previous + selected paragraphs: ' + pair.text)
+  check(view.adjustSelection(pair.cfi, 'previous') === null, 'stop at section start')
+  check(view.adjustSelection(word.cfi, 'restore').text === 'Smith', 'restore manual CFI')
+  check(calls.length === before, 'no extra translation or AI call')
+  doc.getSelection().removeAllRanges()
   const day = checkWash()
   const root = doc.documentElement.style
   root.setProperty('--anx-ink', '#dceadf')

@@ -5,6 +5,7 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
+import 'package:anx_reader/models/thought_thread.dart';
 import 'package:anx_reader/providers/bookmark.dart';
 import 'package:flutter/material.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -13,6 +14,32 @@ part 'book_notes.g.dart';
 
 @riverpod
 class BookNotesController extends _$BookNotesController {
+  NotesContentFilter _contentFilter = NotesContentFilter.all;
+
+  NotesContentFilter get contentFilter => _contentFilter;
+
+  bool get hasActiveFilters {
+    final current = state.valueOrNull;
+    if (current == null) return false;
+    final defaults = _filterAndSort(
+      current.allNotes,
+      NoteFilterDefaults.initialTypeColorSelection(),
+      true,
+      current.viewSortMode,
+      NotesContentFilter.all,
+    );
+    return defaults.length != current.visibleNotes.length ||
+        defaults.asMap().entries.any(
+            (entry) => current.visibleNotes[entry.key].id != entry.value.id);
+  }
+
+  void setContentFilter(NotesContentFilter filter) {
+    final current = state.valueOrNull;
+    if (current == null || _contentFilter == filter) return;
+    _contentFilter = filter;
+    _emit(_recomputeVisible(current));
+  }
+
   NotesSortMode _viewSortFromPrefs() {
     final prefs = Prefs();
     return NotesSortMode(
@@ -120,6 +147,7 @@ class BookNotesController extends _$BookNotesController {
           next.enabledTypeColors,
           next.showBookmarks,
           next.viewSortMode,
+          _contentFilter,
         ),
       ),
     );
@@ -164,6 +192,7 @@ class BookNotesController extends _$BookNotesController {
   void resetFilters() {
     final current = state.valueOrNull;
     if (current == null) return;
+    _contentFilter = NotesContentFilter.all;
     final defaults = NoteFilterDefaults.initialTypeColorSelection();
     _emit(
       _recomputeVisible(
@@ -190,6 +219,7 @@ class BookNotesController extends _$BookNotesController {
           current.enabledTypeColors,
           current.showBookmarks,
           newMode,
+          _contentFilter,
         ),
       ),
     );
@@ -260,6 +290,7 @@ class BookNotesController extends _$BookNotesController {
         state.enabledTypeColors,
         state.showBookmarks,
         state.viewSortMode,
+        _contentFilter,
       ),
     );
   }
@@ -285,6 +316,7 @@ class BookNotesController extends _$BookNotesController {
         enabledTypeColors,
         showBookmarks,
         viewSort,
+        _contentFilter,
       ),
       viewSortMode: viewSort,
       exportSortMode: exportSort,
@@ -306,13 +338,22 @@ List<BookNote> _filterAndSort(
   Set<String> enabledTypeColors,
   bool showBookmarks,
   NotesSortMode sortMode,
+  NotesContentFilter contentFilter,
 ) {
   final filtered = <BookNote>[];
+  final thoughts = notes.where((note) => note.isThought).toList();
+  final thread = ThoughtThread(thoughts);
+  final shownThreads = <String>{};
   for (final note in notes) {
     if (note.isThought) {
-      filtered.add(note);
+      if (contentFilter == NotesContentFilter.annotations) continue;
+      final ancestors = thread.ancestors(note);
+      final root = ancestors.isEmpty ? note : ancestors.first;
+      final key = '${root.cfi}#${root.thoughtId ?? root.id}';
+      if (shownThreads.add(key)) filtered.add(root);
       continue;
     }
+    if (contentFilter == NotesContentFilter.comments) continue;
     if (note.type == 'bookmark') {
       if (showBookmarks) {
         filtered.add(note);
@@ -337,7 +378,12 @@ List<BookNote> _filterAndSort(
     }
   }
 
-  return _sortNotes(filtered, sortMode);
+  final sorted = _sortNotes(filtered, sortMode);
+  if (contentFilter != NotesContentFilter.all) return sorted;
+  return [
+    ...sorted.where((note) => note.isThought),
+    ...sorted.where((note) => !note.isThought),
+  ];
 }
 
 List<BookNote> _sortNotes(List<BookNote> notes, NotesSortMode mode) {

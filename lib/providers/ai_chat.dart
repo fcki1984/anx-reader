@@ -41,6 +41,16 @@ class AiChat extends _$AiChat {
   final _jobs = <String, _ReplyJob>{};
   bool get isReplying => _jobs.containsKey(_currentSessionId);
   AiRoute? get sendingRoute => _jobs[_currentSessionId]?.route;
+  AiMessageUsage? usageForMessage(int index) {
+    final id = _currentSessionId;
+    if (id == null) return null;
+    final live = _jobs[id]?.usage[index];
+    return live ??
+        ref
+            .read(aiHistoryProvider.notifier)
+            .findById(id)
+            ?.usageForMessage(index);
+  }
 
   /// Keep ownership here so closing the sheet only detaches a view.
   Future<void> startReply(
@@ -290,6 +300,11 @@ class AiChat extends _$AiChat {
           for (final pair in entry.evidence.entries)
             if (pair.key < messages.length - 1) pair.key: pair.value,
       },
+      usage: {
+        if (entry != null)
+          for (final pair in entry.usage.entries)
+            if (pair.key < messages.length - 1) pair.key: pair.value,
+      },
       messageParents: {
         if (entry != null)
           for (final pair in entry.messageParents.entries)
@@ -463,7 +478,14 @@ class AiChat extends _$AiChat {
         }
         if (!_deletedSessionIds.contains(sessionId)) {
           job.flush = null;
+          // Providers may send usage after the last text chunk. The runner
+          // finalizes the total only when the response stream has closed.
+          final replyUsage = job.runner.usage;
+          if (!replyUsage.isEmpty) {
+            job.usage[updatedMessages.length - 1] = replyUsage;
+          }
           final completedEntry = draftEntry.copyWith(
+            usage: {...draftEntry.usage, ...job.usage},
             evidence: evidence(),
             messages: List<ChatMessage>.from(updatedMessages),
             updatedAt: DateTime.now().millisecondsSinceEpoch,
@@ -526,6 +548,7 @@ class _ReplyJob {
   final AiRoute route;
   final runner = CancelableLangchainRunner();
   List<ChatMessage>? latest;
+  final Map<int, AiMessageUsage> usage = <int, AiMessageUsage>{};
   ConversationCompaction? compaction;
   void Function()? flush;
   bool stopped = false;

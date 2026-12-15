@@ -1,3 +1,4 @@
+import { sourceSelection, sourceQuote } from './sentence.js'
 import { ThoughtMarkers } from './thoughts.js'
 import * as CFI from './epubcfi.js'
 import { TOCProgress, SectionProgress } from './progress.js'
@@ -673,6 +674,26 @@ export class View extends HTMLElement {
 
   thoughtAnchors(cfi) {
     return this.#thoughts?.anchors(cfi) ?? []
+  }
+
+  adjustSelection(cfi, scope) {
+    const { index, anchor } = this.resolveCFI(cfi)
+    const page = this.renderer.getContents().find(x => x.index === index)
+    if (!page || typeof anchor !== 'function') return null
+    const { doc } = page
+    const range = sourceSelection(anchor(doc), scope)
+    if (!range || range.collapsed) return null
+    const text = sourceQuote(range)
+    if (!text) return null
+    const next = this.getCFI(index, range)
+    const context = sourceSelection(range, 'paragraph')
+    const result = { cfi: next, text, anchors: this.thoughtAnchors(next),
+      contextText: context ? sourceQuote(context).slice(0, 2000) : text }
+    const selection = doc.getSelection()
+    doc.__anxAdjustedRange = range.cloneRange()
+    selection.removeAllRanges()
+    selection.addRange(range)
+    return result
   }
 
   // Translation control methods

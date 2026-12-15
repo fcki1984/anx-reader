@@ -11,7 +11,7 @@ import 'package:langchain_anthropic/langchain_anthropic.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:langchain_core/tools.dart';
 import 'package:langchain_google/langchain_google.dart';
-import 'package:langchain_openai/langchain_openai.dart';
+import 'chat_completions_usage_model.dart';
 
 import 'langchain_ai_config.dart';
 import 'responses_chat_model.dart';
@@ -87,7 +87,7 @@ class LangchainAiRegistry {
   }
 
   BaseChatModel _buildOpenAi(LangchainAiConfig config) {
-    return ChatOpenAI(
+    return ChatCompletionsUsageModel(
       apiKey: config.apiKey.isEmpty ? null : config.apiKey,
       baseUrl: config.baseUrl ?? 'https://api.openai.com/v1',
       headers: config.headers.isEmpty ? null : config.headers,

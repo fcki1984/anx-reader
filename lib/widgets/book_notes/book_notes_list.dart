@@ -7,6 +7,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
+import 'package:anx_reader/models/thought_thread.dart';
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/page/reading_page.dart';
@@ -156,14 +157,41 @@ class BookNotesList extends ConsumerWidget {
       );
     }
 
-    return Row(
+    final controller = ref.read(bookNotesControllerProvider(book).notifier);
+    return Column(
       children: [
-        const Spacer(),
-        IconButton(
-          onPressed: () => _showFilterSheet(context, ref),
-          icon: Icon(
-            state.showAllNotes ? EvaIcons.funnel_outline : EvaIcons.funnel,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: SegmentedButton<NotesContentFilter>(
+            segments: [
+              ButtonSegment(
+                  value: NotesContentFilter.all,
+                  label: Text(L10n.of(context).notesFilterAll)),
+              ButtonSegment(
+                  value: NotesContentFilter.comments,
+                  label: Text(L10n.of(context).notesFilterComments)),
+              ButtonSegment(
+                  value: NotesContentFilter.annotations,
+                  label: Text(L10n.of(context).notesFilterAnnotations)),
+            ],
+            selected: {controller.contentFilter},
+            onSelectionChanged: (selection) =>
+                controller.setContentFilter(selection.first),
+            showSelectedIcon: false,
           ),
+        ),
+        Row(
+          children: [
+            const Spacer(),
+            IconButton(
+              onPressed: () => _showFilterSheet(context, ref),
+              icon: Icon(
+                controller.hasActiveFilters
+                    ? EvaIcons.funnel
+                    : EvaIcons.funnel_outline,
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -226,8 +254,12 @@ class BookNotesList extends ConsumerWidget {
                         ),
                       ],
                     ),
-                    for (final type in notesType)
-                      _filterRow(context, ref, state, type),
+                    if (ref
+                            .read(bookNotesControllerProvider(book).notifier)
+                            .contentFilter !=
+                        NotesContentFilter.comments)
+                      for (final type in notesType)
+                        _filterRow(context, ref, state, type),
                     const Divider(),
                     Row(
                       children: [
@@ -347,6 +379,9 @@ class BookNotesList extends ConsumerWidget {
         book.isPdf ? PdfLocator.decodeRegionAnchor(bookNote.cfi) : null;
     final accentColor =
         Color(int.tryParse('0xFF${bookNote.color}') ?? 0xFF66CCFF);
+    if (bookNote.isThought) {
+      return _thoughtCard(context, ref, state, bookNote);
+    }
     return BookNoteTile(
       note: bookNote,
       preview: regionAnchor != null
@@ -386,6 +421,109 @@ class BookNotesList extends ConsumerWidget {
               ),
             )
           : null,
+    );
+  }
+
+  Widget _thoughtCard(BuildContext context, WidgetRef ref, BookNotesState state,
+      BookNote note) {
+    final allThoughts = state.allNotes.where((n) => n.isThought).toList();
+    final thread = ThoughtThread(allThoughts);
+    final replies = thread.branch(note).length - 1;
+    final colors = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: () {
+        if (state.isSelecting) {
+          ref
+              .read(bookNotesControllerProvider(book).notifier)
+              .toggleSelection(note);
+        } else if (reading) {
+          final reader = ActiveReaderRegistry.current;
+          if (reader != null) {
+            reader.goToLocation(note.cfi);
+          } else {
+            epubPlayerKey.currentState?.goToCfi(note.cfi);
+          }
+        } else {
+          pushToReadingPage(ref, context, book, cfi: note.cfi);
+        }
+      },
+      onLongPress: () => ref
+          .read(bookNotesControllerProvider(book).notifier)
+          .toggleSelection(note),
+      child: Card(
+        margin: const EdgeInsets.only(bottom: 8),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 10),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Icon(Icons.chat_bubble_outline, size: 18, color: colors.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                  child: Text(L10n.of(context).readerSelf,
+                      style: Theme.of(context).textTheme.labelMedium)),
+              if (state.isSelecting)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => ref
+                      .read(bookNotesControllerProvider(book).notifier)
+                      .toggleSelection(note),
+                  icon: Icon(state.selectedNoteIds.contains(note.id)
+                      ? EvaIcons.checkmark_circle
+                      : Icons.circle_outlined),
+                ),
+            ]),
+            Text(note.readerNote ?? '',
+                style: Theme.of(context)
+                    .textTheme
+                    .bodyLarge
+                    ?.copyWith(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsetsDirectional.only(start: 10),
+              decoration: BoxDecoration(
+                  border: BorderDirectional(
+                      start: BorderSide(color: colors.primary, width: 2))),
+              child: Text(note.content,
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.copyWith(color: colors.onSurfaceVariant)),
+            ),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(
+                  child: Text(note.chapter,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: colors.onSurfaceVariant))),
+              TextButton.icon(
+                onPressed: () => showThoughts(
+                        context,
+                        book,
+                        AiReadingQuoteContext(
+                          selectedText: note.content,
+                          bookTitle: book.title,
+                          bookId: book.id,
+                          chapterTitle: note.chapter,
+                          cfi: note.cfi,
+                        ),
+                        allowAI: true)
+                    .then((_) {
+                  if (context.mounted)
+                    ref.invalidate(bookNotesControllerProvider(book));
+                }),
+                icon: const Icon(Icons.forum_outlined, size: 17),
+                label: Text(L10n.of(context).thoughtReplyCount(replies)),
+              ),
+            ]),
+          ]),
+        ),
+      ),
     );
   }
 
@@ -444,6 +582,7 @@ class BookNotesList extends ConsumerWidget {
                 chapterTitle: bookNote.chapter,
                 cfi: bookNote.cfi,
               ),
+              allowAI: true,
               edit: bookNote.isAiThought ? null : bookNote)
           .then((_) {
         if (context.mounted) ref.invalidate(bookNotesControllerProvider(book));

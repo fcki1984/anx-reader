@@ -1140,7 +1140,7 @@ class Prefs extends ChangeNotifier {
   }
 
   double get aiChatFontSize {
-    return prefs.getDouble('aiChatFontSize') ?? 14.0;
+    return prefs.getDouble('aiChatFontSize') ?? 17.0;
   }
 
   AiReadingPersona get aiReadingPersona {

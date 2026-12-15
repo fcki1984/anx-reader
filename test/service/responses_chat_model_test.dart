@@ -287,13 +287,19 @@ void main() {
       request.response.write(const JsonEncoder.withIndent('  ').convert({
         'id': 'resp_json',
         'output': [_message('result')],
-        'usage': {'input_tokens': 7, 'output_tokens': 2, 'total_tokens': 9},
+        'usage': {
+          'input_tokens': 7,
+          'output_tokens': 2,
+          'total_tokens': 9,
+          'input_tokens_details': {'cached_tokens': 4},
+        },
       }));
     });
     expect((await model.stream(prompt).single).output.content, 'result');
     final result = await model.invoke(prompt);
     expect(result.id, 'resp_json');
     expect(result.usage.totalTokens, 9);
+    expect(result.metadata['cacheReadTokens'], 4);
     expect(result.output.content, 'result');
     expect(requests.map((request) => request['stream']), [true, false]);
   });

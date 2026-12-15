@@ -3,12 +3,25 @@ import 'dart:convert';
 
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:langchain/langchain.dart';
 
 class CancelableLangchainRunner {
   static const String thinkTag = '<think/>';
   void Function()? _cancelStream;
   void Function()? _cancelAgent;
+  AiMessageUsage _usage = const AiMessageUsage();
+  AiMessageUsage get usage => _usage;
+  AiMessageUsage _usageFrom(ChatResult result) {
+    final usage = result.usage;
+    final cache = result.metadata['cacheReadTokens'];
+    final snapshot = AiMessageUsage(
+      inputTokens: usage.promptTokens,
+      outputTokens: usage.responseTokens,
+      cacheReadTokens: cache is int ? cache : null,
+    );
+    return snapshot;
+  }
 
   void cancel() {
     _cancelAgent?.call();
@@ -21,6 +34,7 @@ class CancelableLangchainRunner {
   }) {
     String thinkBuffer = '';
     String answerBuffer = '';
+    var callUsage = const AiMessageUsage();
     bool reasoningDetected = false;
     bool answerPhaseStarted = false;
 
@@ -41,6 +55,9 @@ class CancelableLangchainRunner {
         final source = model.stream(prompt);
         subscription = source.listen(
           (event) {
+            final candidate = _usageFrom(event);
+            if (!candidate.isEmpty)
+              callUsage = callUsage.mergeReported(candidate);
             final rawChunk = event.output.content;
             final reasoningChunk = event.output.reasoningContent;
             if (rawChunk.isEmpty && reasoningChunk.isEmpty) {
@@ -89,6 +106,7 @@ class CancelableLangchainRunner {
             }
           },
           onDone: () {
+            if (!callUsage.isEmpty) _usage = _usage.plus(callUsage);
             subscription = null;
             stop();
           },
@@ -206,9 +224,21 @@ class CancelableLangchainRunner {
           final options = model.defaultOptions.copyWith(tools: toolSpecs);
 
           ChatResult? aggregated;
+          var callUsage = const AiMessageUsage();
           final completer = Completer<void>();
           subscription = model.stream(prompt, options: options).listen(
             (chunk) {
+              final candidate = AiMessageUsage(
+                inputTokens: chunk.usage.promptTokens,
+                outputTokens: chunk.usage.responseTokens,
+                cacheReadTokens: chunk.metadata['cacheReadTokens'] is int
+                    ? chunk.metadata['cacheReadTokens'] as int
+                    : null,
+              );
+              // Streaming providers commonly repeat cumulative usage on the
+              // terminal event. Keep the last report for this API call.
+              if (!candidate.isEmpty)
+                callUsage = callUsage.mergeReported(candidate);
               final normalizedChunk = _normalizeThinkChunk(chunk);
 
               aggregated = aggregated == null
@@ -251,6 +281,7 @@ class CancelableLangchainRunner {
           // Cancelling a subscription does not fire its onDone callback.
           await Future.any([completer.future, cancelled.future]);
           if (cancelled.isCompleted) return;
+          if (!callUsage.isEmpty) _usage = _usage.plus(callUsage);
 
           if (aggregated == null) {
             throw StateError('Model returned no output');

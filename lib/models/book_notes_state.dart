@@ -9,6 +9,8 @@ enum NotesSortField { createdTime, cfi }
 
 enum SortDirection { asc, desc }
 
+enum NotesContentFilter { all, comments, annotations }
+
 @freezed
 abstract class NotesSortMode with _$NotesSortMode {
   const factory NotesSortMode({

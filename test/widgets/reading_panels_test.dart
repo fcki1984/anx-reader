@@ -17,6 +17,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({'translateTo': 'fr'});
     await Prefs().initPrefs();
+    expect(Prefs().aiChatFontSize, 17.0);
     Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
   });
 

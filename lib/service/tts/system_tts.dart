@@ -211,6 +211,36 @@ class SystemTts extends BaseTts {
   }
 
   @override
+  Future<void> speakPreview(String content) async {
+    // The system engine is shared by audiobook playback. Keep selection
+    // pronunciation from stopping or replacing an active/paused book utterance.
+    if (ttsStateNotifier.value != TtsStateEnum.stopped ||
+        isLinux ||
+        content.trim().isEmpty) {
+      return;
+    }
+    final preview = FlutterTts();
+    await preview.awaitSpeakCompletion(true);
+    await preview.setVolume(volume);
+    await preview.setSpeechRate(rate);
+    await preview.setPitch(pitch);
+    final voice = SystemTtsProvider().resolveVoice(null);
+    final voices = await preview.getVoices;
+    if (voices is List) {
+      for (final item in voices) {
+        final map = Map<String, dynamic>.from(item as Map);
+        if (map['name'] == voice) {
+          await preview
+              .setVoice(map.map((key, value) => MapEntry(key, '$value')));
+          break;
+        }
+      }
+    }
+    await preview.speak(content);
+    await preview.stop();
+  }
+
+  @override
   Future<void> speak({String? content}) async {
     if (isLinux) {
       return;

@@ -1606,7 +1606,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         builder: (ctx) => Material(
           borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
           clipBehavior: Clip.antiAlias,
-          child: ReaderPanel(avoidKeyboard: false,
+          child: ReaderPanel(initial: .62, avoidKeyboard: false,
           child: AiChatStream(
             bookId: _book.id,
             bookTitle: _book.title,

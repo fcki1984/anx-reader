@@ -116,3 +116,83 @@ export function insertSentences(element, boundaries, wrappers) {
     after.after(wrappers[i])
   }
 }
+
+// Selection controls work on source text. Adjacent paragraphs must be in the
+// same spine item so a single EPUB range can be restored after repagination.
+const block = 'p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,div,pre'
+const excluded = '[data-translation-mark],rt,rp,script,style,[hidden]'
+const parent = node => node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
+
+function paragraphRange(element) {
+  let result
+  for (const { range } of sentenceRanges(element)) {
+    if (!result) result = range
+    else result.setEnd(range.endContainer, range.endOffset)
+  }
+  return result
+}
+
+export function sourceSelection(range, scope) {
+  const start = parent(range.startContainer)
+  const element = start.closest(block)
+  if (!element || start.closest(excluded)) return
+  if (scope === 'restore') return range
+  if (scope === 'sentence') {
+    for (const item of sentenceRanges(element)) {
+      if (item.range.intersectsNode(range.startContainer) &&
+          range.compareBoundaryPoints(Range.START_TO_END, item.range) > 0 &&
+          range.compareBoundaryPoints(Range.END_TO_START, item.range) < 0)
+        return item.range
+    }
+    return
+  }
+  if (scope === 'word') {
+    const { source, parts } = readSource(element)
+    const first = parts.find(p => p.node === range.startContainer)
+    if (!first) return
+    const position = first.end - first.node.length + range.startOffset
+    const part = Intl.Segmenter
+      ? new Intl.Segmenter(undefined, { granularity: 'word' }).segment(source).containing(position)
+      : Array.from(source.matchAll(/[\p{L}\p{M}\p{N}]+/gu),
+          m => ({ index: m.index, segment: m[0] }))
+          .find(m => m.index <= position && m.index + m.segment.length > position)
+    if (!part || !part.segment.trim()) return
+    const offset = part.index, end = offset + part.segment.length
+    const a = parts.find(p => p.end > offset), b = parts.find(p => p.end >= end)
+    if (!a || !b) return
+    const word = range.cloneRange()
+    word.setStart(a.node, a.node.length + offset - a.end)
+    word.setEnd(b.node, b.node.length + end - b.end)
+    return word
+  }
+  if (scope === 'paragraph') return paragraphRange(element)
+  if (scope !== 'previous') return
+  const doc = element.ownerDocument
+  const walk = doc.createTreeWalker(doc.body, NodeFilter.SHOW_ELEMENT)
+  walk.currentNode = element
+  for (let node = walk.previousNode(); node; node = walk.previousNode()) {
+    if (!node.matches(block) || node.contains(element) || node.closest(excluded)
+        || !node.getClientRects().length || node.querySelector(block)) continue
+    const previous = paragraphRange(node)
+    const last = parent(range.endContainer).closest(block)
+    if (!previous || !last) continue
+    const end = paragraphRange(last)
+    if (!end) return
+    previous.setEnd(end.endContainer, end.endOffset)
+    return previous
+  }
+}
+
+export function sourceQuote(range) {
+  const copy = range.cloneContents()
+  for (const node of copy.querySelectorAll(excluded)) node.remove()
+  for (const node of copy.querySelectorAll(block + ',br')) node.after('\n')
+  return copy.textContent.replace(/[ \t]*\n\s*/g, '\n').trim()
+}
+
+export const isAdjustedSelection = (doc, range) => {
+  const last = doc.__anxAdjustedRange
+  return !!last && !!range && last.startContainer === range.startContainer
+    && last.endContainer === range.endContainer && last.startOffset === range.startOffset
+    && last.endOffset === range.endOffset
+}

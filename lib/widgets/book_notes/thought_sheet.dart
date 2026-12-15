@@ -1,4 +1,5 @@
 import 'package:anx_reader/enums/hint_key.dart';
+import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -28,9 +29,10 @@ Future<void> showThoughts(
     BuildContext context, Book book, AiReadingQuoteContext quote,
     {Set<String> anchors = const {},
     bool write = false,
-    ValueChanged<AiReadingQuoteContext>? expand,
+    ReadingSelection? selection,
+    bool allowAI = false,
     BookNote? edit}) async {
-  final next = await showModalBottomSheet<AiReadingQuoteContext>(
+  await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -44,9 +46,9 @@ Future<void> showThoughts(
                   quote: quote,
                   anchors: anchors,
                   write: write,
+                  selection: selection,
                   edit: edit,
-                  allowAI: expand != null))));
-  if (next != null && context.mounted) expand?.call(next);
+                  allowAI: allowAI))));
 }
 
 class ThoughtSheet extends StatefulWidget {
@@ -56,12 +58,14 @@ class ThoughtSheet extends StatefulWidget {
       required this.quote,
       this.anchors = const {},
       this.write = false,
+      this.selection,
       this.allowAI = false,
       this.edit});
   final Book book;
   final AiReadingQuoteContext quote;
   final Set<String> anchors;
   final bool write;
+  final ReadingSelection? selection;
   final bool allowAI;
   final BookNote? edit;
   @override
@@ -94,15 +98,18 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
   int revision = 0;
   bool scrollToLast = false;
   late final StreamSubscription<int> changes;
-  String get cfi => widget.quote.cfi!;
-  late final anchors = {cfi, ...widget.anchors};
-  late final draftKey =
+  late ReadingSelection? selection = widget.selection;
+  AiReadingQuoteContext get quote => selection?.quote ?? widget.quote;
+  String get cfi => quote.cfi!;
+  late Set<String> anchors = {cfi, ...widget.anchors};
+  late String draftKey = keyFor(cfi);
+  String keyFor(String cfi) =>
       'localThoughtDraft.${sha256.convert(utf8.encode(jsonEncode([
-        widget.book.md5,
-        widget.book.id,
-        widget.book.filePath,
-        cfi
-      ])))}';
+            widget.book.md5,
+            widget.book.id,
+            widget.book.filePath,
+            cfi
+          ])))}';
 
   @override
   void initState() {
@@ -112,6 +119,31 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
     load(last: true);
 
     if (widget.write) focus.requestFocus();
+  }
+
+  void changeRange(ReadingSelection value) {
+    final prefs = Prefs().prefs;
+    final nextKey = keyFor(value.quote.cfi!);
+    final targetDraft = prefs.getString(nextKey);
+    // Keep an unrelated draft at the destination intact. In that case the
+    // current draft stays under its original key until it is posted.
+    if (draftKey != nextKey) {
+      if (input.text.isEmpty) {
+        draftKey = nextKey;
+        input.text = targetDraft ?? '';
+      } else if (targetDraft == null) {
+        final old = draftKey;
+        draftKey = nextKey;
+        draft(input.text);
+        unawaited(prefs.remove(old));
+      }
+    }
+    setState(() {
+      selection = value;
+      anchors = value.anchors;
+      notes = null;
+    });
+    load(last: true);
   }
 
   void restoreDraft() {
@@ -250,8 +282,8 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
         final post = await bookNoteDao.addThought(
             bookId: widget.book.id,
             cfi: reply?.cfi ?? cfi,
-            chapter: reply?.chapter ?? widget.quote.chapterTitle ?? '',
-            content: reply?.content ?? widget.quote.selectedText!,
+            chapter: reply?.chapter ?? quote.chapterTitle ?? '',
+            content: reply?.content ?? quote.selectedText!,
             text: text,
             expectedParent: reply,
             replyTo: reply?.thoughtId);
@@ -371,7 +403,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
     try {
       final saved = _savedNote(post, l) ??
           await editSelectionNote(
-              widget.quote.copyWith(
+              quote.copyWith(
                   selectedText: post.content,
                   cfi: post.cfi,
                   chapterTitle: post.chapter), (note) {
@@ -453,12 +485,14 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
     return Container(
         margin: EdgeInsetsDirectional.only(
             start: depth.clamp(0, 2) * 14.0, bottom: 10),
-        padding: EdgeInsetsDirectional.only(start: depth == 0 ? 0 : 10),
+        padding: depth == 0
+            ? EdgeInsets.zero
+            : const EdgeInsets.fromLTRB(12, 0, 6, 10),
         decoration: depth == 0
             ? null
             : BoxDecoration(
-                border: BorderDirectional(
-                    start: BorderSide(color: colors.outlineVariant, width: 2))),
+                color: colors.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(12)),
         child:
             Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
@@ -551,7 +585,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
               style: Theme.of(context)
                   .textTheme
                   .bodyLarge
-                  ?.copyWith(height: 1.55)),
+                  ?.copyWith(fontSize: 17, height: 1.55)),
           if (waiting.contains(note.thoughtId)) Text(l.aiReplyInProgress),
           if (failed.contains(note.thoughtId))
             TextButton(
@@ -603,25 +637,17 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodySmall)),
-                if (widget.allowAI && EnvVar.enableAIFeature)
-                  Flexible(
-                      child: TextButton.icon(
-                          icon:
-                              const Icon(Icons.auto_awesome_outlined, size: 17),
-                          label: Text(l.thoughtAsk,
-                              maxLines: 1, overflow: TextOverflow.ellipsis),
-                          onPressed: busy
-                              ? null
-                              : () {
-                                  focus.unfocus();
-                                  Navigator.pop(
-                                      context,
-                                      widget.quote.copyWith(
-                                          inlineDraft: input.text.trim()));
-                                })),
                 const CloseButton()
               ]),
-            if (!compact) original(widget.quote.selectedText!, 1),
+            if (!compact)
+              original(quote.selectedText!, selection == null ? 1 : 2),
+            if (!compact && !composing && selection != null && widget.write)
+              IgnorePointer(
+                  ignoring: busy,
+                  child: SelectionScopeBar(
+                      value: selection!,
+                      onBusy: (value) => setState(() => busy = value),
+                      onChanged: changeRange)),
             Expanded(
                 child: list == null
                     ? const Center(child: CircularProgressIndicator())
@@ -636,8 +662,10 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
                             padding: EdgeInsets.zero,
                             itemBuilder: (_, i) => item(rows[i].post, l, colors,
                                 rows[i].depth, rows[i].floor, tree),
-                            separatorBuilder: (_, i) =>
-                                const Divider(height: 1))),
+                            separatorBuilder: (_, i) => rows[i + 1].depth == 0
+                                ? Divider(
+                                    height: 1, color: colors.outlineVariant)
+                                : const SizedBox.shrink())),
             if (error != null && !keyboardOnly)
               Text(error!,
                   maxLines: 2,
@@ -669,6 +697,7 @@ class _ThoughtSheetState extends State<ThoughtSheet> {
               Expanded(
                   child: TextField(
                       controller: input,
+                      style: const TextStyle(fontSize: 17, height: 1.45),
                       focusNode: focus,
                       readOnly: busy,
                       minLines: 1,
