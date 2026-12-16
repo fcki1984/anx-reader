@@ -1,6 +1,17 @@
 # Anx Reader 2.0 发布准备
 
-2.0.0 候选阶段已冻结新增功能。当前公开版本为 [2.0.0-rc.1 候选版](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.0-rc.1-4524b4a)。正式版等读者确认。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+2.0.0 候选阶段已冻结新增功能。当前公开版本为 [2.0.0-rc.2 候选版](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.0-rc.2-f56ab10)。正式版等读者确认。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+
+## 2.0.0-rc.2 验收
+
+**使用 WebDAV 请先备份书库和设置，覆盖升级后再使用「释放空间」或批量下载。** RC1 可能依据过期的同步状态移除本机唯一副本，批量下载还可能覆盖已有文件。
+
+[构建与 Android 模拟器](https://github.com/fcki1984/anx-reader/actions/runs/49829590566) · 应用提交 `f56ab109`，版本码 6815。四个 APK 的签名与前版一致。Windows 安装包和便携版未签名。六个文件均从公开链接下载并核对了 SHA-256。
+
+- 「释放空间」会完整读取云端副本，与本机文件逐块计算的 SHA-256 比对。缺少远端副本时先尝试上传。校验不通过、断网或切换账号会保留本机文件。核验需要约一个文件大小的下载流量，大文件建议使用 Wi-Fi。
+- 单本和批量下载保留本机已有文件。带有效原始 MD5 的 CBZ 和 PDF 还会校验临时文件，失败后可重新下载。部分旧版 EPUB 记录的是转换前的摘要，未强制套用这项下载校验。
+- 本地 Flutter 628 项和 Windows 30 项通过。用临时书库验证了两端已有缓存、断网重试和关闭漫画文件同步，另用本机 HTTP 服务验证上传、核验、释放和重新下载，并单测 128 MiB 分块读取。见[文件与同步测试](../test/service/sync_v2_and_font_fix_test.dart)和[WebDAV 请求测试](../test/service/comic_webdav_test.dart)。
+- Android 14 模拟器通过全新安装、从第十六轮经 RC1 覆盖升级至 RC2、书架设置保留、重启和 13 项阅读集成测试。实体手机、Windows 桌面交互和实际双端 WebDAV 仍待体验。下一步优先在两端核对同一本 EPUB 和 CBZ 的续读位置、离线想法合并，以及关闭漫画文件同步后已有文件是否保留。
 
 ## 2.0.0-rc.1 验收
 
