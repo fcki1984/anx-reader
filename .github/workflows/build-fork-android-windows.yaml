@@ -19,7 +19,7 @@ on:
         type: boolean
         default: true
       test_reading16_upgrade:
-        description: "Upgrade the signed reading.16 APK through RC1 on the emulator"
+        description: "Test direct stable and staged preview upgrades on the emulator"
         required: false
         type: boolean
         default: false
@@ -247,6 +247,14 @@ jobs:
       - name: Fetch and verify the signed upgrade baseline
         if: ${{ inputs.test_reading16_upgrade }}
         run: |
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.0-rc.2-f56ab10/Anx-Reader-android-2.0.0-rc.2-x86_64.apk \
+            --output rc2.apk
+          echo 'e053421c28bf2cae568eea19e0da803ecbfa65f452a1c6d6c7845416bf0e864a  rc2.apk' | sha256sum --check
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-1.19.5-529d4a5/Anx-Reader-android-1.19.5-x86_64.apk \
+            --output stable1195.apk
+          echo '373d9f8920c5b16b0c5ed53045d451a533fc9713e443cbdcb413bc806babf651  stable1195.apk' | sha256sum --check
           curl --fail --location --retry 3 --silent --show-error \
             https://github.com/fcki1984/anx-reader/releases/download/fork-1.19.5-reading.16-d2b852b/Anx-Reader-android-1.19.5-reading.16-x86_64.apk \
             --output reading16.apk

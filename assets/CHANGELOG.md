@@ -1,10 +1,10 @@
 ## 2.0.0
 - Freeing space now reads and verifies the entire cloud copy first. Use Wi-Fi for large files. Batch downloads keep existing local files.
-- Resume reading with your existing books, notes and settings. This is a release candidate. Keep a backup before upgrading other devices.
+- Back up your library and settings before upgrading. Install over your current version to keep your books, notes and reading progress.
 - Read EPUB translations alongside the original, revisit replies in Notes, and continue conversations across books.
 - Open CBZ files on the Comics shelf. Comic file transfer is off by default on each device. WebDAV can still sync your reading position.
 - 释放空间前会完整读取并核对云端副本，大文件建议使用 Wi-Fi。批量下载会保留本机已有文件。
-- 这是 2.0 候选版。保留现有书籍、笔记和设置，建议先备份书库再升级其他设备。
+- 升级前请先备份书库和设置。覆盖安装可保留书籍、笔记和阅读进度。
 - EPUB 支持平行双语对照。可以从笔记回看最新回复，也能在书外继续已有对话。
 - 导入 CBZ 可使用漫画架。每台设备默认关闭漫画文件传输，WebDAV 仍可同步阅读进度。
 
