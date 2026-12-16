@@ -1829,7 +1829,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
             : await MD5Service.calculateFileMd5(_book.fileFullPath);
         if (hash == null) throw StateError('PDF identity unavailable');
         if (!mounted || _exitCommitScheduled) return;
-        session = await PdfOcrSession.open(hash, doc);
+        session = await PdfOcrSession.open(hash, doc, title: _book.title);
       }
       final activeSession = session;
       if (!mounted || _exitCommitScheduled) {

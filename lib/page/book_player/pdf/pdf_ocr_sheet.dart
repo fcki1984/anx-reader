@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/page/settings_page/ocr.dart';
+import 'package:anx_reader/page/settings_page/settings_page.dart';
 import 'package:anx_reader/service/pdf_ocr/mineru.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_batch.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
@@ -22,8 +24,8 @@ class PdfOcrSheet extends StatefulWidget {
 }
 
 class _PdfOcrSheetState extends State<PdfOcrSheet> {
-  final _url = TextEditingController();
-  final _token = TextEditingController();
+  String _url = '';
+  String _token = '';
   final _range = TextEditingController();
   PdfOcrSession get session => widget.session;
   OcrBatch get batch => session.batch;
@@ -47,13 +49,14 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
     if (!batch.running) _load();
   }
 
-  Future<void> _load({bool config = false}) async {
+  Future<void> _load({bool config = false, bool keepEngine = false}) async {
     try {
       if (config) {
         final saved = await session.readConfig();
         if (!mounted) return;
-        _url.text = saved.url;
-        _token.text = saved.token;
+        _url = saved.url;
+        _token = saved.token;
+        if (!keepEngine) _remote = batch.pending ? batch.remote : saved.remote;
       }
       _result = await session.store.read(widget.page);
       _installed = await session.local.isInstalled();
@@ -68,8 +71,6 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
   @override
   void dispose() {
     batch.removeListener(_changed);
-    _url.dispose();
-    _token.dispose();
     _range.dispose();
     super.dispose();
   }
@@ -84,8 +85,8 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
   }
 
   Future<void> _start(List<int> pages) async {
-    final url = _url.text.trim();
-    final token = _token.text.trim();
+    final url = _url;
+    final token = _token;
     if (_remote) {
       final l = L10n.of(context);
       if (!MineruOcr.validConfig(url: url, token: token)) {
@@ -290,49 +291,28 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
                     ),
                 ] else
                   Text(_remote ? l.pdfOcrRemote : l.pdfOcrLocal),
-                if (_remote) ...[
-                  TextField(
-                    controller: _url,
-                    keyboardType: TextInputType.url,
-                    autocorrect: false,
-                    onChanged: (_) => _token.clear(),
-                    decoration: InputDecoration(labelText: l.pdfOcrUrl),
+                if (_remote)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(_url,
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(l.ocrSettingsTitle),
+                    trailing: const Icon(Icons.settings_outlined),
+                    onTap: () async {
+                      await Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(
+                            builder: (_) => SettingsPageBody(
+                              title: l.ocrSettingsTitle,
+                              isMobile: true,
+                              sections: const OcrSettings(remoteOnly: true),
+                            ),
+                          ));
+                      if (!mounted) return;
+                      setState(() => _loading = true);
+                      await _load(config: true, keepEngine: true);
+                    },
                   ),
-                  TextField(
-                    controller: _token,
-                    obscureText: true,
-                    enableSuggestions: false,
-                    autocorrect: false,
-                    decoration: InputDecoration(labelText: l.pdfOcrToken),
-                  ),
-                  Row(children: [
-                    Expanded(
-                        child: Text(l.pdfOcrConfigInfo,
-                            style: theme.textTheme.bodySmall)),
-                    TextButton(
-                      onPressed: () async {
-                        final url = _url.text.trim();
-                        final token = _token.text.trim();
-                        if (token.isNotEmpty &&
-                            !MineruOcr.validConfig(url: url, token: token)) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(l.pdfOcrConfigError)));
-                          return;
-                        }
-                        try {
-                          await OcrStore.saveConfig(url: url, token: token);
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text(l.commonSaved)));
-                          }
-                        } catch (_) {
-                          if (mounted) setState(() => _failed = true);
-                        }
-                      },
-                      child: Text(l.commonSave),
-                    ),
-                  ]),
-                ],
                 const SizedBox(height: 10),
                 if (pages != null)
                   Text(_preview(pages), style: theme.textTheme.titleSmall),

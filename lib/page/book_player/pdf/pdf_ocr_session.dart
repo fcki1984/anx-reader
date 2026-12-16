@@ -14,8 +14,9 @@ class PdfOcrSession {
   PdfOcrSession._(this.document, this.store)
       : batch = OcrBatch(document.pages.length, store.saveJob);
 
-  static Future<PdfOcrSession> open(String hash, PdfDocument document) async {
-    final store = OcrStore(hash);
+  static Future<PdfOcrSession> open(String hash, PdfDocument document,
+      {String? title}) async {
+    final store = OcrStore(hash, bookTitle: title);
     final job = await store.readJob();
     final session = PdfOcrSession._(document, store);
     session.batch.restore(job);
@@ -31,7 +32,7 @@ class PdfOcrSession {
   bool installFailed = false;
   bool storageFailed = false;
 
-  Future<({String url, String token})> readConfig() => OcrStore.readConfig();
+  Future<OcrConfig> readConfig() => OcrStore.readConfig();
 
   /// Render exactly one page, without the reader's overlays, PDF annotations,
   /// form data, or display filters. Neither engine receives the source PDF.
@@ -66,7 +67,6 @@ class PdfOcrSession {
         useRemote: remote,
         prepare: () async {
           if (remote) {
-            await OcrStore.saveConfig(url: url, token: token);
             if (!batch.closed) _remote = MineruOcr(url: url, token: token);
           } else if (!await local.isInstalled() && !batch.closed) {
             download.value = 0;

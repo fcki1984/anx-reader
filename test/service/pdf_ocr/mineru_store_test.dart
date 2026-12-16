@@ -104,15 +104,16 @@ void main() {
       'configuration has a separate local file and never falls back to public OCR on corruption',
       () async {
     expect(await OcrStore.readConfig(supportDirectory: support),
-        (url: 'https://mineru.net', token: ''));
+        (url: 'https://mineru.net', token: '', remote: false));
     await OcrStore.saveConfig(
         url: 'https://ocr.example',
         token: 'private-key',
+        remote: true,
         supportDirectory: support);
     await store().saveJob({'pages': '1'});
     await store().save(1, machine);
     expect(await OcrStore.readConfig(supportDirectory: support),
-        (url: 'https://ocr.example', token: 'private-key'));
+        (url: 'https://ocr.example', token: 'private-key', remote: true));
     await for (final entity in root.list(recursive: true)) {
       if (entity is! File) continue;
       if (entity.path.endsWith('settings.json')) {
@@ -122,6 +123,40 @@ void main() {
       }
     }
     expect(await OcrStore.readConfig(supportDirectory: support),
-        (url: '', token: ''));
+        (url: '', token: '', remote: false));
+  });
+  test(
+      'book summaries count only cache entries and delete only the selected book',
+      () async {
+    final old = store('old');
+    await old.save(1, machine);
+    await old.save(2, machine);
+    await old.save(1, corrected, corrected: true);
+    await old.saveJob({'pages': '2'});
+    final newer =
+        OcrStore('new', bookTitle: 'Another book', supportDirectory: support);
+    await newer.save(3, machine);
+    await store('corrected-only').save(1, corrected, corrected: true);
+    Future<List<OcrCacheEntry>> list() => OcrStore.caches(
+        supportDirectory: support, titlesByHash: {'old': 'First book'});
+    final entries = await list();
+    expect(entries.map((e) => e.title), ['First book', 'Another book']);
+    expect(entries.map((e) => e.pages), [2, 1]);
+    expect(entries.first.bytes, entries.last.bytes * 2);
+    await entries.first.clear();
+    expect((await list()).single.title, 'Another book');
+    expect((await old.read(1))!.lines.single.text, '校对结果');
+    expect(await old.read(2), isNull);
+    expect(await old.readJob(), {'pages': '2'});
+    expect((await newer.read(3))!.lines.single.text, '识别');
+  });
+
+  test('legacy credentials are preserved without enabling remote OCR',
+      () async {
+    await OcrStore.readConfig(supportDirectory: support);
+    final file = File('${root.path}/pdf_ocr/settings.json');
+    await file.writeAsString('{"url":"https://custom.test","token":"key"}');
+    expect(await OcrStore.readConfig(supportDirectory: support),
+        (url: 'https://custom.test', token: 'key', remote: false));
   });
 }

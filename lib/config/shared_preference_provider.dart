@@ -1609,11 +1609,20 @@ class Prefs extends ChangeNotifier {
     notifyListeners();
   }
 
+  NoteLayout get noteLayout => NoteLayout.values.firstWhere(
+      (e) => e.name == prefs.getString('notesLayout'),
+      orElse: () => NoteLayout.cards);
+
+  set noteLayout(NoteLayout value) {
+    prefs.setString('notesLayout', value.name);
+    notifyListeners();
+  }
+
   NotesSortField get notesViewSortFieldPref {
     final stored = prefs.getString('notesViewSortField');
     return NotesSortField.values.firstWhere(
       (field) => field.name == stored,
-      orElse: () => NotesSortField.cfi,
+      orElse: () => NotesSortField.createdTime,
     );
   }
 
@@ -1626,7 +1635,7 @@ class Prefs extends ChangeNotifier {
     final stored = prefs.getString('notesViewSortDirection');
     return SortDirection.values.firstWhere(
       (dir) => dir.name == stored,
-      orElse: () => SortDirection.asc,
+      orElse: () => SortDirection.desc,
     );
   }
 

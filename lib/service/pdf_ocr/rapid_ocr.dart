@@ -24,6 +24,8 @@ import 'ocr_types.dart';
 part 'rapid_models.dart';
 part 'rapid_inference.dart';
 
+enum RapidModelStatus { missing, updateAvailable, current }
+
 /// RapidOCR PP-OCRv4 for upright scanned pages. Only [install] uses the network.
 /// Own one instance per reader and dispose it when the reader closes.
 class RapidOcr {
@@ -36,8 +38,9 @@ class RapidOcr {
 
   final Future<Directory> Function() _supportDirectory;
   final http.Client Function() _client;
+  static const version = '1.4.4';
   Future<Directory> get _directory async => Directory(p.join(
-      (await _supportDirectory()).path, 'local_models', 'rapidocr-1.4.4'));
+      (await _supportDirectory()).path, 'local_models', 'rapidocr-$version'));
 
   // Two readers can request the same shared installation concurrently.
   static final _installs = <String, Future<void>>{};
@@ -58,6 +61,35 @@ class RapidOcr {
   }
 
   Future<bool> isInstalled() async => _verified(await _directory);
+
+  // The supported model version and SHA-256 digests ship with the application.
+  // Never run an unverified "latest" package from a registry.
+  Future<RapidModelStatus> checkForUpdate() async {
+    if (await isInstalled()) return RapidModelStatus.current;
+    return await _modelDirectories().isEmpty
+        ? RapidModelStatus.missing
+        : RapidModelStatus.updateAvailable;
+  }
+
+  Stream<Directory> _modelDirectories() async* {
+    final parent = (await _directory).parent;
+    if (!await parent.exists()) return;
+    await for (final entity in parent.list(followLinks: false)) {
+      if (entity is Directory &&
+          RegExp(r'^rapidocr-\d+\.\d+\.\d+$')
+              .hasMatch(p.basename(entity.path))) {
+        yield entity;
+      }
+    }
+  }
+
+  Future<void> deleteModels() async {
+    final dir = await _directory;
+    await _installs[dir.path];
+    await for (final model in _modelDirectories()) {
+      await model.delete(recursive: true);
+    }
+  }
 
   ReceivePort? _events;
   StreamIterator<dynamic>? _messages;

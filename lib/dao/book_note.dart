@@ -280,7 +280,9 @@ class BookNoteDao extends BaseDao {
       return bookNote.id!;
     }
 
-    return insert(table, bookNote.toMap());
+    final id = await insert(table, bookNote.toMap());
+    _changes.add(bookNote.bookId);
+    return id;
   }
 
   Future<List<BookNote>> selectBookNoteByCfiAndBookId(

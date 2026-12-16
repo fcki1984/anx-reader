@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
+import 'package:image/image.dart' as img;
 
 import 'mineru_result.dart';
 import 'ocr_types.dart';
@@ -25,11 +26,14 @@ class MineruOcr {
   final _active = <http.Client>{};
   bool _disposed = false;
 
-  static bool validConfig({required String url, required String token}) {
+  static bool validConfig(
+      {required String url, required String token, bool requireToken = true}) {
     final uri = _webUri(url.trim());
     return uri != null &&
         !uri.hasQuery &&
-        (uri.host != 'mineru.net' || token.trim().isNotEmpty) &&
+        (!requireToken ||
+            uri.host != 'mineru.net' ||
+            token.trim().isNotEmpty) &&
         !RegExp(r'[^!-~]').hasMatch(token.trim());
   }
 
@@ -51,6 +55,19 @@ class MineruOcr {
       return uri;
     }
     return null;
+  }
+
+  /// Exercise the configured endpoint, authentication, upload and result
+  /// decoding with a fixed, generated sample. No document is involved.
+  Future<bool> testConnection() async {
+    final image = img.Image(width: 420, height: 128)
+      ..clear(img.ColorUint8.rgb(255, 255, 255));
+    img.drawString(image, 'OCR 12345',
+        font: img.arial48, x: 52, y: 38, color: img.ColorUint8.rgb(0, 0, 0));
+    final lines = await recognize(img.encodePng(image));
+    final text =
+        lines.map((line) => line.text).join().replaceAll(RegExp(r'\s+'), '');
+    return text.contains('12345');
   }
 
   Future<List<OcrLine>> recognize(Uint8List png) async {

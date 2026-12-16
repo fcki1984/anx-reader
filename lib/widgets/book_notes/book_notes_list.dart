@@ -1,13 +1,10 @@
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
-import 'package:anx_reader/models/ai_reading_context.dart';
-import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/constants/note_annotations.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
-import 'package:anx_reader/models/thought_thread.dart';
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/page/reading_page.dart';
@@ -16,24 +13,24 @@ import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/widgets/book_notes/book_note_tile.dart';
 import 'package:anx_reader/widgets/book_notes/pdf_region_note_thumbnail.dart';
 import 'package:anx_reader/widgets/book_share/excerpt_share_service.dart';
-import 'package:anx_reader/widgets/delete_confirm.dart';
 import 'package:anx_reader/widgets/hint/hint_banner.dart';
 import 'package:anx_reader/widgets/tips/notes_tips.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
-import 'package:sticky_headers/sticky_headers.dart';
 
 class BookNotesList extends ConsumerWidget {
   const BookNotesList({
     super.key,
     required this.book,
     required this.reading,
+    this.layout = NoteLayout.cards,
     this.exportNotes,
   });
 
   final Book book;
+  final NoteLayout layout;
   final bool reading;
   final void Function(BuildContext context, Book book, {List<BookNote>? notes})?
       exportNotes;
@@ -56,38 +53,47 @@ class BookNotesList extends ConsumerWidget {
 
   Widget _buildContent(
       BuildContext context, WidgetRef ref, BookNotesState state) {
-    return Column(
-      children: [
-        StickyHeader(
-          header: _header(context, ref, state),
-          content: state.visibleNotes.isEmpty
-              ? const Column(
-                  children: [
-                    Divider(),
-                    NotesTips(),
-                  ],
-                )
-              : Column(
-                  children: [
-                    HintBanner(
-                      icon: const Icon(Icons.info_outline),
-                      hintKey: HintKey.bookNotesOperations,
-                      margin: const EdgeInsets.only(bottom: 10),
-                      child: Text(L10n.of(context).bookNotesOperationsHint),
-                    ),
-                    ...state.visibleNotes.map(
-                      (bookNote) => _slidableNote(
-                        context,
-                        ref,
-                        bookNote,
-                        _bookNoteItem(context, ref, state, bookNote),
-                      ),
-                    ),
-                  ],
-                ),
-        ),
-      ],
-    );
+    final counts = <String, int>{};
+    final latest = <String, DateTime>{};
+    for (final n in state.allNotes) {
+      if (!n.isThought) continue;
+      counts.update(n.cfi, (v) => v + 1, ifAbsent: () => 1);
+      if (latest[n.cfi]?.isAfter(n.updateTime) != true)
+        latest[n.cfi] = n.updateTime;
+    }
+    return Column(children: [
+      _header(context, ref, state),
+      Expanded(
+          child: ListView.builder(
+        key: PageStorageKey((
+          book.id,
+          layout,
+          state.viewSortMode,
+          ref.read(bookNotesControllerProvider(book).notifier).contentFilter
+        )),
+        padding: const EdgeInsets.only(bottom: 100),
+        itemCount: state.visibleNotes.length + 1,
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            if (state.allNotes.isEmpty) return const NotesTips();
+            if (state.visibleNotes.isEmpty)
+              return Center(child: Text(L10n.of(context).notesNoMatch));
+            return HintBanner(
+              icon: const Icon(Icons.info_outline),
+              hintKey: HintKey.bookNotesOperations,
+              margin: const EdgeInsets.only(bottom: 10),
+              child: Text(L10n.of(context).bookNotesOperationsHint),
+            );
+          }
+          final note = state.visibleNotes[index - 1];
+          final item = _bookNoteItem(
+              context, ref, state, note, counts[note.cfi], latest[note.cfi]);
+          return state.isSelecting
+              ? item
+              : _slidableNote(context, ref, note, item);
+        },
+      )),
+    ]);
   }
 
   Widget _header(BuildContext context, WidgetRef ref, BookNotesState state) {
@@ -112,10 +118,31 @@ class BookNotesList extends ConsumerWidget {
               color: buttonColor,
             ),
           ),
+          IconButton(
+              onPressed: notifier.clearSelection,
+              icon: const Icon(Icons.close)),
           const Spacer(),
-          DeleteConfirm(
-            delete: () async {
-              final notesToDelete = List<BookNote>.from(state.selectedNotes);
+          IconButton(
+            icon: Icon(EvaIcons.trash_2, color: buttonColor),
+            tooltip: L10n.of(context).commonDelete,
+            onPressed: () async {
+              final notesToDelete = state.selectedNotes;
+              final t = L10n.of(context);
+              final confirmed = await showDialog<bool>(
+                  context: context,
+                  builder: (c) => AlertDialog(
+                          title: Text(t.commonDelete),
+                          content:
+                              Text(t.notesThreadDelete(notesToDelete.length)),
+                          actions: [
+                            TextButton(
+                                onPressed: () => Navigator.pop(c, false),
+                                child: Text(t.commonCancel)),
+                            TextButton(
+                                onPressed: () => Navigator.pop(c, true),
+                                child: Text(t.commonDelete)),
+                          ]));
+              if (confirmed != true || !context.mounted) return;
               try {
                 await notifier.deleteNotes(notesToDelete);
               } catch (e) {
@@ -142,8 +169,6 @@ class BookNotesList extends ConsumerWidget {
                 }
               }
             },
-            deleteIcon: Icon(EvaIcons.trash_2, color: buttonColor),
-            confirmIcon: const Icon(EvaIcons.close_circle, color: Colors.red),
           ),
           if (!reading && exportNotes != null)
             IconButton(
@@ -157,137 +182,127 @@ class BookNotesList extends ConsumerWidget {
       );
     }
 
-    final controller = ref.read(bookNotesControllerProvider(book).notifier);
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: SegmentedButton<NotesContentFilter>(
-            segments: [
-              ButtonSegment(
-                  value: NotesContentFilter.all,
-                  label: Text(L10n.of(context).notesFilterAll)),
-              ButtonSegment(
-                  value: NotesContentFilter.comments,
-                  label: Text(L10n.of(context).notesFilterComments)),
-              ButtonSegment(
-                  value: NotesContentFilter.annotations,
-                  label: Text(L10n.of(context).notesFilterAnnotations)),
-            ],
-            selected: {controller.contentFilter},
-            onSelectionChanged: (selection) =>
-                controller.setContentFilter(selection.first),
-            showSelectedIcon: false,
-          ),
-        ),
-        Row(
-          children: [
-            const Spacer(),
-            IconButton(
+    final l = L10n.of(context);
+    return SizedBox(
+        width: double.infinity,
+        child: NoteFilters(
+            filter: notifier.contentFilter,
+            onChange: notifier.setContentFilter,
+            action: TextButton.icon(
               onPressed: () => _showFilterSheet(context, ref),
               icon: Icon(
-                controller.hasActiveFilters
-                    ? EvaIcons.funnel
-                    : EvaIcons.funnel_outline,
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
+                  notifier.hasActiveFilters ? Icons.filter_alt : Icons.sort,
+                  size: 18),
+              label: Text(state.viewSortMode.field == NotesSortField.cfi
+                  ? l.notesPageSortChapter
+                  : state.viewSortMode.direction == SortDirection.desc
+                      ? l.notesLatest
+                      : l.notesPageSortTime),
+            )));
   }
 
   void _showFilterSheet(BuildContext context, WidgetRef ref) {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (context) {
         return Consumer(
           builder: (context, ref, _) {
             final asyncState = ref.watch(bookNotesControllerProvider(book));
             return asyncState.when(
-              data: (state) => Padding(
-                padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+              data: (state) => SafeArea(
+                  top: false,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        _sortButton(
-                          context: context,
-                          label: L10n.of(context).notesPageSortTime,
-                          field: NotesSortField.createdTime,
-                          current: state.viewSortMode,
-                          onPressed: () => ref
-                              .read(bookNotesControllerProvider(book).notifier)
-                              .toggleViewSort(NotesSortField.createdTime),
+                        Wrap(
+                          alignment: WrapAlignment.spaceAround,
+                          children: [
+                            _sortButton(
+                              context: context,
+                              label: L10n.of(context).notesPageSortTime,
+                              field: NotesSortField.createdTime,
+                              current: state.viewSortMode,
+                              onPressed: () => ref
+                                  .read(bookNotesControllerProvider(book)
+                                      .notifier)
+                                  .toggleViewSort(NotesSortField.createdTime),
+                            ),
+                            _sortButton(
+                              context: context,
+                              label: L10n.of(context).notesPageSortChapter,
+                              field: NotesSortField.cfi,
+                              current: state.viewSortMode,
+                              onPressed: () => ref
+                                  .read(bookNotesControllerProvider(book)
+                                      .notifier)
+                                  .toggleViewSort(NotesSortField.cfi),
+                            ),
+                          ],
                         ),
-                        _sortButton(
-                          context: context,
-                          label: L10n.of(context).notesPageSortChapter,
-                          field: NotesSortField.cfi,
-                          current: state.viewSortMode,
-                          onPressed: () => ref
-                              .read(bookNotesControllerProvider(book).notifier)
-                              .toggleViewSort(NotesSortField.cfi),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () => ref
+                                    .read(
+                                      bookNotesControllerProvider(book)
+                                          .notifier,
+                                    )
+                                    .toggleShowBookmarks(),
+                                icon: Icon(
+                                  state.showBookmarks
+                                      ? EvaIcons.bookmark
+                                      : EvaIcons.bookmark_outline,
+                                  color: Theme.of(context).colorScheme.primary,
+                                ),
+                                label:
+                                    Text(L10n.of(context).noteListShowBookmark),
+                              ),
+                            ),
+                          ],
                         ),
-                        const Spacer(),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => ref
+                        if (ref
                                 .read(
-                                  bookNotesControllerProvider(book).notifier,
-                                )
-                                .toggleShowBookmarks(),
-                            icon: Icon(
-                              state.showBookmarks
-                                  ? EvaIcons.bookmark
-                                  : EvaIcons.bookmark_outline,
-                              color: Theme.of(context).colorScheme.primary,
+                                    bookNotesControllerProvider(book).notifier)
+                                .contentFilter !=
+                            NotesContentFilter.comments)
+                          for (final type in notesType)
+                            _filterRow(context, ref, state, type),
+                        const Divider(),
+                        Row(
+                          children: [
+                            ElevatedButton(
+                              onPressed: () => ref
+                                  .read(bookNotesControllerProvider(book)
+                                      .notifier)
+                                  .resetFilters(),
+                              child:
+                                  Text(L10n.of(context).notesPageFilterReset),
                             ),
-                            label: Text(L10n.of(context).noteListShowBookmark),
-                          ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor:
+                                      Theme.of(context).colorScheme.primary,
+                                  foregroundColor:
+                                      Theme.of(context).colorScheme.onPrimary,
+                                ),
+                                onPressed: Navigator.of(context).pop,
+                                child: Text(L10n.of(context)
+                                    .notesPageViewAllNNotes(
+                                        state.visibleNotes.length)),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
-                    if (ref
-                            .read(bookNotesControllerProvider(book).notifier)
-                            .contentFilter !=
-                        NotesContentFilter.comments)
-                      for (final type in notesType)
-                        _filterRow(context, ref, state, type),
-                    const Divider(),
-                    Row(
-                      children: [
-                        ElevatedButton(
-                          onPressed: () => ref
-                              .read(bookNotesControllerProvider(book).notifier)
-                              .resetFilters(),
-                          child: Text(L10n.of(context).notesPageFilterReset),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor:
-                                  Theme.of(context).colorScheme.primary,
-                              foregroundColor:
-                                  Theme.of(context).colorScheme.onPrimary,
-                            ),
-                            onPressed: Navigator.of(context).pop,
-                            child: Text(L10n.of(context).notesPageViewAllNNotes(
-                                state.visibleNotes.length)),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
+                  )),
               loading: () => const SizedBox(
                 height: 160,
                 child: Center(child: CircularProgressIndicator()),
@@ -313,6 +328,7 @@ class BookNotesList extends ConsumerWidget {
     final isActive = current.field == field;
 
     final buttonChild = Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Text(label),
         if (isActive)
@@ -349,7 +365,8 @@ class BookNotesList extends ConsumerWidget {
           selected ? EvaIcons.checkmark_circle_2 : Icons.circle,
           color: Color(int.parse('0x99$color')),
         ),
-        iconSize: 35,
+        padding: EdgeInsets.zero,
+        iconSize: 32,
       );
     }
 
@@ -361,8 +378,7 @@ class BookNotesList extends ConsumerWidget {
             onPressed: () => notifier.toggleTypeColors(type.type),
             icon: Icon(type.icon),
           ),
-          const Spacer(),
-          for (final color in notesColors) colorButton(color),
+          for (final color in notesColors) Expanded(child: colorButton(color)),
         ],
       ),
     );
@@ -373,17 +389,33 @@ class BookNotesList extends ConsumerWidget {
     WidgetRef ref,
     BookNotesState state,
     BookNote bookNote,
+    int? count,
+    DateTime? latest,
   ) {
     final notifier = ref.read(bookNotesControllerProvider(book).notifier);
     final regionAnchor =
         book.isPdf ? PdfLocator.decodeRegionAnchor(bookNote.cfi) : null;
     final accentColor =
         Color(int.tryParse('0xFF${bookNote.color}') ?? 0xFF66CCFF);
-    if (bookNote.isThought) {
-      return _thoughtCard(context, ref, state, bookNote);
+    void openSource() {
+      if (reading) {
+        final reader = ActiveReaderRegistry.current;
+        if (reader != null) {
+          reader.goToLocation(bookNote.cfi);
+        } else {
+          epubPlayerKey.currentState?.goToCfi(bookNote.cfi);
+        }
+      } else {
+        pushToReadingPage(ref, context, book, cfi: bookNote.cfi);
+      }
     }
+
     return BookNoteTile(
       note: bookNote,
+      layout: layout,
+      posts: bookNote.isThought ? count : null,
+      activity: bookNote.isThought ? latest : bookNote.updateTime,
+      onSource: bookNote.isThought && !state.isSelecting ? openSource : null,
       preview: regionAnchor != null
           ? PdfRegionNoteThumbnail(
               book: book,
@@ -391,20 +423,14 @@ class BookNotesList extends ConsumerWidget {
               accentColor: accentColor,
             )
           : null,
-      onTap: () {
+      onTap: () async {
         if (state.isSelecting) {
           notifier.toggleSelection(bookNote);
+        } else if (bookNote.isThought) {
+          await openNoteDiscussion(context, book, bookNote);
+          if (context.mounted) await notifier.refresh();
         } else {
-          if (reading) {
-            final activeReader = ActiveReaderRegistry.current;
-            if (activeReader != null) {
-              activeReader.goToLocation(bookNote.cfi);
-            } else {
-              epubPlayerKey.currentState?.goToCfi(bookNote.cfi);
-            }
-          } else {
-            pushToReadingPage(ref, context, book, cfi: bookNote.cfi);
-          }
+          openSource();
         }
       },
       onLongPress: () {
@@ -421,109 +447,6 @@ class BookNotesList extends ConsumerWidget {
               ),
             )
           : null,
-    );
-  }
-
-  Widget _thoughtCard(BuildContext context, WidgetRef ref, BookNotesState state,
-      BookNote note) {
-    final allThoughts = state.allNotes.where((n) => n.isThought).toList();
-    final thread = ThoughtThread(allThoughts);
-    final replies = thread.branch(note).length - 1;
-    final colors = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: () {
-        if (state.isSelecting) {
-          ref
-              .read(bookNotesControllerProvider(book).notifier)
-              .toggleSelection(note);
-        } else if (reading) {
-          final reader = ActiveReaderRegistry.current;
-          if (reader != null) {
-            reader.goToLocation(note.cfi);
-          } else {
-            epubPlayerKey.currentState?.goToCfi(note.cfi);
-          }
-        } else {
-          pushToReadingPage(ref, context, book, cfi: note.cfi);
-        }
-      },
-      onLongPress: () => ref
-          .read(bookNotesControllerProvider(book).notifier)
-          .toggleSelection(note),
-      child: Card(
-        margin: const EdgeInsets.only(bottom: 8),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 8, 10),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Icon(Icons.chat_bubble_outline, size: 18, color: colors.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                  child: Text(L10n.of(context).readerSelf,
-                      style: Theme.of(context).textTheme.labelMedium)),
-              if (state.isSelecting)
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => ref
-                      .read(bookNotesControllerProvider(book).notifier)
-                      .toggleSelection(note),
-                  icon: Icon(state.selectedNoteIds.contains(note.id)
-                      ? EvaIcons.checkmark_circle
-                      : Icons.circle_outlined),
-                ),
-            ]),
-            Text(note.readerNote ?? '',
-                style: Theme.of(context)
-                    .textTheme
-                    .bodyLarge
-                    ?.copyWith(fontWeight: FontWeight.w600)),
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsetsDirectional.only(start: 10),
-              decoration: BoxDecoration(
-                  border: BorderDirectional(
-                      start: BorderSide(color: colors.primary, width: 2))),
-              child: Text(note.content,
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodyMedium
-                      ?.copyWith(color: colors.onSurfaceVariant)),
-            ),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(
-                  child: Text(note.chapter,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: colors.onSurfaceVariant))),
-              TextButton.icon(
-                onPressed: () => showThoughts(
-                        context,
-                        book,
-                        AiReadingQuoteContext(
-                          selectedText: note.content,
-                          bookTitle: book.title,
-                          bookId: book.id,
-                          chapterTitle: note.chapter,
-                          cfi: note.cfi,
-                        ),
-                        allowAI: true)
-                    .then((_) {
-                  if (context.mounted)
-                    ref.invalidate(bookNotesControllerProvider(book));
-                }),
-                icon: const Icon(Icons.forum_outlined, size: 17),
-                label: Text(L10n.of(context).thoughtReplyCount(replies)),
-              ),
-            ]),
-          ]),
-        ),
-      ),
     );
   }
 
@@ -572,20 +495,9 @@ class BookNotesList extends ConsumerWidget {
 
   void _editBookNote(BuildContext context, WidgetRef ref, BookNote bookNote) {
     if (bookNote.isThought) {
-      showThoughts(
-              context,
-              book,
-              AiReadingQuoteContext(
-                selectedText: bookNote.content,
-                bookTitle: book.title,
-                bookId: book.id,
-                chapterTitle: bookNote.chapter,
-                cfi: bookNote.cfi,
-              ),
-              allowAI: true,
-              edit: bookNote.isAiThought ? null : bookNote)
-          .then((_) {
-        if (context.mounted) ref.invalidate(bookNotesControllerProvider(book));
+      final notifier = ref.read(bookNotesControllerProvider(book).notifier);
+      openNoteDiscussion(context, book, bookNote, edit: true).then((_) {
+        if (ref.context.mounted) notifier.refresh();
       });
       return;
     }

@@ -34,8 +34,8 @@ class ReadingNotes extends StatelessWidget {
                       },
                     )),
           Expanded(
-            child:
-                ListView(children: [BookNotesList(book: book, reading: true)]),
+            child: BookNotesList(
+                book: book, reading: true, layout: Prefs().noteLayout),
           ),
         ],
       ),

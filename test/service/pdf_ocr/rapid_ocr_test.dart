@@ -47,6 +47,25 @@ void main() {
     expect(root.listSync(recursive: true).whereType<File>(), isEmpty);
   });
 
+  test('model update checks are offline and deletion is scoped to RapidOCR',
+      () async {
+    final engine = RapidOcr(
+      supportDirectory: () async => root,
+      client: () => fail('unexpected network request'),
+    );
+    addTearDown(engine.dispose);
+    expect(await engine.checkForUpdate(), RapidModelStatus.missing);
+    final dir = Directory('${root.path}/local_models');
+    final old =
+        await Directory('${dir.path}/rapidocr-1.0.0').create(recursive: true);
+    final unrelated = await Directory('${dir.path}/embedding').create();
+    expect(await engine.checkForUpdate(), RapidModelStatus.updateAvailable);
+    await engine.deleteModels();
+    expect(await old.exists(), isFalse);
+    expect(await unrelated.exists(), isTrue);
+    expect(await engine.checkForUpdate(), RapidModelStatus.missing);
+  });
+
   // ANX_TEST_RAPIDOCR points at the rapidocr_onnxruntime 1.4.4 wheel.
   // On Linux add the onnxruntime_v2 linux folder to LD_LIBRARY_PATH.
   final wheel = Platform.environment['ANX_TEST_RAPIDOCR'];
@@ -65,6 +84,7 @@ void main() {
     expect(progress.last, 1);
     expect(requests, 1);
     expect(await engine.isInstalled(), isTrue);
+    expect(await engine.checkForUpdate(), RapidModelStatus.current);
     await engine.install();
     final page =
         await File('test/service/pdf_ocr/rapid_page.png').readAsBytes();
@@ -116,6 +136,7 @@ void main() {
     bytes[100] ^= 1;
     await model.writeAsBytes(bytes);
     expect(await engine.isInstalled(), isFalse);
+    expect(await engine.checkForUpdate(), RapidModelStatus.updateAvailable);
     expect(requests, 1);
     await engine.install();
     expect(await engine.isInstalled(), isTrue);

@@ -9,6 +9,17 @@ import 'package:uuid/uuid.dart';
 
 import 'ocr_types.dart';
 
+typedef OcrConfig = ({String url, String token, bool remote});
+
+/// Only machine-created files count toward the amount that can be cleared.
+typedef OcrCacheEntry = ({
+  String? title,
+  String id,
+  int pages,
+  int bytes,
+  Future<void> Function() clear,
+});
+
 class OcrPage {
   const OcrPage({required this.lines, required this.corrected});
 
@@ -21,7 +32,8 @@ class OcrPage {
 /// cache eviction can never replace a user's edits.
 class OcrStore {
   OcrStore(String bookKey,
-      {Future<Directory> Function() supportDirectory =
+      {this.bookTitle,
+      Future<Directory> Function() supportDirectory =
           getApplicationSupportDirectory})
       : _bookId = sha256.convert(utf8.encode(bookKey)).toString(),
         _supportDirectory = supportDirectory {
@@ -29,6 +41,7 @@ class OcrStore {
   }
 
   final String _bookId;
+  final String? bookTitle;
   final Future<Directory> Function() _supportDirectory;
 
   static Future<String> _root(Future<Directory> Function() support) async {
@@ -76,28 +89,32 @@ class OcrStore {
   static Future<void> saveConfig({
     required String url,
     required String token,
+    required bool remote,
     Future<Directory> Function() supportDirectory =
         getApplicationSupportDirectory,
   }) async {
     final path = p.join(await _root(supportDirectory), 'settings.json');
-    await _write(File(path), {'url': url.trim(), 'token': token.trim()});
+    await _write(File(path),
+        {'url': url.trim(), 'token': token.trim(), 'remote': remote});
   }
 
-  static Future<({String url, String token})> readConfig({
+  static Future<OcrConfig> readConfig({
     Future<Directory> Function() supportDirectory =
         getApplicationSupportDirectory,
   }) async {
     final path = p.join(await _root(supportDirectory), 'settings.json');
     try {
       final config = await _read(File(path));
-      if (config == null) return (url: 'https://mineru.net', token: '');
+      if (config == null) {
+        return (url: 'https://mineru.net', token: '', remote: false);
+      }
       if (config case {'url': String url, 'token': String token}) {
-        return (url: url, token: token);
+        return (url: url, token: token, remote: config['remote'] == true);
       }
     } on FormatException {
       // A damaged record must never route a private job to the public API.
     }
-    return (url: '', token: '');
+    return (url: '', token: '', remote: false);
   }
 
   Future<void> saveJob(Map<String, dynamic>? job) async {
@@ -118,9 +135,65 @@ class OcrStore {
     }
   }
 
-  Future<void> clearMachineCache() async {
-    final cache = Directory(p.join(await _book, 'cache'));
+  Future<void> clearMachineCache() async =>
+      _clear(Directory(p.join(await _book, 'cache')));
+
+  static Future<void> _clear(Directory cache) async {
     if (await cache.exists()) await cache.delete(recursive: true);
+  }
+
+  /// Legacy cache directories contain only a digest, so join them with the
+  /// local library in memory. Deleted books remain clearable without a PDF.
+  static Future<List<OcrCacheEntry>> caches({
+    required Map<String, String> titlesByHash,
+    Future<Directory> Function() supportDirectory =
+        getApplicationSupportDirectory,
+  }) async {
+    final titles = {
+      for (final entry in titlesByHash.entries)
+        sha256.convert(utf8.encode(entry.key)).toString(): entry.value,
+    };
+    final root = Directory(await _root(supportDirectory));
+    final entries = <OcrCacheEntry>[];
+    await for (final directory in root.list(followLinks: false)) {
+      final id = p.basename(directory.path);
+      if (directory is! Directory || !RegExp(r'^[a-f0-9]{64}$').hasMatch(id)) {
+        continue;
+      }
+      final cache = Directory(p.join(directory.path, 'cache'));
+      if (await FileSystemEntity.type(cache.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        continue;
+      }
+      var pages = 0;
+      var bytes = 0;
+      await for (final file in cache.list(followLinks: false)) {
+        if (file is! File ||
+            !RegExp(r'^\d+\.json$').hasMatch(p.basename(file.path))) {
+          continue;
+        }
+        pages++;
+        bytes += await file.length();
+      }
+      if (pages == 0) continue;
+      String? title = titles[id];
+      if (title == null) {
+        try {
+          final info = await _read(File(p.join(cache.path, 'title.json')));
+          if (info?['title'] case String name) title = name;
+        } on FormatException {
+          // A damaged display label need not prevent cache management.
+        }
+      }
+      entries.add((
+        title: title,
+        id: id,
+        pages: pages,
+        bytes: bytes,
+        clear: () => _clear(cache)
+      ));
+    }
+    return entries..sort((a, b) => b.bytes.compareTo(a.bytes));
   }
 
   static List<double> _box(Rect box) =>
@@ -140,6 +213,10 @@ class OcrStore {
     final book = await _book;
     final file =
         File(p.join(book, corrected ? 'edits' : 'cache', '$page.json'));
+    if (!corrected && bookTitle != null) {
+      final label = File(p.join(file.parent.path, 'title.json'));
+      if (!await label.exists()) await _write(label, {'title': bookTitle});
+    }
     await _write(file, {
       'lines': [
         for (final line in lines)

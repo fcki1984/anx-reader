@@ -8,6 +8,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
 
 final _png = Uint8List.fromList([0x89, 80, 78, 71, 0, 0]);
 const _layout = {
@@ -67,6 +68,33 @@ http.Response _json(Object body, [int status = 200]) =>
     http.Response.bytes(utf8.encode(jsonEncode(body)), status);
 
 void main() {
+  test(
+      'connection test recognizes the same generated PNG for any key and rejects unrelated text',
+      () async {
+    final images = <Uint8List>[];
+    for (final sample in ['OCR 12345', 'unrelated']) {
+      final ocr = MineruOcr(
+        url: 'https://test.invalid/file_parse',
+        token: 'access-${images.length}',
+        clientFactory: () => MockClient((req) async {
+          final data = latin1.decode(req.bodyBytes);
+          expect(data, isNot(contains('access-')));
+          final start = data.indexOf('\x89PNG');
+          final end = data.indexOf('IEND', start) + 8;
+          final image = req.bodyBytes.sublist(start, end);
+          expect(img.decodePng(image)?.width, 420);
+          images.add(image);
+          return _json([
+            {'text': sample}
+          ]);
+        }),
+      );
+      addTearDown(ocr.dispose);
+      expect(await ocr.testConnection(), sample.startsWith('OCR'));
+    }
+    expect(images.first, images.last);
+  });
+
   test('V4 authenticates only control requests and uploads one anonymous PNG',
       () async {
     final requests = <http.Request>[];

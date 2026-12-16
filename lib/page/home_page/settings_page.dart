@@ -8,6 +8,7 @@ import 'package:anx_reader/page/settings_page/appearance.dart';
 import 'package:anx_reader/page/settings_page/developer/developer_options_page.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
 import 'package:anx_reader/page/settings_page/narrate.dart';
+import 'package:anx_reader/page/settings_page/ocr.dart';
 import 'package:anx_reader/page/settings_page/reading.dart';
 import 'package:anx_reader/page/settings_page/settings_page.dart';
 import 'package:anx_reader/page/settings_page/storege.dart';
@@ -93,6 +94,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 "sections": const TranslateSetting(),
                 "subtitles": [
                   L10n.of(context).settingsTranslate,
+                ],
+              },
+              {
+                "title": L10n.of(context).ocrSettingsTitle,
+                "icon": Icons.document_scanner_outlined,
+                "sections": const OcrSettings(),
+                "subtitles": [
+                  'RapidOCR',
+                  'MinerU',
+                  L10n.of(context).ocrSettingsCache,
                 ],
               },
               if (EnvVar.enableAIFeature)

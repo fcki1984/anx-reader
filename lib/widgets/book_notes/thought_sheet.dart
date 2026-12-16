@@ -34,6 +34,7 @@ Future<void> showThoughts(
     bool write = false,
     ReadingSelection? selection,
     bool allowAI = false,
+    int? revealPost,
     BookNote? edit}) async {
   await showModalBottomSheet<void>(
       context: context,
@@ -51,6 +52,7 @@ Future<void> showThoughts(
                   write: write,
                   selection: selection,
                   edit: edit,
+                  revealPost: revealPost,
                   allowAI: allowAI))));
 }
 
@@ -63,6 +65,7 @@ class ThoughtSheet extends ConsumerStatefulWidget {
       this.write = false,
       this.selection,
       this.allowAI = false,
+      this.revealPost,
       this.edit});
   final Book book;
   final AiReadingQuoteContext quote;
@@ -70,6 +73,7 @@ class ThoughtSheet extends ConsumerStatefulWidget {
   final bool write;
   final ReadingSelection? selection;
   final bool allowAI;
+  final int? revealPost;
   final BookNote? edit;
   @override
   ConsumerState<ThoughtSheet> createState() => _ThoughtSheetState();
@@ -119,7 +123,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     super.initState();
     changes = bookNoteDao.changesFor(widget.book.id).listen((_) => load());
     restoreDraft();
-    load(reveal: widget.edit?.id);
+    load(reveal: widget.edit?.id ?? widget.revealPost);
 
     if (widget.write) focus.requestFocus();
   }

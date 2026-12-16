@@ -16,8 +16,6 @@ import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/book_notes/book_notes_list.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_detail.dart';
-import 'package:anx_reader/widgets/common/container/filled_container.dart';
-import 'package:anx_reader/widgets/highlight_digit.dart';
 import 'package:anx_reader/widgets/icon_and_text.dart';
 import 'package:anx_reader/providers/book_notes.dart';
 import 'package:flutter/material.dart';
@@ -41,87 +39,6 @@ class BookNotesPage extends ConsumerStatefulWidget {
 }
 
 class _BookNotesPageState extends ConsumerState<BookNotesPage> {
-  Widget bookInfo(BuildContext context, Book book, int numberOfNotes) {
-    TextStyle titleStyle = const TextStyle(
-      fontSize: 24,
-      fontWeight: FontWeight.bold,
-      overflow: TextOverflow.ellipsis,
-      fontFamily: 'SourceHanSerif',
-    );
-    return FilledContainer(
-      padding: const EdgeInsets.all(10.0),
-      child: LayoutBuilder(builder: (context, constraints) {
-        if (constraints.maxWidth > 500) {
-          return Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      book.title,
-                      style: titleStyle,
-                      maxLines: 1,
-                    ),
-                    notesStatistic(context, numberOfNotes, book),
-                    const SizedBox(
-                      height: 25,
-                    ),
-                    operators(context, book),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 30),
-              Hero(
-                  tag: book.coverFullPath,
-                  child: BookCover(
-                    book: book,
-                    height: 180,
-                    width: 120,
-                    radius: 20,
-                  )),
-            ],
-          );
-        } else {
-          return Column(
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          book.title,
-                          style: titleStyle,
-                          maxLines: 2,
-                        ),
-                        notesStatistic(context, numberOfNotes, book),
-                        const SizedBox(
-                          height: 25,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 30),
-                  Hero(
-                      tag: book.coverFullPath,
-                      child: BookCover(
-                        book: book,
-                        height: 180,
-                        width: 120,
-                        radius: 20,
-                      )),
-                ],
-              ),
-              operators(context, book),
-            ],
-          );
-        }
-      }),
-    );
-  }
-
   Future<void> handleExportNotes(BuildContext context, Book book,
       {List<BookNote>? notes}) async {
     showModalBottomSheet(
@@ -479,95 +396,115 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
     );
   }
 
-  Row operators(BuildContext context, Book book) {
-    return Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-      IconAndText(
-          icon: const Icon(Icons.details),
-          text: L10n.of(context).notesPageDetail,
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => BookDetail(book: book),
-              ),
-            );
-          }),
-      if (EnvVar.enableAIFeature)
-        IconAndText(
-          icon: const Icon(Icons.auto_awesome),
-          text: L10n.of(context).aiNotesDigestAction,
-          onTap: () => _openAiNotesDigestSheet(context, book),
-        ),
-      IconAndText(
-          icon: const Icon(Icons.ios_share),
-          text: L10n.of(context).notesPageExport,
-          onTap: () {
-            handleExportNotes(context, book);
-          }),
-      IconAndText(
-          icon: const Icon(Icons.file_download_outlined),
-          text: L10n.of(context).notesJsonImport,
-          onTap: () async {
-            final imported = await importNotesJsonForBook(context, book);
-            if (imported != null && imported > 0 && mounted) {
-              await ref
-                  .read(bookNotesControllerProvider(book).notifier)
-                  .refresh();
-            }
-          }),
-    ]);
-  }
-
-  Widget notesStatistic(BuildContext context, int numberOfNotes, Book book) {
-    TextStyle digitStyle = TextStyle(
-      fontSize: 28,
-      fontWeight: FontWeight.bold,
-      color: Theme.of(context).textTheme.bodyLarge!.color,
-    );
-    TextStyle textStyle = TextStyle(
-        fontSize: 18,
-        color: Theme.of(context).textTheme.bodyLarge!.color,
-        fontFamily: 'SourceHanSerif');
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        highlightDigit(
-          context,
-          L10n.of(context).notesNotes(numberOfNotes),
-          textStyle,
-          digitStyle,
-        ),
-        Text(
-          L10n.of(context).notesReadPercentage(
-              '${(book.readingPercentage * 100).toStringAsFixed(2)}%'),
-        ),
-      ],
-    );
+  Future<void> _action(String action) async {
+    final book = widget.book;
+    switch (action) {
+      case 'detail':
+        await Navigator.push(
+            context, MaterialPageRoute(builder: (_) => BookDetail(book: book)));
+      case 'digest':
+        await _openAiNotesDigestSheet(context, book);
+      case 'export':
+        await handleExportNotes(context, book);
+      case 'import':
+        final count = await importNotesJsonForBook(context, book);
+        if (count != null && count > 0 && mounted) {
+          await ref.read(bookNotesControllerProvider(book).notifier).refresh();
+        }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final book = widget.book;
+    final t = L10n.of(context);
+    final theme = Theme.of(context);
+    final items = <String, (IconData, String)>{
+      'detail': (Icons.info_outline, t.notesPageDetail),
+      if (EnvVar.enableAIFeature)
+        'digest': (Icons.auto_awesome_outlined, t.aiNotesDigestAction),
+      'export': (Icons.ios_share, t.notesPageExport),
+      'import': (Icons.file_download_outlined, t.notesJsonImport),
+    };
+    final layouts = {
+      NoteLayout.cards: (Icons.view_agenda_outlined, t.notesCard),
+      NoteLayout.compact: (Icons.view_list_outlined, t.notesCompact),
+      NoteLayout.journal: (Icons.auto_stories_outlined, t.notesJournal),
+    };
     return Scaffold(
-      appBar: widget.isMobile
-          ? AppBar(
-              title: Text(widget.book.title),
-            )
-          : null,
-      extendBodyBehindAppBar: true,
       body: SafeArea(
-        bottom: false,
-        child: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            bookInfo(context, widget.book, widget.numberOfNotes),
-            const SizedBox(height: 170),
-            BookNotesList(
-                book: widget.book,
-                reading: false,
-                exportNotes: handleExportNotes),
-          ],
-        ),
-      ),
+          top: widget.isMobile,
+          bottom: false,
+          child: ListenableBuilder(
+              listenable: Prefs(),
+              builder: (context, _) {
+                final layout = Prefs().noteLayout;
+                return Column(children: [
+                  Padding(
+                      padding: EdgeInsets.fromLTRB(
+                          widget.isMobile ? 0 : 14, 10, 4, 10),
+                      child: Row(children: [
+                        if (widget.isMobile) const BackButton(),
+                        if (MediaQuery.sizeOf(context).width > 345) ...[
+                          BookCover(
+                              book: book, width: 44, height: 64, radius: 5),
+                          const SizedBox(width: 12),
+                        ],
+                        Expanded(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                              Text(book.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleLarge
+                                      ?.copyWith(fontWeight: FontWeight.w600)),
+                              if (book.author.isNotEmpty)
+                                Text(book.author,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                        color: theme
+                                            .colorScheme.onSurfaceVariant)),
+                            ])),
+                        PopupMenuButton<NoteLayout>(
+                            tooltip: t.notesLayout,
+                            icon: Icon(layouts[layout]!.$1),
+                            initialValue: layout,
+                            onSelected: (v) => Prefs().noteLayout = v,
+                            itemBuilder: (_) => [
+                                  for (final entry in layouts.entries)
+                                    CheckedPopupMenuItem(
+                                        value: entry.key,
+                                        checked: entry.key == layout,
+                                        child: Text(entry.value.$2))
+                                ]),
+                        PopupMenuButton<String>(
+                            tooltip: t.more,
+                            icon: const Icon(Icons.more_horiz),
+                            onSelected: _action,
+                            itemBuilder: (_) => [
+                                  for (final entry in items.entries)
+                                    PopupMenuItem(
+                                        value: entry.key,
+                                        child: Row(children: [
+                                          Icon(entry.value.$1, size: 20),
+                                          const SizedBox(width: 12),
+                                          Flexible(child: Text(entry.value.$2)),
+                                        ]))
+                                ]),
+                      ])),
+                  const Divider(height: 1),
+                  Expanded(
+                      child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          child: BookNotesList(
+                              book: book,
+                              reading: false,
+                              layout: layout,
+                              exportNotes: handleExportNotes))),
+                ]);
+              })),
     );
   }
 }

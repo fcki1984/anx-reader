@@ -11,6 +11,8 @@ enum SortDirection { asc, desc }
 
 enum NotesContentFilter { all, comments, annotations }
 
+enum NoteLayout { cards, compact, journal }
+
 @freezed
 abstract class NotesSortMode with _$NotesSortMode {
   const factory NotesSortMode({
@@ -55,9 +57,19 @@ abstract class BookNotesState with _$BookNotesState {
 
   bool get isSelecting => selectedNoteIds.isNotEmpty;
 
-  List<BookNote> get selectedNotes => allNotes
-      .where((note) => note.id != null && selectedNoteIds.contains(note.id))
-      .toList();
+  // The list selects discussions, while storage and export operate on posts.
+  List<BookNote> get selectedNotes {
+    final discussions = {
+      for (final n in allNotes)
+        if (n.isThought && n.cfi.isNotEmpty && selectedNoteIds.contains(n.id))
+          n.cfi,
+    };
+    return allNotes
+        .where((n) =>
+            selectedNoteIds.contains(n.id) ||
+            (n.isThought && discussions.contains(n.cfi)))
+        .toList();
+  }
 
   bool get showAllNotes => visibleNotes.length == allNotes.length;
 }

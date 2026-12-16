@@ -43,7 +43,8 @@ void main() {
   });
   tearDown(() => container.dispose());
 
-  test('comments lead, replies fold into the root, and filters spare colors',
+  test(
+      'latest activity leads, replies fold into the root, and filters spare colors',
       () async {
     BookNote? rootComment;
     BookNote? reply;
@@ -87,7 +88,7 @@ void main() {
     await container.read(bookNotesControllerProvider(book).future);
     var state = container.read(bookNotesControllerProvider(book)).requireValue;
     expect(
-        state.visibleNotes.map((note) => note.id), [rootComment.id, mark.id]);
+        state.visibleNotes.map((note) => note.id), [mark.id, rootComment.id]);
 
     controller.setContentFilter(NotesContentFilter.comments);
     state = container.read(bookNotesControllerProvider(book)).requireValue;

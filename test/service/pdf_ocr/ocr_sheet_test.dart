@@ -30,9 +30,10 @@ class _Session extends Fake implements PdfOcrSession {
   bool get storageFailed => false;
   @override
   bool get installFailed => false;
+  bool remoteDefault = false;
   @override
-  Future<({String url, String token})> readConfig() async =>
-      (url: 'https://mineru.net', token: 'secret-token');
+  Future<OcrConfig> readConfig() async =>
+      (url: 'https://mineru.net', token: 'secret-token', remote: remoteDefault);
 
   final calls = <List<int>>[];
   @override
@@ -96,22 +97,25 @@ void main() {
     expect(session.calls.single, [...List.generate(16, (i) => i + 37), 80]);
   });
 
-  testWidgets(
-      'changing the endpoint clears the saved token and whole-book selection is explicit',
+  testWidgets('a remote default can be overridden without changing settings',
       (tester) async {
-    final session = _Session();
+    final session = _Session()..remoteDefault = true;
     final l = await _show(tester, session);
-    await tester.tap(find.text(l.pdfOcrRemote));
+    expect(find.text('https://mineru.net'), findsOneWidget);
+    expect(find.text(l.ocrSettingsTitle), findsOneWidget);
+    expect(find.textContaining('secret-token'), findsNothing);
     await tester.tap(find.text(l.pdfOcrAll));
     await tester.pumpAndSettle();
     expect(find.text(l.pdfOcrUploadAll), findsOneWidget);
-    final token = tester.widget<TextField>(find.byType(TextField).last);
-    expect(token.obscureText, isTrue);
-    expect(token.controller!.text, 'secret-token');
-    await tester.enterText(
-        find.byType(TextField).first, 'https://example.test');
+    await tester.tap(find.text(l.pdfOcrStart));
     await tester.pumpAndSettle();
-    expect(token.controller!.text, isEmpty);
+    expect(find.textContaining('https://mineru.net\n\n'), findsOneWidget);
+    await tester.tap(find.text(l.commonCancel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l.pdfOcrLocal));
+    await tester.pumpAndSettle();
+    expect(find.text(l.pdfOcrLocalInfo), findsOneWidget);
+    expect((await session.readConfig()).remote, isTrue);
     expect(session.calls, isEmpty);
   });
 

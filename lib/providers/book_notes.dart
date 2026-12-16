@@ -5,7 +5,6 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
-import 'package:anx_reader/models/thought_thread.dart';
 import 'package:anx_reader/providers/bookmark.dart';
 import 'package:flutter/material.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -21,16 +20,10 @@ class BookNotesController extends _$BookNotesController {
   bool get hasActiveFilters {
     final current = state.valueOrNull;
     if (current == null) return false;
-    final defaults = _filterAndSort(
-      current.allNotes,
-      NoteFilterDefaults.initialTypeColorSelection(),
-      true,
-      current.viewSortMode,
-      NotesContentFilter.all,
-    );
-    return defaults.length != current.visibleNotes.length ||
-        defaults.asMap().entries.any(
-            (entry) => current.visibleNotes[entry.key].id != entry.value.id);
+    final defaults = NoteFilterDefaults.initialTypeColorSelection();
+    return !current.showBookmarks ||
+        current.enabledTypeColors.length != defaults.length ||
+        !current.enabledTypeColors.containsAll(defaults);
   }
 
   void setContentFilter(NotesContentFilter filter) {
@@ -209,7 +202,11 @@ class BookNotesController extends _$BookNotesController {
     if (current == null) return;
     final newMode = current.viewSortMode.field == field
         ? current.viewSortMode.toggleDirection()
-        : current.viewSortMode.copyWith(field: field).toggleDirection();
+        : NotesSortMode(
+            field: field,
+            direction: field == NotesSortField.cfi
+                ? SortDirection.asc
+                : SortDirection.desc);
     _persistViewSort(newMode);
     _emit(
       current.copyWith(
@@ -341,16 +338,25 @@ List<BookNote> _filterAndSort(
   NotesContentFilter contentFilter,
 ) {
   final filtered = <BookNote>[];
-  final thoughts = notes.where((note) => note.isThought).toList();
-  final thread = ThoughtThread(thoughts);
-  final shownThreads = <String>{};
+  final first = <String, BookNote>{};
+  final lastActivity = <String, DateTime>{};
   for (final note in notes) {
     if (note.isThought) {
       if (contentFilter == NotesContentFilter.annotations) continue;
-      final ancestors = thread.ancestors(note);
-      final root = ancestors.isEmpty ? note : ancestors.first;
-      final key = '${root.cfi}#${root.thoughtId ?? root.id}';
-      if (shownThreads.add(key)) filtered.add(root);
+      if (note.cfi.isEmpty) {
+        filtered.add(note);
+        continue;
+      }
+      final previous = first[note.cfi];
+      if (previous == null ||
+          (previous.isAiThought && !note.isAiThought) ||
+          (previous.isAiThought == note.isAiThought &&
+              (note.id ?? 0) < (previous.id ?? 0))) {
+        first[note.cfi] = note;
+      }
+      if (lastActivity[note.cfi]?.isAfter(note.updateTime) != true) {
+        lastActivity[note.cfi] = note.updateTime;
+      }
       continue;
     }
     if (contentFilter == NotesContentFilter.comments) continue;
@@ -378,24 +384,25 @@ List<BookNote> _filterAndSort(
     }
   }
 
-  final sorted = _sortNotes(filtered, sortMode);
-  if (contentFilter != NotesContentFilter.all) return sorted;
-  return [
-    ...sorted.where((note) => note.isThought),
-    ...sorted.where((note) => !note.isThought),
-  ];
+  filtered.addAll(first.values);
+  return _sortNotes(filtered, sortMode, activity: lastActivity);
 }
 
-List<BookNote> _sortNotes(List<BookNote> notes, NotesSortMode mode) {
+List<BookNote> _sortNotes(List<BookNote> notes, NotesSortMode mode,
+    {Map<String, DateTime>? activity}) {
+  DateTime? timestamp(BookNote n) => activity == null
+      ? n.createTime
+      : (n.isThought ? activity[n.cfi] : null) ?? n.updateTime;
   final sorted = List<BookNote>.from(notes);
   sorted.sort((a, b) {
     int comparison;
     if (mode.field == NotesSortField.createdTime) {
-      comparison = _compareDate(a.createTime, b.createTime);
+      comparison = _compareDate(timestamp(a), timestamp(b));
     } else {
       comparison = _compareCfi(a.cfi, b.cfi);
     }
 
+    if (comparison == 0) comparison = (a.id ?? 0).compareTo(b.id ?? 0);
     if (mode.direction == SortDirection.asc) {
       return comparison;
     }
