@@ -41,6 +41,8 @@ enum PdfMarginCropMode {
   }
 }
 
+enum PdfColumnOrder { auto, original, leftFirst, rightFirst }
+
 enum PdfReadingDirection {
   ltr,
   rtl;
@@ -61,20 +63,24 @@ class PdfConfig {
     this.coverPageSeparate = true,
     this.marginCropMode = PdfMarginCropMode.off,
     this.manualCropPercent = 0.08,
+    double? rightCropPercent,
+    this.columnOrder = PdfColumnOrder.auto,
     this.reflowFontSize = 18.0,
     this.rotationQuarterTurns = 0,
     this.readingDirection = PdfReadingDirection.ltr,
     this.horizontalScrollLock = false,
     this.useOddEvenCrop = true,
-  });
+  }) : rightCropPercent = rightCropPercent ?? manualCropPercent;
 
   final PdfViewMode viewMode;
   final PdfColorMode colorMode;
   final bool coverPageSeparate;
   final PdfMarginCropMode marginCropMode;
 
-  /// Manual horizontal margin trim ratio per side in `[0.0, 0.22]`.
+  /// Left trim. Older settings use the same value for both sides in `[0.0, 0.22]`.
   final double manualCropPercent;
+  final double rightCropPercent;
+  final PdfColumnOrder columnOrder;
 
   /// Text size in logical pixels for optional PDF reflow mode (`12.0..32.0`).
   final double reflowFontSize;
@@ -99,6 +105,8 @@ class PdfConfig {
     bool? coverPageSeparate,
     PdfMarginCropMode? marginCropMode,
     double? manualCropPercent,
+    double? rightCropPercent,
+    PdfColumnOrder? columnOrder,
     double? reflowFontSize,
     int? rotationQuarterTurns,
     PdfReadingDirection? readingDirection,
@@ -112,6 +120,9 @@ class PdfConfig {
       marginCropMode: marginCropMode ?? this.marginCropMode,
       manualCropPercent:
           (manualCropPercent ?? this.manualCropPercent).clamp(0.0, 0.22),
+      rightCropPercent:
+          (rightCropPercent ?? this.rightCropPercent).clamp(0.0, 0.22),
+      columnOrder: columnOrder ?? this.columnOrder,
       reflowFontSize: (reflowFontSize ?? this.reflowFontSize).clamp(12.0, 32.0),
       rotationQuarterTurns: normalizeQuarterTurns(
         rotationQuarterTurns ?? this.rotationQuarterTurns,
@@ -128,6 +139,8 @@ class PdfConfig {
         'coverPageSeparate': coverPageSeparate,
         'marginCropMode': marginCropMode.name,
         'manualCropPercent': manualCropPercent,
+        'rightCropPercent': rightCropPercent,
+        'columnOrder': columnOrder.name,
         'reflowFontSize': reflowFontSize,
         'rotationQuarterTurns': normalizeQuarterTurns(rotationQuarterTurns),
         'readingDirection': readingDirection.name,
@@ -148,6 +161,12 @@ class PdfConfig {
       marginCropMode:
           PdfMarginCropMode.fromName(json['marginCropMode'] as String?),
       manualCropPercent: rawCrop.clamp(0.0, 0.22),
+      rightCropPercent:
+          ((json['rightCropPercent'] as num?)?.toDouble() ?? rawCrop)
+              .clamp(0.0, 0.22),
+      columnOrder: PdfColumnOrder.values.firstWhere(
+          (order) => order.name == json['columnOrder'],
+          orElse: () => PdfColumnOrder.auto),
       reflowFontSize: rawReflow.clamp(12.0, 32.0),
       rotationQuarterTurns: normalizeQuarterTurns(rawRotation),
       readingDirection:

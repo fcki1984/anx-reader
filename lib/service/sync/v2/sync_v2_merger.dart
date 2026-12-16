@@ -291,6 +291,7 @@ class SyncV2Merger {
 
   static SyncNoteRecord _mergeNote(SyncNoteRecord a, SyncNoteRecord b) {
     final styleWinner = b.styleHlc > a.styleHlc ? b : a;
+    final referenceWinner = b.referenceHlc > a.referenceHlc ? b : a;
     final deleteWinner = b.deleteHlc > a.deleteHlc ? b : a;
 
     if (a.isThought && b.isThought) {
@@ -298,7 +299,9 @@ class SyncV2Merger {
       final updated = a.updateTimeIso.compareTo(b.updateTimeIso) >= 0
           ? a.updateTimeIso
           : b.updateTimeIso;
-      return styleWinner.copyWith(updateTimeIso: updated).withHistory(history);
+      return styleWinner
+          .copyWith(updateTimeIso: updated, referenceFrom: referenceWinner)
+          .withHistory(history);
     }
 
     // Merge handwritten readerNote with extra care: never silently drop
@@ -366,6 +369,8 @@ class SyncV2Merger {
       chapter: styleWinner.chapter,
       color: styleWinner.color,
       styleHlc: styleWinner.styleHlc,
+      referenceJson: referenceWinner.referenceJson,
+      referenceHlc: referenceWinner.referenceHlc,
       readerNote: mergedReaderNote,
       readerNoteHlc: mergedReaderNoteHlc,
       createTimeIso: a.createTimeIso ?? b.createTimeIso,

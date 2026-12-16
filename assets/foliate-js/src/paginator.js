@@ -229,8 +229,13 @@ class View {
   async load(src, afterLoad, beforeRender) {
     if (typeof src !== 'string') throw new Error(`${src} is not string`)
     return new Promise(resolve => {
-      this.#iframe.addEventListener('load', () => {
+      this.#iframe.addEventListener('load', async () => {
         const doc = this.document
+        // Finish display edits before pagination and CFI restoration.
+        if (window.replaceChapterText) {
+          try { await window.replaceChapterText(doc) }
+          catch { console.warn('Using unmodified chapter text') }
+        }
         afterLoad?.(doc)
 
         // it needs to be visible for Firefox to get computed style

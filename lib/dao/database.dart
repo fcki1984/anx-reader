@@ -114,6 +114,16 @@ class DBHelper {
     return _database!;
   }
 
+  // The Calibre bridge uses the v7 filename. Extend existing local libraries
+  // in place, keeping old snapshots and the external reader compatible.
+  static Future<void> ensureNoteReferenceColumn(DatabaseExecutor db) async {
+    final columns = await db.rawQuery('PRAGMA table_info(tb_notes)');
+    if (columns.isNotEmpty &&
+        !columns.any((c) => c['name'] == 'reference_json')) {
+      await db.execute('ALTER TABLE tb_notes ADD COLUMN reference_json TEXT');
+    }
+  }
+
   Future<Database> initDB() async {
     int dbVersion = currentDbVersion;
     switch (AnxPlatform.type) {
@@ -129,6 +139,7 @@ class DBHelper {
             await onUpgradeDatabase(db, 0, version);
           },
           onUpgrade: onUpgradeDatabase,
+          onOpen: ensureNoteReferenceColumn,
         );
         _database = db;
         return db;
@@ -150,6 +161,7 @@ class DBHelper {
               await onUpgradeDatabase(db, 0, version);
             },
             onUpgrade: onUpgradeDatabase,
+            onOpen: ensureNoteReferenceColumn,
           ),
         );
         _database = db;

@@ -216,14 +216,15 @@ class PdfMarginCropper {
     );
   }
 
-  /// Computes a symmetric manual crop transform for trimming [marginPercent]
-  /// (e.g. `0.10` trims 10% on left + 10% on right -> `1.25x` zoom).
-  static PdfCropTransform computeManualCropTransform(double marginPercent) {
-    final safeMargin = marginPercent.clamp(0.0, 0.22);
-    final spanX = (1.0 - safeMargin * 2).clamp(0.56, 1.0);
+  /// Older preferences use the same trim on both sides.
+  static PdfCropTransform computeManualCropTransform(double marginPercent,
+      {double? rightMargin}) {
+    final left = marginPercent.clamp(0.0, 0.22);
+    final right = (rightMargin ?? marginPercent).clamp(0.0, 0.22);
+    final spanX = 1.0 - left - right;
     return PdfCropTransform(
       zoomFactor: (1.0 / spanX).clamp(1.0, 1.85),
-      centerXRatio: 0.5,
+      centerXRatio: (1 + left - right) / 2,
     );
   }
 }

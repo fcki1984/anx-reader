@@ -145,6 +145,29 @@ export async function scanEpubOutline(view, rule = null) {
     return rows
 }
 
+// Resolve only the requested document. Opening a discussion must not call
+// goTo(), load the chapter into the renderer or change the reader's history.
+export async function resolveTocLocation(view, href) {
+    if (!href) return null
+    const location = await view.resolveNavigation(href)
+    const section = view.book.sections[location?.index]
+    if (!section?.createDocument) return null
+    const doc = await section.createDocument()
+    if (!doc?.body) return null
+    const target = location.anchor ? location.anchor(doc) : 0
+    const node = target === 0 ? doc.body : target?.startContainer ?? target
+    if (!node || !doc.body.contains(node)) return null
+    const range = doc.createRange()
+    if (target?.startContainer) range.setStart(node, target.startOffset)
+    else {
+        const first = firstText(doc, node)
+        if (first) range.setStart(first, first.data.search(/\S/))
+        else range.setStart(node, 0)
+    }
+    range.collapse(true)
+    return view.getCFI(location.index, range)
+}
+
 // Both publisher fragments and user-defined CFIs can point into one XHTML.
 // Resolve them in the same detached document, never in the live reader.
 export async function readChapter(view, href, { nextHref, maxChars } = {}) {

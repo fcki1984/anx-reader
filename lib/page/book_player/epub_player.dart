@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/book_player/text_replacement.dart';
+import 'package:anx_reader/widgets/reading_page/text_replacement_page.dart';
 import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'package:anx_reader/providers/book_notes.dart';
 import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
@@ -107,6 +109,75 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   bool get hasSelection => _selection != null;
   bool get ready => _pageReady;
   bool focusedReading = false;
+  int _displayRevision = 0;
+  bool _ruleError = false;
+  late List<TextReplacement> _rules = _loadRules();
+
+  List<TextReplacement> _loadRules() {
+    if (!book.filePath.toLowerCase().endsWith('.epub')) return [];
+    final key = cacheBookHash(book);
+    return TextReplacement.load()
+        .where((r) => r.enabled && r.appliesTo(key))
+        .toList();
+  }
+
+  Future<void> editReplacements({String? selection}) async {
+    if (!mounted || !_pageReady) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => TextReplacementPage(
+            bookKey: cacheBookHash(book),
+            title: book.title,
+            selection: selection,
+            chapter: () async {
+              final result = await webViewController.callAsyncJavaScript(
+                  functionBody: 'return window.cleanupSample()');
+              return (result.value as List).cast<String>().toList();
+            })));
+    if (mounted) readingPageKey.currentState?.refreshReplacements();
+  }
+
+  void reloadReplacements() {
+    final rules = _loadRules();
+    if (jsonEncode(_rules) == jsonEncode(rules)) return;
+    setState(() {
+      _rules = rules;
+      _ruleError = false;
+      _pageReady = false;
+      focusedReading = false;
+      _displayRevision++;
+    });
+  }
+
+  Future<Map<int, DisplayEdit>> _displayChanges(List<String> strings,
+      {bool translation = false}) async {
+    try {
+      return await replaceForDisplay(
+          strings, _rules.where((r) => r.translation == translation).toList());
+    } catch (_) {
+      if (mounted && !_ruleError) {
+        _ruleError = true;
+        AnxToast.show(L10n.of(context).cleanupError);
+      }
+      return {};
+    }
+  }
+
+  Future<Object?> _displayTranslation(Object? result) async {
+    if (result == null || !_rules.any((r) => r.translation)) return result;
+    final lines = result is List ? result.cast<String?>() : [result as String];
+    final changes = await _displayChanges(
+        [for (final line in lines) line ?? ''],
+        translation: true);
+    // Distinguish an intentional deletion from a missing provider result.
+    Object? cleaned(int i, String? line) {
+      final edit = changes[i];
+      if (line == null || edit == null) return line;
+      return edit.text.trim().isEmpty ? const {'removed': true} : edit.text;
+    }
+
+    if (result is String) return cleaned(0, result);
+    return [for (final (i, line) in lines.indexed) cleaned(i, line)];
+  }
 
   Future<void> toggleReadingFocus() async {
     if (!_pageReady || !mounted) return;
@@ -646,7 +717,9 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
           : 'return await getChapterContentByHref(${jsonEncode(href)}, $options)',
     );
     final value = result.value;
-    return value is String ? _normalizeChapterContent(value, maxCharacters) : '';
+    return value is String
+        ? _normalizeChapterContent(value, maxCharacters)
+        : '';
   }
 
   String _normalizeChapterContent(String? content, int? maxCharacters) {
@@ -1163,12 +1236,27 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       },
     );
     controller.addJavaScriptHandler(
+        handlerName: 'replaceChapterText',
+        callback: (args) async {
+          if (!mounted ||
+              controller != webViewController ||
+              !_rules.any((r) => !r.translation)) {
+            return [];
+          }
+          final updates = await _displayChanges(
+              (args.single as List).cast<String>().toList());
+          return [
+            for (final entry in updates.entries)
+              [entry.key, entry.value.text, entry.value.passes]
+          ];
+        });
+    controller.addJavaScriptHandler(
       handlerName: 'translateParallel',
       callback: (args) async {
         if (!mounted || widget.reference) return null;
         try {
-          return await _translation
-              .translateParallel((args.single as List).cast<String>());
+          return await _displayTranslation(await _translation
+              .translateParallel((args.single as List).cast<String>()));
         } catch (_) {
           // The pane provides an inline retry for each unavailable sentence.
           return null;
@@ -1181,10 +1269,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         try {
           if (!mounted || widget.reference) return null;
           final sentences = args.length > 1 ? args[1] : null;
-          return await _translation.translate(
+          return await _displayTranslation(await _translation.translate(
             args[0] as String,
             sentences: sentences is List ? sentences.cast<String>() : null,
-          );
+          ));
         } catch (_) {
           if (mounted && !_translationErrorShown && _translation.running) {
             _translationErrorShown = true;
@@ -1534,6 +1622,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     final generatedUrl = generateUrl(
       url,
       initialCfi,
+      replaceText: _rules.any((r) => !r.translation),
       backgroundColor: backgroundColor,
       textColor: textColor,
       isDarkMode: Theme.of(context).brightness == Brightness.dark,
@@ -1573,7 +1662,9 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     _registeredBookHandle ??=
         Server().registerBookFile(widget.book.fileFullPath);
     String url = _registeredBookHandle!.url;
-    String initialCfi = widget.cfi ?? widget.book.lastReadPosition;
+    String initialCfi = _displayRevision > 0 && cfi.isNotEmpty
+        ? cfi
+        : widget.cfi ?? widget.book.lastReadPosition;
 
     return PopScope(
         canPop: !focusedReading,
@@ -1588,7 +1679,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
             resizeToAvoidBottomInset: false,
             body: Stack(
               children: [
-                buildWebviewWithIOSWorkaround(context, url, initialCfi),
+                KeyedSubtree(
+                    key: ValueKey(_displayRevision),
+                    child: buildWebviewWithIOSWorkaround(
+                        context, url, initialCfi)),
                 readingInfoWidget(),
                 if (!focusedReading && showHistory) _buildHistoryCapsule(),
                 if (_selection case final builder?)

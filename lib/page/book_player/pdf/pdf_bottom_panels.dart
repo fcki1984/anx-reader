@@ -4,6 +4,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/pdf_config.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/tts_factory.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
@@ -227,9 +228,8 @@ class _PdfProgressPanelState extends State<PdfProgressPanel> {
                   IconButton(
                     tooltip: L10n.of(context).pdfThumbnails,
                     icon: const Icon(Icons.grid_view_outlined),
-                    onPressed: widget.isDocumentReady
-                        ? widget.onOpenThumbnails
-                        : null,
+                    onPressed:
+                        widget.isDocumentReady ? widget.onOpenThumbnails : null,
                   ),
                 ],
               ),
@@ -448,79 +448,11 @@ class PdfStylePanel extends StatelessWidget {
             ),
           ],
           const Divider(height: 16),
-          // Margin cropping (Auto / Manual) & Full-screen Reflow entry
-          Row(
-            children: [
-              Text(
-                l10n.pdfMarginCrop,
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-              const Spacer(),
-              TextButton.icon(
-                icon: const Icon(Icons.article_outlined, size: 18),
-                label: Text(l10n.pdfReflowMode),
-                onPressed: isDocumentReady ? onOpenReflow : null,
-              ),
-            ],
+          PdfPageLayoutControls(
+            config: config,
+            onConfigChanged: onConfigChanged,
+            onOpenReflow: isDocumentReady ? onOpenReflow : null,
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ChoiceChip(
-                label: Text(l10n.pdfMarginCropOff),
-                selected: config.marginCropMode == PdfMarginCropMode.off,
-                onSelected: (_) => onConfigChanged(
-                  config.copyWith(marginCropMode: PdfMarginCropMode.off),
-                ),
-              ),
-              ChoiceChip(
-                label: Text(l10n.pdfMarginCropAuto),
-                selected: config.marginCropMode == PdfMarginCropMode.auto,
-                onSelected: (_) => onConfigChanged(
-                  config.copyWith(marginCropMode: PdfMarginCropMode.auto),
-                ),
-              ),
-              ChoiceChip(
-                label: Text(l10n.pdfMarginCropManual),
-                selected: config.marginCropMode == PdfMarginCropMode.manual,
-                onSelected: (_) => onConfigChanged(
-                  config.copyWith(marginCropMode: PdfMarginCropMode.manual),
-                ),
-              ),
-            ],
-          ),
-          if (config.marginCropMode == PdfMarginCropMode.auto)
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(l10n.pdfOddEvenCrop),
-              value: config.useOddEvenCrop,
-              onChanged: (v) =>
-                  onConfigChanged(config.copyWith(useOddEvenCrop: v)),
-            ),
-          if (config.marginCropMode == PdfMarginCropMode.manual) ...[
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Text(
-                  '${(config.manualCropPercent * 100).round()}%',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                Expanded(
-                  child: Slider(
-                    min: 0.0,
-                    max: 0.22,
-                    divisions: 11,
-                    value: config.manualCropPercent.clamp(0.0, 0.22),
-                    onChanged: (v) => onConfigChanged(
-                      config.copyWith(manualCropPercent: v),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
           const Divider(height: 16),
           // Per-book preference scope controls
           Wrap(
@@ -676,4 +608,107 @@ class _PdfTtsPanelState extends State<PdfTtsPanel> {
       },
     );
   }
+}
+
+/// Page framing and text order affect only the current book unless the reader
+/// explicitly uses the existing “save as default” control.
+class PdfPageLayoutControls extends StatelessWidget {
+  const PdfPageLayoutControls({
+    super.key,
+    required this.config,
+    required this.onConfigChanged,
+    required this.onOpenReflow,
+  });
+
+  final PdfConfig config;
+  final ValueChanged<PdfConfig> onConfigChanged;
+  final VoidCallback? onOpenReflow;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    final theme = Theme.of(context);
+    final title = theme.textTheme.titleSmall;
+    final hint = theme.textTheme.bodySmall
+        ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final spread = config.viewMode == PdfViewMode.facingPages;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(l.pdfMarginCrop, style: title),
+      const SizedBox(height: 6),
+      if (!spread) ...[
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          for (final mode in PdfMarginCropMode.values)
+            ChoiceChip(
+              label: Text([
+                l.pdfMarginCropOff,
+                l.pdfMarginCropAuto,
+                l.pdfMarginCropManual
+              ][mode.index]),
+              selected: config.marginCropMode == mode,
+              onSelected: (_) =>
+                  onConfigChanged(config.copyWith(marginCropMode: mode)),
+            ),
+        ]),
+        if (config.marginCropMode == PdfMarginCropMode.auto)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(l.pdfOddEvenCrop),
+            value: config.useOddEvenCrop,
+            onChanged: (v) =>
+                onConfigChanged(config.copyWith(useOddEvenCrop: v)),
+          ),
+        if (config.marginCropMode == PdfMarginCropMode.manual)
+          for (final left in [true, false])
+            _margin(
+                left ? l.pdfCropLeft : l.pdfCropRight,
+                left ? config.manualCropPercent : config.rightCropPercent,
+                (v) => onConfigChanged(left
+                    ? config.copyWith(manualCropPercent: v)
+                    : config.copyWith(rightCropPercent: v))),
+      ],
+      Text(spread ? l.pdfCropSpread : l.pdfCropHint, style: hint),
+      const Divider(height: 24),
+      Row(children: [
+        Expanded(child: Text(l.pdfColumnOrder, style: title)),
+        Flexible(
+            child: TextButton.icon(
+          icon: const Icon(Icons.article_outlined, size: 18),
+          label: Text(l.pdfReflowMode),
+          onPressed: onOpenReflow,
+        )),
+      ]),
+      for (final pair in const [
+        [PdfColumnOrder.auto, PdfColumnOrder.original],
+        [PdfColumnOrder.leftFirst, PdfColumnOrder.rightFirst],
+      ])
+        Wrap(spacing: 8, runSpacing: 4, children: [
+          for (final order in pair)
+            ChoiceChip(
+              label: Text(columnOrderLabel(l, order)),
+              selected: config.columnOrder == order,
+              onSelected: (_) =>
+                  onConfigChanged(config.copyWith(columnOrder: order)),
+            ),
+        ]),
+      const SizedBox(height: 6),
+      Text(l.pdfColumnHint, style: hint),
+    ]);
+  }
+
+  Widget _margin(String label, double percent, ValueChanged<double> change) =>
+      Row(children: [
+        Text(label),
+        Expanded(
+            child: Slider(
+          min: 0,
+          max: .22,
+          divisions: 22,
+          value: percent.clamp(0, .22),
+          onChanged: change,
+        )),
+        SizedBox(
+            width: 46,
+            child:
+                Text('${(percent * 100).round()}%', textAlign: TextAlign.end)),
+      ]);
 }

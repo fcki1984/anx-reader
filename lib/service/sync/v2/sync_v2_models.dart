@@ -264,9 +264,15 @@ class SyncNoteRecord {
     required this.isDeleted,
     required this.deleteHlc,
     this.versions,
+    this.referenceJson,
+    this.referenceHlc = HlcTimestamp.zero,
   });
 
   final ThoughtVersions? versions;
+  // Independent of the note body. A legacy snapshot without this field
+  // cannot undo a later attachment or its explicit removal.
+  final String? referenceJson;
+  final HlcTimestamp referenceHlc;
   bool get isThought => type.startsWith(BookNote.thoughtPrefix);
   ThoughtVersions get history =>
       versions ??
@@ -302,6 +308,7 @@ class SyncNoteRecord {
 
   HlcTimestamp get maxHlc {
     var m = styleHlc;
+    if (referenceHlc > m) m = referenceHlc;
     if (readerNoteHlc > m) m = readerNoteHlc;
     if (deleteHlc > m) m = deleteHlc;
     return m;
@@ -321,12 +328,15 @@ class SyncNoteRecord {
       bookKey == other.bookKey &&
       cfi == other.cfi &&
       styleEquals(other) &&
+      referenceJson == other.referenceJson &&
+      referenceHlc == other.referenceHlc &&
       readerNoteEquals(other) &&
       versions?.conflict == other.versions?.conflict &&
       isDeleted == other.isDeleted;
 
   SyncNoteRecord copyWith({
     ThoughtVersions? versions,
+    SyncNoteRecord? referenceFrom,
     String? content,
     String? chapter,
     String? color,
@@ -341,6 +351,8 @@ class SyncNoteRecord {
   }) {
     return SyncNoteRecord(
       versions: versions ?? this.versions,
+      referenceJson: (referenceFrom ?? this).referenceJson,
+      referenceHlc: (referenceFrom ?? this).referenceHlc,
       noteKey: noteKey,
       bookKey: bookKey,
       cfi: cfi,
@@ -362,6 +374,8 @@ class SyncNoteRecord {
         if (versions != null &&
             (versions!.seen.isNotEmpty || versions!.heads.length > 1))
           'thoughtVersions': versions!.toJson(),
+        if (referenceJson != null) 'referenceJson': referenceJson,
+        if (!referenceHlc.isZero) 'referenceHlc': referenceHlc.encode(),
         'noteKey': noteKey,
         'bookKey': bookKey,
         'cfi': cfi,
@@ -384,6 +398,8 @@ class SyncNoteRecord {
               json['type'].toString().startsWith(BookNote.thoughtPrefix)
           ? ThoughtVersions.fromJson(json['thoughtVersions'] as Map)
           : null,
+      referenceJson: json['referenceJson'] as String?,
+      referenceHlc: HlcTimestamp.parse(json['referenceHlc']?.toString()),
       noteKey: json['noteKey']?.toString() ?? '',
       bookKey: json['bookKey']?.toString() ?? '',
       cfi: json['cfi']?.toString() ?? '',

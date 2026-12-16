@@ -112,6 +112,26 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     final same = selected.id == _book.id;
     final initial = ReferencePosition.read(selected) ??
         (same ? epubPlayerKey.currentState?.cfi : null);
+    _showReference(selected, initial);
+  }
+
+  void refreshReplacements() {
+    epubPlayerKey.currentState?.reloadReplacements();
+    _referenceKey.currentState?.reloadReplacements();
+  }
+
+  void openNoteReference(Book book, String cfi) {
+    hideBottomBar();
+    final pane = _referenceKey.currentState;
+    if (_reference?.id == book.id && pane != null && pane.ready) {
+      _activatePane(true);
+      pane.goToCfi(cfi);
+      return;
+    }
+    _showReference(book, cfi);
+  }
+
+  void _showReference(Book selected, String? initial) {
     _activatePane(true);
     setState(() {
       _aiChat = null;
@@ -989,6 +1009,9 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                           switch (action) {
                             case 'find':
                               findInBook();
+                            case 'cleanup':
+                              hideBottomBar();
+                              player?.editReplacements();
                             case 'compare':
                               _compare();
                             case 'focus':
@@ -1029,6 +1052,13 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                                     leading:
                                         const Icon(Icons.view_agenda_outlined),
                                     title: Text(l.readerCompare))),
+                            PopupMenuItem(
+                                value: 'cleanup',
+                                child: ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading:
+                                        const Icon(Icons.find_replace_outlined),
+                                    title: Text(l.cleanupTitle))),
                             PopupMenuItem(
                                 value: 'focus',
                                 child: ListTile(

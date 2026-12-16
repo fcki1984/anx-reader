@@ -1,8 +1,9 @@
+import { replaceChapter, originalTexts } from './text-replacement.js'
 console.log('book.js')
 console.log('AnxUA', navigator.userAgent)
 
 import './view.js'
-import { scanEpubOutline, readChapter } from './epub-outline.js'
+import { scanEpubOutline, readChapter, resolveTocLocation } from './epub-outline.js'
 import { selectionText as getSelectionText, isAdjustedSelection } from './sentence.js'
 import { FootnoteHandler } from './footnotes.js'
 import { Overlayer } from './overlayer.js'
@@ -1886,6 +1887,7 @@ const getMetadata = async () => {
 
 window.refreshToc = () => onSetToc()
 window.scanEpubOutline = async rule => JSON.stringify(await scanEpubOutline(reader.view, rule))
+window.resolveTocLocation = href => resolveTocLocation(reader.view, href)
 
 window.changeStyle = (newStyle) => {
   const oldStyle = style
@@ -2520,6 +2522,11 @@ var url = JSON.parse(urlParams.get('url'))
 var initialCfi = JSON.parse(urlParams.get('initialCfi'))
 var style = JSON.parse(urlParams.get('style'))
 var readingRules = JSON.parse(urlParams.get('readingRules'))
+if (readingRules?.replaceText) {
+  window.replaceChapterText = doc => replaceChapter(doc, input =>
+    window.flutter_inappwebview.callHandler('replaceChapterText', input))
+}
+window.cleanupSample = () => originalTexts(reader.view.renderer.getContents()[0]?.doc)
 
 fetch(url)
   .then(res => res.blob())

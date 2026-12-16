@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/book_notes/note_reference.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'dart:async';
@@ -86,6 +87,38 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   List<BookNote>? notes;
   Map<int?, ThoughtConflict> pending = {};
   BookNote? editing, reply;
+  NoteReference? reference;
+
+  String get currentKey => editing == null ? composerKey : editKey(editing!);
+
+  NoteReference? loadReference(String key, [NoteReference? fallback]) {
+    final raw = Prefs().prefs.getString('$key.reference');
+    return raw == null ? fallback : NoteReference.fromJson(raw);
+  }
+
+  void setReference(NoteReference? next) {
+    reference = next;
+    final key = '$currentKey.reference';
+    if (next == null && editing?.reference == null) {
+      unawaited(Prefs().prefs.remove(key));
+    } else {
+      unawaited(Prefs().prefs.setString(key, jsonEncode(next)));
+    }
+  }
+
+  Future<void> clearDraft(String key) async {
+    await Prefs().prefs.remove(key);
+    await Prefs().prefs.remove('$key.reference');
+  }
+
+  Future<void> chooseReference() async {
+    final key = currentKey;
+    final selected = await chooseNoteReference(
+        context, widget.book, (editing ?? reply)?.cfi ?? cfi);
+    if (!mounted || selected == null || key != currentKey) return;
+    setState(() => setReference(selected));
+  }
+
   final collapsed = <String>{};
   final waiting = <String>{};
   final failed = <String>{};
@@ -135,14 +168,16 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     // Keep an unrelated draft at the destination intact. In that case the
     // current draft stays under its original key until it is posted.
     if (draftKey != nextKey) {
-      if (input.text.isEmpty) {
+      if (input.text.isEmpty && reference == null) {
         draftKey = nextKey;
         input.text = targetDraft ?? '';
-      } else if (targetDraft == null) {
+        reference = loadReference(nextKey);
+      } else if (targetDraft == null && loadReference(nextKey) == null) {
         final old = draftKey;
         draftKey = nextKey;
         draft(input.text);
-        unawaited(prefs.remove(old));
+        setReference(reference);
+        unawaited(clearDraft(old));
       }
     }
     setState(() {
@@ -157,6 +192,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     editing = null;
     reply = null;
     input.text = Prefs().prefs.getString(draftKey) ?? '';
+    reference = loadReference(draftKey);
   }
 
   @override
@@ -215,6 +251,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
       input.text = Prefs().prefs.getString(composerKey) ?? '';
       collapsed.remove(note.thoughtId);
     }
+    reference = loadReference(currentKey, editing?.reference);
     focus.requestFocus();
   }
 
@@ -233,11 +270,13 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   void detachDraft() {
     final oldKey = editing == null ? composerKey : editKey(editing!);
     final text = input.text;
+    final attachment = reference;
     restoreDraft();
     if (text.isEmpty || oldKey == draftKey) return;
     input.text = input.text.isEmpty ? text : '${input.text}\n\n$text';
     draft(input.text);
-    unawaited(Prefs().prefs.remove(oldKey));
+    if (attachment != null && reference == null) setReference(attachment);
+    unawaited(clearDraft(oldKey));
   }
 
   Future<void> save({BookNote? remove}) async {
@@ -246,17 +285,19 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     final text = input.text.trim();
     if (remove == null && text.isEmpty) return;
     final original = remove ?? editing;
-    if (remove == null &&
+    final referenceOnly = remove == null &&
         original != null &&
-        text == ReadingQuestion.text(original)) {
-      await Prefs().prefs.remove(editKey(original));
+        text == ReadingQuestion.text(original);
+    if (referenceOnly &&
+        jsonEncode(reference) == jsonEncode(original.reference)) {
+      await clearDraft(editKey(original));
       if (mounted) setState(restoreDraft);
       return;
     }
     final current = original == null
         ? null
         : notes?.where((n) => n.id == original.id).firstOrNull;
-    final branch = current == null
+    final branch = current == null || referenceOnly
         ? <BookNote>[]
         : ThoughtThread(notes!).branch(current).skip(1).toList();
     if ((remove != null || branch.isNotEmpty) &&
@@ -305,6 +346,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
             chapter: reply?.chapter ?? quote.chapterTitle ?? '',
             content: reply?.content ?? quote.selectedText!,
             text: text,
+            reference: reference,
             expectedParent: reply,
             replyTo: reply?.thoughtId);
         posted = post.id;
@@ -312,11 +354,13 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
       } else {
         await bookNoteDao.changeThought(original,
             remove == null ? ReadingQuestion.withText(original, text) : null,
-            removeReplies: branch);
+            reference: remove == null ? reference : null,
+            clearReference: reference == null,
+            removeReplies: referenceOnly ? null : branch);
       }
-      if (original != null) await Prefs().prefs.remove(editKey(original));
+      if (original != null) await clearDraft(editKey(original));
       if (remove == null && original == null) {
-        await Prefs().prefs.remove(composerKey);
+        await clearDraft(composerKey);
       }
       if (!mounted) return;
       if (remove == null || remove.id == editing?.id) {
@@ -468,19 +512,8 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
         borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: () => showDialog<void>(
-            context: context,
-            builder: (context) => AlertDialog(
-              title: Row(children: [
-                Expanded(child: Text(l.thoughtOriginal)),
-                const CloseButton(),
-              ]),
-              content: SingleChildScrollView(
-                child: SelectableText(text,
-                    style: const TextStyle(fontSize: 17, height: 1.65)),
-              ),
-            ),
-          ),
+          onTap: () => previewNotePassage(context,
+              notePassage(widget.book, cfi, quote.chapterTitle ?? '', text)),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             child: Row(children: [
@@ -631,6 +664,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
             SelectableText(body.isEmpty ? l.readingQuestionSaved : body,
                 style: TextStyle(
                     fontSize: 17, height: 1.55, color: colors.onSurface)),
+            if (note.reference case final passage?) NoteReferenceTile(passage),
             if (waiting.contains(id)) Text(l.aiReplyInProgress),
             if (canAsk && failed.contains(id))
               TextButton(
@@ -726,7 +760,17 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                   icon: const Icon(Icons.close, size: 19),
                   onPressed: busy ? null : () => setState(restoreDraft)),
             ]),
+          if (reference case final passage?)
+            IgnorePointer(
+                ignoring: busy,
+                child: NoteReferenceTile(passage,
+                    onRemove: () => setState(() => setReference(null)))),
           Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            if (!keyboardOnly && reference == null)
+              IconButton(
+                  tooltip: l.noteReferenceAdd,
+                  icon: const Icon(Icons.add_link_rounded),
+                  onPressed: busy ? null : chooseReference),
             if (keyboardOnly)
               IconButton(
                   tooltip: MaterialLocalizations.of(context).backButtonTooltip,

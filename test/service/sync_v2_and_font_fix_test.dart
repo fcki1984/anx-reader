@@ -1219,6 +1219,79 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       expect(notifier.lastSyncError, isNull);
     });
 
+    test('a second passage survives offline edits and detaches on cached peers',
+        () async {
+      final a = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
+      final b = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
+      final ma = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
+      final mb = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
+      addTearDown(a.close);
+      addTearDown(b.close);
+      addTearDown(ma.close);
+      addTearDown(mb.close);
+      Future<SyncV2RunResult> run(Database db, SyncMetaStore meta) =>
+          SyncV2Engine(metaStore: meta).runMetadataSync(
+              client: server,
+              localDb: db,
+              options: const SyncV2Options(
+                  enableCalibreBridge: false, computeMissingMd5: false));
+      Future<void> cycle() async {
+        for (final (db, meta) in [(a, ma), (b, mb)]) {
+          final result = await run(db, meta);
+          expect(result.success, isTrue, reason: result.errorMessage);
+        }
+      }
+
+      // Both v7 databases predate the optional column.
+      final id = await _insertBookRow(a,
+          title: 'History', filePath: 'file/history.epub');
+      final now = DateTime.now().toIso8601String();
+      await a.insert('tb_notes', {
+        'book_id': id,
+        'content': 'primary',
+        'chapter': 'One',
+        'cfi': 'epubcfi(/6/2!/4/2:5)',
+        'type': 'thought:v1:user:first',
+        'color': '408675',
+        'reader_note': 'base',
+        'create_time': now,
+        'update_time': now,
+      });
+      await cycle();
+      await cycle();
+      await DBHelper.ensureNoteReferenceColumn(a);
+      final reference = jsonEncode({
+        'v': 1,
+        'bookKey': 'md5:other',
+        'bookTitle': 'A different book',
+        'chapter': 'Two',
+        'cfi': 'epubcfi(/6/4!/4/2:2)',
+        'content': 'second quotation'
+      });
+      await a.update('tb_notes', {'reference_json': reference});
+      await b.update('tb_notes', {'reader_note': 'edited separately'});
+      server.offline = true;
+      expect((await run(a, ma)).success, isFalse);
+      server.offline = false;
+      await cycle();
+      await cycle();
+      for (final db in [a, b]) {
+        final row = (await db.query('tb_notes')).single;
+        expect(row['reference_json'], reference);
+        expect(row['reader_note'], 'edited separately');
+        expect(row['content'], 'primary');
+        expect(await ThoughtConflicts.list(db), isEmpty);
+      }
+      await b.update('tb_notes', {'reference_json': null});
+      await cycle();
+      await cycle();
+      expect((await a.query('tb_notes')).single['reference_json'], isNull);
+      await a.delete('tb_notes');
+      await cycle();
+      await cycle();
+      expect(await b.query('tb_notes'), isEmpty);
+    });
+
     test('Retry publishes the first and updated manifest for a cached peer',
         () async {
       final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'devA.db'));

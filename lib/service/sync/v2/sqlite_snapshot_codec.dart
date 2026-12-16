@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/service/sync/v2/thought_versions.dart';
@@ -183,6 +184,7 @@ class RawBookRow {
 class RawNoteRow {
   const RawNoteRow({
     this.conflict,
+    this.referenceJson,
     required this.noteKey,
     required this.bookKey,
     required this.cfi,
@@ -197,6 +199,7 @@ class RawNoteRow {
 
   // Local projection only. Never copy into Calibre delta JSON.
   final String? conflict;
+  final String? referenceJson;
   final String noteKey;
   final String bookKey;
   final String cfi;
@@ -210,6 +213,7 @@ class RawNoteRow {
 
   bool styleEquals(RawNoteRow other) =>
       content == other.content &&
+      referenceJson == other.referenceJson &&
       chapter == other.chapter &&
       color == other.color &&
       type == other.type;
@@ -225,6 +229,7 @@ class RawNoteRow {
         'content': content,
         'chapter': chapter,
         'color': color,
+        if (referenceJson != null) 'referenceJson': referenceJson,
         if (readerNote != null) 'readerNote': readerNote,
         if (createTimeIso != null) 'createTimeIso': createTimeIso,
         'updateTimeIso': updateTimeIso,
@@ -238,6 +243,7 @@ class RawNoteRow {
         content: json['content']?.toString() ?? '',
         chapter: json['chapter']?.toString() ?? '',
         color: json['color']?.toString() ?? '',
+        referenceJson: json['referenceJson'] as String?,
         readerNote: json['readerNote']?.toString(),
         createTimeIso: json['createTimeIso']?.toString(),
         updateTimeIso: json['updateTimeIso']?.toString() ?? '',
@@ -516,6 +522,7 @@ class SqliteSnapshotCodec {
       );
       notes[noteKey] = RawNoteRow(
         conflict: row['conflict'] as String?,
+        referenceJson: row['reference_json'] as String?,
         noteKey: noteKey,
         bookKey: bookKey,
         cfi: cfi,
@@ -745,6 +752,8 @@ class SqliteSnapshotCodec {
           chapter: cur.chapter,
           color: cur.color,
           styleHlc: stamp,
+          referenceJson: cur.referenceJson,
+          referenceHlc: cur.referenceJson == null ? HlcTimestamp.zero : stamp,
           readerNote: cur.readerNote,
           readerNoteHlc: (cur.readerNote != null && cur.readerNote!.isNotEmpty)
               ? stamp
@@ -772,10 +781,17 @@ class SqliteSnapshotCodec {
           chapter: cur.chapter,
           color: cur.color,
           styleHlc: styleChanged ? clock.tick() : prev.styleHlc,
+          referenceJson: cur.referenceJson,
+          referenceHlc: prev.referenceJson == cur.referenceJson
+              ? prev.referenceHlc
+              : clock.tick(),
           readerNote: cur.readerNote,
           readerNoteHlc: readerNoteChanged ? clock.tick() : prev.readerNoteHlc,
           createTimeIso: cur.createTimeIso ?? prev.createTimeIso,
-          updateTimeIso: (styleChanged || readerNoteChanged || resurrected)
+          updateTimeIso: (styleChanged ||
+                  readerNoteChanged ||
+                  prev.referenceJson != cur.referenceJson ||
+                  resurrected)
               ? cur.updateTimeIso
               : prev.updateTimeIso,
           isDeleted: false,
@@ -1188,6 +1204,7 @@ class SqliteSnapshotCodec {
         }
 
         // ---- 3. Notes ----
+        await DBHelper.ensureNoteReferenceColumn(txn);
         final existingNoteRows = await _safeQuery(txn, 'tb_notes');
         final bookIdToKey = <int, String>{
           for (final e in bookKeyToLocalId.entries) e.value: e.key,
@@ -1213,6 +1230,7 @@ class SqliteSnapshotCodec {
             final original = before.notes[nKey];
             if (original == null ||
                 original.readerNote != row['reader_note'] ||
+                original.referenceJson != row['reference_json'] ||
                 original.conflict != pending[id]) {
               throw const ThoughtChangedDuringSync();
             }
@@ -1246,6 +1264,7 @@ class SqliteSnapshotCodec {
             'type': note.type,
             'color': note.color,
             'reader_note': note.readerNote,
+            'reference_json': note.referenceJson,
             'create_time': note.createTimeIso ?? note.updateTimeIso,
             'update_time': note.updateTimeIso,
           };

@@ -71,6 +71,9 @@ export class ThoughtMarkers {
     this.#label = label
     this.#visible = visible
     for (const [cfi, count] of Object.entries(counts)) {
+      // TOC discussions have their own badges. Do not combine a volume
+      // and its first chapter into one selection marker at the same spot.
+      if (cfi.includes(';vnd.anx.toc=')) continue
       try {
         const { index, anchor } = this.#view.resolveCFI(cfi)
         if (!this.#bySection.has(index)) this.#bySection.set(index, [])

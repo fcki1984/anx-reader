@@ -88,8 +88,7 @@ class NotesJsonPayload {
         'notes': notes.map(notesJsonNoteToMap).toList(),
       };
 
-  String encodePretty() =>
-      const JsonEncoder.withIndent('  ').convert(toJson());
+  String encodePretty() => const JsonEncoder.withIndent('  ').convert(toJson());
 
   static NotesJsonPayload decode(String raw) {
     final decoded = jsonDecode(raw);
@@ -125,6 +124,7 @@ Map<String, dynamic> notesJsonNoteToMap(BookNote note) => {
       'color': note.color,
       'content': note.content,
       'readerNote': note.readerNote,
+      if (note.reference != null) 'reference': note.reference!.toJson(),
       'createTime': note.createTime?.toIso8601String(),
       'updateTime': note.updateTime.toIso8601String(),
     };
@@ -144,6 +144,7 @@ BookNote notesJsonNoteFromMap(Map<String, dynamic> map, {required int bookId}) {
     type: (map['type'] as String?) ?? 'highlight',
     color: color,
     readerNote: map['readerNote'] as String?,
+    reference: NoteReference.fromJson(map['reference']),
     createTime:
         createTimeString != null ? DateTime.tryParse(createTimeString) : null,
     updateTime: updateTimeString != null

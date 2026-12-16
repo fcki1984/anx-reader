@@ -523,8 +523,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     }
     await _loadOutline(document);
     _updateCurrentChapterAndReadingState();
-    if (_pdfConfig.marginCropMode != PdfMarginCropMode.off) {
-      unawaited(_applyMarginCropForPage(targetPage));
+    if (mounted && _cropEnabled) {
+      unawaited(_applyMarginCropForPage(_currentPage));
     }
   }
 
@@ -600,8 +600,15 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     });
     _updateCurrentChapterAndReadingState();
     _scheduleProgressSave();
-    if (_pdfConfig.marginCropMode == PdfMarginCropMode.auto) {
-      unawaited(_applyMarginCropForPage(pageNumber));
+    if (_cropEnabled) {
+      // pdfrx can report intermediate pages while animating a jump. setZoom
+      // cancels that animation, so only frame the settled destination.
+      final token = ++_cropApplyToken;
+      Future<void>.delayed(const Duration(milliseconds: 250), () {
+        if (mounted && token == _cropApplyToken && _cropEnabled) {
+          unawaited(_applyMarginCropForPage(pageNumber));
+        }
+      });
     }
   }
 
@@ -1167,7 +1174,13 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         currentZoom: controller.currentZoom,
         baselineZoom: _baselineZoomForCurrentPage(),
       );
-      unawaited(controller.setZoom(details.documentPosition, targetZoom));
+      _cropApplyToken++;
+      if (_cropEnabled &&
+          controller.currentZoom > _baselineZoomForCurrentPage() + .15) {
+        _resetZoom();
+      } else {
+        unawaited(controller.setZoom(details.documentPosition, targetZoom));
+      }
       setState(() {});
       return true;
     }
@@ -1460,16 +1473,15 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final cropChanged = next.marginCropMode != _pdfConfig.marginCropMode ||
         next.useOddEvenCrop != _pdfConfig.useOddEvenCrop ||
         (next.marginCropMode == PdfMarginCropMode.manual &&
-            next.manualCropPercent != _pdfConfig.manualCropPercent);
-    final rotationChanged =
+            (next.manualCropPercent != _pdfConfig.manualCropPercent ||
+             next.rightCropPercent != _pdfConfig.rightCropPercent));
+    final layoutChanged = next.viewMode != _pdfConfig.viewMode ||
         next.rotationQuarterTurns != _pdfConfig.rotationQuarterTurns;
     Prefs().savePdfConfigForBook(_book.id, next);
     setState(() => _pdfConfig = next);
-    if (rotationChanged) {
-      _cropCache.clear();
-    }
-    if (cropChanged) {
-      unawaited(_applyMarginCropForPage(_currentPage));
+    if ((layoutChanged && next.marginCropMode != PdfMarginCropMode.off) ||
+        cropChanged) {
+      _scheduleCrop();
     }
   }
 
@@ -1686,24 +1698,41 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     return PanAxis.free;
   }
 
-  double _baselineZoomForCurrentPage() {
-    switch (_pdfConfig.marginCropMode) {
-      case PdfMarginCropMode.off:
-        return _homeZoom;
-      case PdfMarginCropMode.manual:
-        final transform = PdfMarginCropper.computeManualCropTransform(
-          _pdfConfig.manualCropPercent,
-        );
-        return PdfZoomHelper.clampZoom(_homeZoom * transform.zoomFactor);
-      case PdfMarginCropMode.auto:
-        final cached = _cropCache.boundsForPage(
-          _currentPage,
-          useOddEven: _pdfConfig.useOddEvenCrop,
-        );
-        if (cached == null) return _homeZoom;
-        final transform = PdfMarginCropper.computeAutoCropTransform(cached);
-        return PdfZoomHelper.clampZoom(_homeZoom * transform.zoomFactor);
+  bool get _cropEnabled =>
+      _pdfConfig.marginCropMode != PdfMarginCropMode.off &&
+      _pdfConfig.viewMode != PdfViewMode.facingPages;
+
+  void _scheduleCrop() {
+    final token = ++_cropApplyToken;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || token != _cropApplyToken || !_pdfController.isReady) return;
+      unawaited(_applyMarginCropForPage(_currentPage));
+    });
+  }
+
+  PdfCropTransform _cropTransform() {
+    if (_cropEnabled && _pdfConfig.marginCropMode == PdfMarginCropMode.manual) {
+      return PdfMarginCropper.computeManualCropTransform(
+        _pdfConfig.manualCropPercent, rightMargin: _pdfConfig.rightCropPercent);
     }
+    final bounds = _cropEnabled
+        ? _cropCache.boundsForPage(_currentPage, useOddEven: _pdfConfig.useOddEvenCrop)
+        : null;
+    return PdfMarginCropper.computeAutoCropTransform(
+        bounds ?? const Rect.fromLTWH(0, 0, 1, 1));
+  }
+
+  double _baselineZoomForCurrentPage() {
+    if (!_pdfController.isReady) return _homeZoom;
+    if (_pdfConfig.viewMode == PdfViewMode.facingPages ||
+        (!_cropEnabled && _pdfConfig.viewMode == PdfViewMode.horizontalScroll)) {
+      return _pdfController.minScale;
+    }
+    final rect = _pdfController.layout.pageLayouts[_currentPage - 1];
+    if (rect.width <= 0) return _homeZoom;
+    final width = _pdfController.viewSize.width - 2 * _pdfController.layout.margin;
+    final zoom = width / rect.width * _cropTransform().zoomFactor;
+    return zoom.clamp(_pdfController.minScale, _pdfController.maxScale);
   }
 
   PdfPaging? _buildPaging() {
@@ -1718,78 +1747,56 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   void _zoomBy(double factor) {
     if (!_pdfController.isReady) return;
+    _cropApplyToken++;
     final next = PdfZoomHelper.clampZoom(_pdfController.currentZoom * factor);
     _pdfController.setZoom(_pdfController.centerPosition, next);
     setState(() {});
   }
 
   void _resetZoom() {
-    if (!_pdfController.isReady) return;
-    _pdfController.setZoom(
-      _pdfController.centerPosition,
-      _baselineZoomForCurrentPage(),
-    );
-    setState(() {});
+    unawaited(_applyMarginCropForPage(_currentPage));
   }
-
-  // ==================== Phase 3: Margin Crop, Thumbnails, Reflow, Capture ====================
 
   Future<void> _applyMarginCropForPage(int pageNumber) async {
     final doc = _document;
-    if (!_pdfController.isReady || doc == null || _totalPages <= 0) return;
-
-    final token = ++_cropApplyToken;
-    switch (_pdfConfig.marginCropMode) {
-      case PdfMarginCropMode.off:
-        await _pdfController.setZoom(_pdfController.centerPosition, _homeZoom);
-        return;
-      case PdfMarginCropMode.manual:
-        final transform = PdfMarginCropper.computeManualCropTransform(
-          _pdfConfig.manualCropPercent,
-        );
-        final targetZoom =
-            PdfZoomHelper.clampZoom(_homeZoom * transform.zoomFactor);
-        await _pdfController.setZoom(
-          _pdfController.centerPosition,
-          targetZoom,
-        );
-        return;
-      case PdfMarginCropMode.auto:
-        final idx = (pageNumber - 1).clamp(0, doc.pages.length - 1);
-        Rect? bounds = _cropCache.boundsForPage(
-          pageNumber,
-          useOddEven: _pdfConfig.useOddEvenCrop,
-        );
-        if (bounds == null) {
-          final probed =
-              await PdfMarginCropper.probePageContentBounds(doc.pages[idx]);
-          if (!mounted || token != _cropApplyToken) return;
-          _cropCache.recordPageBounds(pageNumber, probed);
-          bounds = _cropCache.boundsForPage(
-                pageNumber,
-                useOddEven: _pdfConfig.useOddEvenCrop,
-              ) ??
-              probed;
-        }
-        if (!mounted || token != _cropApplyToken || !_pdfController.isReady) {
-          return;
-        }
-        final transform = PdfMarginCropper.computeAutoCropTransform(bounds);
-        final targetZoom =
-            PdfZoomHelper.clampZoom(_homeZoom * transform.zoomFactor);
-        final pageLayouts = _pdfController.layout.pageLayouts;
-        Offset focusPoint = _pdfController.centerPosition;
-        if (idx < pageLayouts.length) {
-          final pageRect = pageLayouts[idx];
-          focusPoint = Offset(
-            pageRect.left + pageRect.width * transform.centerXRatio,
-            _pdfController.centerPosition.dy
-                .clamp(pageRect.top, pageRect.bottom),
-          );
-        }
-        await _pdfController.setZoom(focusPoint, targetZoom);
-        return;
+    if (!_pdfController.isReady ||
+        doc == null ||
+        pageNumber < 1 ||
+        pageNumber > doc.pages.length ||
+        pageNumber != _currentPage) {
+      return;
     }
+    final token = ++_cropApplyToken;
+    final idx = pageNumber - 1;
+    // A prior page's odd/even union can widen the safe area but cannot tell us
+    // whether an unseen page has marginal text. Always measure that page first.
+    if (_cropEnabled && _pdfConfig.marginCropMode == PdfMarginCropMode.auto &&
+        _cropCache.boundsForPage(pageNumber, useOddEven: false) == null) {
+      try {
+        final page = await doc.pages[idx].ensureLoaded();
+        if (!mounted || token != _cropApplyToken) return;
+        final bounds = await PdfMarginCropper.probePageContentBounds(page);
+        if (!mounted || token != _cropApplyToken) return;
+        _cropCache.recordPageBounds(pageNumber, bounds);
+      } catch (_) {
+        if (!mounted || token != _cropApplyToken) return;
+        _cropCache.recordPageBounds(pageNumber, const Rect.fromLTWH(0, 0, 1, 1));
+      }
+    }
+    if (!_pdfController.isReady || pageNumber != _currentPage) return;
+    final rect = _pdfController.layout.pageLayouts[idx];
+    final center = _pdfController.centerPosition;
+    final x = _pdfConfig.viewMode == PdfViewMode.facingPages
+        ? center.dx
+        : rect.left + rect.width * _cropTransform().centerXRatio;
+    final zoom = _baselineZoomForCurrentPage();
+    if ((_pdfController.currentZoom - zoom).abs() < .0001 &&
+        (center.dx - x).abs() < .1) {
+      return;
+    }
+    await _pdfController.setZoom(Offset(x, center.dy), zoom,
+        duration: Duration.zero);
+    if (mounted && !_chromeHidden && token == _cropApplyToken) setState(() {});
   }
 
   void _openThumbnailGrid(List<BookmarkModel> bookmarks) {
@@ -1816,32 +1823,36 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     );
   }
 
+  Future<PdfOcrSession?> _ocrSession(PdfDocument doc) async {
+    if (_ocr != null) return _ocr;
+    final hash = _book.md5?.isNotEmpty == true
+        ? _book.md5
+        : await MD5Service.calculateFileMd5(_book.fileFullPath);
+    if (hash == null) throw StateError('PDF identity unavailable');
+    if (!mounted || _exitCommitScheduled) return null;
+    final session = await PdfOcrSession.open(hash, doc, title: _book.title);
+    if (!mounted || _exitCommitScheduled || _ocr != null) {
+      session.dispose();
+      return _ocr;
+    }
+    return _ocr = session;
+  }
+
   Future<void> _openOcr({int? pageNumber, Offset? point}) async {
     final doc = _document;
     if (doc == null || !_isDocumentReady || _openingOcr) return;
     final page = pageNumber ?? _currentPage;
     _openingOcr = true;
     try {
-      var session = _ocr;
-      if (session == null) {
-        final hash = _book.md5?.isNotEmpty == true
-            ? _book.md5
-            : await MD5Service.calculateFileMd5(_book.fileFullPath);
-        if (hash == null) throw StateError('PDF identity unavailable');
-        if (!mounted || _exitCommitScheduled) return;
-        session = await PdfOcrSession.open(hash, doc, title: _book.title);
-      }
-      final activeSession = session;
-      if (!mounted || _exitCommitScheduled) {
-        session.dispose();
-        return;
-      }
-      _ocr = session;
+      final activeSession = await _ocrSession(doc);
+      if (activeSession == null || !mounted) return;
       if (point != null) {
-        final result = await session.store.read(page);
+        final result = await activeSession.store.read(page);
         if (!mounted || _exitCommitScheduled) return;
         if (result != null && result.lines.isNotEmpty) {
-          final selection = OcrSelection.hitTest(page, result.lines, point);
+          final lines = PdfReflowFormatter.orderedOcrLines(
+              result.lines, _pdfConfig.columnOrder);
+          final selection = OcrSelection.hitTest(page, lines, point);
           if (selection != null) {
             _pdfController.textSelectionDelegate.clearTextSelection();
             setState(() => _ocrSelection = selection);
@@ -1946,9 +1957,23 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final doc = _document;
     if (doc == null || page < 1 || page > doc.pages.length) return const [];
     final pageText = await _annotationManager.loadPageStructuredText(page);
+    if (pageText == null || pageText.fullText.trim().isEmpty) {
+      try {
+        final session = await _ocrSession(doc);
+        final cached = await session?.store.read(page);
+        if (cached == null) return const [];
+        final source = doc.pages[page - 1];
+        return PdfReflowFormatter.formatOcrPage(cached.lines,
+            order: _pdfConfig.columnOrder, aspectRatio: source.width / source.height);
+      } catch (_) {
+        if (mounted) AnxToast.show(L10n.of(context).pdfOcrError);
+        return const [];
+      }
+    }
     return PdfReflowFormatter.formatPdfPageText(
       pageText,
       pageWidth: doc.pages[page - 1].width,
+      order: _pdfConfig.columnOrder,
     );
   }
 
@@ -2384,6 +2409,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                     pageImageColorFilter: colorFilter,
                     onViewerReady: _onViewerReady,
                     onPageChanged: _onPageChanged,
+                    onViewSizeChanged: (size, previous, controller) {
+                      if (previous != null && _cropEnabled) _scheduleCrop();
+                    },
                     onGeneralTap: _onGeneralTap,
                     linkHandlerParams: PdfLinkHandlerParams(
                       onLinkTap: _onLinkTap,
@@ -2459,6 +2487,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                 colorMode: _pdfConfig.colorMode,
                 initialFontSize: _pdfConfig.reflowFontSize,
                 loadPageParagraphs: _loadReflowParagraphs,
+                columnOrder: _pdfConfig.columnOrder,
+                onOrderChanged: (order) => _updatePdfConfig(_pdfConfig.copyWith(columnOrder: order)),
+                onRecognize: (page) => _openOcr(pageNumber: page),
                 onFontSizeChanged: (nextSize) {
                   _updatePdfConfig(
                     _pdfConfig.copyWith(reflowFontSize: nextSize),
@@ -2853,7 +2884,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
             final global = Prefs().pdfConfig;
             _cropCache.clear();
             setState(() => _pdfConfig = global);
-            unawaited(_applyMarginCropForPage(_currentPage));
+            _scheduleCrop();
           },
           onZoomIn: () => _zoomBy(1.25),
           onZoomOut: () => _zoomBy(0.8),

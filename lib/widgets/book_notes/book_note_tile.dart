@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/book_notes/note_reference.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
@@ -189,6 +190,7 @@ class BookNoteTile extends StatelessWidget {
             child: source),
       ] else
         source,
+      if (note.reference case final passage?) NoteReferenceTile(passage),
       if (preview != null) preview!,
       SizedBox(height: compact ? 4 : 9),
       if (journal) const Divider(height: 12),

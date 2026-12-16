@@ -254,7 +254,11 @@ export class ParallelReader {
 
   #render({ button, text }) {
     const line = this.#cache.get(text)
-    if (line) {
+    button.hidden = line?.removed === true
+    if (button.hidden) {
+      button.textContent = ''
+      delete button.dataset.state
+    } else if (line) {
       delete button.dataset.state
       button.textContent = line
     } else {
@@ -287,7 +291,7 @@ export class ParallelReader {
     texts.forEach((text, i) => {
       this.#pending.delete(text)
       const value = Array.isArray(result) && result.length === texts.length ? result[i] : null
-      this.#cache.set(text, typeof value === 'string' && value.trim() ? value : null)
+      this.#cache.set(text, value?.removed === true || typeof value === 'string' && value.trim() ? value : null)
     })
     for (const entry of this.#entries) if (texts.includes(entry.text)) this.#render(entry)
     // Keep only recent pages in memory. Persisted AI entries are managed by Flutter.

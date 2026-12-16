@@ -107,7 +107,8 @@ Future<int?> importNotesJsonForBook(BuildContext context, Book book) async {
   return imported;
 }
 
-/// Import notes into [book], deduping via [BookNoteDao.save] (cfi + bookId).
+/// Keep thought IDs and reply links intact. The DAO deduplicates ordinary
+/// annotations by position and discussion posts by their versioned type.
 Future<int> applyNotesJsonImport(Book book, List<BookNote> notes) async {
   var count = 0;
   for (final note in notes) {
@@ -119,6 +120,7 @@ Future<int> applyNotesJsonImport(Book book, List<BookNote> notes) async {
       type: note.type,
       color: note.color,
       readerNote: note.readerNote,
+      reference: note.reference,
       createTime: note.createTime ?? DateTime.now(),
       updateTime: note.updateTime,
     );

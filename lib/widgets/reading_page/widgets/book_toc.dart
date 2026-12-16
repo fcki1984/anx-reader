@@ -1,3 +1,7 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/providers/book_notes.dart';
+import 'package:anx_reader/service/book_player/toc_thought.dart';
+import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/widgets/reading_page/search_preview.dart';
@@ -69,7 +73,34 @@ class _BookTocState extends ConsumerState<BookToc> {
     super.dispose();
   }
 
-  String _keyForItem(TocItem item) => '${item.id}_${item.href}';
+  String _keyForItem(TocItem item) => '${item.id}_${item.href}_${item.label}';
+
+  bool _openingThoughts = false;
+
+  Future<void> _openThoughts(TocThought target, bool hasThoughts) async {
+    final player = widget.epubPlayerKey.currentState;
+    if (player == null || _openingThoughts) return;
+    _openingThoughts = true;
+    final book = player.book;
+    try {
+      final quote = await target.resolve(book, player.webViewController);
+      if (!mounted ||
+          !player.mounted ||
+          player.book.id != book.id ||
+          !identical(player, widget.epubPlayerKey.currentState)) return;
+      if (quote == null) throw StateError('No chapter position');
+      await showThoughts(context, book, quote,
+          write: !hasThoughts, allowAI: true);
+      if (mounted) ref.invalidate(bookNotesControllerProvider(book));
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(L10n.of(context).tocThoughtsUnavailable)));
+      }
+    } finally {
+      _openingThoughts = false;
+    }
+  }
 
   List<TocItem>? _findPath(List<TocItem> items, String href) {
     for (final item in items) {
@@ -185,7 +216,7 @@ class _BookTocState extends ConsumerState<BookToc> {
   List<_VisibleTocEntry> _buildVisibleItems(List<TocItem> items) {
     final entries = <_VisibleTocEntry>[];
 
-    void visit(List<TocItem> nodes, int depth) {
+    void visit(List<TocItem> nodes, List<TocItem> ancestors) {
       for (final node in nodes) {
         final key = _keyForItem(node);
         final isExpanded = _expandedItemKeys.contains(key);
@@ -193,17 +224,17 @@ class _BookTocState extends ConsumerState<BookToc> {
           _VisibleTocEntry(
             item: node,
             key: key,
-            depth: depth,
+            target: TocThought([...ancestors, node]),
             isExpanded: isExpanded,
           ),
         );
         if (node.subitems.isNotEmpty && isExpanded) {
-          visit(node.subitems, depth + 1);
+          visit(node.subitems, [...ancestors, node]);
         }
       }
     }
 
-    visit(items, 0);
+    visit(items, const []);
     return entries;
   }
 
@@ -309,6 +340,18 @@ class _BookTocState extends ConsumerState<BookToc> {
 
     final selectedKeys = currentPath.map(_keyForItem).toSet();
     final currentState = widget.epubPlayerKey.currentState;
+    final counts = <String, int>{};
+    if (!isSearchActive && currentState != null) {
+      final notes =
+          ref.watch(bookNotesControllerProvider(currentState.book)).valueOrNull;
+      if (notes != null) {
+        for (final note in notes.allNotes) {
+          if (!note.hasThought) continue;
+          final id = TocThought.idOf(note.cfi);
+          if (id != null) counts.update(id, (n) => n + 1, ifAbsent: () => 1);
+        }
+      }
+    }
     final currentProgress = currentState == null
         ? ''
         : '${currentState.chapterCurrentPage} / ${currentState.chapterTotalPages}';
@@ -415,9 +458,15 @@ class _BookTocState extends ConsumerState<BookToc> {
                   final isCurrentLeaf =
                       currentHref == tocItem.href && tocItem.subitems.isEmpty;
 
+                  final count = counts[entry.target.id] ?? 0;
+                  final href = TocThought.firstHref(tocItem);
                   return TocItemWidget(
                     tocItem: tocItem,
-                    depth: entry.depth,
+                    depth: entry.target.path.length - 1,
+                    thoughtCount: count,
+                    onThoughts: currentState == null
+                        ? null
+                        : () => _openThoughts(entry.target, count > 0),
                     isExpanded: entry.isExpanded,
                     isSelected: isSelected,
                     showProgress:
@@ -426,11 +475,13 @@ class _BookTocState extends ConsumerState<BookToc> {
                     onToggle: tocItem.subitems.isEmpty
                         ? null
                         : () => _toggleExpanded(tocItem),
-                    onTap: () {
-                      widget.hideAppBarAndBottomBar(false);
-                      widget.epubPlayerKey.currentState!.goToHref(tocItem.href);
-                      widget.closeDrawer();
-                    },
+                    onTap: href == null
+                        ? null
+                        : () {
+                            widget.hideAppBarAndBottomBar(false);
+                            widget.epubPlayerKey.currentState!.goToHref(href);
+                            widget.closeDrawer();
+                          },
                   );
                 },
               ),
@@ -523,6 +574,8 @@ class TocItemWidget extends StatelessWidget {
     required this.progressText,
     required this.onToggle,
     required this.onTap,
+    this.onThoughts,
+    this.thoughtCount = 0,
   });
 
   final TocItem tocItem;
@@ -532,7 +585,9 @@ class TocItemWidget extends StatelessWidget {
   final bool showProgress;
   final String progressText;
   final VoidCallback? onToggle;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
+  final VoidCallback? onThoughts;
+  final int thoughtCount;
 
   TextStyle _baseStyle(BuildContext context) => TextStyle(
         fontSize: 15,
@@ -558,7 +613,8 @@ class TocItemWidget extends StatelessWidget {
         ConstrainedBox(
           constraints: BoxConstraints(minHeight: showProgress ? 60 : 40),
           child: Padding(
-            padding: EdgeInsets.only(left: depth == 0 ? 0 : depth * 40.0),
+            padding:
+                EdgeInsetsDirectional.only(start: depth.clamp(0, 3) * 16.0),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               crossAxisAlignment: CrossAxisAlignment.center,
@@ -571,7 +627,9 @@ class TocItemWidget extends StatelessWidget {
                       size: 32,
                     ),
                     onPressed: onToggle,
-                  ),
+                  )
+                else if (depth > 0)
+                  const SizedBox(width: 48),
                 Expanded(
                   child: TextButton(
                     onPressed: onTap,
@@ -592,17 +650,13 @@ class TocItemWidget extends StatelessWidget {
                                 style: labelStyle,
                               ),
                               if (showProgress)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 10.0),
-                                  child: Row(
-                                    children: [
-                                      const Icon(
-                                          Icons.keyboard_arrow_right_rounded),
-                                      const SizedBox(width: 10),
-                                      Text(progressText),
-                                    ],
-                                  ),
+                                Row(
+                                  children: [
+                                    const Icon(
+                                        Icons.keyboard_arrow_right_rounded,
+                                        size: 18),
+                                    Flexible(child: Text(progressText)),
+                                  ],
                                 ),
                             ],
                           ),
@@ -615,6 +669,20 @@ class TocItemWidget extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (onThoughts != null)
+                  IconButton(
+                    tooltip: L10n.of(context).tocThoughts,
+                    onPressed: onThoughts,
+                    icon: Badge.count(
+                      count: thoughtCount,
+                      isLabelVisible: thoughtCount > 0 &&
+                          (Prefs().prefs.getBool('showThoughtCounts') ?? true),
+                      backgroundColor: Theme.of(context).colorScheme.primary,
+                      textColor: Theme.of(context).colorScheme.onPrimary,
+                      child: const Icon(Icons.chat_bubble_outline_rounded,
+                          size: 20),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -634,12 +702,12 @@ class _VisibleTocEntry {
   const _VisibleTocEntry({
     required this.item,
     required this.key,
-    required this.depth,
+    required this.target,
     required this.isExpanded,
   });
 
   final TocItem item;
   final String key;
-  final int depth;
+  final TocThought target;
   final bool isExpanded;
 }

@@ -21,7 +21,7 @@ class TocItem {
   factory TocItem.fromJson(Map<String, dynamic> json) {
     return TocItem(
       id: json['id'].toString(),
-      href: json['href'],
+      href: json['href'] ?? '',
       label: json['label'],
       startPage: json['startPage'] ?? 0,
       startPercentage: (json['startPercentage'] ?? 0.0).toDouble(),

@@ -1,3 +1,5 @@
+import 'package:anx_reader/widgets/book_notes/note_reference.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/constants/note_annotations.dart';
@@ -251,6 +253,25 @@ class ExcerptMenuState extends State<ExcerptMenu> {
 
   void _more(String choice) {
     widget.onExpand(false);
+    if (choice == 'reference' || choice == 'cleanup') {
+      final player = widget.owner;
+      if (player == null) return;
+      final text = widget.annoContent;
+      if (choice == 'reference') {
+        stageNoteReference(
+            player.context,
+            player.book,
+            AiReadingQuoteContext(
+                selectedText: text,
+                bookId: player.book.id,
+                bookTitle: player.book.title,
+                chapterTitle: player.chapterTitle,
+                cfi: widget.annoCfi));
+      }
+      widget.onClose();
+      if (choice == 'cleanup') player.editReplacements(selection: text);
+      return;
+    }
     if (choice == 'follow') {
       widget.followUp?.call()?.call();
       return;
@@ -423,6 +444,24 @@ class ExcerptMenuState extends State<ExcerptMenu> {
                           for (final (id, icon, label) in [
                             ('search', Icons.search, l.contextMenuSearch),
                             ('share', Icons.ios_share, l.contextMenuShare),
+                            if (!widget.footnote &&
+                                widget.owner != null &&
+                                widget.annoCfi.trim().isNotEmpty)
+                              (
+                                'reference',
+                                Icons.format_quote_outlined,
+                                l.noteReferenceStage
+                              ),
+                            if (!widget.footnote &&
+                                widget.owner?.book.filePath
+                                        .toLowerCase()
+                                        .endsWith('.epub') ==
+                                    true)
+                              (
+                                'cleanup',
+                                Icons.find_replace_outlined,
+                                l.cleanupTitle
+                              ),
                             if (widget.owner?.widget.reference != true &&
                                 EnvVar.enableAIFeature &&
                                 widget.followUp?.call() != null)

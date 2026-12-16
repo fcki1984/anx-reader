@@ -14,7 +14,7 @@ if (typeof window !== 'undefined') window.TranslationMode = TranslationMode
 const inlineMode = mode => mode === TranslationMode.BILINGUAL ||
   mode === TranslationMode.TRANSLATION_ONLY || mode === TranslationMode.SENTENCE
 
-const hasText = value => typeof value === 'string' && value.trim().length > 0
+const hasText = value => value?.removed === true || typeof value === 'string' && value.trim().length > 0
 
 async function translate(text, sentences, isCurrent) {
   const bridge = window.flutter_inappwebview
@@ -47,6 +47,10 @@ function translationSpan(doc, text, bySentence) {
   const span = doc.createElement('span')
   span.className = 'translated-text'
   span.setAttribute('data-translation-mark', bySentence ? 'sentence' : '1')
+  if (text?.removed === true) {
+    span.style.setProperty('display', 'none', 'important')
+    return span
+  }
   span.style.display = 'block'
   span.style.marginTop = '0.2em'
   span.textContent = text

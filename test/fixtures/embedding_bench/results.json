@@ -1,0 +1,177 @@
+{
+  "small": {
+    "model": "small",
+    "width": 384,
+    "cases": 32,
+    "model_bytes": 118308185,
+    "tokenizer_bytes": 17082730,
+    "ort": "1.22.0",
+    "archive_bytes": 50240,
+    "archive_10000_bytes": 15680064,
+    "max_passages": 42798,
+    "zh_zh": {
+      "hit1": 26,
+      "hit3": 30,
+      "misses_at_1": {
+        "ice": 0,
+        "dew": 2,
+        "salt": 2,
+        "shade": 3,
+        "flashback": 0,
+        "opportunity": 2
+      }
+    },
+    "zh_en": {
+      "hit1": 23,
+      "hit3": 29,
+      "misses_at_1": {
+        "ice": 2,
+        "fog": 2,
+        "dew": 0,
+        "shade": 0,
+        "narrator": 3,
+        "flashback": 2,
+        "opportunity": 2,
+        "phase": 2,
+        "edition": 0
+      }
+    },
+    "en_zh": {
+      "hit1": 22,
+      "hit3": 32,
+      "misses_at_1": {
+        "ice": 3,
+        "dew": 2,
+        "shade": 3,
+        "drought": 2,
+        "reread": 2,
+        "flashback": 2,
+        "irony": 2,
+        "real": 3,
+        "opportunity": 2,
+        "tide": 2
+      }
+    },
+    "runs": [
+      {
+        "initial_rss_bytes": 134463488,
+        "first_query_us": 1226915,
+        "index_us": 556663,
+        "peak_rss_bytes": 557518848,
+        "query_p50_us": 5130,
+        "query_p95_us": 6977
+      },
+      {
+        "initial_rss_bytes": 134221824,
+        "first_query_us": 1329589,
+        "index_us": 735361,
+        "peak_rss_bytes": 554315776,
+        "query_p50_us": 6013,
+        "query_p95_us": 7742
+      },
+      {
+        "initial_rss_bytes": 134189056,
+        "first_query_us": 1284699,
+        "index_us": 534321,
+        "peak_rss_bytes": 561426432,
+        "query_p50_us": 7342,
+        "query_p95_us": 8700
+      }
+    ],
+    "median": {
+      "initial_rss_bytes": 134221824,
+      "first_query_us": 1284699,
+      "index_us": 556663,
+      "peak_rss_bytes": 557518848,
+      "query_p50_us": 6013,
+      "query_p95_us": 7742
+    }
+  },
+  "base": {
+    "model": "base",
+    "width": 768,
+    "cases": 32,
+    "model_bytes": 278647662,
+    "tokenizer_bytes": 17082660,
+    "ort": "1.22.0",
+    "archive_bytes": 99392,
+    "archive_10000_bytes": 31040064,
+    "max_passages": 21620,
+    "zh_zh": {
+      "hit1": 24,
+      "hit3": 31,
+      "misses_at_1": {
+        "ice": 3,
+        "drought": 2,
+        "recall": 2,
+        "flashback": 0,
+        "irony": 3,
+        "opportunity": 2,
+        "phase": 2,
+        "delay": 3
+      }
+    },
+    "zh_en": {
+      "hit1": 24,
+      "hit3": 31,
+      "misses_at_1": {
+        "ice": 2,
+        "fog": 2,
+        "interleave": 2,
+        "flashback": 2,
+        "irony": 0,
+        "real": 2,
+        "opportunity": 2,
+        "confound": 2
+      }
+    },
+    "en_zh": {
+      "hit1": 24,
+      "hit3": 30,
+      "misses_at_1": {
+        "ice": 2,
+        "fog": 3,
+        "shade": 2,
+        "irony": 0,
+        "real": 2,
+        "opportunity": 2,
+        "phase": 0,
+        "delay": 2
+      }
+    },
+    "runs": [
+      {
+        "initial_rss_bytes": 134524928,
+        "first_query_us": 1780758,
+        "index_us": 1375450,
+        "peak_rss_bytes": 807923712,
+        "query_p50_us": 14511,
+        "query_p95_us": 18912
+      },
+      {
+        "initial_rss_bytes": 134557696,
+        "first_query_us": 1742580,
+        "index_us": 1585692,
+        "peak_rss_bytes": 812093440,
+        "query_p50_us": 13938,
+        "query_p95_us": 18109
+      },
+      {
+        "initial_rss_bytes": 135012352,
+        "first_query_us": 1850644,
+        "index_us": 1627807,
+        "peak_rss_bytes": 813355008,
+        "query_p50_us": 14568,
+        "query_p95_us": 20654
+      }
+    ],
+    "median": {
+      "initial_rss_bytes": 134557696,
+      "first_query_us": 1780758,
+      "index_us": 1585692,
+      "peak_rss_bytes": 812093440,
+      "query_p50_us": 14511,
+      "query_p95_us": 18912
+    }
+  }
+}

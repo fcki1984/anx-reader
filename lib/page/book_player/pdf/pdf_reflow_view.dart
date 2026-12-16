@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/pdf_config.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_types.dart';
 import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart';
 
@@ -46,9 +47,12 @@ class PdfReflowFormatter {
   static List<String> formatPdfPageText(
     PdfPageText? pageText, {
     required double pageWidth,
+    PdfColumnOrder order = PdfColumnOrder.auto,
   }) {
     if (pageText == null) return const [];
-    if (pageText.fragments.isEmpty || pageWidth <= 0) {
+    if (order == PdfColumnOrder.original ||
+        pageText.fragments.isEmpty ||
+        pageWidth <= 0) {
       return formatPageParagraphs(pageText.fullText);
     }
     final frags = <PdfReflowFragment>[];
@@ -68,7 +72,7 @@ class PdfReflowFormatter {
     if (frags.isEmpty) {
       return formatPageParagraphs(pageText.fullText);
     }
-    return formatStructuredFragments(frags, pageWidth: pageWidth);
+    return formatStructuredFragments(frags, pageWidth: pageWidth, order: order);
   }
 
   /// Detects a consistent vertical column gutter near page center and reorders
@@ -144,64 +148,92 @@ class PdfReflowFormatter {
     return bestGutter;
   }
 
-  /// Reconstructs clean reading-order paragraphs from positioned [fragments].
+  /// Keep spanning titles in place and restart column order below each one.
+  static List<List<PdfReflowFragment>> _sections(
+    List<PdfReflowFragment> fragments,
+    double width,
+    PdfColumnOrder order,
+  ) {
+    final split = detectTwoColumnSplit(fragments, pageWidth: width) ??
+        (order == PdfColumnOrder.auto ? null : width / 2);
+    if (split == null) return [fragments];
+    final sections = <List<PdfReflowFragment>>[];
+    final left = <PdfReflowFragment>[];
+    final right = <PdfReflowFragment>[];
+    void flush() {
+      for (final group in order == PdfColumnOrder.rightFirst
+          ? [right, left]
+          : [left, right]) {
+        if (group.isNotEmpty) sections.add(List.of(group));
+        group.clear();
+      }
+    }
+
+    final sorted = List.of(fragments)..sort((a, b) => b.top.compareTo(a.top));
+    for (final f in sorted) {
+      if (f.right <= split + width * .01) {
+        left.add(f);
+      } else if (f.left >= split - width * .01) {
+        right.add(f);
+      } else {
+        flush();
+        sections.add([f]);
+      }
+    }
+    flush();
+    return sections;
+  }
+
+  /// Keep the original OCR objects (including rune boxes) for image selection.
+  /// Use PDF-style Y coordinates and points so reflow tolerances stay meaningful.
+  static List<OcrLine> orderedOcrLines(
+      List<OcrLine> lines, PdfColumnOrder order) {
+    if (order == PdfColumnOrder.original || lines.any((l) => l.box.isEmpty)) {
+      return lines;
+    }
+    final map = <PdfReflowFragment, OcrLine>{
+      for (final line in lines) _ocrFragment(line, 1): line,
+    };
+    return [
+      for (final section in _sections(map.keys.toList(), 600, order))
+        for (final f in section) map[f]!
+    ];
+  }
+
+  static PdfReflowFragment _ocrFragment(OcrLine line, double aspectRatio) =>
+      PdfReflowFragment(
+        text: line.text,
+        left: line.box.left * 600,
+        right: line.box.right * 600,
+        top: (1 - line.box.top) * 600 / aspectRatio,
+        bottom: (1 - line.box.bottom) * 600 / aspectRatio,
+      );
+
+  static List<String> formatOcrPage(List<OcrLine> lines,
+      {required PdfColumnOrder order, required double aspectRatio}) {
+    if (order == PdfColumnOrder.original || lines.any((l) => l.box.isEmpty)) {
+      return formatPageParagraphs(lines.map((l) => l.text).join('\n'));
+    }
+    return formatStructuredFragments(
+      lines.map((line) => _ocrFragment(line, aspectRatio)).toList(),
+      pageWidth: 600,
+      order: order,
+    );
+  }
+
   static List<String> formatStructuredFragments(
     List<PdfReflowFragment> fragments, {
     required double pageWidth,
+    PdfColumnOrder order = PdfColumnOrder.auto,
   }) {
-    final nonEmpty =
-        fragments.where((f) => f.text.trim().isNotEmpty).toList(growable: false);
+    final nonEmpty = fragments.where((f) => f.text.trim().isNotEmpty).toList();
     if (nonEmpty.isEmpty) return const [];
-
-    final gutterX = detectTwoColumnSplit(nonEmpty, pageWidth: pageWidth);
-    if (gutterX == null) {
-      return formatPageParagraphs(_fragmentsToLogicalLines(nonEmpty));
+    if (order == PdfColumnOrder.original) {
+      return formatPageParagraphs(nonEmpty.map((f) => f.text).join('\n'));
     }
-
-    final leftCol = <PdfReflowFragment>[];
-    final rightCol = <PdfReflowFragment>[];
-    final spanning = <PdfReflowFragment>[];
-
-    for (final f in nonEmpty) {
-      if (f.right <= gutterX + pageWidth * 0.01) {
-        leftCol.add(f);
-      } else if (f.left >= gutterX - pageWidth * 0.01) {
-        rightCol.add(f);
-      } else {
-        spanning.add(f);
-      }
-    }
-
-    // In PDF coordinates, larger Y is higher on the page.
-    final columnTopY = [...leftCol, ...rightCol]
-        .map((f) => f.top)
-        .reduce(math.max);
-    final columnBottomY = [...leftCol, ...rightCol]
-        .map((f) => f.bottom)
-        .reduce(math.min);
-
-    final topHeader = <PdfReflowFragment>[];
-    final bottomFooter = <PdfReflowFragment>[];
-    final middleSpanning = <PdfReflowFragment>[];
-    for (final s in spanning) {
-      if (s.bottom >= columnTopY - 2.0) {
-        topHeader.add(s);
-      } else if (s.top <= columnBottomY + 2.0) {
-        bottomFooter.add(s);
-      } else {
-        middleSpanning.add(s);
-      }
-    }
-
-    final sections = <String>[
-      if (topHeader.isNotEmpty) _fragmentsToLogicalLines(topHeader),
-      if (leftCol.isNotEmpty) _fragmentsToLogicalLines(leftCol),
-      if (middleSpanning.isNotEmpty) _fragmentsToLogicalLines(middleSpanning),
-      if (rightCol.isNotEmpty) _fragmentsToLogicalLines(rightCol),
-      if (bottomFooter.isNotEmpty) _fragmentsToLogicalLines(bottomFooter),
-    ];
-
-    return formatPageParagraphs(sections.join('\n\n'));
+    return formatPageParagraphs(_sections(nonEmpty, pageWidth, order)
+        .map(_fragmentsToLogicalLines)
+        .join('\n\n'));
   }
 
   static String _fragmentsToLogicalLines(List<PdfReflowFragment> group) {
@@ -290,11 +322,10 @@ class PdfReflowFormatter {
 
       // 2. Paragraph break heuristic: previous line ended with sentence
       //    punctuation AND the new line looks indented or bulleted.
-      final startsWithIndentOrBullet =
-          rawLine.startsWith('  ') ||
-              rawLine.startsWith('\t') ||
-              rawLine.startsWith('\u3000') ||
-              RegExp(r'^([•\-*]|\d+[.)、])\s*').hasMatch(trimmed);
+      final startsWithIndentOrBullet = rawLine.startsWith('  ') ||
+          rawLine.startsWith('\t') ||
+          rawLine.startsWith('\u3000') ||
+          RegExp(r'^([•\-*]|\d+[.)、])\s*').hasMatch(trimmed);
       if (startsWithIndentOrBullet && _sentenceEnd.hasMatch(prev)) {
         flushParagraph();
         current.write(trimmed);
@@ -318,6 +349,13 @@ class PdfReflowFormatter {
   }
 }
 
+String columnOrderLabel(L10n l, PdfColumnOrder order) => switch (order) {
+      PdfColumnOrder.auto => l.pdfColumnAuto,
+      PdfColumnOrder.original => l.pdfColumnOriginal,
+      PdfColumnOrder.leftFirst => l.pdfColumnLeft,
+      PdfColumnOrder.rightFirst => l.pdfColumnRight,
+    };
+
 /// Full-screen distraction-free pure-text reflow reader view for text-layer
 /// PDFs with two-column awareness, page sync, font-size controls, and 1-tap
 /// switching back to original fixed-layout PDF rendering.
@@ -332,6 +370,9 @@ class PdfReflowSheet extends StatefulWidget {
     required this.onFontSizeChanged,
     required this.onPageChanged,
     this.onClose,
+    this.onRecognize,
+    this.columnOrder = PdfColumnOrder.auto,
+    this.onOrderChanged,
     this.onAskAi,
   });
 
@@ -343,6 +384,9 @@ class PdfReflowSheet extends StatefulWidget {
   final ValueChanged<double> onFontSizeChanged;
   final Future<void> Function(int pageNumber) onPageChanged;
   final VoidCallback? onClose;
+  final Future<void> Function(int)? onRecognize;
+  final PdfColumnOrder columnOrder;
+  final ValueChanged<PdfColumnOrder>? onOrderChanged;
   final ValueChanged<String>? onAskAi;
 
   @override
@@ -354,6 +398,7 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
   late double _fontSize;
   List<String> _paragraphs = const [];
   bool _loading = true;
+  int _loadId = 0;
   final ScrollController _scrollController = ScrollController();
 
   @override
@@ -371,6 +416,8 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
         widget.initialPage != _page) {
       _page = widget.initialPage;
       _loadCurrentPage();
+    } else if (oldWidget.columnOrder != widget.columnOrder) {
+      _loadCurrentPage();
     }
   }
 
@@ -381,9 +428,11 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
   }
 
   Future<void> _loadCurrentPage() async {
+    if (!mounted) return;
+    final id = ++_loadId;
     setState(() => _loading = true);
     final paragraphs = await widget.loadPageParagraphs(_page);
-    if (!mounted) return;
+    if (!mounted || id != _loadId) return;
     setState(() {
       _paragraphs = paragraphs;
       _loading = false;
@@ -438,16 +487,36 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
               padding: const EdgeInsets.fromLTRB(12, 6, 8, 4),
               child: Row(
                 children: [
-                  TextButton.icon(
-                    onPressed: _handleExit,
-                    icon: Icon(Icons.picture_as_pdf_outlined,
-                        color: fg, size: 18),
-                    label: Text(
-                      l10n.pdfReflowExit,
-                      style: TextStyle(color: fg),
+                  if (MediaQuery.sizeOf(context).width < 400)
+                    IconButton(
+                      tooltip: l10n.pdfReflowExit,
+                      icon: Icon(Icons.picture_as_pdf_outlined, color: fg),
+                      onPressed: _handleExit,
+                    )
+                  else
+                    TextButton.icon(
+                      onPressed: _handleExit,
+                      icon: Icon(Icons.picture_as_pdf_outlined,
+                          color: fg, size: 18),
+                      label: Text(
+                        l10n.pdfReflowExit,
+                        style: TextStyle(color: fg),
+                      ),
                     ),
-                  ),
                   const Spacer(),
+                  if (widget.onOrderChanged != null)
+                    PopupMenuButton<PdfColumnOrder>(
+                      icon: Icon(Icons.view_column_outlined, color: fg),
+                      tooltip: l10n.pdfColumnOrder,
+                      initialValue: widget.columnOrder,
+                      onSelected: widget.onOrderChanged,
+                      itemBuilder: (_) => [
+                        for (final order in PdfColumnOrder.values)
+                          PopupMenuItem(
+                              value: order,
+                              child: Text(columnOrderLabel(l10n, order))),
+                      ],
+                    ),
                   IconButton(
                     icon: Icon(Icons.text_decrease, color: fg, size: 20),
                     onPressed: _fontSize <= 12
@@ -492,7 +561,7 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
                   ? const Center(child: CircularProgressIndicator())
                   : _paragraphs.isEmpty
                       ? Center(
-                          child: Padding(
+                          child: SingleChildScrollView(
                             padding: const EdgeInsets.all(24),
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
@@ -504,12 +573,22 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
                                 ),
                                 const SizedBox(height: 12),
                                 Text(
-                                  l10n.pdfReflowNoTextLayer,
+                                  widget.onRecognize == null
+                                      ? l10n.pdfReflowNoTextLayer
+                                      : l10n.pdfReflowScanHint,
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
                                     color: fg.withValues(alpha: 0.75),
                                   ),
                                 ),
+                                if (widget.onRecognize != null)
+                                  FilledButton(
+                                    onPressed: () async {
+                                      await widget.onRecognize!(_page);
+                                      await _loadCurrentPage();
+                                    },
+                                    child: Text(l10n.pdfOcrTitle),
+                                  ),
                               ],
                             ),
                           ),

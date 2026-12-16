@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:anx_reader/models/thought_thread.dart';
 import 'dart:async';
 
@@ -53,6 +54,7 @@ class BookNoteDao extends BaseDao {
     bool ai = false,
     String? replyTo,
     BookNote? expectedParent,
+    NoteReference? reference,
   }) async {
     if (text.trim().isEmpty || content.trim().isEmpty || cfi.isEmpty) {
       throw ArgumentError('Missing thought or source');
@@ -68,6 +70,7 @@ class BookNoteDao extends BaseDao {
           '${replyTo == null ? "" : ":$replyTo"}',
       color: '408675',
       readerNote: text.trim(),
+      reference: reference,
       createTime: now,
       updateTime: now,
     );
@@ -103,7 +106,9 @@ class BookNoteDao extends BaseDao {
   /// Compare with the version the reader actually saw. A synced edit or
   /// deletion while the sheet is open must not be overwritten by a stale form.
   Future<void> changeThought(BookNote original, String? text,
-      {List<BookNote>? removeReplies}) async {
+      {List<BookNote>? removeReplies,
+      NoteReference? reference,
+      bool clearReference = false}) async {
     if (original.id == null || text != null && text.trim().isEmpty) {
       throw ArgumentError('Invalid thought');
     }
@@ -121,6 +126,7 @@ class BookNoteDao extends BaseDao {
                   n.id == original.id &&
                   n.type == original.type &&
                   n.readerNote == original.readerNote &&
+                  n.referenceJson == original.referenceJson &&
                   n.updateTime == original.updateTime)
               .firstOrNull;
           if (parent == null) throw StateError('Post changed');
@@ -128,26 +134,28 @@ class BookNoteDao extends BaseDao {
               ThoughtThread(rows).branch(parent).skip(1).toList();
           final expected = {
             for (final n in removeReplies)
-              n.id: (n.type, n.readerNote, n.updateTime)
+              n.id: (n.type, n.readerNote, n.updateTime, n.referenceJson)
           };
           if (expected.length != descendants.length)
             throw StateError('Replies changed');
           for (final n in descendants) {
-            if (expected[n.id] != (n.type, n.readerNote, n.updateTime))
+            if (expected[n.id] !=
+                (n.type, n.readerNote, n.updateTime, n.referenceJson))
               throw StateError('Reply changed');
             await ThoughtConflicts.checkEditable(txn, n.id!);
             await txn.delete(table, where: 'id = ?', whereArgs: [n.id]);
           }
         }
       }
-      const where =
-          'id = ? AND book_id = ? AND cfi = ? AND type = ? AND reader_note IS ?';
+      final where =
+          'id = ? AND book_id = ? AND cfi = ? AND type = ? AND reader_note IS ? AND reference_json IS ${original.reference == null ? "NULL" : "?"}';
       final args = [
         original.id,
         original.bookId,
         original.cfi,
         original.type,
-        original.readerNote
+        original.readerNote,
+        if (original.reference != null) original.referenceJson
       ];
       if (text == null && original.isThought) {
         return txn.delete(table, where: where, whereArgs: args);
@@ -156,6 +164,9 @@ class BookNoteDao extends BaseDao {
           table,
           {
             'reader_note': text?.trim(),
+            if (reference != null || clearReference || text == null)
+              'reference_json':
+                  text == null || clearReference ? null : jsonEncode(reference),
             'update_time': DateTime.now().toIso8601String()
           },
           where: where,
@@ -267,6 +278,7 @@ class BookNoteDao extends BaseDao {
           existing.readerNote!.isNotEmpty) {
         bookNote.readerNote = existing.readerNote;
       }
+      bookNote.reference ??= existing.reference;
       if (existing.createTime != null) {
         bookNote.createTime = existing.createTime;
       }
@@ -364,13 +376,14 @@ class BookNoteDao extends BaseDao {
         if (pending.containsKey(note.id)) throw const PendingThoughtReview();
         final count = await txn.delete(table,
             where:
-                'id=? AND book_id=? AND type=? AND cfi=? AND reader_note IS ?',
+                'id=? AND book_id=? AND type=? AND cfi=? AND reader_note IS ${note.readerNote == null ? "NULL" : "?"} AND reference_json IS ${note.reference == null ? "NULL" : "?"}',
             whereArgs: [
               note.id,
               note.bookId,
               note.type,
               note.cfi,
-              note.readerNote
+              if (note.readerNote != null) note.readerNote,
+              if (note.reference != null) note.referenceJson
             ]);
         if (count != 1) throw StateError('Note changed');
       }

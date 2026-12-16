@@ -17,6 +17,7 @@ String generateUrl(
   String? backgroundColor,
   bool? importing,
   bool isDarkMode = false,
+  bool replaceText = false,
 }) {
   String indexHtmlPath =
       "http://127.0.0.1:${Server().port}/foliate-js/index.html";
@@ -99,6 +100,7 @@ String generateUrl(
   };
 
   Map<String, dynamic> readingRules = {
+    if (replaceText) 'replaceText': true,
     'convertChineseMode': Prefs().readingRules.convertChineseMode.name,
     'bionicReadingMode': Prefs().readingRules.bionicReading,
   };

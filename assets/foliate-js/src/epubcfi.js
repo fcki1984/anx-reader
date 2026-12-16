@@ -1,3 +1,4 @@
+import { mapOffset } from './text-replacement.js'
 const findIndices = (arr, f) => arr
     .map((x, i, a) => f(x, i, a) ? i : null).filter(x => x != null)
 const splitAt = (arr, is) => [-1, ...is, arr.length].reduce(({ xs, a }, b) =>
@@ -246,7 +247,7 @@ const partsToNode = (node, parts, filter, start = false) => {
         if (newNode === 'after') return { node, after: true }
         node = newNode
     }
-    const { offset } = parts[parts.length - 1]
+    const offset = mapOffset(node, parts[parts.length - 1].offset, true, start)
     if (!Array.isArray(node)) return { node, offset }
     // get underlying text node and offset from the chunk
     let sum = 0
@@ -260,7 +261,7 @@ const partsToNode = (node, parts, filter, start = false) => {
     }
 }
 
-const nodeToParts = (node, offset, filter) => {
+const nodeToParts = (node, offset, filter, start = false) => {
     const { parentNode, id } = node
     const indexed = indexChildNodes(parentNode, filter)
     const index = indexed.findIndex(x =>
@@ -277,6 +278,7 @@ const nodeToParts = (node, offset, filter) => {
         }
         offset = sum
     }
+    offset = mapOffset(chunk, offset, false, start)
     const part = { id, index, offset }
     return (parentNode !== node.ownerDocument.documentElement
         ? nodeToParts(parentNode, null, filter).concat(part) : [part])
@@ -286,7 +288,7 @@ const nodeToParts = (node, offset, filter) => {
 
 export const fromRange = (range, filter) => {
     const { startContainer, startOffset, endContainer, endOffset } = range
-    const start = nodeToParts(startContainer, startOffset, filter)
+    const start = nodeToParts(startContainer, startOffset, filter, true)
     if (range.collapsed) return toString([start])
     const end = nodeToParts(endContainer, endOffset, filter)
     return buildRange([start], [end])

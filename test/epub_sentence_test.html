@@ -4,6 +4,7 @@
 <body>LOADING</body>
 <script type="module">
 // Run in Chromium with --allow-file-access-from-files and wait for PASS.
+import { replaceChapter, originalTexts } from '../assets/foliate-js/src/text-replacement.js'
 import { EPUB } from '../assets/foliate-js/src/epub.js'
 import { View } from '../assets/foliate-js/src/view.js'
 import { TTS } from '../assets/foliate-js/src/tts.js'
@@ -57,6 +58,32 @@ async function exercise() {
     getSize: path => resources[path]?.length,
     loadBlob: async path => new Blob([resources[path]]),
   }).init()
+  // Exercise cleanup before pagination, including a split/merged CFI chunk.
+  const sandbox = new View()
+  document.body.append(sandbox)
+  await sandbox.open(book)
+  await sandbox.goTo(0)
+  const cleanDoc = sandbox.renderer.getContents()[0].doc
+  const mark = cleanDoc.createRange()
+  const text = cleanDoc.querySelector('p').firstChild
+  mark.setStart(text, 4)
+  mark.setEnd(text, 6)
+  const saved = sandbox.getCFI(0, mark)
+  window.replaceChapterText = doc => replaceChapter(doc, async input => {
+    const pos = input.indexOf('甲😀。乙！丙？')
+    return [[pos,'第一句话。乙！丙？',[[0,3,0,6],[1,3,1,1]]]]
+  })
+  await sandbox.goTo(1)
+  await sandbox.goTo(0)
+  const updated = sandbox.renderer.getContents()[0].doc
+  const restored = () => sandbox.resolveCFI(saved).anchor(updated)
+  check(originalTexts(updated).includes('甲😀。乙！丙？'), 'unmodified source available for preview')
+  check(updated.querySelector('p').textContent === '第一句话。乙！丙？', 'pre-pagination cleanup')
+  check(restored().toString()==='乙！' && sandbox.getCFI(0,restored())===saved,'cleanup CFI round trip')
+  updated.querySelector('p').firstChild.splitText(5)
+  check(restored().toString()==='乙！' && sandbox.getCFI(0,restored())===saved,'split cleanup CFI round trip')
+  delete window.replaceChapterText
+  sandbox.remove()
   const view = new View()
   document.body.append(view)
   await view.open(book)

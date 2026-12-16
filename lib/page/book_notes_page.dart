@@ -43,6 +43,8 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
       {List<BookNote>? notes}) async {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (context) {
         bool mergeChapters = Prefs().notesExportMergeChapters;
         return StatefulBuilder(
@@ -54,7 +56,7 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                   data: (state) {
                     final bool allowMerge =
                         state.exportSortMode.field == NotesSortField.cfi;
-                    return Padding(
+                    return SingleChildScrollView(
                       padding: const EdgeInsets.all(16.0),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -72,8 +74,9 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                             },
                           ),
                           const SizedBox(height: 20),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          Wrap(
+                            alignment: WrapAlignment.spaceEvenly,
+                            spacing: 8,
                             children: [
                               _exportButton(
                                 context,
@@ -83,7 +86,7 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                                 ExportType.copy,
                                 mergeChapters: allowMerge && mergeChapters,
                                 icon: const Icon(Icons.copy),
-                                label: 'Copy',
+                                label: L10n.of(context).commonCopy,
                               ),
                               _exportButton(
                                 context,
@@ -103,7 +106,7 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                                 ExportType.txt,
                                 mergeChapters: allowMerge && mergeChapters,
                                 icon: const Icon(Icons.text_snippet),
-                                label: 'Text',
+                                label: 'TXT',
                               ),
                               _exportButton(
                                 context,
@@ -169,7 +172,8 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
           style: Theme.of(context).textTheme.titleMedium,
         ),
         const SizedBox(height: 10),
-        Row(
+        Wrap(
+          runSpacing: 4,
           children: [
             _exportSortButton(
               context: context,

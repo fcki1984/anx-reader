@@ -86,12 +86,16 @@ async function exercise(dark) {
     style.fontPath = new URL('../assets/fonts/SourceHanSerifSC-Regular.otf', location.href).href
   }
   const params = { importing:false, url, initialCfi:'', style,
-    readingRules:{ convertChineseMode:'none', bionicReadingMode:false } }
+    readingRules:{ convertChineseMode:'none', bionicReadingMode:false, replaceText:true } }
   const query = new URLSearchParams(Object.entries(params).map(([k,v]) => [k, JSON.stringify(v)]))
   let closed = 0
   await new Promise(resolve => {
     frame.onload = () => {
       frame.contentWindow.flutter_inappwebview = { callHandler:async (name, data) => {
+        if (name === 'replaceChapterText') {
+          const i = data.indexOf('Follow the river to the village.')
+          return i < 0 ? [] : [[i, 'Follow the stream to the village.', [[11,16,11,17]]]]
+        }
         if (name === 'onReadingFocusClosed') closed++
         if (name === 'translateParallel') return data.map(t => '译 ' + t)
       }}
@@ -102,6 +106,10 @@ async function exercise(dark) {
   const win = frame.contentWindow
   await until(() => win.reader?.view?.lastLocation?.cfi, 'EPUB startup')
   const view = win.reader.view
+  await until(() => view.renderer.getContents()[0]?.doc?.body?.textContent?.includes('Chapter One.'), 'chapter loaded')
+  check(view.renderer.getContents()[0].doc.body.textContent.includes('Follow the stream'),
+    'display replacement missing')
+  check(win.cleanupSample().includes('Follow the river to the village.'), 'cleanup preview source')
   const root = view.shadowRoot
   const focus = () => root.querySelector('#anx-reading-focus')
   const action = key => focus().querySelector('[data-action=' + key + ']')

@@ -1,3 +1,60 @@
+import 'dart:convert';
+
+/// A frozen passage, independent of the original annotation and its discussion.
+/// The book key is portable across libraries with different SQLite row IDs.
+class NoteReference {
+  const NoteReference({
+    required this.bookKey,
+    required this.bookTitle,
+    this.author = '',
+    required this.chapter,
+    required this.cfi,
+    required this.content,
+  });
+
+  final String bookKey, bookTitle, author, chapter, cfi, content;
+  String get label =>
+      [bookTitle, chapter].where((s) => s.isNotEmpty).join(' · ');
+  Map<String, dynamic> toJson() => {
+        'v': 1,
+        'bookKey': bookKey,
+        'bookTitle': bookTitle,
+        'author': author,
+        'chapter': chapter,
+        'cfi': cfi,
+        'content': content,
+      };
+
+  static NoteReference? fromJson(Object? raw) {
+    if (raw is String) {
+      try {
+        raw = jsonDecode(raw);
+      } on FormatException {
+        return null;
+      }
+    }
+    if (raw
+        case {
+          'v': 1,
+          'bookKey': String key,
+          'bookTitle': String title,
+          'chapter': String chapter,
+          'cfi': String cfi,
+          'content': String text,
+        }) {
+      if (key.isEmpty || cfi.trim().isEmpty || text.trim().isEmpty) return null;
+      return NoteReference(
+          bookKey: key,
+          bookTitle: title,
+          chapter: chapter,
+          author: raw['author'] is String ? raw['author'] as String : '',
+          cfi: cfi,
+          content: text);
+    }
+    return null;
+  }
+}
+
 class BookNote {
   int? id;
   int bookId;
@@ -7,6 +64,8 @@ class BookNote {
   String type;
   String color;
   String? readerNote;
+  NoteReference? reference;
+  String? get referenceJson => reference == null ? null : jsonEncode(reference);
   DateTime? createTime;
   DateTime updateTime;
 
@@ -35,6 +94,7 @@ class BookNote {
     required this.type,
     required this.color,
     this.readerNote,
+    this.reference,
     this.createTime,
     required this.updateTime,
   });
@@ -49,6 +109,7 @@ class BookNote {
       'type': type,
       'color': color,
       'reader_note': readerNote,
+      if (reference != null) 'reference_json': referenceJson,
       'create_time': createTime?.toIso8601String(),
       'update_time': updateTime.toIso8601String(),
     };
@@ -77,6 +138,7 @@ class BookNote {
       type: map['type'] as String? ?? '',
       color: map['color'] as String? ?? '',
       readerNote: map['reader_note'] as String?,
+      reference: NoteReference.fromJson(map['reference_json']),
       createTime:
           createTimeString != null ? DateTime.tryParse(createTimeString) : null,
       updateTime: updateTimeString != null
