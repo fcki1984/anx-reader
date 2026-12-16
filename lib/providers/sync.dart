@@ -29,6 +29,7 @@ import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:path/path.dart';
@@ -1453,6 +1454,7 @@ class Sync extends _$Sync {
 
   Future<bool> downloadBook(Book book) async {
     if (!_canTransferBook(book)) return false;
+    if (_bookAccount(book) == null) return false;
     try {
       final syncStatus = await ref.read(syncStatusProvider.future);
       if (!syncStatus.remoteOnly.contains(book.id)) {
@@ -1469,44 +1471,75 @@ class Sync extends _$Sync {
     }
   }
 
+  // A file name in the shelf cache does not establish that the user's
+  // current server still holds a readable copy. Pin each operation to one
+  // account even when the client is reconfigured in place.
+  (SyncClientBase, Object?, Object?)? _bookAccount(Book book) {
+    if (!Prefs().webdavStatus || !_canSyncFile(book.filePath)) return null;
+    final client = _syncClient;
+    if (client == null) return null;
+    final config = client.config;
+    return (client, config['url'], config['username']);
+  }
+
+  final _releasing = <String>{};
+
   Future<void> releaseBook(Book book) async {
-    if (!_canTransferBook(book)) return;
-    final syncStatus = await ref.read(syncStatusProvider.future);
-
-    Future<void> deleteLocalBook() async {
-      if (!_canTransferBook(book)) return;
-      await io.File(getBasePath(book.filePath)).delete();
-      await BookIndex.instance.remove(book.id);
-    }
-
-    Future<void> uploadBook() async {
-      try {
-        final remotePath = 'anx/data/${book.filePath}';
-        final localPath = getBasePath(book.filePath);
-        await uploadFile(localPath, remotePath);
-      } catch (e) {
-        AnxToast.show(
-            L10n.of(navigatorKey.currentContext!).bookSyncStatusUploadFailed);
-        AnxLog.severe('Failed to upload book\n$e');
-        rethrow;
+    final account = _bookAccount(book);
+    if (account == null || !_releasing.add(book.filePath)) return;
+    final client = account.$1;
+    final local = io.File(book.fileFullPath);
+    final path = 'anx/data/${book.filePath}';
+    _activeStandaloneFileTransfers++;
+    try {
+      final original = await local.stat();
+      if (original.type != io.FileSystemEntityType.file || original.size < 1) {
+        throw const io.FileSystemException('No local file to verify');
       }
-    }
-
-    if (syncStatus.remoteOnly.contains(book.id)) {
-      AnxToast.show(
-          L10n.of(navigatorKey.currentContext!).bookSyncStatusSpaceReleased);
-      return;
-    } else if (syncStatus.both.contains(book.id)) {
-      await deleteLocalBook();
-      ref.read(syncStatusProvider.notifier).refresh();
-    } else {
-      try {
-        await uploadBook();
-        await deleteLocalBook();
-      } catch (e) {
-        AnxToast.show(
-            L10n.of(navigatorKey.currentContext!).bookSyncStatusUploadFailed);
+      var remote = await client.readProps(path);
+      if (remote == null && account == _bookAccount(book)) {
+        // Never replace another device's upload between PROPFIND and PUT.
+        await uploadFile(local.path, path, false, null, true);
+        if (account != _bookAccount(book)) return;
+        remote = await client.readProps(path);
       }
+      if (remote == null || remote.isDir == true ||
+          (remote.size != null && remote.size! > 0 && remote.size != original.size) ||
+          account != _bookAccount(book)) {
+        throw const io.FileSystemException('Cloud copy unavailable or incomplete');
+      }
+      final cloudDigest = await client.bookSha256(path, eTag: remote.eTag);
+      final localDigest = await sha256.bind(local.openRead()).first;
+      if (localDigest.toString() != cloudDigest || account != _bookAccount(book)) {
+        throw const io.FileSystemException('Cloud copy differs from local file');
+      }
+      final current = await bookDao.selectBookById(book.id);
+      final checked = await client.readProps(path);
+      final latest = local.statSync();
+      if (checked == null || checked.isDir == true ||
+          checked.eTag != remote.eTag || checked.size != remote.size ||
+          latest.size != original.size || latest.modified != original.modified ||
+          current.filePath != book.filePath || current.isDeleted ||
+          account != _bookAccount(book)) {
+        throw const io.FileSystemException('Book changed during verification');
+      }
+      local.deleteSync();
+      if (!book.isComic) await BookIndex.instance.remove(book.id);
+      final context = navigatorKey.currentContext;
+      if (context != null && context.mounted) {
+        AnxToast.show(L10n.of(context).bookSyncStatusSpaceReleased);
+      }
+    } catch (e) {
+      AnxLog.warning('Could not verify or remove local book: ${e.runtimeType}');
+      final context = navigatorKey.currentContext;
+      if (context != null && context.mounted) {
+        AnxToast.show(L10n.of(context).bookSyncStatusReleaseKept);
+      }
+    } finally {
+      _releasing.remove(book.filePath);
+      ref.invalidate(syncStatusProvider);
+      _activeStandaloneFileTransfers--;
+      _drainNextQueuedSyncIfIdle();
     }
   }
 
@@ -1556,6 +1589,11 @@ class Sync extends _$Sync {
 
   Future<void> _downloadBook(Book book) async {
     final localPath = getBasePath(book.filePath);
+    final local = io.File(localPath);
+    if (local.existsSync()) return;
+    final account = _bookAccount(book);
+    if (account == null) throw StateError('File sync disabled');
+    _activeStandaloneFileTransfers++;
     final partial =
         io.File('$localPath.${DateTime.now().microsecondsSinceEpoch}.part');
     try {
@@ -1568,21 +1606,42 @@ class Sync extends _$Sync {
       if (await partial.length() == 0) {
         throw const io.FileSystemException('Empty book download');
       }
-      if (!_canSyncFile(book.filePath)) {
-        throw StateError('Comic file sync disabled');
+      // CBZ and PDF imports keep their original bytes. A converted TXT
+      // may have an EPUB path but still carry the source TXT digest.
+      final expected = book.md5?.toLowerCase();
+      if ((book.isComic || book.isPdf) && expected != null &&
+          RegExp(r'^[a-f0-9]{32}$').hasMatch(expected)) {
+        final actual = await md5.bind(partial.openRead()).first;
+        if (actual.toString() != expected) {
+          throw const FormatException('Downloaded book checksum mismatch');
+        }
       }
-      await partial.rename(localPath);
+      final current = await bookDao.selectBookById(book.id);
+      if (current.isDeleted || current.filePath != book.filePath ||
+          account != _bookAccount(book)) {
+        throw StateError('Book or WebDAV account changed during transfer');
+      }
+      // A manual import or another transfer may have finished while waiting.
+      if (!local.existsSync()) partial.renameSync(localPath);
       ref.invalidate(syncStatusProvider);
     } catch (e) {
       final context = navigatorKey.currentContext;
       if (context != null && context.mounted) {
-        AnxToast.show(L10n.of(context).bookSyncStatusDownloadFailed);
+        final l10n = L10n.of(context);
+        AnxToast.show(e is FormatException
+            ? l10n.bookSyncStatusFileMismatch
+            : l10n.bookSyncStatusDownloadFailed);
       }
       AnxLog.severe('Failed to download book\n$e');
       ref.invalidate(syncStatusProvider);
       rethrow;
     } finally {
-      if (await partial.exists()) await partial.delete();
+      try {
+        if (await partial.exists()) await partial.delete();
+      } finally {
+        _activeStandaloneFileTransfers--;
+        _drainNextQueuedSyncIfIdle();
+      }
     }
   }
 

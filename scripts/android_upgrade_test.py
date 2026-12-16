@@ -65,10 +65,16 @@ def main(old, new, version):
     tap(wait_screen("initial", "Switch to list view")["Switch to list view"])
     wait_screen("saved", "Switch to cover view")
     adb("shell", "am", "force-stop", PACKAGE)
-    adb("install", "-r", new)
+    adb("install", "-r", "rc1.apk")
     start()
     # The bundled version in reading.16 omitted the preview suffix.
-    notes = wait_screen("notes", "Updated from 1.19.5", f"Welcome to {version}", "OK")
+    notes = wait_screen("rc1", "Updated from 1.19.5", "Welcome to 2.0.0-rc.1", "OK")
+    tap(notes["OK"])
+    wait_screen("rc1-home", "Switch to cover view", "Import books")
+    adb("shell", "am", "force-stop", PACKAGE)
+    adb("install", "-r", new)
+    start()
+    notes = wait_screen("notes", "Updated from 2.0.0-rc.1", f"Welcome to {version}", "OK")
     Path("android-upgrade.png").write_bytes(adb("exec-out", "screencap", "-p"))
     tap(notes["OK"])
     wait_screen("home", "Switch to cover view", "Import books")
@@ -77,7 +83,7 @@ def main(old, new, version):
     home = wait_screen("reopen", "Switch to cover view", "Import books")
     if "OK" in home or "Skip" in home:
         raise RuntimeError("Upgrade screen reappeared on second launch")
-    print("Android signed upgrade: PASS reading.16, release notes, saved shelf and relaunch")
+    print("Android signed upgrade: PASS reading.16 through RC1, release notes, saved shelf and relaunch")
 
 
 if __name__ == "__main__":

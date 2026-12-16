@@ -19,7 +19,7 @@ on:
         type: boolean
         default: true
       test_reading16_upgrade:
-        description: "Also upgrade the signed reading.16 APK in place on the emulator"
+        description: "Upgrade the signed reading.16 APK through RC1 on the emulator"
         required: false
         type: boolean
         default: false
@@ -251,6 +251,10 @@ jobs:
             https://github.com/fcki1984/anx-reader/releases/download/fork-1.19.5-reading.16-d2b852b/Anx-Reader-android-1.19.5-reading.16-x86_64.apk \
             --output reading16.apk
           echo '33e5b358197e60d102647dfa3c23ddd48505a97cabf1f6c242716013069885de  reading16.apk' | sha256sum --check
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.0-rc.1-4524b4a/Anx-Reader-android-2.0.0-rc.1-x86_64.apk \
+            --output rc1.apk
+          echo '47751772450271e5c5aa557ff33dafa9e84312c1827c63a93521689f11ca560c  rc1.apk' | sha256sum --check
 
       - name: Enable KVM group permissions
         run: |
@@ -331,7 +335,9 @@ jobs:
       - name: Check reading panels and library upgrades on Windows
         shell: pwsh
         run: |
-          flutter test --no-pub -r expanded test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_sync_test.dart
+          flutter test --no-pub -r expanded test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_sync_test.dart test/service/comic_webdav_test.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'Book file integrity'
 
       - name: Verify PDFium native library packaged in Windows build
         shell: pwsh

@@ -7,6 +7,7 @@ import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -249,6 +250,30 @@ class WebdavClient extends SyncClientBase {
         }
         rethrow;
       }
+    });
+  }
+
+  @override
+  Future<String> bookSha256(String path, {required String? eTag}) {
+    return _retryFileTransfer(SyncClientBase.isComicTransfer(path),
+        (token) async {
+      final response = await _client.c.req<ResponseBody>(
+        _client,
+        'GET',
+        _safeEncodePath(path),
+        optionsHandler: (options) {
+          options.responseType = ResponseType.stream;
+          options.validateStatus = (int? status) => status == 200;
+          options.receiveDataWhenStatusError = false;
+          if (eTag != null && eTag.startsWith('"')) {
+            options.headers?['If-Match'] = eTag;
+          }
+        },
+        cancelToken: token,
+      );
+      final digest = await sha256.bind(response.data!.stream).first;
+      if (token != null && token.isCancelled) throw token.cancelError!;
+      return digest.toString();
     });
   }
 

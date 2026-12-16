@@ -11,7 +11,6 @@ import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
-import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/service/convert_to_epub/txt/convert_from_txt.dart';
 import 'package:anx_reader/service/md5_service.dart';
 import 'package:anx_reader/service/book.dart';
@@ -63,7 +62,6 @@ class BookBottomSheet extends ConsumerWidget {
     void handleUpload(BuildContext context) {
       Future<void> core() async {
         await ref.read(syncProvider.notifier).releaseBook(book);
-        ref.read(syncStatusProvider.notifier).refresh();
       }
 
       if (Prefs().shouldShowHint(HintKey.releaseLocalSpace)) {
@@ -260,7 +258,7 @@ class BookBottomSheet extends ConsumerWidget {
       }
     }
 
-    final local = !book.isComic || File(book.fileFullPath).existsSync();
+    final local = File(book.fileFullPath).existsSync();
     final actions = [
       if (book.isComic)
         {
@@ -280,7 +278,7 @@ class BookBottomSheet extends ConsumerWidget {
           "text": L10n.of(context).bookBottomSheetReplaceFile,
           "onTap": () => handleReplace(context)
         },
-      if (local && (!book.isComic || Prefs().syncComicFiles))
+      if (local && Prefs().webdavStatus && (!book.isComic || Prefs().syncComicFiles))
         {
           "icon": Icons.cloud_upload_outlined,
           "text": L10n.of(context).bookSyncStatusReleaseSpace,

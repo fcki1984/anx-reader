@@ -9,6 +9,7 @@ import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
+import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/font_model.dart';
 import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/providers/sync.dart';
@@ -28,6 +29,7 @@ import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -52,6 +54,7 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
   bool failNextManifestWrite = false;
   bool offline = false;
   bool rejectCalibrePush = false;
+  void Function()? duringVerification;
   final failWrites = <String>{};
   void Function()? onManifestWrite;
   Future<void> Function()? afterLocalRead;
@@ -169,6 +172,7 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
 
   @override
   Future<RemoteFile?> readProps(String path) async {
+    if (offline) throw const SocketException('Offline');
     final norm = _norm(path);
     final data = files[norm];
     if (data != null) {
@@ -189,6 +193,13 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
       );
     }
     return null;
+  }
+
+  @override
+  Future<String> bookSha256(String path, {required String? eTag}) async {
+    await ping();
+    duringVerification?.call();
+    return sha256.convert(files[_norm(path)]!).toString();
   }
 
   @override
@@ -1960,6 +1971,142 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         await metaA.close();
         await metaB.close();
       }
+    });
+
+    group('Book file integrity', () {
+      late Sync sync;
+
+      setUp(() async {
+        await DBHelper.close();
+        await DBHelper().initDB();
+        await initBasePath();
+        Prefs().setSyncInfo(SyncProtocol.webdav, server.config);
+        Prefs().saveWebdavStatus(true);
+        Prefs().syncComicFiles = true;
+        SyncClientFactory.setClientForTesting(server);
+        sync = container.read(syncProvider.notifier);
+        sync.resetSyncCoordinationForTesting();
+        container.invalidate(syncStatusProvider);
+      });
+
+      tearDown(() async {
+        await container.read(syncStatusProvider.future);
+        container.invalidate(syncStatusProvider);
+      });
+
+      Future<Book> sample(String name, {String? digest}) async {
+        final id = await _insertBookRow(await DBHelper().initDB(),
+            title: name, filePath: 'file/$name', md5: digest);
+        return bookDao.selectBookById(id);
+      }
+
+      test('stale cloud badge cannot discard the last copy offline', () async {
+        final book = await sample('offline.cbz');
+        final file = File(book.fileFullPath);
+        const remote = 'anx/data/file/offline.cbz';
+        await file.writeAsBytes([1, 2, 3]);
+        await server.writeBytes(remote, await file.readAsBytes());
+        expect((await container.read(syncStatusProvider.future)).both, [book.id]);
+        await server.remove(remote);
+        server.offline = true;
+        await sync.releaseBook(book);
+        expect(await file.exists(), isTrue);
+        server.offline = false;
+        await sync.releaseBook(book);
+        expect(server.files[remote], [1, 2, 3]);
+        expect(await file.exists(), isFalse);
+      });
+
+      test('cannot release a local copy with a truncated remote', () async {
+        final book = await sample('truncated.epub');
+        final file = File(book.fileFullPath);
+        await file.writeAsBytes([1, 2, 3]);
+        const path = 'anx/data/file/truncated.epub';
+        await server.writeBytes(path, Uint8List.fromList([1]));
+        await sync.releaseBook(book);
+        expect(await file.exists(), isTrue);
+        expect(server.files[path], [1]);
+      });
+
+      test('same size but different contents cannot replace a local copy', () async {
+        final book = await sample('same-size.cbz');
+        final file = File(book.fileFullPath);
+        await file.writeAsBytes([1, 2, 3]);
+        const path = 'anx/data/file/same-size.cbz';
+        await server.writeBytes(path, Uint8List.fromList([1, 2, 4]));
+        await sync.releaseBook(book);
+        expect(await file.readAsBytes(), [1, 2, 3]);
+        expect(server.files[path], [1, 2, 4]);
+      });
+
+      test('switching accounts while verifying cannot delete this book', () async {
+        final book = await sample('switch.epub');
+        final file = File(book.fileFullPath);
+        await file.writeAsBytes([1, 2, 3]);
+        server.duringVerification = () =>
+            SyncClientFactory.setClientForTesting(_FakeSyncV2WebdavClient());
+        await sync.releaseBook(book);
+        expect(await file.readAsBytes(), [1, 2, 3]);
+      });
+
+      test('turning off CBZ transfers during verification keeps both copies', () async {
+        final book = await sample('toggle.cbz');
+        final file = File(book.fileFullPath);
+        await file.writeAsBytes([1, 2, 3]);
+        server.duringVerification = () => Prefs().syncComicFiles = false;
+        await sync.releaseBook(book);
+        expect(await file.readAsBytes(), [1, 2, 3]);
+        expect(server.files['anx/data/file/toggle.cbz'], [1, 2, 3]);
+      });
+
+      test('missing or unrelated transfer cannot break the shelf status', () async {
+        final book = await sample('one.epub');
+        await container.read(syncStatusProvider.future);
+        final status = container.read(syncStatusProvider.notifier);
+        expect(await status.pathToBookId('anx/data/file/one.epub.tmp'), isNull);
+        expect(await status.pathToBookId('anx/data/file/one.epub'), book.id);
+        expect(await status.pathToBookId('anx/data/file/missing.cbz'), isNull);
+        sync.changeState(container.read(syncProvider).copyWith(
+            isSyncing: true, fileName: 'one.jpg', direction: SyncDirection.download));
+        try {
+          container.invalidate(syncStatusProvider);
+          expect((await container.read(syncStatusProvider.future)).downloading, isEmpty);
+        } finally {
+          sync.changeState(container.read(syncProvider).copyWith(isSyncing: false));
+        }
+      });
+
+      test('batch download cannot replace an existing local file', () async {
+        final book = await sample('keep.cbz');
+        final file = File(book.fileFullPath);
+        await file.writeAsBytes([1, 2, 3]);
+        await server.writeBytes('anx/data/file/keep.cbz', Uint8List.fromList([9]));
+        await sync.downloadMultipleBooks([book.id]);
+        expect(await file.readAsBytes(), [1, 2, 3]);
+      });
+
+      test('reject corrupt CBZ, clean partial and allow a corrected retry', () async {
+        final book = await sample('retry.cbz', digest: '5289df737df57326fcdd22597afb1fac');
+        final file = File(book.fileFullPath);
+        const path = 'anx/data/file/retry.cbz';
+        await server.writeBytes(path, Uint8List.fromList([1, 2, 4]));
+        expect(await sync.downloadBook(book), isFalse);
+        expect(await file.exists(), isFalse);
+        expect(await file.parent.list().toList(), isEmpty);
+        await server.writeBytes(path, Uint8List.fromList([1, 2, 3]));
+        expect(await sync.downloadBook(book), isTrue);
+        expect(await file.readAsBytes(), [1, 2, 3]);
+      });
+
+      test('disabled WebDAV keeps the local file', () async {
+        final book = await sample('disabled.epub');
+        final file = File(book.fileFullPath);
+        await file.writeAsBytes([1, 2, 3]);
+        Prefs().saveWebdavStatus(false);
+        await sync.releaseBook(book);
+        expect(await file.exists(), isTrue);
+        expect(server.files, isEmpty);
+      });
     });
 
     test('CBZ metadata reaches a cached peer while file transfers require opt-in', () async {

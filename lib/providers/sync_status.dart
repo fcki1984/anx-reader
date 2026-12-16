@@ -32,26 +32,18 @@ class SyncStatus extends _$SyncStatus {
         .toList();
     final webdavInfo = ref.read(syncProvider);
 
-    final isSyncing = ref.read(syncProvider.select((value) => value.isSyncing));
-
-    List<int> downloading = isSyncing &&
-            webdavInfo.direction == SyncDirection.download &&
-            !webdavInfo.fileName.endsWith('.db')
-        ? [
-            allBooksInBookShelf
-                .firstWhere((e) => e.filePath.contains(webdavInfo.fileName))
-                .id
-          ]
-        : [];
-    List<int> uploading = isSyncing &&
-            webdavInfo.direction == SyncDirection.upload &&
-            !webdavInfo.fileName.endsWith('.db')
-        ? [
-            allBooksInBookShelf
-                .firstWhere((e) => e.filePath.contains(webdavInfo.fileName))
-                .id
-          ]
-        : [];
+    // The active transfer may be a cover, snapshot, or a removed book.
+    final active = webdavInfo.isSyncing && webdavInfo.fileName.isNotEmpty
+        ? allBooksInBookShelf
+            .where(
+                (book) => book.filePath.split('/').last == webdavInfo.fileName)
+            .map((book) => book.id)
+            .toList()
+        : <int>[];
+    final downloading =
+        webdavInfo.direction == SyncDirection.download ? active : <int>[];
+    final uploading =
+        webdavInfo.direction == SyncDirection.upload ? active : <int>[];
     return SyncStatusModel(
       localOnly: localOnly,
       remoteOnly: remoteOnly,
@@ -122,16 +114,20 @@ class SyncStatus extends _$SyncStatus {
     if (filePath.endsWith('.db')) {
       return null;
     }
-    try {
-      return allBooksInBookShelf
-          .firstWhere((e) => filePath.contains(e.filePath))
-          .id;
-    } catch (e) {
-      allBooksInBookShelf = await _listAllBooksInBookShelf();
-      return allBooksInBookShelf
-          .firstWhere((e) => filePath.contains(e.filePath))
-          .id;
+    int? find() {
+      for (final book in allBooksInBookShelf) {
+        if (filePath == book.filePath ||
+            filePath.endsWith('/${book.filePath}')) {
+          return book.id;
+        }
+      }
+      return null;
     }
+
+    final cached = find();
+    if (cached != null) return cached;
+    allBooksInBookShelf = await _listAllBooksInBookShelf();
+    return find();
   }
 
   bool isCover(String filePath) {
@@ -190,7 +186,7 @@ class SyncStatus extends _$SyncStatus {
       SyncStatusModel(
         localOnly: state.value!.localOnly,
         remoteOnly: state.value!.remoteOnly,
-        both: [...state.value!.both, bookId],
+        both: state.value!.both,
         nonExistent: state.value!.nonExistent,
         downloading:
             state.value!.downloading.where((e) => e != bookId).toList(),
@@ -212,7 +208,7 @@ class SyncStatus extends _$SyncStatus {
       SyncStatusModel(
         localOnly: state.value!.localOnly,
         remoteOnly: state.value!.remoteOnly,
-        both: [...state.value!.both, bookId],
+        both: state.value!.both,
         nonExistent: state.value!.nonExistent,
         downloading: state.value!.downloading,
         uploading: state.value!.uploading.where((e) => e != bookId).toList(),

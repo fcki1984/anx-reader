@@ -217,6 +217,11 @@ abstract class SyncClientBase {
   /// callers never mistake an error for an empty remote library.
   Future<RemoteFile?> readProps(String path);
 
+  /// Stream the current remote copy before evicting a local book. A listing
+  /// or an opaque ETag alone cannot establish that the contents are equal.
+  Future<String> bookSha256(String path, {required String? eTag}) =>
+      throw UnsupportedError('Cannot verify a remote book on this provider');
+
   /// Get the protocol name for this client
   String get protocolName;
 
