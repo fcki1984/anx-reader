@@ -274,6 +274,15 @@ class AiChat extends _$AiChat {
           for (final pair in entry.evidence.entries)
             if (pair.key < messages.length - 1) pair.key: pair.value,
       },
+      sentAt: {
+        if (entry != null)
+          for (final pair in entry.sentAt.entries)
+            if (pair.key < messages.length - 1) pair.key: pair.value,
+        if (!isRegenerate)
+          messages.length - 1: now
+        else if (entry?.sentAt[messages.length - 1] case final previous?)
+          messages.length - 1: previous,
+      },
       usage: {
         if (entry != null)
           for (final pair in entry.usage.entries)

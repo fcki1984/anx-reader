@@ -5,338 +5,317 @@ import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/reading_cache.dart';
 import 'package:anx_reader/service/translate/index.dart';
-import 'package:anx_reader/utils/toast/common.dart';
-import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:anx_reader/widgets/settings/service_config_form.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/widgets/settings/settings_title.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 
-class TranslateSetting extends StatefulWidget {
+class TranslateSetting extends StatelessWidget {
   const TranslateSetting({super.key});
 
   @override
-  State<TranslateSetting> createState() => _TranslateSettingState();
-}
-
-class _TranslateSettingState extends State<TranslateSetting> {
-  Widget autoTranslateSelection() {
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      trailing: Switch(
-        value: Prefs().autoTranslateSelection,
-        onChanged: (bool value) => setState(() {
-          Prefs().autoTranslateSelection = value;
-        }),
-      ),
-      title: Text(L10n.of(context).readingPageAutoTranslateSelection),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return settingsSections(
-      sections: [
-        SettingsSection(
-          title: Text(L10n.of(context).underlineTranslation),
-          tiles: [
+  Widget build(BuildContext context) => ListenableBuilder(
+      listenable: Prefs(),
+      builder: (context, _) {
+        final l = L10n.of(context);
+        final prefs = Prefs();
+        final services = prefs.translationServices;
+        return settingsSections(sections: [
+          SettingsSection(
+              title: Text(l.translationServiceConfiguration),
+              tiles: [
+                for (final service in services)
+                  CustomSettingsTile(
+                      child: ListTile(
+                    key: ValueKey(service),
+                    leading: Icon(
+                        service.isWebView ? Icons.language : Icons.translate),
+                    title: Text(service.getLabel(context)),
+                    subtitle: service == prefs.translateService ||
+                            service == prefs.fullTextTranslateService
+                        ? Text([
+                            if (service == prefs.translateService)
+                              l.underlineTranslation,
+                            if (service == prefs.fullTextTranslateService)
+                              l.fullTextTranslation
+                          ].join(' · '))
+                        : null,
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _editService(context, service),
+                  )),
+                if (services.length < TranslateService.activeValues.length)
+                  CustomSettingsTile(
+                      child: ListTile(
+                    textColor: Theme.of(context).colorScheme.primary,
+                    iconColor: Theme.of(context).colorScheme.primary,
+                    leading: const Icon(Icons.add),
+                    title: Text(l.translationAddService),
+                    subtitle: services.isEmpty
+                        ? Text(l.translationAddHint,
+                            style: Theme.of(context).textTheme.bodySmall)
+                        : null,
+                    onTap: () => _addService(context),
+                  )),
+              ]),
+          SettingsSection(title: Text(l.underlineTranslation), tiles: [
             CustomSettingsTile(
-              child: FilledContainer(
-                margin: const EdgeInsets.all(2.0),
-                color: Theme.of(context).cardColor,
-                radius: 28,
-                child: Padding(
-                  padding: EdgeInsets.all(8.0),
-                  child: Column(
-                    children: [
-                      TranslationConfig(
-                        setState: () => setState(() {}),
-                      ),
-                      Row(
-                        children: [
-                          Icon(Icons.info_outline, color: Colors.blue),
-                          SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              L10n.of(context).underlineTranslationTip,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.grey[600],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+                child: _TranslationPreferences(
+                    full: false, current: prefs.translateService)),
             CustomSettingsTile(
-              child: Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: autoTranslateSelection(),
-              ),
-            ),
-          ],
-        ),
-        SettingsSection(
-          title: Text(L10n.of(context).fullTextTranslation),
-          tiles: [
-            const ReadingCacheTile(),
-            CustomSettingsTile(
-              child: FilledContainer(
-                margin: const EdgeInsets.all(2.0),
-                color: Theme.of(context).cardColor,
-                radius: 28,
-                child: Padding(
-                  padding: EdgeInsets.all(8.0),
-                  child: Column(
-                    children: [
-                      FullTextTranslationConfig(
-                        setState: () => setState(() {}),
-                      ),
-                      Row(
-                        children: [
-                          Icon(Icons.info_outline, color: Colors.orange),
-                          SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              L10n.of(context).fullTextTranslationTip,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.grey[600],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-        if (EnvVar.enableAIFeature)
-          SettingsSection(tiles: [
-            SettingsTile.navigation(
-              leading: const Icon(Icons.translate),
-              title: Text(L10n.of(context).translationTemplate),
-              description: Text(L10n.of(context).translationTemplateScope),
-              onPressed: showTranslationTemplate,
-            ),
+                child: SwitchListTile(
+              title: Text(l.readingPageAutoTranslateSelection),
+              value: prefs.autoTranslateSelection,
+              onChanged: (v) => prefs.autoTranslateSelection = v,
+            )),
           ]),
-        SettingsSection(
-          title: Text(L10n.of(context).translationServiceConfiguration),
-          tiles: [
-            for (var service in TranslateService.activeValues)
-              CustomSettingsTile(
-                child: TranslateSettingItem(service: service),
+          SettingsSection(title: Text(l.fullTextTranslation), tiles: [
+            CustomSettingsTile(
+                child: _TranslationPreferences(
+                    full: true, current: prefs.fullTextTranslateService)),
+          ]),
+          SettingsSection(tiles: [
+            const ReadingCacheTile(),
+            if (EnvVar.enableAIFeature)
+              SettingsTile.navigation(
+                leading: const Icon(Icons.translate),
+                title: Text(l.translationTemplate),
+                description: Text(l.translationTemplateScope),
+                onPressed: showTranslationTemplate,
               ),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-class TranslationConfig extends StatelessWidget {
-  const TranslationConfig({super.key, required this.setState});
-
-  final VoidCallback setState;
-
-  static const currentServiceTextStyle = TextStyle(
-    fontSize: 18,
-    fontWeight: FontWeight.bold,
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Column(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            TextButton(
-              onPressed: () {
-                showModalBottomSheet(
-                  context: context,
-                  builder: (context) => const TranslateServicePicker(),
-                ).then((value) {
-                  setState();
-                });
-              },
-              child: Text(
-                Prefs().translateService.getLabel(context),
-                style: currentServiceTextStyle,
-              ),
-            ),
-            Text(L10n.of(context).settingsTranslateCurrentService),
-          ],
-        ),
-        const Divider(),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Expanded(
-              child: TextButton(
-                onPressed: () {
-                  showModalBottomSheet(
-                    context: context,
-                    builder: (context) => const TranslateLangPicker(
-                        isFrom: true, isWebView: false),
-                  ).then((value) {
-                    setState();
-                  });
-                },
-                child: Text(Prefs().translateFrom.getNative(context)),
-              ),
-            ),
-            const Icon(Icons.arrow_forward_ios),
-            Expanded(
-              child: TextButton(
-                onPressed: () {
-                  showModalBottomSheet(
-                    context: context,
-                    builder: (context) => const TranslateLangPicker(
-                        isFrom: false, isWebView: false),
-                  ).then((value) {
-                    setState();
-                  });
-                },
-                child: Text(
-                  Prefs().translateTo.getNative(context),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
+          ]),
+          const SettingsSection(
+              tiles: [CustomSettingsTile(child: SizedBox(height: 84))]),
+        ]);
+      });
 }
 
 class FullTextTranslationConfig extends StatelessWidget {
   const FullTextTranslationConfig({super.key, required this.setState});
-
   final VoidCallback setState;
 
-  static const currentServiceTextStyle = TextStyle(
-    fontSize: 18,
-    fontWeight: FontWeight.bold,
-  );
+  @override
+  Widget build(BuildContext context) => _TranslationPreferences(
+      full: true,
+      current: Prefs().fullTextTranslateService,
+      onChange: setState);
+}
+
+class _TranslationPreferences extends StatelessWidget {
+  const _TranslationPreferences(
+      {required this.full, required this.current, this.onChange});
+  final TranslateService current;
+  final bool full;
+  final VoidCallback? onChange;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Column(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            TextButton(
-              onPressed: () {
-                showModalBottomSheet(
-                  context: context,
-                  builder: (context) => const FullTextTranslateServicePicker(),
-                ).then((value) {
-                  setState();
-                });
+    final prefs = Prefs();
+    final l = L10n.of(context);
+
+    Future<void> pickService() async {
+      final services = {
+        current,
+        ...prefs.translationServices.where((s) => !full || !s.isWebView)
+      };
+      final options = _available(full).where((s) => !services.contains(s));
+      final selected = await showModalBottomSheet<TranslateService>(
+          context: context,
+          showDragHandle: true,
+          builder: (ctx) => SafeArea(
+                  child: SingleChildScrollView(
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                for (final s in services)
+                  ListTile(
+                      title: Text(s.getLabel(ctx)),
+                      trailing: s == current ? const Icon(Icons.check) : null,
+                      onTap: () => Navigator.pop(ctx, s)),
+                if (options.isNotEmpty)
+                  ListTile(
+                      leading: const Icon(Icons.add),
+                      title: Text(l.translationAddService),
+                      onTap: () async {
+                        final added =
+                            await _addService(ctx, full: full, except: current);
+                        if (ctx.mounted && added != null)
+                          Navigator.pop(ctx, added);
+                      }),
+              ]))));
+      if (selected == null || !context.mounted) return;
+      if (full) {
+        prefs.fullTextTranslateService = selected;
+      } else {
+        prefs.translateService = selected;
+      }
+      onChange?.call();
+    }
+
+    Widget lang(bool from) {
+      final value = full
+          ? (from ? prefs.fullTextTranslateFrom : prefs.fullTextTranslateTo)
+          : (from ? prefs.translateFrom : prefs.translateTo);
+      return Expanded(
+          child: TextButton(
+              onPressed: () async {
+                await showModalBottomSheet<void>(
+                    context: context,
+                    builder: (_) =>
+                        TranslateLangPicker(isFrom: from, isWebView: full));
+                if (context.mounted) onChange?.call();
               },
-              child: Text(
-                Prefs().fullTextTranslateService.getLabel(context),
-                style: currentServiceTextStyle,
-              ),
-            ),
-            Text(L10n.of(context).settingsTranslateCurrentService),
-          ],
-        ),
-        const Divider(),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Expanded(
-              child: TextButton(
-                onPressed: () {
-                  showModalBottomSheet(
-                    context: context,
-                    builder: (context) => const TranslateLangPicker(
-                        isFrom: true, isWebView: true),
-                  ).then((value) {
-                    setState();
-                  });
-                },
-                child: Text(Prefs().fullTextTranslateFrom.getNative(context)),
-              ),
-            ),
-            const Icon(Icons.arrow_forward_ios),
-            Expanded(
-              child: TextButton(
-                onPressed: () {
-                  showModalBottomSheet(
-                    context: context,
-                    builder: (context) => const TranslateLangPicker(
-                        isFrom: false, isWebView: true),
-                  ).then((value) {
-                    setState();
-                  });
-                },
-                child: Text(
-                  Prefs().fullTextTranslateTo.getNative(context),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
+              child:
+                  Text(value.getNative(context), textAlign: TextAlign.center)));
+    }
+
+    return Column(children: [
+      ListTile(
+          title: Text(current.getLabel(context)),
+          trailing: const Icon(Icons.expand_more),
+          onTap: pickService),
+      Row(children: [
+        lang(true),
+        const Icon(Icons.arrow_forward, size: 18),
+        lang(false)
+      ]),
+    ]);
   }
 }
 
-class TranslateServicePicker extends StatelessWidget {
-  const TranslateServicePicker({super.key});
+Iterable<TranslateService> _available(bool full) =>
+    TranslateService.activeValues.where((s) => !full || !s.isWebView);
 
-  @override
-  Widget build(BuildContext context) {
-    return ListView.builder(
-      itemCount: TranslateService.activeValues.length,
-      itemBuilder: (context, index) {
-        final service = TranslateService.activeValues.elementAt(index);
-        return ListTile(
-          title: Text(service.getLabel(context)),
-          onTap: () {
-            Prefs().translateService = service;
-            Navigator.pop(context);
-          },
-        );
-      },
-    );
+Future<TranslateService?> _addService(BuildContext context,
+    {bool full = false, TranslateService? except}) async {
+  final saved = Prefs().translationServices;
+  final items =
+      _available(full).where((s) => s != except && !saved.contains(s));
+  final selected = await showModalBottomSheet<TranslateService>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+              child: SingleChildScrollView(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (final service in items)
+              ListTile(
+                  leading: Icon(
+                      service.isWebView ? Icons.language : Icons.translate),
+                  title: Text(service.getLabel(ctx)),
+                  onTap: () => Navigator.pop(ctx, service)),
+          ]))));
+  if (selected == null || !context.mounted) return null;
+  if (selected.isWebView) {
+    Prefs().addTranslationService(selected);
+    return selected;
   }
+  return (await _editService(context, selected, adding: true)) == true
+      ? selected
+      : null;
 }
 
-class FullTextTranslateServicePicker extends StatelessWidget {
-  const FullTextTranslateServicePicker({super.key});
+Future<bool?> _editService(BuildContext context, TranslateService service,
+    {bool adding = false}) {
+  final prefs = Prefs();
+  final l = L10n.of(context);
+  final fields = getTranslateServiceConfigItems(context, service);
+  final initial = getTranslateServiceConfig(service);
+  var draft = Map<String, dynamic>.of(initial);
+  final inUse = prefs.translateService == service ||
+      prefs.fullTextTranslateService == service;
+  return showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (ctx) {
+        void save() {
+          saveTranslateServiceConfig(service, draft);
+          prefs.addTranslationService(service);
+        }
 
-  @override
-  Widget build(BuildContext context) {
-    final services =
-        TranslateService.activeValues.where((s) => !s.isWebView).toList();
-
-    return ListView.builder(
-      itemCount: services.length,
-      itemBuilder: (context, index) => ListTile(
-        title: Text(services[index].getLabel(context)),
-        onTap: () {
-          Prefs().fullTextTranslateService = services[index];
-          Navigator.pop(context);
-        },
-      ),
-    );
-  }
+        return SafeArea(
+            child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                    20, 0, 20, 16 + MediaQuery.viewInsetsOf(ctx).bottom),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(service.getLabel(ctx),
+                          style: Theme.of(ctx).textTheme.titleLarge),
+                      const SizedBox(height: 12),
+                      if (fields.isNotEmpty)
+                        ServiceConfigForm(
+                            configItems: fields,
+                            initialConfig: initial,
+                            onConfigChanged: (v) => draft = v),
+                      if (inUse && !adding)
+                        Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Text(l.translationSwitchFirst,
+                                style: Theme.of(ctx).textTheme.bodySmall)),
+                      Wrap(alignment: WrapAlignment.end, spacing: 8, children: [
+                        if (!adding && !inUse)
+                          TextButton(
+                              onPressed: () async {
+                                final confirmed = await showDialog<bool>(
+                                    context: ctx,
+                                    builder: (c) => AlertDialog(
+                                          title: Text(service.getLabel(c)),
+                                          content:
+                                              Text(l.translationRemoveConfirm),
+                                          actions: [
+                                            TextButton(
+                                                onPressed: () =>
+                                                    Navigator.pop(c),
+                                                child: Text(l.commonCancel)),
+                                            TextButton(
+                                                onPressed: () =>
+                                                    Navigator.pop(c, true),
+                                                child: Text(l.commonRemove))
+                                          ],
+                                        ));
+                                if (confirmed == true &&
+                                    ctx.mounted &&
+                                    prefs.removeTranslationService(service))
+                                  Navigator.pop(ctx, false);
+                              },
+                              child: Text(l.commonRemove,
+                                  style: TextStyle(
+                                      color: Theme.of(ctx).colorScheme.error))),
+                        if (!service.isWebView)
+                          OutlinedButton(
+                              onPressed: () async {
+                                save();
+                                await showDialog<void>(
+                                    context: ctx,
+                                    builder: (c) => AlertDialog(
+                                        scrollable: true,
+                                        title: Text(service.getLabel(c)),
+                                        content: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                  '${prefs.translateFrom.getNative(c)} → ${prefs.translateTo.getNative(c)}'),
+                                              const Divider(),
+                                              const Text('Hello, world!'),
+                                              const SizedBox(height: 12),
+                                              translateText('Hello, world!',
+                                                  service: service),
+                                            ])));
+                                if (ctx.mounted) Navigator.pop(ctx, true);
+                              },
+                              child: Text(l.translationSaveTest)),
+                        FilledButton(
+                            onPressed: () {
+                              save();
+                              Navigator.pop(ctx, true);
+                            },
+                            child: Text(adding
+                                ? l.translationAddService
+                                : l.commonSave))
+                      ])
+                    ])));
+      });
 }
 
 class TranslateLangPicker extends StatelessWidget {
@@ -370,163 +349,6 @@ class TranslateLangPicker extends StatelessWidget {
           }
           Navigator.pop(context);
         },
-      ),
-    );
-  }
-}
-
-class TranslateSettingItem extends StatefulWidget {
-  const TranslateSettingItem({super.key, required this.service});
-
-  final TranslateService service;
-
-  @override
-  State<TranslateSettingItem> createState() => _TranslateSettingItemState();
-}
-
-class _TranslateSettingItemState extends State<TranslateSettingItem> {
-  bool isExpanded = false;
-  static const testText = "Hello, world!";
-  static const languageTextStyle = TextStyle(
-    fontSize: 16,
-    fontWeight: FontWeight.bold,
-  );
-
-  Map<String, dynamic> _currentConfig = {};
-
-  @override
-  void initState() {
-    super.initState();
-    _loadConfig();
-  }
-
-  void _loadConfig() {
-    _currentConfig = getTranslateServiceConfig(widget.service);
-    setState(() {});
-  }
-
-  Widget languageText(String text) {
-    return Expanded(
-      child: Text(
-        text,
-        style: languageTextStyle,
-        textAlign: TextAlign.center,
-      ),
-    );
-  }
-
-  void _saveConfig() {
-    try {
-      saveTranslateServiceConfig(widget.service, _currentConfig);
-      AnxToast.show(L10n.of(context).commonSaved);
-    } catch (e) {
-      AnxToast.show(L10n.of(context).commonFailed);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final configItems = getTranslateServiceConfigItems(context, widget.service);
-
-    return Card(
-      margin: const EdgeInsets.all(10),
-      color: isExpanded
-          ? Theme.of(context).colorScheme.secondaryContainer
-          : Colors.transparent,
-      shadowColor: Colors.transparent,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(
-            leading: const Icon(Icons.translate_outlined),
-            title: Text(widget.service.getLabel(context)),
-            onTap: () {
-              setState(() {
-                isExpanded = !isExpanded;
-              });
-            },
-          ),
-          AnimatedSize(
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.bounceInOut,
-            alignment: Alignment.topCenter,
-            child: isExpanded
-                ? Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        ServiceConfigForm(
-                          configItems: configItems,
-                          initialConfig: _currentConfig,
-                          onConfigChanged: (newConfig) {
-                            _currentConfig = newConfig;
-                          },
-                        ),
-                        const Divider(),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            TextButton(
-                              onPressed: () {
-                                _saveConfig();
-                                SmartDialog.show(
-                                  useSystem: true,
-                                  animationType:
-                                      SmartAnimationType.centerFade_otherSlide,
-                                  builder: (context) => AlertDialog(
-                                    title: const Center(
-                                      child: Icon(Icons.check_circle),
-                                    ),
-                                    content: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          children: [
-                                            languageText(
-                                              Prefs()
-                                                  .translateFrom
-                                                  .getNative(context),
-                                            ),
-                                            const Icon(Icons.arrow_forward_ios),
-                                            languageText(
-                                              Prefs()
-                                                  .translateTo
-                                                  .getNative(context),
-                                            ),
-                                          ],
-                                        ),
-                                        const Divider(),
-                                        const Text(testText),
-                                        const Icon(Icons.arrow_downward),
-                                        translateText(testText,
-                                            service: widget.service),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              },
-                              child: Text(L10n.of(context).commonTest),
-                            ),
-                            TextButton(
-                              onPressed: () {
-                                _saveConfig();
-                                setState(() {
-                                  isExpanded = !isExpanded;
-                                });
-                              },
-                              child: Text(L10n.of(context).commonSave),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ],
       ),
     );
   }

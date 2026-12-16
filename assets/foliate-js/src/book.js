@@ -259,9 +259,35 @@ const expandRangeForCefHitTest = (range) => {
   return r;
 };
 
+// A native handle can move into an adjacent, off-screen CSS column. Limit
+// both drag directions to the visible spread before creating the CFI. Explicit
+// sentence/paragraph expansion may intentionally include off-screen content.
+const visibleSelection = (view, doc) => {
+  const selection = doc.getSelection()
+  const range = getSelectionRange(selection)
+  const page = view.lastLocation?.range
+  if (!range || view.isFixedLayout || view.renderer.getAttribute('flow') !== 'paginated'
+    || !page || page.collapsed || page.startContainer.ownerDocument !== doc
+    || isAdjustedSelection(doc, range)) return range
+
+  const before = range.compareBoundaryPoints(Range.START_TO_START, page) < 0
+  const after = range.compareBoundaryPoints(Range.END_TO_END, page) > 0
+  if (!before && !after) return range
+  const clipped = range.cloneRange()
+  if (before) clipped.setStart(page.startContainer, page.startOffset)
+  if (after) clipped.setEnd(page.endContainer, page.endOffset)
+  if (clipped.collapsed) return range
+  const backwards = selection.anchorNode === range.endContainer
+    && selection.anchorOffset === range.endOffset
+  const start = [clipped.startContainer, clipped.startOffset]
+  const end = [clipped.endContainer, clipped.endOffset]
+  selection.setBaseAndExtent(...(backwards ? end : start), ...(backwards ? start : end))
+  return getSelectionRange(selection)
+}
+
 const handleSelection = (view, doc, index) => {
   const selection = doc.getSelection();
-  let range = getSelectionRange(selection);
+  let range = visibleSelection(view, doc);
 
   if (!range || isAdjustedSelection(doc, range)) return;
 
@@ -306,72 +332,6 @@ const handleSelection = (view, doc, index) => {
   });
 };
 
-const AUTO_PAGE_DELAY_MS = 1000;
-const AUTO_PAGE_SCREEN_BOTTOM_THRESHOLD = 0.9;
-const AUTO_PAGE_POST_NEXT_RECHECK_INTERVAL_MS = 120;
-const AUTO_PAGE_POST_NEXT_RECHECK_MAX_ATTEMPTS = 12;
-const AUTO_PAGE_POST_NEXT_RECHECK_INITIAL_DELAY_MS = 80;
-
-const getAutoPageState = (view) => {
-  if (!view.__anxAutoPageState) {
-    view.__anxAutoPageState = {
-      sessionId: 0,
-      currentPageKey: null,
-      triggeredPages: new Set(),
-      pendingFromPageKey: null,
-      pendingTimer: null,
-      postNextRecheckTimer: null,
-      postNextRecheckAttempts: 0,
-      awaitingPageAdvanceFromKey: null,
-    };
-  }
-  return view.__anxAutoPageState;
-};
-
-const clearAutoPageTimer = (state) => {
-  if (!state.pendingTimer) return;
-  clearTimeout(state.pendingTimer);
-  state.pendingTimer = null;
-};
-
-const clearAutoPagePostNextRecheck = (state) => {
-  if (!state.postNextRecheckTimer) return;
-  clearTimeout(state.postNextRecheckTimer);
-  state.postNextRecheckTimer = null;
-};
-
-const resetAutoPageSessionState = (state) => {
-  state.currentPageKey = null;
-  state.triggeredPages.clear();
-  state.pendingFromPageKey = null;
-  state.postNextRecheckAttempts = 0;
-  state.awaitingPageAdvanceFromKey = null;
-};
-
-const startAutoPageSession = (view) => {
-  const state = getAutoPageState(view);
-  clearAutoPageTimer(state);
-  clearAutoPagePostNextRecheck(state);
-  state.sessionId += 1;
-  resetAutoPageSessionState(state);
-  return state;
-};
-
-const stopAutoPageSession = (view) => {
-  const state = getAutoPageState(view);
-  clearAutoPageTimer(state);
-  clearAutoPagePostNextRecheck(state);
-  resetAutoPageSessionState(state);
-};
-
-const getAutoPageLocationKey = (lastLocation, index) => {
-  if (!lastLocation) return `index:${index}:none`;
-  const cfi = lastLocation.cfi ?? '';
-  const current = lastLocation.location?.current ?? '';
-  const chapter = lastLocation.chapterLocation?.current ?? '';
-  return `index:${index}|cfi:${cfi}|loc:${current}|chapter:${chapter}`;
-};
-
 const setSelectionHandler = (view, doc, index) => {
   let hasActiveSelection = false;
   let lastPointerUpRange = null;
@@ -380,7 +340,7 @@ const setSelectionHandler = (view, doc, index) => {
 
   // Notify Flutter when the selection collapses so it can hide the context menu.
   const handleSelectionStateChange = () => {
-    const selectionRange = getSelectionRange(doc.getSelection());
+    const selectionRange = visibleSelection(view, doc);
     if (!isAdjustedSelection(doc, selectionRange)) doc.__anxAdjustedRange = null;
     if (selectionRange) {
       hasActiveSelection = true;
@@ -408,7 +368,6 @@ const setSelectionHandler = (view, doc, index) => {
         doc.__anxSelectionClearedAt = 0;
       }, 0);
     }
-    stopAutoPageSession(view);
     callFlutter('onSelectionCleared');
   };
 
@@ -606,143 +565,6 @@ const setSelectionHandler = (view, doc, index) => {
       if (shouldSkipPointerUp()) return;
       handleSelection(view, doc, index);
     });
-  }
-  // doc.addEventListener('selectionchange', () => handleSelection(view, doc, index));
-
-  if (!view.isFixedLayout) {
-    // go to the next page when selecting to the end of a page
-    // this makes it possible to select across pages
-
-    doc.addEventListener('selectstart', () => {
-      const container = view.shadowRoot.querySelector('foliate-paginator').shadowRoot.querySelector("#container");
-      if (!container) return;
-      globalThis.originalScrollLeft = container.scrollLeft;
-      startAutoPageSession(view);
-    });
-
-
-    doc.addEventListener('selectionchange', () => {
-      if (view.renderer.getAttribute('flow') !== 'paginated') return
-      const { lastLocation } = view
-      if (!lastLocation) return
-
-      const selRange = getSelectionRange(doc.getSelection())
-      if (!selRange || isAdjustedSelection(doc, selRange)) return
-      if (!lastLocation.range) return;
-
-      const container = view.shadowRoot.querySelector('foliate-paginator').shadowRoot.querySelector("#container");
-      if (!container) return;
-
-      const state = getAutoPageState(view);
-      if (state.sessionId === 0) {
-        startAutoPageSession(view);
-      }
-
-      const pageKey = getAutoPageLocationKey(lastLocation, index);
-      if (state.currentPageKey !== pageKey) {
-        if (
-          state.awaitingPageAdvanceFromKey
-          && state.awaitingPageAdvanceFromKey !== pageKey
-        ) {
-          state.awaitingPageAdvanceFromKey = null;
-          state.postNextRecheckAttempts = 0;
-          clearAutoPagePostNextRecheck(state);
-        }
-        state.currentPageKey = pageKey;
-      }
-
-      if (state.pendingFromPageKey && state.pendingFromPageKey !== pageKey) {
-        clearAutoPageTimer(state);
-        state.pendingFromPageKey = null;
-      }
-
-      let compareToPageEnd;
-      try {
-        compareToPageEnd = selRange.compareBoundaryPoints(Range.END_TO_END, lastLocation.range);
-      } catch {
-        return;
-      }
-      const rangeReachedPageEnd = compareToPageEnd >= 0;
-      const selectionPos = getPosition(selRange);
-      const nearScreenBottom = selectionPos.bottom >= AUTO_PAGE_SCREEN_BOTTOM_THRESHOLD;
-      const reachedCurrentPageBottom = rangeReachedPageEnd && nearScreenBottom;
-
-      if (!reachedCurrentPageBottom && state.pendingFromPageKey === pageKey) {
-        clearAutoPageTimer(state);
-        state.pendingFromPageKey = null;
-      }
-
-      if (reachedCurrentPageBottom) {
-        if (state.pendingFromPageKey === pageKey) {
-          if (state.pendingTimer) return;
-          state.pendingFromPageKey = null;
-        }
-        if (state.triggeredPages.has(pageKey)) return;
-
-        state.pendingFromPageKey = pageKey;
-        clearAutoPagePostNextRecheck(state);
-        state.awaitingPageAdvanceFromKey = null;
-        state.postNextRecheckAttempts = 0;
-        clearAutoPageTimer(state);
-        const scheduledSessionId = state.sessionId;
-        state.pendingTimer = setTimeout(async () => {
-          state.pendingTimer = null;
-          if (scheduledSessionId !== state.sessionId) return;
-          state.triggeredPages.add(pageKey);
-          try {
-            await view.next();
-            const latestContainer = view.shadowRoot.querySelector('foliate-paginator').shadowRoot.querySelector("#container");
-            if (latestContainer) {
-              globalThis.originalScrollLeft = latestContainer.scrollLeft;
-            }
-          } finally {
-            if (state.pendingFromPageKey === pageKey) {
-              state.pendingFromPageKey = null;
-            }
-            state.awaitingPageAdvanceFromKey = pageKey;
-            state.postNextRecheckAttempts = 0;
-            clearAutoPagePostNextRecheck(state);
-            const runPostNextSelectionRecheck = () => {
-              state.postNextRecheckTimer = null;
-              if (scheduledSessionId !== state.sessionId) return;
-              if (state.awaitingPageAdvanceFromKey !== pageKey) return;
-              state.postNextRecheckAttempts += 1;
-              try {
-                doc.dispatchEvent(new Event('selectionchange'));
-              } catch {
-                return;
-              }
-              if (state.postNextRecheckAttempts >= AUTO_PAGE_POST_NEXT_RECHECK_MAX_ATTEMPTS) return;
-              state.postNextRecheckTimer = setTimeout(
-                runPostNextSelectionRecheck,
-                AUTO_PAGE_POST_NEXT_RECHECK_INTERVAL_MS,
-              );
-            };
-            state.postNextRecheckTimer = setTimeout(
-              runPostNextSelectionRecheck,
-              AUTO_PAGE_POST_NEXT_RECHECK_INITIAL_DELAY_MS,
-            );
-          }
-        }, AUTO_PAGE_DELAY_MS);
-        return;
-      }
-
-      const preventScroll = () => {
-        const selRange = getSelectionRange(doc.getSelection());
-        if (!selRange || !view.lastLocation || !view.lastLocation.range) return;
-
-        if (view.lastLocation.range.startContainer === selRange.endContainer) {
-          container.scrollLeft = globalThis.originalScrollLeft;
-        }
-      };
-
-      container.addEventListener('scroll', preventScroll);
-
-      doc.addEventListener('pointerup', () => {
-        container.removeEventListener('scroll', preventScroll);
-      }, { once: true });
-    })
-
   }
 }
 const isZip = async file => {

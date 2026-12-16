@@ -645,6 +645,8 @@ void main() {
       ChatMessage.ai('A!')
     ], evidence: {
       3: citationA
+    }, sentAt: {
+      2: 1234
     }, usage: {
       3: const AiMessageUsage(
           inputTokens: 21, outputTokens: 5, cacheReadTokens: 4)
@@ -656,6 +658,8 @@ void main() {
       ChatMessage.ai('B!')
     ], evidence: {
       3: citationB
+    }, sentAt: {
+      2: 2345
     }, usage: {
       3: const AiMessageUsage(inputTokens: 18, outputTokens: 7)
     }));
@@ -675,7 +679,11 @@ void main() {
     expect(merged.evidence[positions['B!']]?.toJson(), citationB.toJson(),
         reason:
             '${merged.messages.map((m) => m.contentAsString)} ${merged.evidence}');
+    expect(merged.sentAt[positions['A?']], 1234);
+    expect(merged.sentAt[positions['B?']], 2345);
     expect(merged.usage[positions['A!']]?.inputTokens, 21);
+    expect(merged.sentAt[positions['A?']], 1234);
+    expect(merged.sentAt[positions['B?']], 2345);
     expect(merged.usage[positions['A!']]?.cacheReadTokens, 4);
     expect(merged.usage[positions['B!']]?.outputTokens, 7);
     final encoded = jsonEncode(server.payload('b'));

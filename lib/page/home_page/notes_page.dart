@@ -290,7 +290,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                           onTap: post.isThought
                               ? () => openNoteDiscussion(
                                   context, row.book, post,
-                                  reveal: _search.text.trim().isNotEmpty)
+                                  reveal: true)
                               : source),
                     ]);
                   })),

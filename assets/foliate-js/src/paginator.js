@@ -452,6 +452,7 @@ export class Paginator extends HTMLElement {
   #styleMap = new WeakMap()
   #mediaQuery = matchMedia('(prefers-color-scheme: dark)')
   #mediaQueryListener
+  #pageOffset = null
   #ignoreNativeScroll = false
   #pendingScrollFrame = null
   #scrollEndTimer = null
@@ -594,6 +595,13 @@ export class Paginator extends HTMLElement {
     this.#observer.observe(this.#container)
     this.#container.addEventListener('scroll', () => {
       if (this.#ignoreNativeScroll) return
+      // WebView can also auto-pan the scroll container while a selection
+      // handle is dragged. Keep the last settled page until the drag ends.
+      if (!this.scrolled && this.#pageOffset != null &&
+          this.#view?.document?.getSelection()?.isCollapsed === false) {
+        this.#container[this.scrollProp] = this.#pageOffset
+        return
+      }
       if (this.#justAnchored) {
         this.#justAnchored = false
         return
@@ -971,7 +979,7 @@ export class Paginator extends HTMLElement {
     }))
   }
   #onTouchMove(e) {
-    if (window.getSelection()?.toString()) return
+    if (window.getSelection()?.toString() || this.#view?.document?.getSelection()?.isCollapsed === false) return
 
     const touch = e.changedTouches[0]
     const state = this.#touchState
@@ -1291,6 +1299,7 @@ export class Paginator extends HTMLElement {
   #doRelocate(reason) {
     // A scroll frame can outlive the previous chapter during a page turn.
     if (!this.#view?.document?.body) return
+    this.#pageOffset = this.scrolled ? null : this.#container[this.scrollProp]
     const range = this.#getVisibleRange()
     // don't set new anchor if relocation was to scroll to anchor
     if (reason !== 'anchor') this.#anchor = range

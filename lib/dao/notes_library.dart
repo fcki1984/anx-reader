@@ -36,8 +36,13 @@ class NotesLibrary extends BaseDao {
     };
     final keyword = query.trim();
     const textMatch = "instr(lower(coalesce(n.reader_note,'')), lower(?1)) > 0";
-    // Bind one literal, including when searching for % or _. Prefer a matching
-    // post to the first post, so a hit inside a reply is visible immediately.
+    // Prefer a search hit, then the newest reply, then the newest post.
+    // Keep a deterministic id for ties without requiring SQLite window functions.
+    final previewKey = '''
+      ${keyword.isEmpty ? '' : "CASE WHEN $textMatch THEN '1' ELSE '0' END ||"}
+      CASE WHEN n.type GLOB '${BookNote.thoughtPrefix}*:*:*' THEN '1' ELSE '0' END ||
+      coalesce(n.update_time, '') || printf('%020d', n.id)
+    ''';
     final having = keyword.isEmpty
         ? ''
         : '''
@@ -49,10 +54,7 @@ class NotesLibrary extends BaseDao {
       WITH groups_ AS (
         SELECT n.book_id, COUNT(*) AS entries, MAX(n.update_time) AS latest,
           CASE WHEN $thought THEN 1 ELSE 0 END AS discussion,
-          COALESCE(
-            ${keyword.isEmpty ? '' : 'MIN(CASE WHEN $textMatch THEN n.id END),'}
-            MIN(CASE WHEN n.type GLOB '${BookNote.thoughtPrefix}user:*' THEN n.id END),
-            MIN(n.id)) AS first_id
+          CAST(substr(MAX($previewKey), -20) AS INTEGER) AS preview_id
         FROM ${BookNoteDao.table} n
         JOIN ${BookDao.table} b ON b.id=n.book_id AND b.is_deleted=0
         WHERE $include
@@ -69,7 +71,7 @@ class NotesLibrary extends BaseDao {
           n.color, n.reader_note, n.create_time AS note_created, n.update_time AS note_updated
         '''}
       FROM groups_ g JOIN ${BookDao.table} b ON b.id=g.book_id
-      ${byBook ? 'GROUP BY b.id' : 'JOIN ${BookNoteDao.table} n ON n.id=g.first_id'}
+      ${byBook ? 'GROUP BY b.id' : 'JOIN ${BookNoteDao.table} n ON n.id=g.preview_id'}
       ORDER BY ${byTitle ? 'b.title COLLATE NOCASE, b.id,' : ''}
         latest DESC, b.id DESC ${byBook ? '' : ', n.id DESC'}
       LIMIT ? OFFSET ?

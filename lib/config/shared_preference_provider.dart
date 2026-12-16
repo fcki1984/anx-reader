@@ -686,9 +686,45 @@ class Prefs extends ChangeNotifier {
     return prefs.getBool('eInkMode') ?? false;
   }
 
+  // Keep old explicit choices and credentials. Unused built-in defaults
+  // remain available to their current translation mode only.
+  List<TranslateService> get translationServices {
+    final added = prefs.getStringList('translationServices') ?? const [];
+    return TranslateService.activeValues
+        .where((s) =>
+            added.contains(s.name) ||
+            prefs.containsKey('translateServiceConfig_${s.name}') ||
+            (prefs.containsKey('translateService') && translateService == s) ||
+            (prefs.containsKey('fullTextTranslateService') &&
+                fullTextTranslateService == s))
+        .toList();
+  }
+
+  void addTranslationService(TranslateService service) {
+    final added = {
+      ...?prefs.getStringList('translationServices'),
+      service.name
+    };
+    prefs.setStringList('translationServices', added.toList());
+    notifyListeners();
+  }
+
+  bool removeTranslationService(TranslateService service) {
+    if (translateService == service || fullTextTranslateService == service)
+      return false;
+    prefs.remove('translateServiceConfig_${service.name}');
+    prefs.setStringList(
+        'translationServices',
+        (prefs.getStringList('translationServices') ?? const [])
+            .where((e) => e != service.name)
+            .toList());
+    notifyListeners();
+    return true;
+  }
+
   set translateService(TranslateService service) {
     prefs.setString('translateService', service.name);
-    notifyListeners();
+    addTranslationService(service);
   }
 
   TranslateService get translateService {
@@ -751,7 +787,7 @@ class Prefs extends ChangeNotifier {
 
   set fullTextTranslateService(TranslateService service) {
     prefs.setString('fullTextTranslateService', service.name);
-    notifyListeners();
+    addTranslationService(service);
   }
 
   TranslateService get fullTextTranslateService {

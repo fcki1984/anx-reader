@@ -25,7 +25,10 @@ function epub() {
   const files = {
     mimetype: 'application/epub+zip',
     'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
-    'book.opf': '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
+    'book.opf': '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/><itemref idref="c"/></spine></package>',
+    'c.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml" lang="zh-CN"><body>
+      <section><h2>标题</h2><p>开头<strong>加粗文字</strong>${'这段话需要排在不止一页，用来检查拖动手柄时的选区边界。'.repeat(160)}</p></section>
+      </body></html>`,
     'a.xhtml': section('One'), 'b.xhtml': section('Two'),
   }
   const header = (size, magic) => {
@@ -151,6 +154,35 @@ async function exercise(dark) {
   visible('The path turns')
   action('close').click()
   check(!focus() && closed === 1 && !view.renderer.inert, 'exit did not restore reader')
+  if (!dark) {
+    await win.goToHref('c.xhtml')
+    await until(() => view.renderer.getContents()[0]?.index === 2, 'selection chapter')
+    await pause(250)
+    const page = view.lastLocation.range.cloneRange()
+    const { doc } = view.renderer.getContents()[0]
+    const selection = doc.getSelection()
+    const node = page.endContainer
+    const end = page.endOffset
+    const container = view.renderer.shadowRoot.querySelector('#container')
+    const offset = container.scrollLeft
+    check(node.nodeType === 3 && end > 10 && end + 3 < node.length, 'missing split paragraph')
+    doc.dispatchEvent(new Event('selectstart'))
+    selection.setBaseAndExtent(node, end - 10, node, end + 3)
+    await pause(80)
+    check(selection.toString() === node.data.slice(end - 10, end), 'selection leaked to next page')
+    container.scrollLeft += 32
+    await pause(1100)
+    check(Math.abs(container.scrollLeft - offset) < 1, 'selection turned or panned the page')
+    selection.setBaseAndExtent(node, end + 3, node, end - 8)
+    await pause(80)
+    check(selection.anchorOffset === end && selection.focusOffset === end - 8, 'backward drag direction')
+    const cfi = view.getCFI(2, selection.getRangeAt(0))
+    const expanded = win.adjustReaderSelection(cfi, 'paragraph')
+    await pause(80)
+    check(expanded?.text.length > 1000 && selection.toString().length > 1000, 'explicit paragraph clipped')
+    selection.removeAllRanges()
+    await pause(80)
+  }
   await win.goToHref('b.xhtml')
   await until(() => view.renderer.getContents()[0]?.index === 1, 'chapter navigation')
   await pause(180)

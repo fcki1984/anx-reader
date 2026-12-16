@@ -1287,19 +1287,93 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     bool isStreaming,
   ) {
     final l10n = L10n.of(context);
-    final isUser = message is HumanChatMessage;
     final saved = _activeHistory;
-    final evidence = isUser ? null : saved?.evidence[index];
-    final usedMemoryIds = ref.read(aiChatProvider.notifier).usedMemories;
     final content = chatMessageDisplayContent(message);
-    final userImages =
-        isUser ? extractChatMessageImageBytes(message) : const <Uint8List>[];
+    if (message is HumanChatMessage) {
+      final time = saved?.sentAt[index];
+      final colors = Theme.of(context).colorScheme;
+      final images = extractChatMessageImageBytes(message);
+      return Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: LayoutBuilder(builder: (context, bounds) {
+            return Align(
+              alignment: Alignment.centerRight,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: bounds.maxWidth * 0.86),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Container(
+                      key: ValueKey('user-bubble-$index'),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 15, vertical: 11),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (final bytes in images)
+                            Padding(
+                              padding: EdgeInsets.only(
+                                  bottom: content.isEmpty ? 0 : 8),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                      maxHeight: 180, maxWidth: 260),
+                                  child:
+                                      Image.memory(bytes, fit: BoxFit.contain),
+                                ),
+                              ),
+                            ),
+                          if (content.isNotEmpty)
+                            _buildCollapsibleText(
+                                content, content.length > 300),
+                        ],
+                      ),
+                    ),
+                    SizedBox(
+                      height: 36,
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (time != null)
+                          Text(
+                            MaterialLocalizations.of(context).formatTimeOfDay(
+                              TimeOfDay.fromDateTime(
+                                  DateTime.fromMillisecondsSinceEpoch(time)),
+                              alwaysUse24HourFormat: true,
+                            ),
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: colors.onSurfaceVariant),
+                          ),
+                        if (!_isStreaming)
+                          IconButton(
+                            tooltip: l10n.aiEditAndResend,
+                            color: colors.onSurfaceVariant,
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () =>
+                                _editAndResendUserMessage(index, allMessages),
+                            icon: const Icon(Icons.edit_outlined, size: 16),
+                          ),
+                      ]),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }));
+    }
+    final evidence = saved?.evidence[index];
+    final usedMemoryIds = ref.read(aiChatProvider.notifier).usedMemories;
     final parsed = parseReasoningContent(content);
-    final isLongMessage = content.length > 300;
     final lastAssistantMessage = _getLastAssistantMessage();
-    final isLastAssistant = !isUser &&
-        (identical(message, lastAssistantMessage) ||
-            index == allMessages.length - 1);
+    final isLastAssistant = (identical(message, lastAssistantMessage) ||
+        index == allMessages.length - 1);
     // The source text for a legacy generated summary was never saved with
     // the conversation. Replaying only its short request would lose context.
     final canRegenerate =
@@ -1308,12 +1382,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     return Padding(
       padding: EdgeInsets.only(
         bottom: 8.0,
-        left: isUser ? 8.0 : 0,
-        right: isUser ? 0 : 8.0,
+        right: 8.0,
       ),
       child: Row(
-        mainAxisAlignment:
-            isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const SizedBox(width: 8),
@@ -1321,52 +1393,20 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             child: Container(
               padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
               decoration: BoxDecoration(
-                color: isUser
-                    ? Theme.of(context).colorScheme.primaryContainer
-                    : Theme.of(context).colorScheme.surfaceContainerLow,
-                border: isUser
-                    ? null
-                    : Border.all(
-                        color: Theme.of(context).colorScheme.outlineVariant),
-                borderRadius: BorderRadius.only(
-                  topLeft: isUser ? const Radius.circular(18) : Radius.zero,
-                  topRight: isUser ? Radius.zero : const Radius.circular(18),
-                  bottomLeft: isUser ? Radius.zero : const Radius.circular(18),
-                  bottomRight: isUser ? const Radius.circular(18) : Radius.zero,
-                ),
+                color: Theme.of(context).colorScheme.surfaceContainerLow,
+                border: Border.all(
+                    color: Theme.of(context).colorScheme.outlineVariant),
+                borderRadius: const BorderRadius.only(
+                    topRight: Radius.circular(18),
+                    bottomLeft: Radius.circular(18)),
               ),
               child: Stack(
                 clipBehavior: Clip.none,
                 children: [
                   Column(
-                    crossAxisAlignment: isUser
-                        ? CrossAxisAlignment.end
-                        : CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (isUser && userImages.isNotEmpty) ...[
-                        for (final imgBytes in userImages)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(8),
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxHeight: 180,
-                                  maxWidth: 260,
-                                ),
-                                child: Image.memory(
-                                  imgBytes,
-                                  fit: BoxFit.contain,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                      isUser
-                          ? (content.isNotEmpty
-                              ? _buildCollapsibleText(content, isLongMessage)
-                              : const SizedBox.shrink())
-                          : _buildAssistantTimeline(parsed, isStreaming),
+                      _buildAssistantTimeline(parsed, isStreaming),
                       if (evidence != null &&
                           saved != null &&
                           index < saved.messages.length &&
@@ -1384,15 +1424,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                             },
                             onOpen: widget.onOpenPassage),
                       ],
-                      if (isUser && !_isStreaming)
-                        IconButton(
-                          tooltip: l10n.aiEditAndResend,
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () =>
-                              _editAndResendUserMessage(index, allMessages),
-                          icon: const Icon(Icons.edit_outlined, size: 17),
-                        ),
-                      if (!isUser && !isStreaming) ...[
+                      if (!isStreaming) ...[
                         if (isLastAssistant && usedMemoryIds.isNotEmpty)
                           TextButton(
                               onPressed: () => Navigator.push(

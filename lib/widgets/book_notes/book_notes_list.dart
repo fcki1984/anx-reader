@@ -55,8 +55,18 @@ class BookNotesList extends ConsumerWidget {
       BuildContext context, WidgetRef ref, BookNotesState state) {
     final counts = <String, int>{};
     final latest = <String, DateTime>{};
+    final previews = <String, BookNote>{};
     for (final n in state.allNotes) {
       if (!n.isThought) continue;
+      final prev = previews[n.cfi];
+      if (prev == null ||
+          (prev.replyTo == null && n.replyTo != null) ||
+          ((prev.replyTo == null) == (n.replyTo == null) &&
+              (n.updateTime.isAfter(prev.updateTime) ||
+                  (n.updateTime == prev.updateTime &&
+                      (n.id ?? 0) > (prev.id ?? 0))))) {
+        previews[n.cfi] = n;
+      }
       counts.update(n.cfi, (v) => v + 1, ifAbsent: () => 1);
       if (latest[n.cfi]?.isAfter(n.updateTime) != true)
         latest[n.cfi] = n.updateTime;
@@ -87,7 +97,15 @@ class BookNotesList extends ConsumerWidget {
           }
           final note = state.visibleNotes[index - 1];
           final item = _bookNoteItem(
-              context, ref, state, note, counts[note.cfi], latest[note.cfi]);
+              context,
+              ref,
+              state,
+              note,
+              counts[note.cfi],
+              latest[note.cfi],
+              note.isThought && note.cfi.isNotEmpty
+                  ? previews[note.cfi]
+                  : null);
           return state.isSelecting
               ? item
               : _slidableNote(context, ref, note, item);
@@ -391,6 +409,7 @@ class BookNotesList extends ConsumerWidget {
     BookNote bookNote,
     int? count,
     DateTime? latest,
+    BookNote? previewPost,
   ) {
     final notifier = ref.read(bookNotesControllerProvider(book).notifier);
     final regionAnchor =
@@ -411,7 +430,7 @@ class BookNotesList extends ConsumerWidget {
     }
 
     return BookNoteTile(
-      note: bookNote,
+      note: previewPost ?? bookNote,
       layout: layout,
       posts: bookNote.isThought ? count : null,
       activity: bookNote.isThought ? latest : bookNote.updateTime,
@@ -427,7 +446,8 @@ class BookNotesList extends ConsumerWidget {
         if (state.isSelecting) {
           notifier.toggleSelection(bookNote);
         } else if (bookNote.isThought) {
-          await openNoteDiscussion(context, book, bookNote);
+          await openNoteDiscussion(context, book, previewPost ?? bookNote,
+              reveal: true);
           if (context.mounted) await notifier.refresh();
         } else {
           openSource();

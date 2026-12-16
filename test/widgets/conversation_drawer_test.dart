@@ -38,6 +38,7 @@ AiChatHistoryEntry _entry(
       serviceId: 'offline',
       model: 'model',
       generatedTitle: title ?? id,
+      sentAt: {0: DateTime(2026, 1, 1, 18, 43).millisecondsSinceEpoch},
       messages: [
         ChatMessage.humanText('Question'),
         ChatMessage.ai(answer ?? 'Reply'),
@@ -219,7 +220,11 @@ void main() {
     final question = tester.getRect(find.text('Question'));
     final pencil =
         tester.getRect(find.widgetWithIcon(IconButton, Icons.edit_outlined));
-    expect(pencil.right, closeTo(question.right, 1));
+    final bubble = tester.getRect(find.byKey(const ValueKey('user-bubble-0')));
+    expect(bubble.width, lessThan(question.width + 40));
+    expect(pencil.right, closeTo(bubble.right, 1));
+    expect(pencil.top, greaterThanOrEqualTo(bubble.bottom - 3));
+    expect(find.text('18:43'), findsOneWidget);
     expect(pencil.top, greaterThanOrEqualTo(question.bottom));
     await tester.tap(edit);
     await tester.pumpAndSettle();

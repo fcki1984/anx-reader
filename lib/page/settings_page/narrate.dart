@@ -1,6 +1,5 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/page/settings_page/reading_cache.dart';
 import 'package:anx_reader/providers/tts_providers.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
 import 'package:anx_reader/service/tts/online_tts.dart';
@@ -352,7 +351,6 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
         SettingsSection(
           title: Text(L10n.of(context).settingsNarrateTtsService),
           tiles: [
-            const ReadingCacheTile(),
             SettingsTile.switchTile(
                 title: Text(L10n.of(context).allowMixing),
                 description: Text(L10n.of(context).enableMixTip),

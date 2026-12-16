@@ -109,6 +109,7 @@ class AiChatHistoryEntry {
     this.attachmentHashes = const {},
     this.evidence = const {},
     this.usage = const {},
+    this.sentAt = const {},
   });
 
   final String id;
@@ -171,6 +172,9 @@ class AiChatHistoryEntry {
   /// Provider usage keyed by transcript message index (assistant messages only).
   final Map<int, AiMessageUsage> usage;
 
+  /// User message send times in epoch milliseconds. Leave legacy gaps blank.
+  final Map<int, int> sentAt;
+
   AiMessageUsage? usageForMessage(int index) => usage[index];
 
   AiChatHistoryEntry copyWith({
@@ -194,6 +198,7 @@ class AiChatHistoryEntry {
     Map<int, String>? attachmentHashes,
     Map<int, BookEvidence>? evidence,
     Map<int, AiMessageUsage>? usage,
+    Map<int, int>? sentAt,
   }) {
     return AiChatHistoryEntry(
       id: id,
@@ -217,6 +222,7 @@ class AiChatHistoryEntry {
       attachmentHashes: attachmentHashes ?? this.attachmentHashes,
       evidence: evidence ?? this.evidence,
       usage: usage ?? this.usage,
+      sentAt: sentAt ?? this.sentAt,
       bookTitle: bookTitle ?? this.bookTitle,
       customTitle: clearCustomTitle ? null : (customTitle ?? this.customTitle),
     );
@@ -259,6 +265,8 @@ class AiChatHistoryEntry {
           for (final pair in evidence.entries)
             pair.key.toString(): pair.value.toJson(),
         },
+      if (sentAt.isNotEmpty)
+        'sentAt': {for (final e in sentAt.entries) e.key.toString(): e.value},
       if (usage.isNotEmpty)
         'usage': {
           for (final pair in usage.entries)
@@ -366,6 +374,22 @@ class AiChatHistoryEntry {
         }
       }
     }
+    final sentAt = <int, int>{};
+    if (json['sentAt'] is Map) {
+      for (final item in (json['sentAt'] as Map).entries) {
+        final index = int.tryParse(item.key.toString());
+        final value = item.value;
+        if (index != null &&
+            index >= 0 &&
+            index < messages.length &&
+            messages[index] is HumanChatMessage &&
+            value is int &&
+            value > 0 &&
+            value <= 8640000000000000) {
+          sentAt[index] = value;
+        }
+      }
+    }
     if (json['usage'] is Map) {
       for (final pair in (json['usage'] as Map).entries) {
         final index = int.tryParse(pair.key.toString());
@@ -410,6 +434,7 @@ class AiChatHistoryEntry {
       attachmentHashes: attachments,
       evidence: evidence,
       usage: usage,
+      sentAt: sentAt,
       bookTitle:
           (rawBookTitle == null || rawBookTitle.isEmpty) ? null : rawBookTitle,
       customTitle: (rawCustomTitle == null || rawCustomTitle.isEmpty)

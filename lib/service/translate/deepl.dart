@@ -1,7 +1,6 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/lang_list.dart';
-import 'package:anx_reader/main.dart';
 import 'package:anx_reader/service/config/config_item.dart';
 import 'package:anx_reader/service/translate/index.dart';
 import 'package:dio/dio.dart';
@@ -85,7 +84,7 @@ class DeepLTranslateProvider extends ApiTranslateProvider {
       ConfigItem(
         key: 'api_key',
         label: 'DeepL API Key',
-        description: L10n.of(navigatorKey.currentContext!).deeplKeyTip,
+        description: L10n.of(context).deeplKeyTip,
         type: ConfigItemType.password,
         defaultValue: '',
       ),

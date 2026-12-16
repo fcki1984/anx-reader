@@ -124,10 +124,8 @@ class BookNoteTile extends StatelessWidget {
         Color(int.tryParse('0xff${note.color}') ?? colors.primary.toARGB32());
     final comment = note.readerNote?.trim() ?? '';
     final isMark = !note.isThought && note.type != 'bookmark';
-    final label = [
-      if (note.isAiThought) L10n.of(context).thoughtAI,
-      if (comment.isNotEmpty) comment
-    ].join(' · ');
+    final t = L10n.of(context);
+    final author = note.isAiThought ? t.thoughtAI : t.readerSelf;
     final textStyle = theme.textTheme.bodyLarge!.copyWith(
         color: colors.onSurface,
         height: journal ? 1.8 : 1.55,
@@ -136,9 +134,9 @@ class BookNoteTile extends StatelessWidget {
         fontWeight: journal ? FontWeight.normal : FontWeight.w500);
     final radius = BorderRadius.circular(card ? 16 : 0);
     final source = Text(note.content,
-        maxLines: compact ? (label.isEmpty ? 3 : 1) : 5,
+        maxLines: comment.isNotEmpty ? (compact ? 1 : 2) : (compact ? 3 : 5),
         overflow: TextOverflow.ellipsis,
-        style: label.isEmpty
+        style: comment.isEmpty
             ? textStyle.copyWith(
                 backgroundColor: isMark && note.type != 'underline'
                     ? ink.withValues(alpha: .21)
@@ -148,15 +146,31 @@ class BookNoteTile extends StatelessWidget {
                 decorationColor: ink,
                 decorationThickness: 2)
             : theme.textTheme.bodyMedium!.copyWith(
-                fontSize: compact ? 14 : 15,
+                fontSize: compact ? 13 : 14,
                 height: 1.55,
                 color: colors.onSurfaceVariant));
     final body =
         Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      if (label.isNotEmpty) ...[
-        Text(label,
-            style: textStyle,
-            maxLines: journal ? null : (compact ? 2 : 5),
+      if (comment.isNotEmpty) ...[
+        Row(children: [
+          Icon(
+              note.isAiThought
+                  ? Icons.auto_awesome_outlined
+                  : Icons.person_outline,
+              size: 16,
+              color: colors.primary),
+          const SizedBox(width: 5),
+          Flexible(
+              child: Text(author,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                      color: colors.primary, fontWeight: FontWeight.w600))),
+        ]),
+        SizedBox(height: compact ? 3 : 6),
+        Text(comment,
+            style: textStyle.copyWith(
+                fontSize: compact ? 16 : 18,
+                fontWeight: journal ? FontWeight.w500 : FontWeight.w600),
+            maxLines: journal ? null : (compact ? 3 : 6),
             overflow: journal ? null : TextOverflow.ellipsis),
         SizedBox(height: compact ? 4 : 9),
         Container(
@@ -186,8 +200,7 @@ class BookNoteTile extends StatelessWidget {
                 child: Text(bookTitle!,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: meta.copyWith(
-                        color: colors.primary, fontWeight: FontWeight.w600)))),
+                    style: meta))),
       Row(children: [
         if (note.type == 'bookmark')
           Icon(Icons.bookmark, size: 15, color: colors.primary),

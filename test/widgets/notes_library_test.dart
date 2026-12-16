@@ -86,7 +86,8 @@ void main() {
       () async {
     final rows = await library.page();
     expect(rows, hasLength(3));
-    expect(rows.first.post!.id, first.id);
+    expect(rows.first.post!.id, reply.id);
+    expect((await library.page(query: '试探读者')).single.post!.id, first.id);
     expect(rows.first.entries, 3);
     expect((await library.page(query: '%')).single.post!.id, reply.id);
     expect((await library.page(query: '自由意志')).single.entries, 3);
@@ -150,6 +151,17 @@ void main() {
             home: Scaffold(body: NotesPage()))));
     await wait();
     expect(find.byType(BookNoteTile), findsNWidgets(3));
+    void checkReply() {
+      expect(find.text('AI 回复'), findsOneWidget);
+      final replyText = t.widget<Text>(find.text(reply.readerNote!));
+      final quote = t.widgetList<Text>(find.text(reply.content)).first;
+      expect(replyText.style!.fontSize, greaterThan(quote.style!.fontSize!));
+      expect(quote.maxLines, lessThanOrEqualTo(2));
+      expect(t.getTopLeft(find.text(reply.readerNote!)).dy,
+          lessThan(t.getTopLeft(find.text(reply.content).first).dy));
+    }
+
+    checkReply();
     await t.enterText(find.byType(TextField), '自由意志');
     await wait();
     expect(find.textContaining('自由意志'), findsWidgets);
@@ -177,6 +189,7 @@ void main() {
       expect(t.widget<BookNoteTile>(find.byType(BookNoteTile).first).layout,
           entry.value);
       expect(Prefs().noteLayout, entry.value);
+      checkReply();
     }
     await t.binding.setSurfaceSize(const Size(680, 300));
     await wait();
