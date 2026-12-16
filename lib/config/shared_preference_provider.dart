@@ -48,6 +48,7 @@ import 'package:anx_reader/utils/get_current_language_code.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/reader_palette.dart';
 import 'package:anx_reader/widgets/reading_page/style_widget.dart';
+import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const String prefsBackupVersionKey = '__prefsBackupVersion';
@@ -67,6 +68,7 @@ bool _localOnly(String key) =>
     key.startsWith(localChatSummaryPrefix) ||
     key.startsWith(localChatBudgetPrefix) ||
     key.startsWith('localVectorCloud.') ||
+    key.startsWith('localComicFiles.') ||
     key.startsWith('localReadingImage.') ||
     key.startsWith('localBookGlossary.') ||
     key.startsWith('localTxtOutline.') ||
@@ -409,6 +411,35 @@ class Prefs extends ChangeNotifier {
 
   bool get webdavStatus {
     return prefs.getBool('webdavStatus') ?? false;
+  }
+
+  // Keep the opt-in on this device. Password rotation doesn't change accounts.
+  String? _comicFilesKey(Map<String, dynamic> config) {
+    final url = config['url'];
+    final username = config['username'];
+    if (url is! String || url.isEmpty || username is! String) return null;
+    final account = sha256.convert(utf8.encode(jsonEncode([url, username])));
+    return 'localComicFiles.$account';
+  }
+
+  String? get comicFileSyncScope {
+    if (!webdavStatus || (syncProtocol ?? 'webdav') != 'webdav') return null;
+    final key = _comicFilesKey(getSyncInfo(SyncProtocol.webdav));
+    return key != null && prefs.getBool(key) == true ? key : null;
+  }
+
+  bool get syncComicFiles => comicFileSyncScope != null;
+
+  set syncComicFiles(bool value) {
+    final key = _comicFilesKey(getSyncInfo(SyncProtocol.webdav));
+    if (key == null) return;
+    prefs.setBool(key, value);
+    notifyListeners();
+  }
+
+  bool allowsComicFilesFor(Map<String, dynamic> config) {
+    final scope = comicFileSyncScope;
+    return scope != null && scope == _comicFilesKey(config);
   }
 
   void saveClearLogWhenStart(bool status) {

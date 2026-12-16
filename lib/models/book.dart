@@ -57,6 +57,7 @@ class Book {
   }
 
   bool get isPdf => filePath.toLowerCase().endsWith('.pdf');
+  bool get isComic => filePath.toLowerCase().endsWith('.cbz');
 
   Map<String, Object?> toMap() {
     return {

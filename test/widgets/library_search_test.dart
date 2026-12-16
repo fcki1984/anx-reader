@@ -5,6 +5,8 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/search/search_page.dart';
+import 'package:anx_reader/providers/book_list.dart';
+import 'package:anx_reader/providers/search.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
 import 'package:anx_reader/dao/search_repository.dart';
 import 'package:anx_reader/service/book_index/local_index.dart';
@@ -64,6 +66,54 @@ void main() {
     testDocumentsPathOverride = null;
     testCacheDirOverride = null;
     await root.delete(recursive: true);
+  });
+
+  test(
+      'comic group changes keep positions, timestamps and book search isolated',
+      () async {
+    final volumes = <Book>[];
+    for (final n in [1, 2]) {
+      final id = await bookDao.save(Book.mock().copyWith(
+          id: -1,
+          title: 'Liberty $n',
+          filePath: 'issue$n.cbz',
+          groupId: 0,
+          lastReadPosition: 'cbz:1:12:40:0',
+          readingPercentage: .3));
+      volumes.add(await bookDao.selectBookById(id));
+    }
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    container.listen(bookListProvider, (_, __) {});
+    await container.read(bookListProvider.future);
+    final shelf = container.read(bookListProvider.notifier);
+    await shelf.groupComics([volumes.first], name: 'Series');
+    final first = await bookDao.selectBookById(volumes.first.id);
+    expect(first.groupId, isPositive);
+    expect(first.updateTime, volumes.first.updateTime);
+    expect(first.lastReadPosition, volumes.first.lastReadPosition);
+    await shelf.groupComics([volumes.last], target: first.groupId);
+    final second = await bookDao.selectBookById(volumes.last.id);
+    expect(second.groupId, first.groupId);
+    expect(
+        shelf.groupBooks(
+            [first, second, a.copyWith(groupId: first.groupId)]).length,
+        2);
+    await expectLater(
+        shelf.groupComics([a], target: first.groupId), throwsArgumentError);
+    await expectLater(
+        shelf.groupComics([first, volumes.last], target: 0), throwsStateError);
+    expect((await bookDao.selectBookById(first.id)).groupId, first.groupId);
+    await shelf.groupComics([first, second], target: 0);
+    expect((await bookDao.selectBookById(first.id)).groupId, 0);
+
+    container.read(searchQueryProvider.notifier).state = 'Liberty';
+    final results = await container.read(searchResultProvider.future);
+    expect(results.books.single.id, a.id);
+    final job = LibrarySearch('Freedom');
+    await job.run(() {});
+    expect(job.done, 2);
+    expect(job.skipped, isEmpty);
   });
 
   test('shelf search limits matches to the selected field', () async {

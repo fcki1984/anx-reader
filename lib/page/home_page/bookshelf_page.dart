@@ -98,6 +98,12 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
     final selectedTags = ref.watch(tagSelectionProvider);
     final tagsAsync = ref.watch(tagListProvider);
 
+    final shelf = ref.watch(bookListProvider);
+    final allBooks = ref.read(bookListProvider.notifier).library;
+    final comicCount = allBooks.where((b) => b.isComic).length;
+    final bookCount = allBooks.length - comicCount;
+    final selected = ref.watch(comicsShelfProvider);
+    final comics = comicCount > 0 && (selected ?? bookCount == 0);
     final prefs = context.watch<Prefs>();
     final list = prefs.bookshelfListView;
     final filtered =
@@ -105,14 +111,20 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
     final l10n = L10n.of(context);
     final colors = Theme.of(context).colorScheme;
 
+    final searchLabel = comics ? l10n.shelfComicSearch : l10n.librarySearch;
     void search() {
       Navigator.of(context)
-          .push(MaterialPageRoute(builder: (_) => const SearchPage()));
+          .push(MaterialPageRoute(builder: (_) => SearchPage(comics: comics)));
     }
 
     void resetScroll() {
       if (_scrollController.hasClients) _scrollController.jumpTo(0);
     }
+
+    ref.listen(comicsShelfProvider, (_, next) {
+      resetScroll();
+      setState(() => _filtersExpanded = false);
+    });
 
     Widget sortMenu({bool label = false}) {
       return PopupMenuButton<Object>(
@@ -391,7 +403,10 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
       );
     }
 
-    Widget buildShelf(List<List<Book>> groups) {
+    Widget buildShelf(List<List<Book>> allGroups) {
+      final groups = comicCount == 0
+          ? allGroups
+          : allGroups.where((group) => group.first.isComic == comics).toList();
       final showResume = !list &&
           !filtered &&
           prefs.sortField == SortFieldEnum.lastReadTime &&
@@ -400,9 +415,11 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
       // latest one when a fresh import is in the same folder.
       final recent = showResume
           ? groups.expand((group) => group).fold<Book?>(null, (latest, book) {
-              if (book.readingPercentage >= .98 ||
-                  (book.lastReadPosition.isEmpty &&
-                      book.readingPercentage <= 0)) {
+              if (book.isComic
+                  ? shelfStatus(book) != ReadingStatusFilter.reading
+                  : book.readingPercentage >= .98 ||
+                      (book.lastReadPosition.isEmpty &&
+                          book.readingPercentage <= 0)) {
                 return latest;
               }
               return latest == null ||
@@ -415,7 +432,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
           ? groups
           : groups
               .where(
-                (group) => group.length > 1 || group.first.id != recent.id,
+                (group) => isShelfFolder(group) || group.first.id != recent.id,
               )
               .toList();
       final showFilters = list || filtered || _filtersExpanded;
@@ -448,8 +465,8 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                     alignment: AlignmentDirectional.centerStart,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 680),
-                      child: groups
-                              .any((g) => g.length > 1 && g.contains(recent))
+                      child: groups.any(
+                              (g) => isShelfFolder(g) && g.contains(recent))
                           ? BookItem(book: recent, layout: BookLayout.resume)
                           : BookFolder(
                               books: [recent], layout: BookLayout.resume),
@@ -464,9 +481,13 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                   child: Row(children: [
                     Expanded(
                         child: Text(
-                            recent == null
-                                ? l10n.books
-                                : l10n.bookshelfOtherBooks,
+                            comics
+                                ? recent == null
+                                    ? l10n.shelfComics
+                                    : l10n.shelfOtherComics
+                                : recent == null
+                                    ? l10n.books
+                                    : l10n.bookshelfOtherBooks,
                             style: Theme.of(context)
                                 .textTheme
                                 .titleMedium
@@ -561,11 +582,11 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
       });
     }
 
-    final buildBookshelfBody = ref.watch(bookListProvider).when(
-          data: buildShelf,
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (error, stack) => Center(child: Text(error.toString())),
-        );
+    final buildBookshelfBody = shelf.when(
+      data: buildShelf,
+      loading: () => const Center(child: CircularProgressIndicator()),
+      error: (error, stack) => Center(child: Text(error.toString())),
+    );
 
     final body = DropTarget(
       onDragDone: (detail) async {
@@ -635,7 +656,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                 size: AnxUi.toolbarIcon, color: colors.onSurfaceVariant),
             const SizedBox(width: 10),
             Expanded(
-                child: Text(l10n.librarySearch,
+                child: Text(searchLabel,
                     style:
                         TextStyle(fontSize: 14, color: colors.onSurfaceVariant),
                     maxLines: 1,
@@ -680,7 +701,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                 if (!wide && !list)
                   IconButton(
                       icon: const Icon(Icons.search),
-                      tooltip: l10n.librarySearch,
+                      tooltip: searchLabel,
                       onPressed: search),
                 IconButton(
                   icon: Icon(list
@@ -704,6 +725,12 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
               top: false,
               bottom: false,
               child: Column(children: [
+                if (comicCount > 0)
+                  _ShelfTabs(
+                    comics: comics,
+                    count: comics ? comicCount : bookCount,
+                    onSelect: ref.read(bookListProvider.notifier).selectShelf,
+                  ),
                 if (!wide && list)
                   Padding(
                       padding: const EdgeInsets.symmetric(
@@ -715,6 +742,84 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
           );
         }),
       ),
+    );
+  }
+}
+
+class _ShelfTabs extends StatelessWidget {
+  const _ShelfTabs({
+    required this.comics,
+    required this.count,
+    required this.onSelect,
+  });
+
+  final bool comics;
+  final int count;
+  final ValueChanged<bool> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    Widget tab(bool comic, String title) {
+      final selected = comic == comics;
+      return Semantics(
+        selected: selected,
+        child: TextButton(
+          key: ValueKey(comic ? 'shelf-comics' : 'shelf-books'),
+          onPressed: () {
+            if (!selected) onSelect(comic);
+          },
+          style: TextButton.styleFrom(
+            shape: const RoundedRectangleBorder(),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            foregroundColor:
+                selected ? colors.primary : colors.onSurfaceVariant,
+            textStyle: theme.textTheme.bodyLarge?.copyWith(
+                fontWeight: selected ? FontWeight.w600 : FontWeight.normal),
+          ),
+          child: Stack(alignment: Alignment.bottomCenter, children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+            if (selected)
+              Container(
+                  height: 3,
+                  width: 28,
+                  decoration: BoxDecoration(
+                      color: colors.primary,
+                      borderRadius: BorderRadius.circular(2))),
+          ]),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: colors.outlineVariant)),
+      ),
+      child: Row(children: [
+        Expanded(
+            flex: 2,
+            child: Row(children: [
+              Flexible(child: tab(false, l.books)),
+              const SizedBox(width: 8),
+              Flexible(child: tab(true, l.shelfComics)),
+            ])),
+        Flexible(
+            child: Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: Text(
+                    comics
+                        ? l.shelfComicCount(count)
+                        : l.bookSyncStatusBooksCount(count),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall))),
+      ]),
     );
   }
 }

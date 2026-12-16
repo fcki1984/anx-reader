@@ -260,9 +260,10 @@ class WebdavClient extends SyncClientBase {
   @override
   Future<Uint8List?> readBytes(String remotePath) async {
     final encodedPath = _safeEncodePath(remotePath);
-    return _retryTransient(() async {
+    final comic = SyncClientBase.isComicTransfer(remotePath);
+    return _retryFileTransfer(comic, (token) async {
       try {
-        final bytes = await _client.read(encodedPath);
+        final bytes = await _client.read(encodedPath, cancelToken: token);
         return Uint8List.fromList(bytes);
       } on DioException catch (e) {
         if (e.response?.statusCode == 404) {
@@ -283,20 +284,21 @@ class WebdavClient extends SyncClientBase {
   }) async {
     final encodedPath = _safeEncodePath(remotePath);
     final normalizedEtag = ifMatchEtag?.trim();
+    final comic = SyncClientBase.isComicTransfer(remotePath);
     Map<String, String>? headers;
-    if (ifNoneMatchAny) {
+    if (ifNoneMatchAny || (comic && (normalizedEtag ?? '').isEmpty)) {
       headers = const {'If-None-Match': '*'};
     } else if (normalizedEtag != null && normalizedEtag.isNotEmpty) {
       headers = {'If-Match': normalizedEtag};
     }
 
-    return _retryTransient(() async {
+    return _retryFileTransfer(comic, (token) async {
       try {
         final meta = await _client.write(
           encodedPath,
           data,
           headers: headers,
-          cancelToken: cancelToken,
+          cancelToken: token,
         );
         return RemoteTransferMetadata(eTag: meta.eTag, mTime: meta.mTime);
       } on DioException catch (e) {
@@ -305,7 +307,7 @@ class WebdavClient extends SyncClientBase {
         }
         rethrow;
       }
-    });
+    }, cancelToken);
   }
 
   @override
@@ -330,6 +332,32 @@ class WebdavClient extends SyncClientBase {
     }
   }
 
+  Future<T> _retryFileTransfer<T>(
+    bool comic,
+    Future<T> Function(CancelToken?) action, [
+    CancelToken? cancelToken,
+  ]) async {
+    if (!comic) return _retryTransient(() => action(cancelToken));
+    final token = cancelToken ?? CancelToken();
+    final prefs = Prefs();
+    void checkPermission() {
+      if (!prefs.allowsComicFilesFor(_config)) {
+        token.cancel('Comic file sync disabled');
+      }
+    }
+
+    prefs.addListener(checkPermission);
+    try {
+      return await _retryTransient(() {
+        checkPermission();
+        if (token.isCancelled) throw token.cancelError!;
+        return action(token);
+      });
+    } finally {
+      prefs.removeListener(checkPermission);
+    }
+  }
+
   @override
   Future<RemoteTransferMetadata?> uploadFile(
     String localPath,
@@ -341,7 +369,10 @@ class WebdavClient extends SyncClientBase {
     CancelToken? cancelToken,
   }) async {
     final encodedPath = _safeEncodePath(remotePath);
+    final comic = SyncClientBase.isComicTransfer(remotePath, localPath);
     final normalizedEtag = ifMatchEtag?.trim();
+    // The remote listing can be stale. Never pre-delete an existing comic.
+    if (comic && (normalizedEtag ?? '').isEmpty) ifNoneMatchAny = true;
     final isConditionalWrite =
         ifNoneMatchAny || (normalizedEtag != null && normalizedEtag.isNotEmpty);
 
@@ -362,14 +393,14 @@ class WebdavClient extends SyncClientBase {
       headers = {'If-Match': normalizedEtag};
     }
 
-    return _retryTransient(() async {
+    return _retryFileTransfer(comic, (token) async {
       try {
         final meta = await _client.writeFromFile(
           localPath,
           encodedPath,
           headers: headers,
           onProgress: onProgress,
-          cancelToken: cancelToken,
+          cancelToken: token,
         );
         return RemoteTransferMetadata(eTag: meta.eTag, mTime: meta.mTime);
       } on DioException catch (e) {
@@ -378,7 +409,7 @@ class WebdavClient extends SyncClientBase {
         }
         rethrow;
       }
-    });
+    }, cancelToken);
   }
 
   @override
@@ -387,11 +418,13 @@ class WebdavClient extends SyncClientBase {
     String localPath, {
     void Function(int received, int total)? onProgress,
   }) async {
-    return _retryTransient(() async {
+    final comic = SyncClientBase.isComicTransfer(remotePath, localPath);
+    return _retryFileTransfer(comic, (token) async {
       final meta = await _client.read2File(
         _safeEncodePath(remotePath),
         localPath,
         onProgress: onProgress,
+        cancelToken: token,
       );
       return RemoteTransferMetadata(eTag: meta.eTag, mTime: meta.mTime);
     });

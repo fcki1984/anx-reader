@@ -7,6 +7,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
+import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/models/font_model.dart';
 import 'package:anx_reader/models/remote_file.dart';
@@ -305,7 +306,8 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
   String get protocolName => 'FakeWebDAV';
 
   @override
-  Map<String, dynamic> get config => const {'url': 'http://fake.local/webdav'};
+  Map<String, dynamic> get config =>
+      const {'url': 'http://fake.local/webdav', 'username': 'reader'};
 
   @override
   void updateConfig(Map<String, dynamic> newConfig) {}
@@ -1958,6 +1960,136 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         await metaA.close();
         await metaB.close();
       }
+    });
+
+    test('CBZ metadata reaches a cached peer while file transfers require opt-in', () async {
+      await DBHelper.close();
+      final db = await DBHelper().initDB();
+      final peer = await _openTempAnxDb(p.join(tempRoot.path, 'peer.db'));
+      final meta = SyncMetaStore(
+        dbPathOverride: p.join(tempRoot.path, 'peer-meta.db'),
+      );
+      addTearDown(peer.close);
+      addTearDown(meta.close);
+      final comicId = await _insertBookRow(
+        db,
+        title: 'Comic',
+        filePath: 'file/story.CBZ',
+        md5: 'comic-md5',
+        position: 'page-4',
+        percentage: .4,
+      );
+      final epubId = await _insertBookRow(
+        db,
+        title: 'Text',
+        filePath: 'file/text.epub',
+        md5: 'epub-md5',
+      );
+      final comic = await bookDao.selectBookById(comicId);
+      final file = File(getBasePath(comic.filePath));
+      file.parent.createSync(recursive: true);
+      await file.writeAsBytes([1, 2]);
+      final epub = File(getBasePath('file/text.epub'));
+      await epub.writeAsBytes([3, 4]);
+      const path = 'anx/data/file/story.CBZ';
+      final prefs = Prefs();
+      prefs.setSyncInfo(SyncProtocol.webdav, server.config);
+      prefs.saveWebdavStatus(true);
+      prefs.autoSync = true;
+      prefs.syncV2Enabled = true;
+      prefs.syncCalibreBridgeEnabled = false;
+      prefs.syncCompletedToast = false;
+      SyncClientFactory.setClientForTesting(server);
+      final sync = container.read(syncProvider.notifier);
+      sync.resetSyncCoordinationForTesting();
+      addTearDown(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await sync.closeSyncV2StoreForTesting();
+        container.invalidate(syncStatusProvider);
+      });
+      Future<void> run(SyncTrigger trigger) =>
+          sync.syncData(SyncDirection.both, null, trigger: trigger);
+      Future<void> checkPeer(String position) async {
+        final result = await SyncV2Engine(metaStore: meta).runMetadataSync(
+          client: server,
+          localDb: peer,
+          options: const SyncV2Options(
+            enableCalibreBridge: false,
+            computeMissingMd5: false,
+          ),
+        );
+        expect(result.success, isTrue);
+        final row = (await peer.query(
+          'tb_books',
+          where: "title = 'Comic'",
+        )).single;
+        expect(row['file_path'], comic.filePath);
+        expect(row['last_read_position'], position);
+      }
+
+      await run(SyncTrigger.auto);
+      expect(sync.lastSyncError, isNull);
+      expect(server.files, isNot(contains(path)));
+      expect(server.files['anx/data/file/text.epub'], [3, 4]);
+      await checkPeer('page-4');
+      await db.update(
+        'tb_books',
+        {
+          'last_read_position': 'page-6',
+          'reading_percentage': .6,
+          'update_time': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ?',
+        whereArgs: [comicId],
+      );
+      SyncDirtyTracker.instance.markCoreDirty();
+      server.offline = true;
+      await run(SyncTrigger.manual);
+      server.offline = false;
+      await run(SyncTrigger.manual);
+      await checkPeer('page-6');
+      expect(server.files, isNot(contains(path)));
+      await sync.releaseBook(comic);
+      expect(await file.readAsBytes(), [1, 2]);
+      expect(server.files, isNot(contains(path)));
+
+      // No new metadata changes. Opting in must bypass the auto-sync cooldown.
+      prefs.syncComicFiles = true;
+      server.failWrites.add('/story.CBZ');
+      await run(SyncTrigger.auto);
+      expect(sync.lastSyncV2Result?.success, isFalse);
+      prefs.syncComicFiles = false;
+      server.failWrites.clear();
+      await run(SyncTrigger.manual);
+      expect(server.files, isNot(contains(path)));
+      prefs.syncComicFiles = true;
+      await run(SyncTrigger.auto);
+      expect(server.files[path], [1, 2]);
+
+      // Keep both copies when disabling, regardless of cached sync status.
+      prefs.syncComicFiles = false;
+      prefs.syncV2Enabled = false;
+      server.files[path] = Uint8List.fromList([8, 9]);
+      await sync.syncFiles();
+      await sync.releaseBook(comic);
+      expect(await file.readAsBytes(), [1, 2]);
+      expect(server.files[path], [8, 9]);
+      await file.delete();
+      await epub.delete();
+      container.invalidate(syncStatusProvider);
+      expect(await sync.downloadBook(comic), isFalse);
+      await sync.downloadMultipleBooks([comicId, epubId]);
+      expect(await file.exists(), isFalse);
+      expect(await epub.readAsBytes(), [3, 4]);
+      expect(server.files[path], [8, 9]);
+      prefs.syncComicFiles = true;
+      expect(await sync.downloadBook(comic), isTrue);
+      expect(await file.readAsBytes(), [8, 9]);
+      await server.remove(path);
+      prefs.syncComicFiles = false;
+      await sync.syncFiles();
+      expect(server.files, isNot(contains(path)));
+      expect(await file.readAsBytes(), [8, 9]);
     });
 
     test(

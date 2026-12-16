@@ -14,6 +14,8 @@ class ContinueReadingCard extends StatelessWidget {
     required this.progress,
     required this.local,
     required this.downloading,
+    this.comic = false,
+    this.canDownload = true,
   });
 
   final Widget cover;
@@ -22,6 +24,8 @@ class ContinueReadingCard extends StatelessWidget {
   final String progress;
   final bool local;
   final bool downloading;
+  final bool comic;
+  final bool canDownload;
 
   @override
   Widget build(BuildContext context) {
@@ -51,7 +55,10 @@ class ContinueReadingCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(l10n.bookshelfFilterReading,
+                Text(
+                    comic
+                        ? l10n.shelfComicReading
+                        : l10n.bookshelfFilterReading,
                     style: TextStyle(
                         color: foreground,
                         fontSize: 12,
@@ -67,7 +74,7 @@ class ContinueReadingCard extends StatelessWidget {
                         color: foreground,
                         fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
-                DefaultTextStyle(
+                DefaultTextStyle.merge(
                   style:
                       TextStyle(color: foreground, fontSize: 14, height: 1.45),
                   child: Wrap(spacing: 8, children: [
@@ -90,7 +97,9 @@ class ContinueReadingCard extends StatelessWidget {
                               ? Icons.downloading
                               : local
                                   ? Icons.menu_book_outlined
-                                  : Icons.file_download_outlined,
+                                  : canDownload
+                                      ? Icons.file_download_outlined
+                                      : Icons.cloud_off_outlined,
                           size: AnxUi.auxiliaryIcon,
                           color: colors.onPrimary),
                       const SizedBox(width: 8),
@@ -99,8 +108,12 @@ class ContinueReadingCard extends StatelessWidget {
                               downloading
                                   ? l10n.commonDownloading
                                   : local
-                                      ? l10n.bookshelfContinue
-                                      : l10n.bookshelfDownload,
+                                      ? comic
+                                          ? l10n.shelfComicContinue
+                                          : l10n.bookshelfContinue
+                                      : canDownload
+                                          ? l10n.bookshelfDownload
+                                          : l10n.shelfComicNotLocal,
                               style: TextStyle(
                                   color: colors.onPrimary,
                                   fontSize: 14,

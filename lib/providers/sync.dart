@@ -76,7 +76,7 @@ class Sync extends _$Sync {
   // Sync v2 metadata store & runtime diagnostics
   SyncMetaStore _metaStore = SyncMetaStore();
   DateTime? _lastAutoV2SyncAt;
-  bool _hasCompletedInitialFileSyncThisSession = false;
+  String? _lastFileSyncScope;
   String? _lastSyncError;
   SyncV2RunResult? _lastSyncV2Result;
 
@@ -113,7 +113,7 @@ class Sync extends _$Sync {
     _activeStandaloneFileTransfers = 0;
     _lastDeterminedDbPrecondition = null;
     _lastAutoV2SyncAt = null;
-    _hasCompletedInitialFileSyncThisSession = false;
+    _lastFileSyncScope = null;
     _lastSyncError = null;
     _lastSyncV2Result = null;
     testDirectionConflictHandler = null;
@@ -167,7 +167,7 @@ class Sync extends _$Sync {
     ref.invalidate(syncV2HistoryProvider);
     await BookMemory.instance.resetSyncState();
     _lastAutoV2SyncAt = null;
-    _hasCompletedInitialFileSyncThisSession = false;
+    _lastFileSyncScope = null;
     _lastSyncError = null;
     _lastSyncV2Result = null;
     SyncDirtyTracker.instance.markCoreDirty();
@@ -768,7 +768,11 @@ class Sync extends _$Sync {
 
     // Auto-sync cooldown: skip redundant remote polling within 20s when nothing
     // changed locally.
-    final hasLocalWork = SyncDirtyTracker.instance.hasUnsyncedChanges ||
+    // A cached metadata-only run must not suppress the first opted-in upload.
+    final fileScope = Prefs().comicFileSyncScope ?? '';
+    final hasLocalWork = (_lastFileSyncScope != null &&
+            _lastFileSyncScope != fileScope) ||
+        SyncDirtyTracker.instance.hasUnsyncedChanges ||
         PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit;
     if (trigger == SyncTrigger.auto &&
         !forceCalibreRead &&
@@ -889,7 +893,7 @@ class Sync extends _$Sync {
       }
 
       final shouldSyncBinaries = forceFileSync ||
-          !_hasCompletedInitialFileSyncThisSession ||
+          _lastFileSyncScope != fileScope ||
           previous?.modules[SyncV2Module.files] == SyncV2Status.failed ||
           result.localDbUpdated ||
           result.calibreBridgeImported > 0 ||
@@ -901,7 +905,7 @@ class Sync extends _$Sync {
           onUpload: () => uploaded.add(SyncV2Module.files),
           onDownload: () => applied.add(SyncV2Module.files),
         );
-        _hasCompletedInitialFileSyncThisSession = true;
+        _lastFileSyncScope = fileScope;
         modules[SyncV2Module.files] = SyncV2Status.completed;
       }
       // Optional, independently recoverable cache. Never mark the library
@@ -1042,6 +1046,7 @@ class Sync extends _$Sync {
 
     // Sync cover files
     for (var file in currentCover) {
+      if (!_canSyncFile(file)) continue;
       if (!remoteCoversName.contains(file) && localCovers.contains(file)) {
         await uploadFile(getBasePath(file), 'anx/data/$file');
         onUpload?.call();
@@ -1055,6 +1060,7 @@ class Sync extends _$Sync {
 
     // Sync book files
     for (var file in currentBooks) {
+      if (!_canSyncFile(file)) continue;
       if (!remoteBooksName.contains(file) && localBooks.contains(file)) {
         await uploadFile(getBasePath(file), 'anx/data/$file');
         onUpload?.call();
@@ -1084,7 +1090,7 @@ class Sync extends _$Sync {
         ...(await bookDao.getCurrentCover()),
       };
       for (final relPath in explicitlyDeletedPaths) {
-        if (freshActivePaths.contains(relPath)) continue;
+        if (freshActivePaths.contains(relPath) || !_canSyncFile(relPath)) continue;
         final localFile = io.File(getBasePath(relPath));
         if (!localFile.existsSync()) continue;
         try {
@@ -1323,6 +1329,21 @@ class Sync extends _$Sync {
     }
   }
 
+  bool _canSyncFile(String path, [String? otherPath]) {
+    if (!SyncClientBase.isComicTransfer(path, otherPath)) return true;
+    final client = _syncClient;
+    return client != null && Prefs().allowsComicFilesFor(client.config);
+  }
+
+  bool _canTransferBook(Book book) {
+    if (_canSyncFile(book.filePath)) return true;
+    final context = navigatorKey.currentContext;
+    if (context != null && context.mounted) {
+      AnxToast.show(L10n.of(context).syncComicFilesDisabled);
+    }
+    return false;
+  }
+
   Future<RemoteTransferMetadata?> uploadFile(
     String localPath,
     String remotePath, [
@@ -1330,6 +1351,9 @@ class Sync extends _$Sync {
     String? ifMatchEtag,
     bool ifNoneMatchAny = false,
   ]) async {
+    if (!_canSyncFile(remotePath, localPath)) {
+      throw StateError('Comic file sync disabled');
+    }
     final isStandalone = !_syncInFlight;
     if (isStandalone) {
       _activeStandaloneFileTransfers++;
@@ -1350,7 +1374,9 @@ class Sync extends _$Sync {
             remotePath,
             replace: replace,
             ifMatchEtag: ifMatchEtag,
-            ifNoneMatchAny: ifNoneMatchAny,
+            ifNoneMatchAny: ifNoneMatchAny ||
+                ((ifMatchEtag ?? '').trim().isEmpty &&
+                    SyncClientBase.isComicTransfer(remotePath, localPath)),
             onProgress: (sent, total) {
               changeState(state.copyWith(
                 isSyncing: true,
@@ -1375,6 +1401,9 @@ class Sync extends _$Sync {
   }
 
   Future<void> downloadFile(String remotePath, String localPath) async {
+    if (!_canSyncFile(remotePath, localPath)) {
+      throw StateError('Comic file sync disabled');
+    }
     final isStandalone = !_syncInFlight;
     if (isStandalone) {
       _activeStandaloneFileTransfers++;
@@ -1423,6 +1452,7 @@ class Sync extends _$Sync {
   }
 
   Future<bool> downloadBook(Book book) async {
+    if (!_canTransferBook(book)) return false;
     try {
       final syncStatus = await ref.read(syncStatusProvider.future);
       if (!syncStatus.remoteOnly.contains(book.id)) {
@@ -1440,9 +1470,11 @@ class Sync extends _$Sync {
   }
 
   Future<void> releaseBook(Book book) async {
+    if (!_canTransferBook(book)) return;
     final syncStatus = await ref.read(syncStatusProvider.future);
 
     Future<void> deleteLocalBook() async {
+      if (!_canTransferBook(book)) return;
       await io.File(getBasePath(book.filePath)).delete();
       await BookIndex.instance.remove(book.id);
     }
@@ -1500,6 +1532,7 @@ class Sync extends _$Sync {
     for (final bookId in bookIds) {
       try {
         final book = await bookDao.selectBookById(bookId);
+        if (!_canSyncFile(book.filePath)) continue;
         AnxLog.info('WebDAV: Downloading book ID $bookId: ${book.title}');
         await _downloadBook(book);
         successCount++;
@@ -1509,10 +1542,16 @@ class Sync extends _$Sync {
       }
     }
 
-    AnxLog.info(L10n.of(navigatorKey.currentContext!)
-        .webdavBatchDownloadFinishedReport(successCount, failCount));
-    AnxToast.show(L10n.of(navigatorKey.currentContext!)
-        .webdavBatchDownloadFinishedReport(successCount, failCount));
+    final context = navigatorKey.currentContext;
+    if (context == null || !context.mounted) return;
+    final l10n = L10n.of(context);
+    final report = [
+      if (successCount + failCount > 0 || bookIds.isEmpty)
+        l10n.webdavBatchDownloadFinishedReport(successCount, failCount),
+      if (successCount + failCount < bookIds.length) l10n.syncComicFilesDisabled,
+    ].join('\n');
+    AnxLog.info(report);
+    AnxToast.show(report);
   }
 
   Future<void> _downloadBook(Book book) async {
@@ -1528,6 +1567,9 @@ class Sync extends _$Sync {
       await downloadFile('anx/data/${book.filePath}', partial.path);
       if (await partial.length() == 0) {
         throw const io.FileSystemException('Empty book download');
+      }
+      if (!_canSyncFile(book.filePath)) {
+        throw StateError('Comic file sync disabled');
       }
       await partial.rename(localPath);
       ref.invalidate(syncStatusProvider);

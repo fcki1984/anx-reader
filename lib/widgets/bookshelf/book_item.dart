@@ -10,6 +10,8 @@ import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/service/comic/comic_progress.dart';
+import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/service/book_player/local_book_chapter.dart';
 import 'package:anx_reader/widgets/bookshelf/book_bottom_sheet.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
@@ -65,6 +67,10 @@ class _BookItemState extends ConsumerState<BookItem> {
     final book = widget.book;
     try {
       if (!File(book.fileFullPath).existsSync()) {
+        if (book.isComic && !Prefs().syncComicFiles) {
+          AnxToast.show(L10n.of(context).syncComicFilesDisabled);
+          return;
+        }
         final downloaded =
             await ref.read(syncProvider.notifier).downloadBook(book);
         if (!downloaded ||
@@ -95,8 +101,18 @@ class _BookItemState extends ConsumerState<BookItem> {
     final book = widget.book;
     final colors = Theme.of(context).colorScheme;
     final l10n = L10n.of(context);
-    final sync =
-        Prefs().webdavStatus ? ref.watch(syncStatusProvider).valueOrNull : null;
+    final canSync =
+        Prefs().webdavStatus && (!book.isComic || Prefs().syncComicFiles);
+    final sync = canSync ? ref.watch(syncStatusProvider).valueOrNull : null;
+    final comic =
+        book.isComic ? ComicProgress.parse(book.lastReadPosition) : null;
+    final comicInfo = comic == null
+        ? null
+        : comic.total == 0
+            ? l10n.shelfComicUnread
+            : widget.layout == BookLayout.cover
+                ? l10n.shelfComicPage(comic.page)
+                : l10n.shelfComicPages(comic.page, comic.total);
     final status = switch (sync) {
       final s? when s.downloading.contains(book.id) =>
         BookSyncStatusEnum.downloading,
@@ -119,6 +135,7 @@ class _BookItemState extends ConsumerState<BookItem> {
         [book.author, format].where((s) => s.isNotEmpty).join('  ·  ');
     String? savedLocation() {
       if (widget.layout == BookLayout.cover) return null;
+      if (comicInfo != null) return comicInfo;
       if (book.isPdf) {
         final page = PdfLocator.decodePageCfi(book.lastReadPosition);
         return page == null ? null : '${l10n.readingPageCurrentPage} $page';
@@ -178,8 +195,7 @@ class _BookItemState extends ConsumerState<BookItem> {
             height: 1.4,
             color: colors.primary,
             fontWeight: FontWeight.w500));
-    final syncIcon =
-        Prefs().webdavStatus ? BookSyncStatusIcon(syncStatus: status) : null;
+    final syncIcon = canSync ? BookSyncStatusIcon(syncStatus: status) : null;
 
     Widget gridTile() => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -202,11 +218,14 @@ class _BookItemState extends ConsumerState<BookItem> {
             SizedBox(
                 height: MediaQuery.textScalerOf(context).scale(16) * 2.8,
                 child: title),
-            Row(children: [
-              Expanded(child: detail(book.author)),
-              const SizedBox(width: 3),
-              progress,
-            ]),
+            if (comicInfo != null)
+              detail(comicInfo)
+            else
+              Row(children: [
+                Expanded(child: detail(book.author)),
+                const SizedBox(width: 3),
+                progress,
+              ]),
           ],
         );
 
@@ -262,8 +281,10 @@ class _BookItemState extends ConsumerState<BookItem> {
           BookLayout.resume => ContinueReadingCard(
               cover: cover,
               title: book.title,
-              detail: location ?? author,
-              progress: percent,
+              detail: comicInfo == null ? location ?? author : '',
+              progress: comicInfo ?? percent,
+              comic: book.isComic,
+              canDownload: !book.isComic || Prefs().syncComicFiles,
               downloading: isDownloading,
               local: File(book.fileFullPath).existsSync(),
             ),

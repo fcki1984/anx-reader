@@ -1,0 +1,236 @@
+import 'dart:io';
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/page/book_player/comic/comic_images.dart';
+import 'package:anx_reader/page/book_player/comic/comic_reading_page.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:archive/archive.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  late Directory temp;
+  final events = <(int, int, double)>[];
+  final book = Book.mock().copyWith(filePath: 'book.cbz', title: 'Sea');
+  setUp(() async {
+    events.clear();
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    temp = Directory.systemTemp.createTempSync('anx_comic_reader');
+    final previous = documentPath;
+    documentPath = temp.path;
+    addTearDown(() {
+      documentPath = previous;
+      temp.deleteSync(recursive: true);
+    });
+    final archive = Archive();
+    for (var i = 1; i <= 6; i++) {
+      final bytes = i == 4
+          ? [1, 2, 3]
+          : img.encodePng(img.Image(width: 50, height: 100 + 10 * i));
+      archive.addFile(ArchiveFile.bytes('$i.png', bytes));
+    }
+    File(book.fileFullPath).writeAsBytesSync(ZipEncoder().encodeBytes(archive));
+  });
+
+  // Real archive I/O, isolates and engine image decoding run outside FakeAsync.
+  Future<void> waitFor(WidgetTester t, bool Function() ready) async {
+    for (var i = 0; i < 200 && !ready(); i++) {
+      await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await t.pump(const Duration(milliseconds: 30));
+    }
+    expect(ready(), isTrue);
+  }
+
+  Future<void> open(WidgetTester t,
+      {int page = 1, double fraction = 0, Book? volume}) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(400, 720);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      locale: const Locale('en'),
+      home: ComicReadingPage(
+        book: volume ?? book,
+        initialPage: page,
+        initialFraction: fraction,
+        onProgress: (page, total, fraction) =>
+            events.add((page, total, fraction)),
+      ),
+    ));
+    await waitFor(
+        t,
+        () =>
+            events.isNotEmpty ||
+            find.byIcon(Icons.broken_image_outlined).evaluate().isNotEmpty);
+  }
+
+  Future<void> tap(WidgetTester t, Offset position) async {
+    await t.tapAt(position);
+    await t.pump(const Duration(milliseconds: 340));
+    await t.pump();
+  }
+
+  testWidgets(
+      'immersive paged reading, reverse direction and remember per volume',
+      (t) async {
+    await open(t);
+    expect(events.last, (1, 6, 0.0));
+    expect(find.byType(Slider), findsNothing);
+    await tap(t, const Offset(375, 360));
+    await waitFor(t, () => events.last.$1 == 2);
+    await tap(t, const Offset(200, 360));
+    expect(find.textContaining('2 / 6'), findsOneWidget);
+    await t.tap(find.text('Right to left'));
+    await t.pumpAndSettle();
+    expect(
+        Directionality.of(t.element(find.byType(Slider))), TextDirection.rtl);
+    await tap(t, const Offset(20, 320));
+    await waitFor(t, () => events.last.$1 == 3);
+    await t.pumpWidget(const SizedBox());
+    events.clear();
+    await open(t, page: 2);
+    await tap(t, const Offset(20, 300));
+    await waitFor(t, () => events.last.$1 == 3);
+    await t.pumpWidget(const SizedBox());
+    events.clear();
+    await open(t, volume: book.copyWith(id: 2));
+    await tap(t, const Offset(375, 360));
+    await waitFor(t, () => events.last.$1 == 2);
+  });
+
+  testWidgets(
+      'double tap and pinch to zoom, pan stays on the page, swipe turns once',
+      (t) async {
+    await open(t, page: 2);
+    final viewer = find.byType(InteractiveViewer);
+    double scale() => t
+        .widget<InteractiveViewer>(viewer)
+        .transformationController!
+        .value
+        .getMaxScaleOnAxis();
+    Future<void> twice() async {
+      await t.tapAt(const Offset(200, 320));
+      await t.pump(const Duration(milliseconds: 60));
+      await t.tapAt(const Offset(200, 320));
+      await t.pumpAndSettle();
+    }
+
+    await twice();
+    expect(scale(), 2);
+    await t.drag(viewer, const Offset(-180, 0));
+    await t.pumpAndSettle();
+    expect(events.single.$1, 2);
+    await twice();
+    expect(scale(), 1);
+    final a = await t.startGesture(const Offset(140, 310));
+    final b = await t.startGesture(const Offset(260, 310));
+    for (var i = 0; i < 5; i++) {
+      await a.moveBy(const Offset(-15, 0));
+      await b.moveBy(const Offset(15, 0));
+      await t.pump(const Duration(milliseconds: 15));
+    }
+    await a.up();
+    await b.up();
+    await t.pumpAndSettle();
+    expect(scale(), greaterThan(1.2));
+    expect(events.single.$1, 2);
+    await twice();
+    await t.drag(viewer, const Offset(-150, 0));
+    await waitFor(t, () => events.last.$1 == 3);
+    expect(events.length, 2);
+  });
+
+  testWidgets(
+      'bad page can be skipped and slider jumps without reporting bad page',
+      (t) async {
+    await open(t, page: 4);
+    expect(events, isEmpty);
+    await t.tap(find.text('Skip page'));
+    await waitFor(t, () => events.isNotEmpty);
+    expect(events.single.$1, 5);
+    await tap(t, const Offset(200, 360));
+    final slider = find.byType(Slider);
+    await t.dragFrom(t.getCenter(slider), const Offset(-200, 0));
+    await waitFor(t, () => events.last.$1 == 1);
+    expect(events.map((e) => e.$1), [5, 1]);
+  });
+
+  testWidgets('strip tracks normalized position across rotation and reopen',
+      (t) async {
+    await open(t, page: 2);
+    await tap(t, const Offset(200, 360));
+    await t.tap(find.text('Vertical'));
+    await t.pump();
+    await tap(t, const Offset(200, 300));
+    await t.dragFrom(const Offset(200, 480), const Offset(0, -270));
+    await waitFor(t, () => events.last.$3 > 0.15);
+    await waitFor(
+        t,
+        () => find
+            .byType(CircularProgressIndicator, skipOffstage: false)
+            .evaluate()
+            .isEmpty);
+    await t.pumpAndSettle();
+    final offset = events.last.$3;
+    expect(events.last.$1, 2);
+    t.view.physicalSize = const Size(720, 400);
+    await t.pump();
+    await waitFor(
+        t,
+        () => find
+            .byType(CircularProgressIndicator, skipOffstage: false)
+            .evaluate()
+            .isEmpty);
+    await t.pumpAndSettle();
+    expect(events.last.$3, closeTo(offset, .003));
+    await t.pumpWidget(const SizedBox());
+    events.clear();
+    await open(t, page: 2, fraction: offset);
+    expect(events.single.$3, closeTo(offset, .003));
+    await t.dragFrom(const Offset(200, 640), const Offset(0, -550));
+    await t.pump();
+    await t.dragFrom(const Offset(200, 600), const Offset(0, -260));
+    await waitFor(t, () => events.last.$1 == 3);
+  });
+
+  testWidgets(
+      'single page stays readable in landscape with navigation disabled',
+      (t) async {
+    final archive = Archive()
+      ..addFile(ArchiveFile.bytes(
+          'only.png', img.encodePng(img.Image(width: 350, height: 100))));
+    File(book.fileFullPath).writeAsBytesSync(ZipEncoder().encodeBytes(archive));
+    await open(t, page: 10);
+    t.view.physicalSize = const Size(720, 340);
+    await t.pumpAndSettle();
+    expect(t.widget<RawImage>(find.byType(RawImage)).fit, BoxFit.contain);
+    await tap(t, const Offset(360, 170));
+    expect(find.textContaining('1 / 1'), findsOneWidget);
+    expect(t.widget<Slider>(find.byType(Slider)).onChanged, isNull);
+    await tap(t, const Offset(705, 160));
+    expect(events, [(1, 1, 0.0)]);
+  });
+
+  testWidgets('unreadable file keeps the old position', (t) async {
+    File(book.fileFullPath).writeAsBytesSync([1, 2, 3]);
+    await open(t, page: 3);
+    expect(events, isEmpty);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.byType(BackButton), findsOneWidget);
+  });
+
+  test('decode budget caps tall and high resolution pages without enlarging',
+      () {
+    expect(ComicImages.targetSize(720, 1280).width, isNull);
+    final large = ComicImages.targetSize(4900, 6300);
+    expect(large.width! * large.height!, lessThanOrEqualTo(4000000));
+    expect(ComicImages.targetSize(100, 30000).height, 8192);
+  });
+}

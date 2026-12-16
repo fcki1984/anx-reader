@@ -3,6 +3,7 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
+import 'package:anx_reader/utils/toast/common.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -69,6 +70,37 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
 
   @override
   Widget build(BuildContext context) {
+    final comic = widget.books.first.isComic;
+    if (comic) {
+      ref.listen(bookListProvider, (_, next) {
+        if (!next.hasValue || next.isLoading) return;
+        final id = widget.books.first.groupId;
+        final members = next.requireValue
+            .where((group) => group.first.isComic && group.first.groupId == id)
+            .firstOrNull;
+        if (members == null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+              Navigator.pop(context);
+            }
+          });
+        } else {
+          setState(() => books = [...members]);
+        }
+      });
+    }
+    Future<void> removeComics(List<Book> members) async {
+      try {
+        await ref
+            .read(bookListProvider.notifier)
+            .groupComics(members, target: 0);
+      } catch (_) {
+        if (context.mounted) {
+          AnxToast.show(L10n.of(context).shelfComicGroupFailed);
+        }
+      }
+    }
+
     Widget itemBuilder(BuildContext context, int index) => Stack(
           children: [
             BookItem(
@@ -80,6 +112,10 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
                 top: 0,
                 child: IconButton.filled(
                   onPressed: () {
+                    if (comic) {
+                      removeComics([books[index]]);
+                      return;
+                    }
                     ref
                         .read(bookListProvider.notifier)
                         .removeFromGroup(books[index]);
@@ -163,6 +199,15 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
       actions: [
         TextButton(
             onPressed: () {
+              if (comic) {
+                final id = widget.books.first.groupId;
+                removeComics(ref
+                    .read(bookListProvider.notifier)
+                    .library
+                    .where((book) => book.isComic && book.groupId == id)
+                    .toList());
+                return;
+              }
               ref.read(bookListProvider.notifier).dissolveGroup(books);
               Navigator.pop(context);
             },

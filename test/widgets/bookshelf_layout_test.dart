@@ -16,6 +16,7 @@ import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/tags.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/service/book_player/local_book_chapter.dart';
+import 'package:anx_reader/service/comic/comic_progress.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'package:anx_reader/widgets/bookshelf/book_opened_folder.dart';
 import 'package:anx_reader/widgets/bookshelf/continue_reading_card.dart';
@@ -45,18 +46,29 @@ class _Books extends BookList {
   final List<Book> books;
   int? moved;
   int? target;
+  String? created;
+  @override
+  Future<void> groupComics(List<Book> volumes,
+      {int? target, String? name}) async {
+    created = name;
+    for (final volume in volumes) {
+      final i = books.indexWhere((b) => b.id == volume.id);
+      books[i] = volume.copyWith(groupId: target ?? 5);
+    }
+    await refresh();
+  }
+
   @override
   Future<List<List<Book>>> build() async {
     final filter = ref.watch(readingStatusFilterNotifierProvider);
     return groupBooks(books
-        .where((book) => switch (filter) {
-              ReadingStatusFilter.none => true,
-              ReadingStatusFilter.reading => book.readingPercentage == .41,
-              ReadingStatusFilter.finished => book.readingPercentage == 1,
-              ReadingStatusFilter.notStarted => book.readingPercentage == 0,
-            })
+        .where((book) =>
+            filter == ReadingStatusFilter.none || shelfStatus(book) == filter)
         .toList());
   }
+
+  @override
+  Iterable<Book> get library => books;
 
   @override
   Future<void> refresh() async => state = AsyncData(await build());
@@ -90,6 +102,16 @@ Book _book(int id, {double progress = .41, int group = 0}) =>
       groupId: group,
       readingPercentage: progress,
       lastReadPosition: progress > 0 ? 'cfi$id' : '',
+    );
+
+Book _comic(int id, {int page = 0, int group = 0}) =>
+    _book(id, group: group).copyWith(
+      title: 'Comic $id',
+      author: 'Ink $id',
+      filePath: 'file/t$id.CBZ',
+      lastReadPosition:
+          page == 0 ? '' : ComicProgress(page: page, total: 100).encode(),
+      readingPercentage: page / 100,
     );
 
 Future<_Books> _open(WidgetTester tester, List<Book> books,
@@ -130,6 +152,114 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
     Prefs().setShowHint(HintKey.dragAndDropToCreateFolder, false);
+  });
+
+  testWidgets('the first comic reveals tabs, each with its own resume card',
+      (tester) async {
+    final shelf = await _open(tester, [_book(1)]);
+    final comics = find.byKey(const ValueKey('shelf-comics'));
+    String resume() => tester
+        .widget<ContinueReadingCard>(find.byType(ContinueReadingCard))
+        .title;
+    expect(comics, findsNothing);
+    shelf.books.addAll([_comic(2, page: 100), _comic(3, page: 99), _comic(4)]);
+    await shelf.refresh();
+    shelf.showComics();
+    await tester.pumpAndSettle();
+    expect(comics, findsOneWidget);
+    expect(resume(), 'Comic 3');
+    expect(find.text('Page 99 of 100'), findsOneWidget);
+    expect(find.text('Not downloaded'), findsOneWidget);
+    expect(find.text('3 volumes'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('shelf-books')));
+    await tester.pumpAndSettle();
+    expect(resume(), _book(1).title);
+    expect(find.byType(BookItem), findsOneWidget);
+    await tester.tap(comics);
+    await tester.pumpAndSettle();
+    expect(resume(), 'Comic 3');
+    shelf.books.removeWhere((b) => b.isComic);
+    await shelf.refresh();
+    await tester.pumpAndSettle();
+    expect(comics, findsNothing);
+    expect(resume(), _book(1).title);
+  });
+
+  testWidgets('comic filters and search use real pages and comic metadata only',
+      (tester) async {
+    final book = _book(1).copyWith(title: 'Comic 1', author: 'Ink 1');
+    await _open(tester, [book, _comic(2, page: 1), _comic(3, page: 100)]);
+    await tester.tap(find.byKey(const ValueKey('shelf-comics')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Switch to list view'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Finished'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<BookItem>(find.byType(BookItem)).book.id, 3);
+
+    await tester.tap(find.byIcon(Icons.search));
+    await tester.pumpAndSettle();
+    expect(find.byType(TabBar), findsNothing);
+    expect(find.byType(ChoiceChip), findsNWidgets(3));
+    await tester.enterText(find.byType(TextField), 'iNk');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widgetList<BookItem>(find.byType(BookItem))
+            .map((item) => item.book.id),
+        unorderedEquals([2, 3]));
+    await tester.tap(find.text('Title'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BookItem), findsNothing);
+    await tester.enterText(find.byType(TextField), 'Comic 2');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(tester.widget<BookItem>(find.byType(BookItem)).book.id, 2);
+  });
+
+  testWidgets('comic actions can create and empty a one-volume group',
+      (tester) async {
+    final shelf = await _open(tester, [_comic(1)]);
+    Future<void> tap(Finder f) async {
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> groups() async {
+      await tester.longPress(find.byType(BookItem));
+      await tester.pumpAndSettle();
+      await tap(find.byIcon(Icons.more_vert));
+      expect(find.byIcon(Icons.cloud_upload_outlined), findsNothing);
+      expect(find.byIcon(Icons.refresh), findsNothing);
+      await tap(find.text('Group comics'));
+    }
+
+    await groups();
+    await tap(find.text('New group'));
+    await tester.enterText(find.byType(TextField), '  Fiction  ');
+    await tester.pump();
+    await tap(find.text('Save'));
+    expect(shelf.created, 'Fiction');
+    await tap(find.text('Fiction'));
+    await groups();
+    await tap(find.text('Remove from group'));
+    expect(shelf.books.single.groupId, 0);
+    expect(find.byType(BookOpenedFolder), findsNothing);
+    expect(find.text('Fiction'), findsNothing);
+  });
+
+  testWidgets('comics-only shelf shows a one-volume group even at large type',
+      (tester) async {
+    await _open(tester, [_comic(1, group: 5)], width: 320, scale: 2);
+    expect(find.text('Fiction'), findsOneWidget);
+    expect(find.byType(ContinueReadingCard), findsNothing);
+    await tester.tap(find.text('Fiction'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BookOpenedFolder), findsOneWidget);
+    expect(tester.widget<BookItem>(find.byType(BookItem)).book.id, 1);
+    expect(tester.takeException(), isNull);
   });
 
   test('chapter label is local and only matches the exact book and location',

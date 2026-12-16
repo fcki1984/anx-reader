@@ -33,6 +33,11 @@ class RemoteTransferMetadata {
 }
 
 abstract class SyncClientBase {
+  // Downloads use a temporary .part name, so check both endpoints.
+  static bool isComicTransfer(String path, [String? otherPath]) =>
+      path.toLowerCase().endsWith('.cbz') ||
+      otherPath?.toLowerCase().endsWith('.cbz') == true;
+
   /// Normalizes a WebDAV ETag for comparison by stripping optional weak
   /// prefix (`W/` / `w/`) and surrounding double quotes.
   ///

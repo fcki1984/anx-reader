@@ -26,6 +26,7 @@ final searchResultProvider =
 
   final result = await repository.search(trimmed, scope: scope);
   final noteGroups = result.noteGroups
+      .where((entry) => !entry.book.isComic)
       .map(
         (entry) => SearchNoteGroup(
           book: entry.book,
@@ -35,7 +36,7 @@ final searchResultProvider =
       .toList(growable: false);
 
   return SearchResultData(
-    books: result.books,
+    books: result.books.where((book) => !book.isComic).toList(growable: false),
     noteGroups: noteGroups,
   );
 });

@@ -5,12 +5,17 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/widgets/bookshelf/book_bottom_sheet.dart';
+import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'package:anx_reader/widgets/bookshelf/book_opened_folder.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:provider/provider.dart';
+
+// A named comic series remains accessible even when it contains one volume.
+bool isShelfFolder(List<Book> group) =>
+    group.length > 1 || (group.first.isComic && group.first.groupId != 0);
 
 class BookFolder extends ConsumerWidget {
   const BookFolder({
@@ -25,11 +30,26 @@ class BookFolder extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final first = books.first;
-    final single = books.length == 1;
+    final single = !isShelfFolder(books);
     final colors = Theme.of(context).colorScheme;
 
-    void onAcceptBook(DragTargetDetails<Book> details) {
+    Future<void> onAcceptBook(DragTargetDetails<Book> details) async {
+      if (details.data.isComic != first.isComic) return;
       final shelf = ref.read(bookListProvider.notifier);
+      if (first.isComic) {
+        try {
+          if (first.groupId == 0) {
+            await shelf.groupComics([first, details.data]);
+          } else {
+            await shelf.groupComics([details.data], target: first.groupId);
+          }
+        } catch (_) {
+          if (context.mounted) {
+            AnxToast.show(L10n.of(context).shelfComicGroupFailed);
+          }
+        }
+        return;
+      }
       if (first.groupId == 0) {
         shelf.updateBook(first.copyWith(groupId: first.id));
       }
@@ -44,6 +64,7 @@ class BookFolder extends ConsumerWidget {
     return DragTarget<Book>(
       onAcceptWithDetails: onAcceptBook,
       onWillAcceptWithDetails: (details) =>
+          details.data.isComic == first.isComic &&
           !books.any((book) => book.id == details.data.id),
       builder: (context, candidates, rejected) => DecoratedBox(
         position: DecorationPosition.foreground,
@@ -164,7 +185,10 @@ class _FolderPreview extends ConsumerWidget {
         overflow: TextOverflow.ellipsis,
         style:
             TextStyle(fontWeight: FontWeight.w600, fontSize: 16, height: 1.35));
-    final count = Text(L10n.of(context).statisticBooksRead(books.length),
+    final count = Text(
+        books.first.isComic
+            ? L10n.of(context).shelfComicCount(books.length)
+            : L10n.of(context).statisticBooksRead(books.length),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(

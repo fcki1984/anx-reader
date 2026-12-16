@@ -1,3 +1,8 @@
+import 'dart:async';
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/page/book_player/comic/comic_reading_page.dart';
+import 'package:anx_reader/service/comic/comic_import.dart';
+import 'package:anx_reader/service/comic/comic_session.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'dart:io';
@@ -40,7 +45,15 @@ import 'package:path/path.dart' as path;
 import 'book_player/book_player_server.dart';
 
 AnxHeadlessWebView? headlessInAppWebView;
-final allowBookExtensions = ["epub", "mobi", "azw3", "fb2", "txt", "pdf"];
+final allowBookExtensions = [
+  "epub",
+  "mobi",
+  "azw3",
+  "fb2",
+  "txt",
+  "pdf",
+  "cbz"
+];
 
 /// import book list and **delete file**
 void importBookList(List<File> fileList, BuildContext context, WidgetRef ref) {
@@ -91,17 +104,22 @@ void _checkDuplicatesAndShowDialog(
     final filePaths = supportedFiles.map((f) => f.path).toList();
     final checkResults = await MD5Service.checkImportFiles(filePaths);
 
+    if (!context.mounted) return;
     Navigator.of(context).pop();
 
     List<File> duplicateFiles = [];
     List<File> uniqueFiles = [];
     Map<String, Book> duplicateInfo = {};
+    final digests = <String, String>{};
 
     for (int i = 0; i < supportedFiles.length; i++) {
       final file = supportedFiles[i];
       final result = checkResults[i];
 
-      if (result.isDuplicate && result.duplicateBook != null) {
+      if (result.md5 case final String digest) digests[file.path] = digest;
+      if (result.isDuplicate &&
+          result.duplicateBook != null &&
+          !needsLocalComic(result.duplicateBook)) {
         duplicateFiles.add(file);
         duplicateInfo[file.path] = result.duplicateBook!;
       } else {
@@ -113,6 +131,7 @@ void _checkDuplicatesAndShowDialog(
       uniqueFiles,
       duplicateFiles,
       duplicateInfo,
+      digests,
       unsupportedFiles,
       fileList,
       ref,
@@ -123,6 +142,7 @@ void _checkDuplicatesAndShowDialog(
     _showImportDialog(
       supportedFiles,
       [],
+      {},
       {},
       unsupportedFiles,
       fileList,
@@ -135,6 +155,7 @@ void _showImportDialog(
   List<File> uniqueFiles,
   List<File> duplicateFiles,
   Map<String, Book> duplicateInfo,
+  Map<String, String> digests,
   List<File> unsupportedFiles,
   List<File> fileList,
   WidgetRef ref,
@@ -172,6 +193,12 @@ void _showImportDialog(
                 ),
               ),
             ),
+            if (path.extension(filePath).toLowerCase() == '.cbz')
+              Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: Text(L10n.of(context).shelfComics,
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.primary))),
             if (errorMessage != null)
               IconButton(
                 icon: const Icon(Icons.info_outline, size: 16),
@@ -222,10 +249,12 @@ void _showImportDialog(
   }
 
   final supportedFiles = [...uniqueFiles, ...duplicateFiles];
+  bool importing = false;
   bool skipDuplicates = true;
 
   showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (BuildContext context) {
         String currentHandlingFile = '';
         List<String> errorFiles = [];
@@ -233,186 +262,232 @@ void _showImportDialog(
         Map<String, String> errorMessages = {};
 
         return StatefulBuilder(builder: (context, setState) {
-          return AlertDialog(
-            title: Text(L10n.of(context).importNBooksSelected(fileList.length)),
-            contentPadding: const EdgeInsets.all(16),
-            content: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(L10n.of(context)
-                      .importSupportTypes(allowBookExtensions.join(' / '))),
+          return PopScope(
+              canPop: !importing,
+              child: AlertDialog(
+                title: Text(
+                    L10n.of(context).importNBooksSelected(fileList.length)),
+                contentPadding: const EdgeInsets.all(16),
+                content: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(L10n.of(context)
+                          .importSupportTypes(allowBookExtensions.join(' / '))),
 
-                  const SizedBox(height: 10),
+                      const SizedBox(height: 10),
 
-                  // show unique files
-                  for (var file in uniqueFiles)
-                    file.path == currentHandlingFile
-                        ? bookItem(
-                            file.path,
-                            Container(
-                              padding: const EdgeInsets.all(3),
-                              width: 20,
-                              height: 20,
-                              child: const CircularProgressIndicator(),
-                            ))
-                        : bookItem(
-                            file.path,
-                            errorFiles.contains(file.path)
-                                ? const Icon(Icons.error)
-                                : const Icon(Icons.done),
-                            errorMessage: errorFiles.contains(file.path)
-                                ? errorMessages[file.path]
-                                : null,
-                          ),
-
-                  // show unsupported files
-                  if (unsupportedFiles.isNotEmpty) ...[
-                    Divider(),
-                    SizedBox(height: 10),
-                    Text(L10n.of(context)
-                        .importNBooksNotSupport(unsupportedFiles.length))
-                  ],
-                  for (var file in unsupportedFiles)
-                    bookItem(file.path, const Icon(Icons.error)),
-
-                  // show duplicate files
-                  if (duplicateFiles.isNotEmpty) ...[
-                    Divider(),
-                    const SizedBox(height: 10),
-                    Text(L10n.of(context).duplicateFile),
-                  ],
-                  for (var file in duplicateFiles)
-                    if (skipDuplicates)
-                      bookItem(
-                        file.path,
-                        const Icon(Icons.double_arrow_rounded),
-                        isDuplicate: true,
-                        duplicateTitle: duplicateInfo[file.path]?.title,
-                      )
-                    else
-                      file.path == currentHandlingFile
-                          ? bookItem(
-                              file.path,
-                              Container(
-                                padding: const EdgeInsets.all(3),
-                                width: 20,
-                                height: 20,
-                                child: const CircularProgressIndicator(),
+                      // show unique files
+                      for (var file in uniqueFiles)
+                        file.path == currentHandlingFile
+                            ? bookItem(
+                                file.path,
+                                Container(
+                                  padding: const EdgeInsets.all(3),
+                                  width: 20,
+                                  height: 20,
+                                  child: const CircularProgressIndicator(),
+                                ))
+                            : bookItem(
+                                file.path,
+                                errorFiles.contains(file.path)
+                                    ? const Icon(Icons.error)
+                                    : const Icon(Icons.done),
+                                errorMessage: errorFiles.contains(file.path)
+                                    ? errorMessages[file.path]
+                                    : null,
                               ),
-                              isDuplicate: true,
-                              duplicateTitle: duplicateInfo[file.path]?.title,
-                            )
-                          : bookItem(
-                              file.path,
-                              errorFiles.contains(file.path)
-                                  ? const Icon(Icons.error)
-                                  : const Icon(Icons.done),
-                              isDuplicate: true,
-                              duplicateTitle: duplicateInfo[file.path]?.title,
-                              errorMessage: errorFiles.contains(file.path)
-                                  ? errorMessages[file.path]
-                                  : null,
-                            ),
 
-                  // select skip duplicates
-                  if (duplicateFiles.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Checkbox(
-                          value: skipDuplicates,
-                          onChanged: (value) {
-                            setState(() {
-                              skipDuplicates = value ?? true;
-                            });
-                          },
-                        ),
-                        Expanded(
-                          child: Text(L10n.of(context).skipDuplicateFiles),
+                      // show unsupported files
+                      if (unsupportedFiles.isNotEmpty) ...[
+                        Divider(),
+                        SizedBox(height: 10),
+                        Text(L10n.of(context)
+                            .importNBooksNotSupport(unsupportedFiles.length))
+                      ],
+                      for (var file in unsupportedFiles)
+                        bookItem(file.path, const Icon(Icons.error)),
+
+                      // show duplicate files
+                      if (duplicateFiles.isNotEmpty) ...[
+                        Divider(),
+                        const SizedBox(height: 10),
+                        Text(L10n.of(context).duplicateFile),
+                      ],
+                      for (var file in duplicateFiles)
+                        if (skipDuplicates)
+                          bookItem(
+                            file.path,
+                            const Icon(Icons.double_arrow_rounded),
+                            isDuplicate: true,
+                            duplicateTitle: duplicateInfo[file.path]?.title,
+                          )
+                        else
+                          file.path == currentHandlingFile
+                              ? bookItem(
+                                  file.path,
+                                  Container(
+                                    padding: const EdgeInsets.all(3),
+                                    width: 20,
+                                    height: 20,
+                                    child: const CircularProgressIndicator(),
+                                  ),
+                                  isDuplicate: true,
+                                  duplicateTitle:
+                                      duplicateInfo[file.path]?.title,
+                                )
+                              : bookItem(
+                                  file.path,
+                                  errorFiles.contains(file.path)
+                                      ? const Icon(Icons.error)
+                                      : const Icon(Icons.done),
+                                  isDuplicate: true,
+                                  duplicateTitle:
+                                      duplicateInfo[file.path]?.title,
+                                  errorMessage: errorFiles.contains(file.path)
+                                      ? errorMessages[file.path]
+                                      : null,
+                                ),
+
+                      // select skip duplicates
+                      if (duplicateFiles.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Checkbox(
+                              value: skipDuplicates,
+                              onChanged: importing || finished
+                                  ? null
+                                  : (value) {
+                                      setState(() {
+                                        skipDuplicates = value ?? true;
+                                      });
+                                    },
+                            ),
+                            Expanded(
+                              child: Text(L10n.of(context).skipDuplicateFiles),
+                            ),
+                          ],
                         ),
                       ],
+                    ],
+                  ),
+                ),
+                actions: [
+                  if (!finished)
+                    TextButton(
+                      onPressed: importing
+                          ? null
+                          : () {
+                              Navigator.pop(context);
+                              for (var file in supportedFiles) {
+                                file.deleteSync();
+                              }
+                            },
+                      child: Text(L10n.of(context).commonCancel),
                     ),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(context);
-                  for (var file in supportedFiles) {
-                    file.deleteSync();
-                  }
-                },
-                child: Text(L10n.of(context).commonCancel),
-              ),
-              if (uniqueFiles.isNotEmpty ||
-                  (duplicateFiles.isNotEmpty && !skipDuplicates))
-                TextButton(
-                    onPressed: () async {
-                      if (finished) {
-                        Navigator.of(context).pop('dialog');
-                        return;
-                      }
+                  if (uniqueFiles.isNotEmpty ||
+                      (duplicateFiles.isNotEmpty && !skipDuplicates))
+                    TextButton(
+                        onPressed: importing
+                            ? null
+                            : () async {
+                                if (finished) {
+                                  Navigator.of(context).pop('dialog');
+                                  return;
+                                }
 
-                      List<File> filesToImport = [...uniqueFiles];
-                      if (!skipDuplicates) {
-                        filesToImport.addAll(duplicateFiles);
-                      }
+                                setState(() => importing = true);
+                                bool hasComic = false;
+                                List<File> filesToImport = [...uniqueFiles];
+                                if (!skipDuplicates) {
+                                  filesToImport.addAll(duplicateFiles);
+                                }
 
-                      for (var file in filesToImport) {
-                        AnxToast.show(path.basename(file.path));
-                        setState(() {
-                          currentHandlingFile = file.path;
-                        });
-                        try {
-                          await importBook(file, ref);
-                          setState(() {
-                            currentHandlingFile = '';
-                          });
-                        } catch (e, stackTrace) {
-                          AnxLog.severe('Failed to import ${file.path}: $e');
-                          AnxLog.severe('Stack trace: $stackTrace');
-                          setState(() {
-                            errorFiles.add(file.path);
-                            errorMessages[file.path] = e.toString();
-                          });
-                        }
-                      }
+                                for (var file in filesToImport) {
+                                  AnxToast.show(path.basename(file.path));
+                                  setState(() {
+                                    currentHandlingFile = file.path;
+                                  });
+                                  try {
+                                    await importBook(file, ref,
+                                        digest: digests[file.path]);
+                                    hasComic = hasComic ||
+                                        path
+                                                .extension(file.path)
+                                                .toLowerCase() ==
+                                            '.cbz';
+                                    setState(() {
+                                      currentHandlingFile = '';
+                                    });
+                                  } catch (e, stackTrace) {
+                                    AnxLog.severe(
+                                        'Failed to import ${file.path}: $e');
+                                    AnxLog.severe('Stack trace: $stackTrace');
+                                    setState(() {
+                                      errorFiles.add(file.path);
+                                      errorMessages[file.path] =
+                                          e is FormatException &&
+                                                  path
+                                                          .extension(file.path)
+                                                          .toLowerCase() ==
+                                                      '.cbz'
+                                              ? L10n.of(context).comicOpenError
+                                              : e.toString();
+                                    });
+                                  }
+                                }
 
-                      // dumplicateFiles will be deleted if skipDuplicates is true
-                      // if skipDuplicates is false, they will be imported
-                      // and then deleted in the importBook function
-                      if (skipDuplicates) {
-                        for (var file in duplicateFiles) {
-                          file.deleteSync();
-                        }
-                      }
+                                // dumplicateFiles will be deleted if skipDuplicates is true
+                                // if skipDuplicates is false, they will be imported
+                                // and then deleted in the importBook function
+                                if (skipDuplicates) {
+                                  for (var file in duplicateFiles) {
+                                    if (file.existsSync()) file.deleteSync();
+                                  }
+                                }
 
-                      setState(() {
-                        finished = true;
-                      });
-                      ref.read(syncProvider.notifier).syncData(
-                          SyncDirection.upload, ref,
-                          trigger: SyncTrigger.auto);
-                    },
-                    child: Text(finished
-                        ? L10n.of(context).commonOk
-                        : L10n.of(context).importImportNBooks(
-                            uniqueFiles.length +
+                                setState(() {
+                                  importing = false;
+                                  finished = true;
+                                });
+                                if (hasComic) {
+                                  ref
+                                      .read(bookListProvider.notifier)
+                                      .showComics();
+                                } else if (filesToImport.length >
+                                        errorFiles.length &&
+                                    ref.read(comicsShelfProvider) == true) {
+                                  ref
+                                      .read(bookListProvider.notifier)
+                                      .selectShelf(false);
+                                }
+                                ref.read(syncProvider.notifier).syncData(
+                                    SyncDirection.upload, ref,
+                                    trigger: SyncTrigger.auto);
+                              },
+                        child: Text(finished
+                            ? L10n.of(context).commonOk
+                            : L10n.of(context).importImportNBooks(uniqueFiles
+                                    .length +
                                 (skipDuplicates ? 0 : duplicateFiles.length) -
                                 errorFiles.length))),
-            ],
-          );
+                ],
+              ));
         });
       });
 }
 
-Future<void> importBook(File file, WidgetRef ref) async {
-  String? md5 = await MD5Service.calculateFileMd5(file.path);
+Future<void> importBook(File file, WidgetRef ref, {String? digest}) async {
+  String? md5 = digest ?? await MD5Service.calculateFileMd5(file.path);
 
   final ext = path.extension(file.path).toLowerCase();
+  if (ext == '.cbz') {
+    if (md5 == null) throw const FormatException('Unreadable CBZ');
+    await importComic(file, md5);
+    await ref.read(bookListProvider.notifier).refresh();
+    return;
+  }
   if (ext == '.txt') {
     final tempFile = await convertFromTxt(file);
     file.deleteSync();
@@ -451,6 +526,10 @@ Future<void> pushToReadingPage(
   }
 
   if (!File(book.fileFullPath).existsSync()) {
+    if (book.isComic && !Prefs().syncComicFiles) {
+      AnxToast.show(L10n.of(context).syncComicFilesDisabled);
+      return;
+    }
     ref.read(syncProvider.notifier).downloadBook(book);
     return;
   }
@@ -470,6 +549,36 @@ Future<void> pushToReadingPage(
       );
       return;
     }
+  }
+  if (book.isComic) {
+    final shelf = ref.read(bookListProvider.notifier);
+    final reading = ref.read(currentReadingProvider.notifier);
+    final session = ComicSession(book);
+    reading.start(CurrentReadingState(book: book, cfi: book.lastReadPosition));
+    try {
+      await Navigator.of(context, rootNavigator: true).push(ReaderRoute<void>(
+          cover: heroTag != null && animateBookOpening(context)
+              ? Hero(
+                  tag: heroTag,
+                  child: Material(
+                      type: MaterialType.transparency,
+                      child: BookCover(book: book)))
+              : null,
+          builder: (_) => ComicReadingPage(
+              book: book,
+              initialPage: session.initial.page,
+              initialFraction: session.initial.fraction,
+              onProgress: session.onProgress)));
+    } finally {
+      reading.finish();
+      final persisted = await session.finish();
+      if (context.mounted) await shelf.refresh();
+      if (persisted && Prefs().webdavStatus) {
+        unawaited(Sync()
+            .syncData(SyncDirection.upload, null, trigger: SyncTrigger.auto));
+      }
+    }
+    return;
   }
   final chat = ref.read(aiChatProvider.notifier);
   final currentReading = ref.read(currentReadingProvider.notifier);
@@ -516,6 +625,7 @@ void updateBookRating(Book book, double rating) {
 }
 
 Future<void> resetBookCover(Book book) async {
+  if (book.isComic) return resetComicCover(book);
   if (book.isPdf) {
     await PdfImportService.resetPdfBookCover(book);
     return;

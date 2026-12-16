@@ -19,6 +19,7 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/share_file.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
+import 'package:anx_reader/widgets/bookshelf/comic_group_dialog.dart';
 import 'package:anx_reader/widgets/delete_confirm.dart';
 import 'package:anx_reader/widgets/icon_and_text.dart';
 import 'package:file_picker/file_picker.dart';
@@ -38,26 +39,15 @@ class BookBottomSheet extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     Future<void> handleDelete(BuildContext context) async {
+      final shelf = ref.read(bookListProvider.notifier);
       Navigator.pop(context);
-      await bookDao.updateBook(Book(
-        id: book.id,
-        title: book.title,
-        coverPath: book.coverPath,
-        filePath: book.filePath,
-        lastReadPosition: book.lastReadPosition,
-        readingPercentage: book.readingPercentage,
-        author: book.author,
-        isDeleted: true,
-        description: book.description,
-        rating: book.rating,
-        md5: book.md5,
-        createTime: book.createTime,
-        updateTime: DateTime.now(),
-      ));
-      ref.read(bookListProvider.notifier).refresh();
-      File(book.fileFullPath).delete();
-      File(book.coverFullPath).delete();
-      await BookIndex.instance.remove(book.id);
+      await bookDao.updateBook(
+          book.copyWith(isDeleted: true, updateTime: DateTime.now()));
+      await shelf.refresh();
+      for (final file in [File(book.fileFullPath), File(book.coverFullPath)]) {
+        if (await file.exists()) await file.delete();
+      }
+      if (!book.isComic) await BookIndex.instance.remove(book.id);
     }
 
     void handleDetail(BuildContext context) {
@@ -151,11 +141,11 @@ class BookBottomSheet extends ConsumerWidget {
         return;
       }
 
-      if (result == null) return;
+      if (result == null || !context.mounted) return;
       PlatformFile newFile = result.files.first;
       String extension =
           p.extension(newFile.name).replaceAll('.', '').toLowerCase();
-      if (!allowBookExtensions.contains(extension)) {
+      if (extension == 'cbz' || !allowBookExtensions.contains(extension)) {
         AnxToast.show(
             L10n.of(context).bookBottomSheetUnsupportedFileFormat(extension));
         return;
@@ -264,27 +254,38 @@ class BookBottomSheet extends ConsumerWidget {
           ref.read(syncProvider.notifier).syncData(SyncDirection.upload, ref);
         }
       } catch (e) {
+        if (!context.mounted) return;
         AnxToast.show(
             L10n.of(context).bookBottomSheetReplaceFailed(e.toString()));
       }
     }
 
+    final local = !book.isComic || File(book.fileFullPath).existsSync();
     final actions = [
-      {
-        "icon": Icons.ios_share,
-        "text": L10n.of(context).shareFile,
-        "onTap": () => handleShare()
-      },
-      {
-        "icon": Icons.refresh,
-        "text": L10n.of(context).bookBottomSheetReplaceFile,
-        "onTap": () => handleReplace(context)
-      },
-      {
-        "icon": Icons.cloud_upload_outlined,
-        "text": L10n.of(context).bookSyncStatusReleaseSpace,
-        "onTap": () => handleUpload(context)
-      },
+      if (book.isComic)
+        {
+          "icon": Icons.folder_outlined,
+          "text": L10n.of(context).shelfComicFolder,
+          "onTap": () => showComicGroups(context, ref, book),
+        },
+      if (local)
+        {
+          "icon": Icons.ios_share,
+          "text": L10n.of(context).shareFile,
+          "onTap": () => handleShare()
+        },
+      if (!book.isComic)
+        {
+          "icon": Icons.refresh,
+          "text": L10n.of(context).bookBottomSheetReplaceFile,
+          "onTap": () => handleReplace(context)
+        },
+      if (local && (!book.isComic || Prefs().syncComicFiles))
+        {
+          "icon": Icons.cloud_upload_outlined,
+          "text": L10n.of(context).bookSyncStatusReleaseSpace,
+          "onTap": () => handleUpload(context)
+        },
       {
         "icon": Icons.more_vert,
         "text": L10n.of(context).notesPageDetail,

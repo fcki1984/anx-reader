@@ -5,6 +5,8 @@ import 'dart:async';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/search_note_group.dart';
+import 'package:anx_reader/models/search_result_data.dart';
+import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/search.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
 import 'library_results.dart';
@@ -17,7 +19,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class SearchPage extends ConsumerStatefulWidget {
-  const SearchPage({super.key});
+  const SearchPage({super.key, this.comics = false});
+
+  final bool comics;
 
   @override
   ConsumerState<SearchPage> createState() => _SearchPageState();
@@ -103,14 +107,32 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   Widget build(BuildContext context) {
     final scope = ref.watch(librarySearchScopeProvider);
     final query = ref.watch(searchQueryProvider);
-    final asyncResult = ref.watch(searchResultProvider);
+    final asyncResult = widget.comics
+        ? ref.watch(bookListProvider).whenData((_) {
+            final needle = query.trim().toLowerCase();
+            if (needle.isEmpty) return SearchResultData.empty;
+            final books = ref.read(bookListProvider.notifier).library;
+            return SearchResultData(
+                books: books
+                    .where((book) =>
+                        book.isComic &&
+                        ((scope != LibrarySearchScope.author &&
+                                book.title.toLowerCase().contains(needle)) ||
+                            (scope != LibrarySearchScope.title &&
+                                book.author.toLowerCase().contains(needle))))
+                    .toList(),
+                noteGroups: const []);
+          })
+        : ref.watch(searchResultProvider);
 
     final l = L10n.of(context);
     final appBar = AppBar(
-      bottom: TabBar(
-        tabs: [Tab(text: l.libraryMetadata), Tab(text: l.libraryText)],
-        onTap: _switch,
-      ),
+      bottom: widget.comics
+          ? null
+          : TabBar(
+              tabs: [Tab(text: l.libraryMetadata), Tab(text: l.libraryText)],
+              onTap: _switch,
+            ),
       forceMaterialTransparency: true,
       titleSpacing: 0,
       title: Padding(
@@ -119,7 +141,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           controller: _controller,
           focusNode: _focusNode,
           decoration: InputDecoration(
-            hintText: _fullText ? l.libraryQuery : l.searchBooksOrNotes,
+            hintText: widget.comics
+                ? l.shelfComicSearch
+                : _fullText
+                    ? l.libraryQuery
+                    : l.searchBooksOrNotes,
+            hintMaxLines: 1,
             prefixIcon: const Icon(Icons.search),
             suffixIcon: _controller.text.isEmpty
                 ? null
@@ -158,19 +185,21 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     child: Wrap(spacing: 6, children: [
                       for (final option in LibrarySearchScope.values)
-                        ChoiceChip(
-                          label: Text(switch (option) {
-                            LibrarySearchScope.all => l.bookshelfAll,
-                            LibrarySearchScope.title => l.bookshelfTitle,
-                            LibrarySearchScope.author => l.bookshelfAuthor,
-                            LibrarySearchScope.notes => l.navBarNotes,
-                          }),
-                          showCheckmark: false,
-                          selected: scope == option,
-                          onSelected: (_) => ref
-                              .read(librarySearchScopeProvider.notifier)
-                              .state = option,
-                        ),
+                        if (!widget.comics ||
+                            option != LibrarySearchScope.notes)
+                          ChoiceChip(
+                            label: Text(switch (option) {
+                              LibrarySearchScope.all => l.bookshelfAll,
+                              LibrarySearchScope.title => l.bookshelfTitle,
+                              LibrarySearchScope.author => l.bookshelfAuthor,
+                              LibrarySearchScope.notes => l.navBarNotes,
+                            }),
+                            showCheckmark: false,
+                            selected: scope == option,
+                            onSelected: (_) => ref
+                                .read(librarySearchScopeProvider.notifier)
+                                .state = option,
+                          ),
                     ]),
                   ),
                   Expanded(
@@ -191,12 +220,14 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                             children: [
                               if (scope != LibrarySearchScope.notes)
                                 _SearchResult(
-                                    title: L10n.of(context).books,
+                                    title:
+                                        widget.comics ? l.shelfComics : l.books,
                                     empty: result.books.isEmpty,
                                     child:
                                         _SearchBookResult(books: result.books)),
-                              if (scope == LibrarySearchScope.notes ||
-                                  scope == LibrarySearchScope.all)
+                              if (!widget.comics &&
+                                  (scope == LibrarySearchScope.notes ||
+                                      scope == LibrarySearchScope.all))
                                 _SearchResult(
                                     title: L10n.of(context).notes,
                                     empty: result.noteGroups.isEmpty,

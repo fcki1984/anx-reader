@@ -1,0 +1,483 @@
+import 'dart:async';
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/service/comic/comic_archive.dart';
+import 'package:anx_reader/service/reading_cache.dart';
+import 'package:anx_reader/utils/ui/status_bar.dart';
+import 'package:flutter/material.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+
+import 'comic_images.dart';
+
+enum _Mode { ltr, rtl, strip }
+
+const _bar = Color(0xff161c1b);
+const _mint = Color(0xff96d6bd);
+
+class ComicReadingPage extends StatefulWidget {
+  const ComicReadingPage({
+    super.key,
+    required this.book,
+    required this.onProgress,
+    this.initialPage = 1,
+    this.initialFraction = 0,
+  });
+
+  final Book book;
+  final void Function(int page, int total, double fraction) onProgress;
+  final int initialPage;
+  final double initialFraction;
+
+  @override
+  State<ComicReadingPage> createState() => _ComicReadingPageState();
+}
+
+class _ComicReadingPageState extends State<ComicReadingPage> {
+  late final _modeKey =
+      'localReadingCache.comicMode.${cacheBookHash(widget.book)}';
+  late _Mode _mode;
+  ComicImages? _images;
+  bool _failed = false;
+  bool _controls = false;
+  late int _page;
+  double _fraction = 0;
+  int? _preview;
+  (int, double)? _reported;
+  int _revision = 0;
+
+  bool get _strip => _mode == _Mode.strip;
+  int get _direction => _mode == _Mode.rtl ? -1 : 1;
+
+  @override
+  void initState() {
+    super.initState();
+    hideStatusBar();
+    final saved = Prefs().prefs.getString(_modeKey);
+    _mode = _Mode.values.asNameMap()[saved] ?? _Mode.ltr;
+    _open();
+  }
+
+  Future<void> _open() async {
+    if (_failed) setState(() => _failed = false);
+    try {
+      final archive = await ComicArchive.open(widget.book.fileFullPath);
+      if (!mounted) {
+        await archive.close();
+        return;
+      }
+      setState(() {
+        _images = ComicImages(archive, onLoad: () {
+          // A fast scroll can stop on a placeholder before its real height
+          // is known. Remeasure the strip when the image finishes loading.
+          if (mounted && _strip) setState(() {});
+        });
+        _page = widget.initialPage.clamp(1, archive.length);
+        _fraction = _strip ? widget.initialFraction.clamp(0, 1) : 0;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _images?.dispose();
+    showStatusBar();
+    super.dispose();
+  }
+
+  void _progress(int page, double fraction) {
+    if (!mounted) return;
+    if (_page != page) setState(() => _page = page);
+    _fraction = fraction;
+    // Keep the toolbar on the actual page, but never persist a placeholder
+    // or a broken image over the last readable position.
+    if (_images!.imageAt(page - 1) == null || _reported == (page, fraction)) {
+      return;
+    }
+    _reported = (page, fraction);
+    widget.onProgress(page, _images!.length, fraction);
+    if (!_strip && page < _images!.length) _images!.request(page);
+  }
+
+  void _go(int page) {
+    if (page < 1 || page > _images!.length) return;
+    setState(() {
+      _page = page;
+      _fraction = 0;
+      _preview = null;
+      _revision++;
+    });
+  }
+
+  void _select(_Mode mode) {
+    if (mode == _mode) return;
+    _mode = mode;
+    _go(_page);
+    unawaited(Prefs().prefs.setString(_modeKey, mode.name));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    final images = _images;
+    final theme = Theme.of(context);
+    return Theme(
+      data: theme.copyWith(
+        colorScheme: const ColorScheme.dark(primary: _mint, surface: _bar),
+        iconTheme: const IconThemeData(color: Colors.white),
+        textTheme: theme.textTheme
+            .apply(bodyColor: Colors.white, displayColor: Colors.white),
+      ),
+      child: Scaffold(
+        backgroundColor: const Color(0xff121715),
+        body: SafeArea(
+          child: Column(children: [
+            if (_controls || _failed)
+              ColoredBox(
+                color: _bar,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 4, 18, 4),
+                  child: Row(children: [
+                    const BackButton(color: Colors.white),
+                    const SizedBox(width: 4),
+                    Expanded(
+                        child: Text(widget.book.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w500, fontSize: 16))),
+                    if (images != null)
+                      Text('  ${_preview ?? _page} / ${images.length}'),
+                  ]),
+                ),
+              ),
+            Expanded(
+                child: images == null
+                    ? Center(
+                        child: _failed
+                            ? _Problem(
+                                message: l.comicOpenError,
+                                action: l.commonRetry,
+                                onPressed: _open)
+                            : const CircularProgressIndicator())
+                    : LayoutBuilder(builder: (context, constraints) {
+                        final size = constraints.biggest;
+                        return _ComicViewport(
+                          key: ValueKey((_revision, size)),
+                          images: images,
+                          size: size,
+                          initialPage: _page,
+                          initialFraction: _fraction,
+                          strip: _strip,
+                          onToggle: () =>
+                              setState(() => _controls = !_controls),
+                          onTurn: (step) => _go(_page + step * _direction),
+                          onSkip: _go,
+                          onProgress: _progress,
+                        );
+                      })),
+            if (_controls && images != null) _tray(l, images.length),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _tray(L10n l, int total) {
+    Widget stepButton(int step) {
+      final delta = step * _direction;
+      return IconButton(
+        tooltip: delta > 0 ? l.pdfNextPage : l.pdfPrevPage,
+        icon: Icon(step > 0 ? Icons.chevron_right : Icons.chevron_left),
+        onPressed: _page + delta > 0 && _page + delta <= total
+            ? () => _go(_page + delta)
+            : null,
+      );
+    }
+
+    Widget option(_Mode mode, IconData icon, String label) {
+      final active = _mode == mode;
+      return Expanded(
+          child: Semantics(
+              selected: active,
+              child: TextButton(
+                onPressed: () => _select(mode),
+                style: TextButton.styleFrom(
+                  foregroundColor: active
+                      ? const Color(0xffbdf2de)
+                      : const Color(0xffcad6cf),
+                  backgroundColor: active ? const Color(0xff2b493e) : null,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(icon, size: 18),
+                      const SizedBox(width: 6),
+                      Text(label),
+                    ])),
+              )));
+    }
+
+    return ColoredBox(
+      color: _bar,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Row(children: [
+              stepButton(-1),
+              Expanded(
+                  child: Directionality(
+                textDirection:
+                    _direction == 1 ? TextDirection.ltr : TextDirection.rtl,
+                child: Slider(
+                  min: 1,
+                  max: total.toDouble(),
+                  value: (_preview ?? _page).toDouble(),
+                  activeColor: _mint,
+                  inactiveColor: const Color(0xff4b5c55),
+                  onChanged: total == 1
+                      ? null
+                      : (v) => setState(() => _preview = v.round()),
+                  onChangeEnd: (v) => _go(v.round()),
+                ),
+              )),
+              stepButton(1),
+            ]),
+            Row(children: [
+              option(_Mode.ltr, Icons.arrow_forward, l.comicReadLtr),
+              option(_Mode.rtl, Icons.arrow_back, l.comicReadRtl),
+              option(_Mode.strip, Icons.arrow_downward, l.comicReadStrip),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// Re-created on an explicit jump or a size change. A strip keeps its own
+/// scroll position during ordinary reading, even as the page counter updates.
+class _ComicViewport extends StatefulWidget {
+  const _ComicViewport({
+    required super.key,
+    required this.images,
+    required this.size,
+    required this.initialPage,
+    required this.initialFraction,
+    required this.strip,
+    required this.onToggle,
+    required this.onTurn,
+    required this.onSkip,
+    required this.onProgress,
+  });
+  final ComicImages images;
+  final Size size;
+  final int initialPage;
+  final double initialFraction;
+  final bool strip;
+  final VoidCallback onToggle;
+  final ValueChanged<int> onTurn;
+  final ValueChanged<int> onSkip;
+  final void Function(int, double) onProgress;
+
+  @override
+  State<_ComicViewport> createState() => _ComicViewportState();
+}
+
+class _ComicViewportState extends State<_ComicViewport> {
+  final _zoom = TransformationController();
+  final _positions = ItemPositionsListener.create();
+  late final int _index = widget.initialPage - 1;
+  late final ComicFrame _first = widget.images.request(_index);
+  Offset _tap = Offset.zero;
+  Offset? _start;
+  Offset _drag = Offset.zero;
+  bool _zoomed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _zoom.addListener(_scaleChanged);
+    _positions.itemPositions.addListener(_scrolled);
+    _first.addListener(_ready);
+    if (_first.loaded) _ready();
+  }
+
+  void _ready() {
+    if (!widget.strip) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onProgress(_index + 1, 0);
+      });
+    }
+    setState(() {});
+  }
+
+  void _scrolled() {
+    for (final item in _positions.itemPositions.value) {
+      if (item.itemLeadingEdge <= 0 && item.itemTrailingEdge > 0) {
+        final fraction = -item.itemLeadingEdge /
+            (item.itemTrailingEdge - item.itemLeadingEdge);
+        widget.onProgress(item.index + 1, fraction);
+        return;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _first.removeListener(_ready);
+    _positions.itemPositions.removeListener(_scrolled);
+    _zoom.dispose();
+    super.dispose();
+  }
+
+  void _scaleChanged() {
+    final zoomed = _zoom.value.getMaxScaleOnAxis() > 1.001;
+    if (_zoomed != zoomed) setState(() => _zoomed = zoomed);
+  }
+
+  void _doubleTap() {
+    _zoom.value = _zoomed
+        ? Matrix4.identity()
+        : (Matrix4.identity()
+          ..translateByDouble(-_tap.dx, -_tap.dy, 0, 1)
+          ..scaleByDouble(2, 2, 1, 1));
+  }
+
+  void _singleTap(TapUpDetails event) {
+    final x = event.localPosition.dx / widget.size.width;
+    if (!widget.strip && !_zoomed && (x < .27 || x > .73)) {
+      widget.onTurn(x < .27 ? -1 : 1);
+    } else {
+      widget.onToggle();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_first.loaded) return const Center(child: CircularProgressIndicator());
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapUp: _singleTap,
+      onDoubleTapDown: (event) => _tap = event.localPosition,
+      onDoubleTap: _doubleTap,
+      child: InteractiveViewer(
+        transformationController: _zoom,
+        maxScale: 5,
+        onInteractionStart: (event) {
+          _drag = Offset.zero;
+          _start = !_zoomed && !widget.strip && event.pointerCount == 1
+              ? event.localFocalPoint
+              : null;
+        },
+        onInteractionUpdate: (event) {
+          if (_zoomed || event.pointerCount > 1) _start = null;
+          if (_start != null) _drag = event.localFocalPoint - _start!;
+        },
+        onInteractionEnd: (event) {
+          if (_start == null || _zoomed) return;
+          _start = null;
+          if (_drag.dx.abs() > 40 && _drag.dx.abs() > _drag.dy.abs()) {
+            widget.onTurn(_drag.dx < 0 ? 1 : -1);
+          }
+        },
+        child: widget.strip ? _strip() : _picture(_index, _first),
+      ),
+    );
+  }
+
+  Widget _strip() {
+    final image = _first.image;
+    final ratio = image == null ? 1 : image.height / image.width;
+    return ScrollablePositionedList.builder(
+      initialScrollIndex: _index,
+      initialAlignment:
+          -widget.initialFraction * ratio * widget.size.aspectRatio,
+      itemCount: widget.images.length,
+      itemPositionsListener: _positions,
+      physics: _zoomed
+          ? const NeverScrollableScrollPhysics()
+          : const ClampingScrollPhysics(),
+      itemBuilder: (context, index) {
+        final frame = widget.images.request(index);
+        return ListenableBuilder(
+          listenable: frame,
+          builder: (context, _) => ConstrainedBox(
+            constraints: BoxConstraints(
+                minHeight:
+                    index == widget.images.length - 1 ? widget.size.height : 0),
+            child: Align(
+                alignment: Alignment.topCenter, child: _picture(index, frame)),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _picture(int index, ComicFrame frame) {
+    final image = frame.image;
+    if (image != null) {
+      return RawImage(
+        image: image,
+        width: widget.size.width,
+        height: widget.strip
+            ? widget.size.width * image.height / image.width
+            : widget.size.height,
+        fit: BoxFit.contain,
+      );
+    }
+    final l = L10n.of(context);
+    final next = index + 1 < widget.images.length;
+    return SizedBox(
+      height: widget.size.height,
+      child: Center(
+          child: frame.loaded
+              ? _Problem(
+                  message: l.comicPageError,
+                  action: next
+                      ? l.comicSkipPage
+                      : (index > 0
+                          ? l.pdfPrevPage
+                          : MaterialLocalizations.of(context)
+                              .backButtonTooltip),
+                  onPressed: () {
+                    if (next || index > 0) {
+                      widget.onSkip(next ? index + 2 : index);
+                    } else {
+                      Navigator.maybePop(context);
+                    }
+                  },
+                )
+              : const CircularProgressIndicator()),
+    );
+  }
+}
+
+class _Problem extends StatelessWidget {
+  const _Problem(
+      {required this.message, required this.action, required this.onPressed});
+  final String message;
+  final String action;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(Icons.broken_image_outlined, size: 38, color: _mint),
+        const SizedBox(height: 8),
+        Text(message, textAlign: TextAlign.center),
+        TextButton(onPressed: onPressed, child: Text(action)),
+      ]),
+    );
+  }
+}

@@ -1,3 +1,4 @@
+import 'comic_smoke.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -491,4 +492,5 @@ void main() {
   registerSelectionPaneTest();
   registerProviderSettingsTest();
   registerStatisticsSettingsTest(() => testBook.id);
+  registerComicSmoke();
 }

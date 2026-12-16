@@ -65,7 +65,8 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                     'Not set'),
                 // enabled: Prefs().webdavStatus,
                 onPressed: (context) async {
-                  showWebdavDialog(context);
+                  await showWebdavDialog(context);
+                  if (mounted) setState(() {});
                 }),
             CustomSettingsTile(
               child: Padding(
@@ -132,6 +133,14 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                     Prefs().autoSync = value;
                   });
                 }),
+            SettingsTile.switchTile(
+              title: Text(L10n.of(context).syncComicFilesTitle),
+              description: Text(L10n.of(context).syncComicFilesHint),
+              leading: const Icon(Icons.collections_bookmark_outlined),
+              initialValue: Prefs().syncComicFiles,
+              enabled: Prefs().webdavStatus,
+              onToggle: (value) => setState(() => Prefs().syncComicFiles = value),
+            ),
             SettingsTile.navigation(
                 title: Text(L10n.of(context).restoreBackup),
                 leading: const Icon(Icons.restore),
@@ -493,7 +502,7 @@ Future<bool> _restorePrefsFromBackup(String extractPath) async {
   return false;
 }
 
-void showWebdavDialog(BuildContext context) {
+Future<void> showWebdavDialog(BuildContext context) async {
   final title = L10n.of(context).settingsSyncWebdav;
   // final prefs = Prefs().saveWebdavInfo;
   final webdavInfo = Prefs().getSyncInfo(SyncProtocol.webdav);
@@ -518,7 +527,7 @@ void showWebdavDialog(BuildContext context) {
     );
   }
 
-  showDialog(
+  await showDialog<void>(
     context: context,
     builder: (context) {
       return SimpleDialog(

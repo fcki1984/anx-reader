@@ -8,13 +8,48 @@ import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/providers/book_filters.dart';
 import 'package:anx_reader/providers/tags.dart'
     show kNoTagFilterId, tagSelectionProvider;
+import 'package:anx_reader/service/comic/comic_progress.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lpinyin/lpinyin.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'book_list.g.dart';
 
+// A null preference selects comics in a comics-only library on first launch.
+final comicsShelfProvider = StateProvider<bool?>((ref) => null);
+
+ReadingStatusFilter shelfStatus(Book book) {
+  if (book.isComic) {
+    final progress = ComicProgress.parse(book.lastReadPosition);
+    if (progress.total == 0) return ReadingStatusFilter.notStarted;
+    return progress.page == progress.total
+        ? ReadingStatusFilter.finished
+        : ReadingStatusFilter.reading;
+  }
+  if (book.readingPercentage >= .98) return ReadingStatusFilter.finished;
+  if (book.readingPercentage <= .02) return ReadingStatusFilter.notStarted;
+  return ReadingStatusFilter.reading;
+}
+
 @riverpod
 class BookList extends _$BookList {
+  // Keep the unfiltered counts available when a tag or status has no matches.
+  List<Book>? _library;
+  Iterable<Book> get library =>
+      _library ?? state.valueOrNull?.expand((group) => group) ?? const <Book>[];
+
+  void showComics() => selectShelf(true);
+
+  void selectShelf(bool comics) {
+    final selection = ref.read(comicsShelfProvider.notifier);
+    final status = ref.read(readingStatusFilterNotifierProvider.notifier);
+    final tags = ref.read(tagSelectionProvider.notifier);
+    selection.state = comics;
+    status.clear();
+    tags.clear();
+  }
+
   List<List<Book>> groupBooks(List<Book> books) {
     var groupedBooks = <List<Book>>[];
     for (var book in books) {
@@ -22,7 +57,9 @@ class BookList extends _$BookList {
         groupedBooks.add([book]);
       } else {
         var existingGroup = groupedBooks.firstWhere(
-          (group) => group.first.groupId == book.groupId,
+          (group) =>
+              group.first.groupId == book.groupId &&
+              group.first.isComic == book.isComic,
           orElse: () => [],
         );
         if (existingGroup.isEmpty) {
@@ -79,22 +116,6 @@ class BookList extends _$BookList {
     return books;
   }
 
-  bool _matchesStatus(Book book, ReadingStatusFilter status) {
-    const notStartThreshold = 0.02;
-    const finishedThreshold = 0.98;
-    switch (status) {
-      case ReadingStatusFilter.none:
-        return true;
-      case ReadingStatusFilter.finished:
-        return book.readingPercentage >= finishedThreshold;
-      case ReadingStatusFilter.reading:
-        return book.readingPercentage > notStartThreshold &&
-            book.readingPercentage < finishedThreshold;
-      case ReadingStatusFilter.notStarted:
-        return book.readingPercentage <= notStartThreshold;
-    }
-  }
-
   Future<List<List<Book>>> _buildWithFilters({String? query}) async {
     final status = ref.watch(readingStatusFilterNotifierProvider);
     final selectedTags = ref.watch(tagSelectionProvider);
@@ -109,8 +130,9 @@ class BookList extends _$BookList {
             )
             .toList();
 
-    final filteredByStatus =
-        filteredByQuery.where((book) => _matchesStatus(book, status)).toList();
+    final filteredByStatus = status == ReadingStatusFilter.none
+        ? filteredByQuery
+        : filteredByQuery.where((book) => shelfStatus(book) == status).toList();
 
     List<Book> filteredByTags = filteredByStatus;
     if (selectedTags.isNotEmpty) {
@@ -132,6 +154,7 @@ class BookList extends _$BookList {
       }
     }
 
+    _library = books;
     final sortedBooks = sortBooks(filteredByTags);
     return groupBooks(sortedBooks);
   }
@@ -143,6 +166,65 @@ class BookList extends _$BookList {
 
   Future<void> refresh() async {
     state = AsyncData(await _buildWithFilters());
+  }
+
+  /// Use the same group table as books, without rewriting the last-read
+  /// date, page or any metadata held by an older, still-open folder.
+  Future<void> groupComics(List<Book> books,
+      {int? target, String? name}) async {
+    if (books.isEmpty || books.any((book) => !book.isComic)) {
+      throw ArgumentError('Expected comic volumes');
+    }
+    final db = await bookDao.database;
+    await db.transaction((txn) async {
+      var id = target;
+      if (id == null) {
+        final now = DateTime.now();
+        id = books.first.id;
+        // A volume may already have lent its ID to another series.
+        final taken = await txn.query('tb_groups',
+            columns: ['id'], where: 'id = ?', whereArgs: [id]);
+        if (taken.isNotEmpty) id = now.millisecondsSinceEpoch;
+        await txn.insert('tb_groups', {
+          'id': id,
+          'name': name?.trim().isNotEmpty == true
+              ? name!.trim()
+              : books.first.title,
+          'parent_id': 0,
+          'is_deleted': 0,
+          'create_time': now.toIso8601String(),
+          'update_time': now.toIso8601String(),
+        });
+      } else if (id != 0) {
+        final members = await txn.rawQuery(
+            'SELECT b.file_path FROM tb_books b JOIN tb_groups g ON g.id = b.group_id '
+            'WHERE b.group_id = ? AND b.is_deleted = 0 AND g.is_deleted = 0',
+            [id]);
+        if (members.isEmpty ||
+            members.any((row) =>
+                !(row['file_path'] as String).toLowerCase().endsWith('.cbz'))) {
+          throw StateError('Comic group no longer available');
+        }
+      }
+      for (final book in books) {
+        final count = await txn.update('tb_books', {'group_id': id},
+            where:
+                'id = ? AND is_deleted = 0 AND file_path = ? AND group_id = ?',
+            whereArgs: [book.id, book.filePath, book.groupId]);
+        if (count != 1) throw StateError('Volume changed');
+      }
+      for (final old in books.map((b) => b.groupId).toSet()) {
+        if (old == 0 || old == id) continue;
+        await txn.delete('tb_groups',
+            where:
+                'id = ? AND NOT EXISTS (SELECT 1 FROM tb_books WHERE group_id = ? AND is_deleted = 0) '
+                'AND NOT EXISTS (SELECT 1 FROM tb_groups WHERE parent_id = ?)',
+            whereArgs: [old, old, old]);
+      }
+    });
+    SyncDirtyTracker.instance.markCoreDirty();
+    ref.invalidate(groupDaoProvider);
+    await refresh();
   }
 
   void moveBook(Book data, int groupId) {

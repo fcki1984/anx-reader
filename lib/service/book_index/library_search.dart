@@ -101,7 +101,9 @@ class LibrarySearch {
     if (query.isEmpty || running || stopped) return;
     running = true;
     try {
-      final books = await bookDao.selectNotDeleteBooks();
+      final books = (await bookDao.selectNotDeleteBooks())
+          .where((book) => !book.isComic)
+          .toList(growable: false);
       if (stopped) return;
       total = books.length;
       final index = BookIndex.instance;

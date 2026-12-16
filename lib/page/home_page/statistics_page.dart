@@ -319,7 +319,10 @@ class BookStatisticItem extends StatelessWidget {
                               crossAxisAlignment: WrapCrossAlignment.center,
                               spacing: 8,
                               children: [
-                                Text(snapshot.data!.author,
+                                Text(
+                                    snapshot.data!.isComic
+                                        ? L10n.of(context).shelfComics
+                                        : snapshot.data!.author,
                                     style: bookAuthorStyle,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis),
