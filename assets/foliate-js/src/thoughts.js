@@ -47,7 +47,8 @@ export class ThoughtMarkers {
     this.#view = view
     this.#style.textContent = `
       :host { display: block; position: relative; height: 100%; }
-      #anx-thoughts { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+      #anx-thoughts { position:absolute; inset:0; pointer-events:none; overflow:hidden;
+        user-select:none; -webkit-user-select:none; }
       #anx-thoughts button { position:absolute; transform:translateY(-50%); pointer-events:auto;
         border:1px solid currentColor; border-radius:7px 7px 7px 2px; padding:0 3px;
         min-width:20px; font:500 12px/17px system-ui; opacity:.78;
@@ -102,12 +103,20 @@ export class ThoughtMarkers {
     const key = this.#view.getCFI(index, anchor(page.doc))
     return this.#groups(page).get(key)?.entries.map(entry => entry.cfi) ?? []
   }
+  syncSelection() {
+    // Keep drag handles in the book iframe. A button (including its enlarged
+    // hit area) in the parent document must not take over a text selection.
+    const selecting = this.#view.renderer.getContents().some(({ doc }) =>
+      doc?.getSelection()?.type === 'Range')
+    this.#root.style.visibility = selecting ? 'hidden' : ''
+  }
   relocate() {
     cancelAnimationFrame(this.#frame)
     this.#root.replaceChildren()
     if (this.#visible) this.#frame = requestAnimationFrame(() => this.#draw())
   }
   #draw() {
+    this.syncSelection()
     const { renderer } = this.#view
     const bounds = renderer.readingBounds ?? renderer.getBoundingClientRect()
     const base = this.#root.getBoundingClientRect()

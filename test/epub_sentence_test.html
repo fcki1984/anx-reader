@@ -150,6 +150,22 @@ async function exercise() {
         Math.abs(rect.bottom - frame.top - target.top) < 5, 'marker follows the selected end in the correct paragraph')
     }
   }
+  // The handles drag across the marker layer outside the book iframe.
+  const markerPoint = () => {
+    const r = markers()[0].getBoundingClientRect()
+    return view.shadowRoot.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+  }
+  check(markerPoint() === markers()[0], 'marker reachable before selection')
+  const beforeDrag = view.lastLocation.cfi
+  doc.getSelection().addRange(resolve(second))
+  await waitFor(() => markerPoint() !== markers()[0], 'marker intercepted selection', calls)
+  doc.getSelection().extend(mixed.querySelector('em').firstChild, 9)
+  view.setThoughtCounts(counts, '想法')
+  await waitFor(() => markers().length === 4, 'markers after redraw', calls)
+  check(markerPoint() !== markers()[0] && doc.getSelection().toString().includes('Dr. Smith')
+    && view.lastLocation.cfi === beforeDrag && !calls.length, 'drag past markers stays on this page')
+  doc.getSelection().removeAllRanges()
+  await waitFor(() => markerPoint() === markers()[0], 'marker unreachable after selection', calls)
   view.setThoughtCounts(counts, '想法', false)
   check(!markers().length && view.thoughtAnchors(full).length === 1, 'hide counts but keep selection access')
   view.setThoughtCounts({}, '想法')

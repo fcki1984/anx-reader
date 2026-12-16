@@ -9,9 +9,14 @@ final searchRepositoryProvider = Provider<SearchRepository>((ref) {
 
 final searchQueryProvider = StateProvider.autoDispose<String>((ref) => '');
 
+final librarySearchScopeProvider =
+    StateProvider.autoDispose<LibrarySearchScope>(
+        (ref) => LibrarySearchScope.all);
+
 final searchResultProvider =
     FutureProvider.autoDispose<SearchResultData>((ref) async {
   final query = ref.watch(searchQueryProvider);
+  final scope = ref.watch(librarySearchScopeProvider);
   final repository = ref.watch(searchRepositoryProvider);
   final trimmed = query.trim();
 
@@ -19,7 +24,7 @@ final searchResultProvider =
     return SearchResultData.empty;
   }
 
-  final result = await repository.search(trimmed);
+  final result = await repository.search(trimmed, scope: scope);
   final noteGroups = result.noteGroups
       .map(
         (entry) => SearchNoteGroup(

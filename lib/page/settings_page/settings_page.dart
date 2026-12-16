@@ -26,6 +26,7 @@ class SettingsPageBuilder extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return settingsTitle(
+      context: context,
       icon: icon,
       title: title,
       isMobile: isMobile,

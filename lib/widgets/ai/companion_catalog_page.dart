@@ -175,9 +175,9 @@ class _CatalogEditorState extends State<_CatalogEditor> {
         _body.text = draft.body;
       });
 
-  Future<void> _ask({bool trial = false}) async {
+  Future<void> _trySkill() async {
     final l = L10n.of(context);
-    final title = trial ? l.catalogTrial : l.catalogDraft;
+    final title = l.catalogTrial;
     final locale = Localizations.localeOf(context).toLanguageTag();
     final consent = EnvVar.isAppStore &&
         Prefs().shouldShowHint(HintKey.aiDataSharingConsent);
@@ -191,14 +191,13 @@ class _CatalogEditorState extends State<_CatalogEditor> {
           content: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(trial ? l.catalogTrialHint : l.catalogDraftHint),
+              Text(l.catalogTrialHint),
               if (consent) Text(l.aiDataSharingContent),
               TextFormField(
                 autofocus: true,
                 minLines: 3,
                 maxLines: 8,
-                decoration: InputDecoration(
-                    hintText: trial ? l.catalogSample : l.catalogRequest),
+                decoration: InputDecoration(hintText: l.catalogSample),
                 onChanged: (v) => update(() => request = v.trim()),
               ),
             ],
@@ -219,31 +218,22 @@ class _CatalogEditorState extends State<_CatalogEditor> {
     if (consent) Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
     setState(() => _busy = true);
     try {
-      if (trial) {
-        final answer = await _assistant.trySkill(
-            locale: locale, method: _body.text, sample: request);
-        if (!mounted) return;
-        await showDialog<void>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            scrollable: true,
-            title: Text(title),
-            content: SelectableText(answer),
-            actions: [
-              TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: Text(MaterialLocalizations.of(ctx).closeButtonLabel))
-            ],
-          ),
-        );
-      } else {
-        final generated = await _assistant.generate(
-            locale: locale,
-            skill: widget.skill,
-            request: request,
-            current: (name: _name.text, body: _body.text));
-        if (mounted) _replace(generated);
-      }
+      final answer = await _assistant.trySkill(
+          locale: locale, method: _body.text, sample: request);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: Text(title),
+          content: SelectableText(answer),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(MaterialLocalizations.of(ctx).closeButtonLabel))
+          ],
+        ),
+      );
     } catch (_) {
       _error(l.catalogTryAgain);
     } finally {
@@ -279,13 +269,9 @@ class _CatalogEditorState extends State<_CatalogEditor> {
         padding: const EdgeInsets.all(16),
         children: [
           Wrap(spacing: 8, children: [
-            OutlinedButton.icon(
-                onPressed: _busy ? null : _ask,
-                icon: const Icon(Icons.auto_awesome_outlined),
-                label: Text(l.catalogDraft)),
             if (widget.skill)
               OutlinedButton.icon(
-                  onPressed: bodyReady ? () => _ask(trial: true) : null,
+                  onPressed: bodyReady ? _trySkill : null,
                   icon: const Icon(Icons.play_arrow_outlined),
                   label: Text(l.catalogTrial)),
             if (original?.previous case final previous?)

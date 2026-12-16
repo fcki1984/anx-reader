@@ -128,6 +128,9 @@ void main() {
           scheme: colors);
       final ranges = t.widget<Material>(
           find.byKey(const ValueKey('selection-range-actions')));
+      final rangeWidth = t
+          .getSize(find.byKey(const ValueKey('selection-range-actions')))
+          .width;
       final word = find.widgetWithText(TextButton, '词');
       final style = t.widget<TextButton>(word).style!;
       final height = t.getSize(word).height;
@@ -138,6 +141,11 @@ void main() {
       final extra = t.widget<Material>(
           find.byKey(const ValueKey('selection-extra-actions')));
       expect(extra.color, ranges.color);
+      expect(
+          t
+              .getSize(find.byKey(const ValueKey('selection-extra-actions')))
+              .width,
+          rangeWidth);
       final search = find.widgetWithText(TextButton, '搜索');
       final other = t.widget<TextButton>(search).style!;
       expect(t.getSize(search).height, height);

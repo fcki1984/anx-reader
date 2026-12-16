@@ -223,6 +223,7 @@ export class View extends HTMLElement {
     this.#handleLinks(doc, index)
     this.#handleClick(doc)
     this.#handleImage(doc)
+    doc.addEventListener('selectionchange', () => this.#thoughts?.syncSelection())
     
     // Start translation observation for this document
     this.#translator.observeDocument(doc)

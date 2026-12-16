@@ -1,14 +1,18 @@
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
+import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/search_note_group.dart';
 import 'package:anx_reader/models/search_result_data.dart';
+
+enum LibrarySearchScope { all, title, author, notes }
 
 class SearchRepository {
   const SearchRepository();
 
   Future<SearchResultData> search(
     String keyword, {
+    LibrarySearchScope scope = LibrarySearchScope.all,
     int? bookId,
     DateTime? from,
     DateTime? to,
@@ -19,7 +23,18 @@ class SearchRepository {
       return SearchResultData.empty;
     }
 
-    final books = await bookDao.searchBooks(query);
+    if (scope == LibrarySearchScope.title ||
+        scope == LibrarySearchScope.author) {
+      final field = scope == LibrarySearchScope.title
+          ? BookSearchField.title
+          : BookSearchField.author;
+      return SearchResultData(
+          books: await bookDao.searchBooks(query, field: field),
+          noteGroups: const []);
+    }
+    final books = scope == LibrarySearchScope.notes
+        ? const <Book>[]
+        : await bookDao.searchBooks(query);
     final notes = await bookNoteDao.searchBookNotesAdvanced(
       keyword: query,
       includeThoughts: true,

@@ -1319,7 +1319,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           const SizedBox(width: 8),
           Flexible(
             child: Container(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
               decoration: BoxDecoration(
                 color: isUser
                     ? Theme.of(context).colorScheme.primaryContainer
@@ -1339,7 +1339,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                 clipBehavior: Clip.none,
                 children: [
                   Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: isUser
+                        ? CrossAxisAlignment.end
+                        : CrossAxisAlignment.start,
                     children: [
                       if (isUser && userImages.isNotEmpty) ...[
                         for (final imgBytes in userImages)
@@ -1383,33 +1385,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                             onOpen: widget.onOpenPassage),
                       ],
                       if (isUser && !_isStreaming)
-                        Wrap(alignment: WrapAlignment.end, children: [
-                          if (content.trim().isNotEmpty)
-                            TextButton.icon(
-                                icon: const Icon(Icons.lightbulb_outline,
-                                    size: 14),
-                                label: Text(l10n.aiRemember,
-                                    style:
-                                        Theme.of(context).textTheme.labelSmall),
-                                onPressed: () => editPersonalMemory(context,
-                                    initial: content,
-                                    source: saved?.displayTitle)),
-                          TextButton.icon(
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 6),
-                              minimumSize: const Size(0, 28),
-                            ),
-                            onPressed: () =>
-                                _editAndResendUserMessage(index, allMessages),
-                            icon: const Icon(Icons.edit_outlined, size: 14),
-                            label: Text(
-                              l10n.aiEditAndResend,
-                              style: Theme.of(context).textTheme.labelSmall,
-                            ),
-                          ),
-                        ]),
+                        IconButton(
+                          tooltip: l10n.aiEditAndResend,
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () =>
+                              _editAndResendUserMessage(index, allMessages),
+                          icon: const Icon(Icons.edit_outlined, size: 17),
+                        ),
                       if (!isUser && !isStreaming) ...[
                         if (isLastAssistant && usedMemoryIds.isNotEmpty)
                           TextButton(
@@ -1420,9 +1402,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                                           usedIds: usedMemoryIds))),
                               child: Text(
                                   l10n.aiMemoryActive(usedMemoryIds.length))),
-                        const Divider(height: 17),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        const Divider(height: 7),
+                        Wrap(
+                          spacing: 4,
                           children: [
                             IconButton(
                               tooltip: l10n.commonCopy,
@@ -1466,31 +1448,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                                         content: panel));
                               },
                               icon: const Icon(Icons.info_outline, size: 19),
-                            ),
-                            PopupMenuButton<String>(
-                              tooltip: l10n.more,
-                              icon: const Icon(Icons.more_horiz, size: 19),
-                              onSelected: (action) {
-                                if (action == 'copy') {
-                                  _copyMessageContent(content);
-                                } else if (action == 'save') {
-                                  _saveAssistantReplyToNote(content);
-                                } else if (action == 'regenerate') {
-                                  _regenerateLastMessage();
-                                }
-                              },
-                              itemBuilder: (context) => [
-                                PopupMenuItem(
-                                    value: 'copy',
-                                    child: Text(l10n.commonCopy)),
-                                PopupMenuItem(
-                                    value: 'save',
-                                    child: Text(l10n.aiSaveToNote)),
-                                if (canRegenerate)
-                                  PopupMenuItem(
-                                      value: 'regenerate',
-                                      child: Text(l10n.aiRegenerate)),
-                              ],
                             ),
                           ],
                         ),

@@ -112,6 +112,9 @@ void main() {
     for (final entry in {
       '帮我创建一个擅长俄国文学的角色': 'companion_catalog',
       '帮我删除刚才新建的伴读': 'companion_catalog',
+      '把这一版保存为自定义角色': 'companion_catalog',
+      '帮我生成一个文学细读技能': 'companion_catalog',
+      '帮我记住这条阅读习惯': 'personal_memory',
       '编辑人物分析技能': 'companion_catalog',
       'Create a custom reading skill': 'companion_catalog',
       '帮我重建目录': 'chapter_rule',

@@ -1,10 +1,10 @@
 import 'package:anx_reader/utils/anx_ui.dart';
-import 'package:anx_reader/main.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 Widget settingsTitle({
+  required BuildContext context,
   required Icon icon,
   required String title,
   required bool isMobile,
@@ -14,7 +14,6 @@ Widget settingsTitle({
   required Widget subPage,
   required List<String> subtitle,
 }) {
-  BuildContext context = navigatorKey.currentContext!;
   return ListTile(
     leading: icon,
     title: Text(title),

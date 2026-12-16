@@ -212,7 +212,17 @@ void main() {
         ProviderScope.containerOf(tester.element(find.byType(AiChatStream)));
     expect(scope.read(aiChatProvider.notifier).currentSessionId, _letters.id);
     expect(scope.read(aiChatProvider).requireValue, hasLength(2));
-    await _tap(tester, 'Edit');
+    expect(find.text('Edit'), findsNothing);
+    expect(find.text('Remember'), findsNothing);
+    final edit = find.byTooltip('Edit');
+    await tester.ensureVisible(edit);
+    final question = tester.getRect(find.text('Question'));
+    final pencil =
+        tester.getRect(find.widgetWithIcon(IconButton, Icons.edit_outlined));
+    expect(pencil.right, closeTo(question.right, 1));
+    expect(pencil.top, greaterThanOrEqualTo(question.bottom));
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
     expect(
         tester.widget<TextField>(find.byType(TextField).last).controller!.text,
         'Question');

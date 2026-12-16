@@ -858,6 +858,31 @@ const _fontFormatHint = (fontPath) => {
   return ''
 }
 
+const getFontFaceCSS = ({ fontName, fontPath }) => {
+  const hasCustomFont =
+    Boolean(fontName) &&
+    fontName !== 'book' &&
+    fontName !== 'system' &&
+    Boolean(fontPath) &&
+    fontPath !== 'book' &&
+    fontPath !== 'system'
+
+  const escapedFontName = _escapeCssString(fontName)
+  const escapedFontPath = _escapeCssString(fontPath)
+
+  return hasCustomFont
+    ? `
+    @font-face {
+      font-family: "${escapedFontName}";
+      src: url("${escapedFontPath}")${_fontFormatHint(fontPath)};
+      font-weight: 100 900;
+      font-style: normal;
+      font-display: swap;
+    }
+    `
+    : ''
+}
+
 const getCSS = ({ fontSize,
   fontName,
   fontPath,
@@ -880,32 +905,11 @@ const getCSS = ({ fontSize,
   headingFontSize,
   codeHighlightTheme
 }) => {
-  const hasCustomFont =
-    Boolean(fontName) &&
-    fontName !== 'book' &&
-    fontName !== 'system' &&
-    Boolean(fontPath) &&
-    fontPath !== 'book' &&
-    fontPath !== 'system'
-
+  const fontFaceCSS = getFontFaceCSS({ fontName, fontPath })
   const escapedFontName = _escapeCssString(fontName)
-  const escapedFontPath = _escapeCssString(fontPath)
-
-  const fontFaceCSS = hasCustomFont
-    ? `
-    @font-face {
-      font-family: "${escapedFontName}";
-      src: url("${escapedFontPath}")${_fontFormatHint(fontPath)};
-      font-weight: 100 900;
-      font-style: normal;
-      font-display: swap;
-    }
-    `
-    : ''
-
   const fontFamily = fontName === 'book' ? '' :
     fontName === 'system' ? 'font-family: system-ui, -apple-system, sans-serif !important;' :
-      hasCustomFont ? `font-family: "${escapedFontName}", serif !important;` : ''
+      fontFaceCSS ? `font-family: "${escapedFontName}", serif !important;` : ''
 
   const fontOverrideCSS = fontFamily
     ? `
@@ -1888,6 +1892,10 @@ const callFlutter = (name, data) => {
   window.flutter_inappwebview.callHandler(name, data)
 }
 
+// The reader overlays live outside the chapter iframe. Share only the
+// selected font definition, never publisher styles or the book's layout.
+const overlayFont = document.createElement('style')
+
 const setStyle = (oldStyle) => {
   const turn = {
     scroll: false,
@@ -1948,6 +1956,12 @@ const setStyle = (oldStyle) => {
     customCSSEnabled: style.customCSSEnabled,
     useBookStyles: style.useBookStyles,
     headingFontSize: style.headingFontSize
+  }
+  const face = getFontFaceCSS(newStyle)
+  if (overlayFont.textContent !== face) {
+    overlayFont.textContent = face
+    if (face) document.head.append(overlayFont)
+    else overlayFont.remove()
   }
   reader.view.renderer.setStyles?.(getCSS(newStyle))
 

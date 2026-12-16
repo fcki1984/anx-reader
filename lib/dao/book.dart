@@ -1,6 +1,8 @@
 import 'package:anx_reader/dao/base_dao.dart';
 import 'package:anx_reader/models/book.dart';
 
+enum BookSearchField { title, author }
+
 class BookDao extends BaseDao {
   BookDao();
 
@@ -111,7 +113,8 @@ class BookDao extends BaseDao {
     );
   }
 
-  Future<List<Book>> searchBooks(String keyword) async {
+  Future<List<Book>> searchBooks(String keyword,
+      {BookSearchField? field}) async {
     final query = keyword.trim();
     if (query.isEmpty) {
       return const [];
@@ -120,8 +123,12 @@ class BookDao extends BaseDao {
     return queryList(
       table,
       mapper: Book.fromDb,
-      where: 'is_deleted = 0 AND (title LIKE ? OR author LIKE ?)',
-      whereArgs: ['%$query%', '%$query%'],
+      where: switch (field) {
+        BookSearchField.title => 'is_deleted = 0 AND title LIKE ?',
+        BookSearchField.author => 'is_deleted = 0 AND author LIKE ?',
+        null => 'is_deleted = 0 AND (title LIKE ? OR author LIKE ?)',
+      },
+      whereArgs: ['%$query%', if (field == null) '%$query%'],
       orderBy: 'update_time DESC',
     );
   }

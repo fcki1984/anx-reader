@@ -1,3 +1,4 @@
+import 'package:anx_reader/dao/search_repository.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'dart:async';
 
@@ -100,6 +101,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   @override
   Widget build(BuildContext context) {
+    final scope = ref.watch(librarySearchScopeProvider);
     final query = ref.watch(searchQueryProvider);
     final asyncResult = ref.watch(searchResultProvider);
 
@@ -150,41 +152,68 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                   onSubmit: _controller.text.trim().isEmpty ? null : _submit,
                   onStop: () => setState(() => _job?.stop()),
                 )
-              : asyncResult.when(
-                  data: (result) {
-                    if (query.trim().isEmpty) {
-                      return Center(
-                        child: Text(
-                          L10n.of(context).startTypingToSearch,
+              : Column(children: [
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Wrap(spacing: 6, children: [
+                      for (final option in LibrarySearchScope.values)
+                        ChoiceChip(
+                          label: Text(switch (option) {
+                            LibrarySearchScope.all => l.bookshelfAll,
+                            LibrarySearchScope.title => l.bookshelfTitle,
+                            LibrarySearchScope.author => l.bookshelfAuthor,
+                            LibrarySearchScope.notes => l.navBarNotes,
+                          }),
+                          showCheckmark: false,
+                          selected: scope == option,
+                          onSelected: (_) => ref
+                              .read(librarySearchScopeProvider.notifier)
+                              .state = option,
+                        ),
+                    ]),
+                  ),
+                  Expanded(
+                      child: asyncResult.when(
+                    data: (result) {
+                      if (query.trim().isEmpty) {
+                        return Center(
+                          child: Text(
+                            L10n.of(context).startTypingToSearch,
+                          ),
+                        );
+                      }
+                      return SingleChildScrollView(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16.0),
+                          child: Column(
+                            spacing: 24,
+                            children: [
+                              if (scope != LibrarySearchScope.notes)
+                                _SearchResult(
+                                    title: L10n.of(context).books,
+                                    empty: result.books.isEmpty,
+                                    child:
+                                        _SearchBookResult(books: result.books)),
+                              if (scope == LibrarySearchScope.notes ||
+                                  scope == LibrarySearchScope.all)
+                                _SearchResult(
+                                    title: L10n.of(context).notes,
+                                    empty: result.noteGroups.isEmpty,
+                                    child: _SearchNoteResult(
+                                        group: result.noteGroups)),
+                            ],
+                          ),
                         ),
                       );
-                    }
-                    return SingleChildScrollView(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16.0),
-                        child: Column(
-                          spacing: 24,
-                          children: [
-                            _SearchResult(
-                                title: L10n.of(context).books,
-                                empty: result.books.isEmpty,
-                                child: _SearchBookResult(books: result.books)),
-                            _SearchResult(
-                                title: L10n.of(context).notes,
-                                empty: result.noteGroups.isEmpty,
-                                child: _SearchNoteResult(
-                                    group: result.noteGroups)),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                  loading: () =>
-                      const Center(child: CircularProgressIndicator()),
-                  error: (error, stack) {
-                    return errorHandler(error);
-                  },
-                )),
+                    },
+                    loading: () =>
+                        const Center(child: CircularProgressIndicator()),
+                    error: (error, stack) {
+                      return errorHandler(error);
+                    },
+                  )),
+                ])),
     );
   }
 }

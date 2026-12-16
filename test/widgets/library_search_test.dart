@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
@@ -5,6 +6,7 @@ import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/search/search_page.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
+import 'package:anx_reader/dao/search_repository.dart';
 import 'package:anx_reader/service/book_index/local_index.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:flutter/services.dart';
@@ -62,6 +64,25 @@ void main() {
     testDocumentsPathOverride = null;
     testCacheDirOverride = null;
     await root.delete(recursive: true);
+  });
+
+  test('shelf search limits matches to the selected field', () async {
+    const repository = SearchRepository();
+    final title =
+        await repository.search('Liberty', scope: LibrarySearchScope.title);
+    expect(title.books.single.id, a.id);
+    expect(
+        (await repository.search('Liberty', scope: LibrarySearchScope.author))
+            .books,
+        isEmpty);
+    expect(
+        (await repository.search('Anx', scope: LibrarySearchScope.author))
+            .books,
+        hasLength(2));
+    expect(
+        (await repository.search('Anx', scope: LibrarySearchScope.notes)).books,
+        isEmpty);
+    expect((await repository.search('Anx')).books, hasLength(2));
   });
 
   test(
@@ -172,6 +193,15 @@ void main() {
             locale: Locale('en'),
             home: SearchPage())));
     await wait();
+    await tap(find.widgetWithText(ChoiceChip, 'Author'));
+    await t.enterText(find.byType(TextField), 'Liberty');
+    await until(find.text('Books'));
+    expect(find.byType(BookItem), findsNothing);
+    await tap(find.widgetWithText(ChoiceChip, 'Title'));
+    await until(find.byType(BookItem));
+    expect(t.widget<BookItem>(find.byType(BookItem)).book.id, a.id);
+    await tap(find.widgetWithText(ChoiceChip, 'Notes'));
+    expect(find.byType(BookItem), findsNothing);
     await tap(find.text('Full text'));
     await t.enterText(find.byType(TextField), 'personal');
     await wait();

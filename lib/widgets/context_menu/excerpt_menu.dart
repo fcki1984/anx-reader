@@ -388,76 +388,79 @@ class ExcerptMenuState extends State<ExcerptMenu> {
     ];
     return IgnorePointer(
       ignoring: adjusting,
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Padding(
-            padding: const EdgeInsets.all(6),
-            child: LayoutBuilder(builder: (_, constraints) {
-              final width = constraints.maxWidth;
-              final slots = (width / kMinInteractiveDimension)
-                  .floor()
-                  .clamp(1, actions.length);
-              // Balance two rows on compact phones instead of squeezing
-              // seven independent touch targets into 280 logical pixels.
-              final rows = (actions.length / slots).ceil();
-              final columns = (actions.length / rows).ceil();
-              return Wrap(alignment: WrapAlignment.center, children: [
-                for (final action in actions)
-                  SizedBox(width: width / columns, child: action),
-              ]);
-            })),
-        if (widget.expanded ||
-            (widget.showRanges &&
-                !widget.footnote &&
-                (widget.selection != null || widget.id != null))) ...[
-          Divider(height: 1, color: colors.outlineVariant),
-          Material(
-              key: ValueKey(widget.expanded
-                  ? 'selection-extra-actions'
-                  : 'selection-range-actions'),
-              color: colors.surfaceContainerLow,
-              child: widget.expanded
-                  ? Wrap(alignment: WrapAlignment.spaceEvenly, children: [
-                      for (final (id, icon, label) in [
-                        ('search', Icons.search, l.contextMenuSearch),
-                        ('share', Icons.ios_share, l.contextMenuShare),
-                        if (widget.owner?.widget.reference != true &&
-                            EnvVar.enableAIFeature &&
-                            widget.followUp?.call() != null)
-                          (
-                            'follow',
-                            Icons.chat_bubble_outline,
-                            l.selectionAskFollowUp
-                          ),
-                      ])
-                        SelectionAction(
-                          onPressed: () => _more(id),
-                          icon: icon,
-                          label: label,
-                        ),
-                    ])
-                  : SizedBox(
-                      width: double.infinity,
-                      child: Center(
-                          child: widget.selection != null
-                              ? SelectionScopeBar(
-                                  value: widget.selection!,
-                                  onBusy: (value) =>
-                                      setState(() => adjusting = value),
-                                  onChanged: widget.onRangeChanged)
-                              : SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  padding: const EdgeInsets.all(4),
-                                  child: Row(children: [
-                                    iconButton(
-                                        onPressed: deleteHandler,
-                                        icon: deleteIcon()),
-                                    for (final type in notesType)
-                                      typeButton(type.type, type.icon),
-                                    for (final color in notesColors)
-                                      colorButton(color),
-                                  ]))))),
-        ],
-      ]),
+      child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+                padding: const EdgeInsets.all(6),
+                child: LayoutBuilder(builder: (_, constraints) {
+                  final width = constraints.maxWidth;
+                  final slots = (width / kMinInteractiveDimension)
+                      .floor()
+                      .clamp(1, actions.length);
+                  // Balance two rows on compact phones instead of squeezing
+                  // seven independent touch targets into 280 logical pixels.
+                  final rows = (actions.length / slots).ceil();
+                  final columns = (actions.length / rows).ceil();
+                  return Wrap(alignment: WrapAlignment.center, children: [
+                    for (final action in actions)
+                      SizedBox(width: width / columns, child: action),
+                  ]);
+                })),
+            if (widget.expanded ||
+                (widget.showRanges &&
+                    !widget.footnote &&
+                    (widget.selection != null || widget.id != null))) ...[
+              Divider(height: 1, color: colors.outlineVariant),
+              Material(
+                  key: ValueKey(widget.expanded
+                      ? 'selection-extra-actions'
+                      : 'selection-range-actions'),
+                  color: colors.surfaceContainerLow,
+                  child: widget.expanded
+                      ? Wrap(alignment: WrapAlignment.spaceEvenly, children: [
+                          for (final (id, icon, label) in [
+                            ('search', Icons.search, l.contextMenuSearch),
+                            ('share', Icons.ios_share, l.contextMenuShare),
+                            if (widget.owner?.widget.reference != true &&
+                                EnvVar.enableAIFeature &&
+                                widget.followUp?.call() != null)
+                              (
+                                'follow',
+                                Icons.chat_bubble_outline,
+                                l.selectionAskFollowUp
+                              ),
+                          ])
+                            SelectionAction(
+                              onPressed: () => _more(id),
+                              icon: icon,
+                              label: label,
+                            ),
+                        ])
+                      : SizedBox(
+                          width: double.infinity,
+                          child: Center(
+                              child: widget.selection != null
+                                  ? SelectionScopeBar(
+                                      value: widget.selection!,
+                                      onBusy: (value) =>
+                                          setState(() => adjusting = value),
+                                      onChanged: widget.onRangeChanged)
+                                  : SingleChildScrollView(
+                                      scrollDirection: Axis.horizontal,
+                                      padding: const EdgeInsets.all(4),
+                                      child: Row(children: [
+                                        iconButton(
+                                            onPressed: deleteHandler,
+                                            icon: deleteIcon()),
+                                        for (final type in notesType)
+                                          typeButton(type.type, type.icon),
+                                        for (final color in notesColors)
+                                          colorButton(color),
+                                      ]))))),
+            ],
+          ]),
     );
   }
 }

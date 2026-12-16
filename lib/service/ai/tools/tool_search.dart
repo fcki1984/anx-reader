@@ -72,12 +72,12 @@ class ToolSearch {
       r'\b(?:chapter (?:rules?|splitting|detection)|split (?:into )?chapters|(?:fix|repair|rebuild|restore|generate) (?:the )?(?:toc|table of contents))\b',
     ),
     'companion_catalog': RegExp(
-      r'(?:创建|新建|新增|添加|定制|编辑|修改|删除|移除|更新|建立|編輯|刪除)[^，。！？,!?]{0,24}(?:角色|技能|伴读|伴讀|skill)|'
+      r'(?:创建|新建|新增|添加|定制|编辑|修改|删除|移除|更新|建立|編輯|刪除|生成|保存为|存为|儲存為|保存成)[^，。！？,!?]{0,24}(?:角色|技能|伴读|伴讀|skill)|'
       r'(?:角色|技能|伴读|伴讀).{0,10}(?:改成|修改为|删掉|删除)|'
-      r'\b(?:create|add|edit|change|update|delete|remove|customize)\b[^.,!?]{0,48}\b(?:persona|role|skill|companion)\b',
+      r'\b(?:create|add|edit|change|update|delete|remove|customize|generate|save as|save it as)\b[^.,!?]{0,48}\b(?:persona|role|skill|companion)\b',
     ),
     'personal_memory': RegExp(
-      r'(?:请|帮我)?记住(?:我|以后|：|，|下次)|记住.{0,8}(?:以后|偏好)|忘掉我|忘记我|記住我|(?:保存|添加|修改|删除|合并|更新|清除|写入).{0,10}(?:记忆(?!闪卡|卡片|力)|偏好)|'
+      r'(?:请|帮我)记住|记住(?:我|以后|：|，|下次|这点|这一点|这条)|记住.{0,8}(?:以后|偏好)|忘掉我|忘记我|記住我|(?:保存|添加|修改|删除|合并|更新|清除|写入).{0,10}(?:记忆(?!闪卡|卡片|力)|偏好)|'
       r"\b(?:(?:remember|forget) (?:my|that i|i |me\b)|(?:save|add|update|delete|remove|merge).{0,20}\bmemor(?:y|ies)\b)",
     ),
     'web_search': RegExp(

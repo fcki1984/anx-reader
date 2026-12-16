@@ -75,6 +75,13 @@ async function exercise(dark) {
     allowScript:false, customCSS:'', customCSSEnabled:false, useBookStyles:dark,
     headingFontSize:1, codeHighlightTheme:'off',
   }
+  // The standalone browser fixture can use a real imported font. The WebView
+  // smoke test does not have a font file on the reader's private server.
+  const custom = !dark && new URLSearchParams(location.search).has('custom')
+  if (custom) {
+    style.fontName = 'AnxFocusTest'
+    style.fontPath = new URL('../assets/fonts/SourceHanSerifSC-Regular.otf', location.href).href
+  }
   const params = { importing:false, url, initialCfi:'', style,
     readingRules:{ convertChineseMode:'none', bionicReadingMode:false } }
   const query = new URLSearchParams(Object.entries(params).map(([k,v]) => [k, JSON.stringify(v)]))
@@ -125,6 +132,15 @@ async function exercise(dark) {
   check(win.setReadingFocus(true, labels), 'cannot enable focus')
   await pause(150)
   visible('Chapter One.')
+  if (custom) {
+    const text = focus().querySelector('p')
+    check(win.getComputedStyle(text).fontFamily.includes(style.fontName), 'focus lost the font family')
+    for (const doc of [view.renderer.getContents()[0].doc, win.document]) {
+      const faces = await doc.fonts.load('20px ' + style.fontName)
+      check(faces.length && faces[0].status === 'loaded',
+        doc === win.document ? 'missing focus font' : 'missing chapter font')
+    }
+  }
   if (!dark) {
     document.title = 'FOCUS_VISIBLE'
     window.focusReady = true
@@ -154,6 +170,10 @@ async function exercise(dark) {
   visible('Chapter Two.')
   action('close').click()
   check(closed === 2 && !focus(), 'cannot close on narrow screens')
+  if (custom) {
+    win.changeStyle({ fontName:'system', fontPath:'' })
+    check(!(await win.document.fonts.load('20px ' + style.fontName)).length, 'stale font after style change')
+  }
   frame.style.cssText = ''
 }
 try {

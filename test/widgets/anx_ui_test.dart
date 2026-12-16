@@ -4,7 +4,8 @@ import 'package:anx_reader/page/home_page/settings_page.dart';
 import 'package:anx_reader/providers/total_reading_time.dart';
 import 'package:anx_reader/utils/color_scheme.dart';
 import 'package:anx_reader/utils/reader_palette.dart';
-import 'package:anx_reader/widgets/settings/settings_tile.dart';
+import 'package:anx_reader/page/settings_page/settings_page.dart';
+import 'package:provider/provider.dart' as app;
 import 'package:anx_reader/widgets/statistic/statistics_dashboard_title.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -77,10 +78,17 @@ void main() {
         expect(tester.takeException(), isNull);
       }
 
-      await open(const SettingsPage());
-      expect(tester.getSize(find.byType(SettingsTile).first).height,
+      await open(app.ChangeNotifierProvider<Prefs>.value(
+          value: Prefs(), child: const SettingsPage()));
+      expect(tester.getSize(find.byType(SettingsPageBuilder).first).height,
           greaterThanOrEqualTo(48));
-      expect(find.byType(Switch), findsOneWidget);
+      expect(
+          find.descendant(
+              of: find.byType(SettingsPageBuilder),
+              matching: find.byType(Switch)),
+          findsNothing);
+      expect(find.byType(SettingsPageBody),
+          width > 600 ? findsOneWidget : findsNothing);
       await open(const Scaffold(body: TotalReadTime()));
       expect(find.byType(TotalReadTime), findsOneWidget);
     });

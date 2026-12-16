@@ -210,6 +210,7 @@ void main() {
 
     await tester.pumpAndSettle();
     await tap(find.byIcon(Icons.add));
+    expect(find.text('Draft with AI'), findsNothing);
     await tester.enterText(find.byType(TextField).first, 'My method');
     await tester.enterText(find.byType(TextField).last, 'Check examples');
     await tester.pumpAndSettle();
@@ -236,7 +237,7 @@ void main() {
   });
 
   test(
-      'AI draft and trial use only the supplied sample and never save automatically',
+      'Skill trial uses only the supplied sample and never saves automatically',
       () async {
     final overrides = HttpOverrides.current;
     HttpOverrides.global = null;
@@ -246,12 +247,7 @@ void main() {
     final requests = <Map<String, dynamic>>[];
     server.listen((request) async {
       requests.add(jsonDecode(await utf8.decoder.bind(request).join()));
-      final text = switch (requests.length) {
-        1 => '```json\n{"name":"Questions","body":"Ask for evidence"}\n```',
-        2 => 'Which detail is important?',
-        3 => '{"name":"Gentle","body":"Use an encouraging voice"}',
-        _ => 'This is not a valid draft.',
-      };
+      const text = 'Which detail is important?';
       request.response.write(jsonEncode({
         'status': 'completed',
         'output': [
@@ -277,23 +273,14 @@ void main() {
     Prefs().selectedAiService = provider.id;
     Prefs().aiCustomSystemPrompt = 'A private preference';
     final assistant = CatalogAssistant(() => true);
-    Future<CatalogDraft> generate(bool skill) => assistant.generate(
-        locale: 'en',
-        skill: skill,
-        request: skill ? 'Ask me to think' : 'Be gentle',
-        current: (name: '', body: ''));
-    final draft = await generate(true);
-    expect(draft.name, 'Questions');
+    const method = 'Ask for evidence';
     expect(
         await assistant.trySkill(
-            locale: 'en', method: draft.body, sample: 'Sample question'),
+            locale: 'en', method: method, sample: 'Sample question'),
         'Which detail is important?');
-    expect((await generate(false)).name, 'Gentle');
-    await expectLater(generate(false), throwsFormatException);
-    expect(requests, hasLength(4));
-    expect(requests[1]['input'].toString(), contains(draft.body));
-    expect(requests[1]['input'].toString(), contains('Sample question'));
-    expect(requests[2]['input'].toString(), isNot(contains('Sample question')));
+    expect(requests, hasLength(1));
+    expect(requests.single['input'].toString(), contains(method));
+    expect(requests.single['input'].toString(), contains('Sample question'));
     expect(requests.toString(), isNot(contains('A private preference')));
     expect(requests.every((r) => !r.containsKey('tools')), isTrue);
     expect(CompanionCatalog.items(skill: true), isEmpty);
