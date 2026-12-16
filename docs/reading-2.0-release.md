@@ -1,6 +1,17 @@
-# Anx Reader 2.0 发布准备
+# Anx Reader 2.0 发布与验收
 
-2.0.0 候选阶段已冻结新增功能。当前公开版本为 [2.0.0-rc.2 候选版](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.0-rc.2-f56ab10)。正式版等读者确认。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+当前正式版为 [2.0.0](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.0-3ae0af1)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+
+## 2.0.0 正式版验收
+
+[正式构建与 Android 模拟器](https://github.com/fcki1984/anx-reader/actions/runs/49838700981) · 应用提交 `3ae0af18`，版本码 6817。四个 APK 使用与 1.19.5 和 RC2 一致的签名，Windows 安装包和便携版未签名。六个附件均已从公开链接下载并核对 SHA-256。应用内检查更新仍指向上游，请从本仓库获取后续版本。
+
+- 首次验收复现一项 P1。设备查完目录后，另一端向同一路径上传的 EPUB、PDF 或封面可能被覆盖。[首次构建](https://github.com/fcki1984/anx-reader/actions/runs/49837485320)已取消。新版本在补传缺失文件时禁用预先删除，要求 WebDAV 服务器仅在文件不存在时写入。保护依赖服务端支持条件请求。冲突时两份原件各自保留，重试会重新读取目录，不自动合并不同内容。
+- 修复后重新验收，未发现未解决的 P0 或 P1。632 项本地 Flutter 测试、34 项 Windows 测试通过。另用本机 HTTP 服务做了四项并发写入检查和一项漫画上传、释放与回读检查。静态分析无新增诊断，原有两条警告仍会导致严格分析返回非零。
+- Android 14 模拟器通过全新安装、从 1.19.5 直接升级和第十六轮经 RC1、RC2 连续升级。两条路径均检查了书架布局、更新说明和重启。13 项阅读集成测试通过，覆盖 EPUB、原生 PDF 和漫画。旧书库、笔记恢复和断网合并使用独立测试数据验证。
+- 实体手机、Windows 桌面实际操作和真实双端 WebDAV 未实测。2.0.x 优先跟进跨端续读、离线想法合并和关闭漫画文件同步后的进度保留。
+
+[覆盖升级脚本](../scripts/android_upgrade_test.py) · [书库恢复](../test/service/reading_library_upgrade_test.dart) · [并发上传与离线合并](../test/service/sync_v2_and_font_fix_test.dart)
 
 ## 2.0.0-rc.2 验收
 
