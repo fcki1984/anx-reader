@@ -270,6 +270,10 @@ PY
 
 echo "Android emulator release APK smoke test PASSED!"
 
+if [[ "${TEST_READING16_UPGRADE:-false}" == "true" ]]; then
+  python3 scripts/android_upgrade_test.py reading16.apk "$APK" "${EXPECTED_VERSION:?}"
+fi
+
 if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
   echo "=== Phase 2: Native PDFium & PdfReadingPage On-Device E2E Test ==="
   # Uninstall release APK first so debug-signed integration_test APK never hits

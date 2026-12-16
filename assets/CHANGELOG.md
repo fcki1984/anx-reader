@@ -1,3 +1,11 @@
+## 2.0.0
+- Resume reading with your existing books, notes and settings. This is a release candidate. Keep a backup before upgrading other devices.
+- Read EPUB translations alongside the original, revisit replies in Notes, and continue conversations across books.
+- Open CBZ files on the Comics shelf. Comic file transfer is off by default on each device. WebDAV can still sync your reading position.
+- 这是 2.0 候选版。保留现有书籍、笔记和设置，建议先备份书库再升级其他设备。
+- EPUB 支持平行双语对照。可以从笔记回看最新回复，也能在书外继续已有对话。
+- 导入 CBZ 可使用漫画架。每台设备默认关闭漫画文件传输，WebDAV 仍可同步阅读进度。
+
 ## 1.15.0
 - Fix(reader): Keep oversized images within the content area in continuous scroll mode while preserving their aspect ratio (#1001) Thanks @mattuylee
 - Fix(desktop): Hide the window immediately on close and bound resource cleanup with timeouts to avoid shutdown freezes (#1000) Thanks @1Cookie2gavh

@@ -18,6 +18,11 @@ on:
         required: false
         type: boolean
         default: true
+      test_reading16_upgrade:
+        description: "Also upgrade the signed reading.16 APK in place on the emulator"
+        required: false
+        type: boolean
+        default: false
       test_model_download:
         description: "Test a live BGE download and checksum verification on the Android emulator"
         required: false
@@ -125,6 +130,8 @@ jobs:
 
       - name: Get Dependencies & Codegen
         run: |
+          # The in-app version and update notes read the bundled pubspec.
+          sed -i "s/^version: .*/version: ${{ needs.meta.outputs.version }}+${{ needs.meta.outputs.build_number }}/" pubspec.yaml
           flutter --version
           flutter pub get
           flutter gen-l10n
@@ -237,6 +244,14 @@ jobs:
           name: android-artifacts
           path: android-artifacts
 
+      - name: Fetch and verify the signed upgrade baseline
+        if: ${{ inputs.test_reading16_upgrade }}
+        run: |
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-1.19.5-reading.16-d2b852b/Anx-Reader-android-1.19.5-reading.16-x86_64.apk \
+            --output reading16.apk
+          echo '33e5b358197e60d102647dfa3c23ddd48505a97cabf1f6c242716013069885de  reading16.apk' | sha256sum --check
+
       - name: Enable KVM group permissions
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -247,6 +262,8 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           TEST_MODEL_DOWNLOAD: ${{ inputs.test_model_download }}
+          TEST_READING16_UPGRADE: ${{ inputs.test_reading16_upgrade }}
+          EXPECTED_VERSION: ${{ needs.meta.outputs.version }}
         with:
           api-level: 34
           arch: x86_64
@@ -264,6 +281,7 @@ jobs:
           path: |
             android-launch-screenshot.png
             android-home-screenshot.png
+            android-upgrade*
             android-focus-screenshot.png
             android-statistics*.png
             android-statistics.xml
@@ -313,7 +331,7 @@ jobs:
       - name: Check reading panels and library upgrades on Windows
         shell: pwsh
         run: |
-          flutter test --no-pub -r expanded test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart
+          flutter test --no-pub -r expanded test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_sync_test.dart
 
       - name: Verify PDFium native library packaged in Windows build
         shell: pwsh

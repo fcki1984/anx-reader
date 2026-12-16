@@ -2,7 +2,7 @@ name: anx_reader
 description: "An e-book reader."
 publish_to: 'none'
 
-version: 1.19.5+6750
+version: 2.0.0-rc.1+6750
 
 environment:
   sdk: '>=3.5.2 <4.0.0'
@@ -46,6 +46,7 @@ dependencies:
   fluttertoast: ^8.2.6
   dio: ^5.4.3+1
   pubspec_parse: ^1.2.3
+  pub_semver: ^2.2.1
   logging: ^1.2.0
   flutter_file_dialog: ^3.0.2
   contentsize_tabbarview:

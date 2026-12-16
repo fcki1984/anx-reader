@@ -75,19 +75,19 @@ class InitializationCheck {
     final lv = await lastVersion;
     final cv = await currentVersion;
     AnxLog.info('Version update detected: $lv -> $cv');
-    Future.delayed(const Duration(milliseconds: 800), () {
-      showCupertinoSheet(
-        context: navigatorKey.currentContext!,
-        builder: (context) => ChangelogScreen(
-          lastVersion: lv,
-          currentVersion: cv,
-          onComplete: () {
-            Prefs().lastAppVersion = cv;
-            Navigator.pop(context);
-          },
-        ),
-      );
-    });
+    await Future.delayed(const Duration(milliseconds: 800));
+    final context = navigatorKey.currentContext;
+    if (context == null || !context.mounted) return;
+    await showCupertinoSheet<void>(
+      context: context,
+      builder: (sheetContext) => ChangelogScreen(
+        lastVersion: lv,
+        currentVersion: cv,
+        onComplete: () => Navigator.pop(sheetContext),
+      ),
+    );
+    // System back and swipe-to-dismiss also acknowledge the release notes.
+    Prefs().lastAppVersion = cv;
   }
 
   static void _handleNormalStartup() {

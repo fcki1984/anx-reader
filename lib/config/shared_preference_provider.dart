@@ -60,6 +60,7 @@ const String pendingAiHistoryDeletesKey = 'pendingAiHistoryDeletes';
 const String removedProviderKeys = 'localRemovedProviderKeys';
 
 bool _localOnly(String key) =>
+    key == 'lastAppVersion' ||
     key == removedProviderKeys ||
     key == pendingAiHistoryDeletesKey ||
     key == 'localTavily' ||

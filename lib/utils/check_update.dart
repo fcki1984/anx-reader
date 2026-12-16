@@ -34,27 +34,16 @@ Future<void> checkUpdate(bool manualCheck) async {
     AnxLog.severe('Update: Failed to check for updates $e');
     return;
   }
-  String newVersion = response.data['version'].toString().substring(1);
-  String currentVersion = (await getAppVersion()).split('+').first;
-  AnxLog.info('Update: new version $newVersion');
-
-  List<String> newVersionList = newVersion.split('.');
-  List<String> currentVersionList = currentVersion.split('.');
-  AnxLog.info(
-      'Current version: $currentVersionList, New version: $newVersionList');
-  bool needUpdate = false;
-  for (int i = 0; i < newVersionList.length; i++) {
-    int newVer = int.parse(newVersionList[i]);
-    int curVer = int.parse(currentVersionList[i]);
-    if (newVer > curVer) {
-      needUpdate = true;
-      break;
-    } else if (newVer < curVer) {
-      needUpdate = false;
-      break;
-    }
+  final data = response.data;
+  final newVersion = data is Map ? data['version']?.toString() ?? '' : '';
+  final currentVersion = (await getAppVersion()).split('+').first;
+  final needUpdate = hasNewerRelease(currentVersion, newVersion);
+  if (!context.mounted) return;
+  if (needUpdate == null) {
+    AnxLog.warning('Update: invalid release version');
+    if (manualCheck) AnxToast.show(L10n.of(context).commonFailed);
+    return;
   }
-
   if (needUpdate) {
     if (manualCheck) {
       Navigator.of(context).pop();
