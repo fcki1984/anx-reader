@@ -45,7 +45,11 @@ async function exercise(fixed) {
   check(getRects().length >= 2, 'highlight both paragraphs')
   check(!await view.showBookPassage(locator, 'wrong'), 'reject stale text')
   check(!getRects().length, 'clear previous highlight')
+  // Model the transient lack of layout when a reader pane is being restored.
+  view.style.display = 'none'
+  requestAnimationFrame(() => requestAnimationFrame(() => view.style.display = 'block'))
   check(await view.showBookPassage(locator, text), 'show again')
+  check(getRects().length >= 2, 'highlight both paragraphs after relayout')
   await new Promise(resolve => setTimeout(resolve, 6100))
   check(!getRects().length, 'expire highlight')
   view.close()

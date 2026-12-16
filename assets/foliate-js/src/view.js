@@ -75,6 +75,7 @@ export class View extends HTMLElement {
   #pageProgress
   #searchResults = new Map()
   #clearPassage
+  #passageRequest = 0
   #index
   isFixedLayout = false
   lastLocation
@@ -149,6 +150,7 @@ export class View extends HTMLElement {
     }
   }
   close() {
+    this.#passageRequest++
     this.setReadingFocus(false)
     this.#thoughts?.destroy()
     this.#thoughts = null
@@ -486,9 +488,10 @@ export class View extends HTMLElement {
     }
   }
   async showBookPassage(cfi, text) {
+    const request = ++this.#passageRequest
     this.#clearPassage?.()
     const target = await this.goTo(cfi)
-    if (!target?.anchor) return false
+    if (!target?.anchor || request !== this.#passageRequest) return false
     const content = this.renderer.getContents().find(x => x.index === target.index)
     if (!content?.doc) return false
     const range = target.anchor(content.doc)
@@ -502,6 +505,21 @@ export class View extends HTMLElement {
     const normalize = value => value.replace(/\s+/gu, '')
     if (normalize(fragment.textContent) !== normalize(text)) return false
     this.focusRange(range)
+
+    // A WebView can report a loaded section before the iframe has a layout.
+    // Wait for both text endpoints, never paint on a replaced document.
+    const endpoints = [true, false].map(start => {
+      const point = range.cloneRange()
+      point.collapse(start)
+      return point
+    })
+    for (let frame = 0; frame < 8; frame++) {
+      if (endpoints.every(point => point.getClientRects().length)) break
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      if (request !== this.#passageRequest ||
+        !this.renderer.getContents().some(page => page.doc === content.doc)) return false
+    }
+    if (!Array.from(range.getClientRects()).some(r => r.width && r.height)) return false
 
     // Fixed-layout pages have no annotation layer. Keep the temporary layer
     // separate from notes, search results and the active narration sentence.

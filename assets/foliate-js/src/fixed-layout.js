@@ -154,7 +154,7 @@ export class FixedLayout extends HTMLElement {
     }
     #render(side = this.#side) {
         if (this.#flow === 'scrolled') return this.#relayoutScroller()
-        if (!side) return
+        if (!side || (!this.#center && !this.#right)) return
         const left = this.#left ?? {}
         const right = this.#center ?? this.#right
         const target = side === 'left' ? left : right
@@ -177,7 +177,9 @@ export class FixedLayout extends HTMLElement {
 
         const transform = frame => {
             const { element, iframe, width, height, blank } = frame
-            iframe.contentDocument.scale = scale
+            // A resize can arrive during a spread change, after an iframe
+            // has been detached. Blank facing pages have no document to scale.
+            if (!blank && iframe.contentDocument) iframe.contentDocument.scale = scale
             Object.assign(iframe.style, {
                 width: `${width}px`,
                 height: `${height}px`,
@@ -737,7 +739,8 @@ export class FixedLayout extends HTMLElement {
                         transformOrigin: 'top left',
                         display: 'block',
                     })
-                    frame.iframe.contentDocument.scale = scale
+                    const doc = frame.iframe.contentDocument
+                    if (doc) doc.scale = scale
                 }
                 rowHeight = Math.max(rowHeight, pageHeight * scale)
             }

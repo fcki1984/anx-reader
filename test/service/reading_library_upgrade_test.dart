@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/service/backup/backup_restore_service.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
@@ -90,6 +91,38 @@ void main() {
     expect(notes.map((n) => n.readerNote),
         unorderedEquals(['Legacy comment', 'one', 'two']));
     expect(notes.where((n) => n.isThought), hasLength(2));
+
+    // Rehearse reverting an upgrade with a copy of the pre-upgrade backup.
+    // A restore replaces the working library, including newly written notes.
+    final extracted = Directory('${root.path}/extracted');
+    final dbCopy = File('${extracted.path}/databases/app_database.db');
+    await dbCopy.parent.create(recursive: true);
+    await backup.copy(dbCopy.path);
+    final savedFile = File('${extracted.path}/file/sample.epub');
+    await savedFile.parent.create(recursive: true);
+    await savedFile.writeAsString('pre-upgrade file');
+    final liveFile = File(getBasePath('file/sample.epub'));
+    await liveFile.writeAsString('modified file');
+    await BackupRestoreService.restoreFromExtractedDir(
+      extractedDir: extracted,
+      documentsDir: root,
+      databasesDir: dir,
+      closeDatabase: () => DBHelper.close(),
+      openAndVerifyDatabase: () async {
+        expect(await (await DBHelper().initDB()).getVersion(), currentDbVersion);
+      },
+    );
+    await DBHelper.close();
+    final restored = await DBHelper().initDB();
+    final restoredBook = (await restored.query('tb_books')).single;
+    expect(restoredBook['last_read_position'], anchor);
+    expect(restoredBook['reading_percentage'], .46);
+    expect(restoredBook['group_id'], 5);
+    expect((await restored.query('tb_styles')).single['font_size'], 20);
+    final restoredNotes =
+        await bookNoteDao.selectBookNotesByBookId(1, includeThoughts: true);
+    expect(restoredNotes.single.readerNote, 'Legacy comment');
+    expect(await liveFile.readAsString(), 'pre-upgrade file');
     expect(await backup.readAsBytes(), original);
   });
 }
