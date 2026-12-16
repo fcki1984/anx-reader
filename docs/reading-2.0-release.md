@@ -1,6 +1,6 @@
 # Anx Reader 2.0 发布准备
 
-2.0 已冻结新增功能。当前公开版本为 [2.0.0-rc.1 候选版](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.0-rc.1-4524b4a)。正式版等读者确认。
+2.0.0 候选阶段已冻结新增功能。当前公开版本为 [2.0.0-rc.1 候选版](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.0-rc.1-4524b4a)。正式版等读者确认。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
 
 ## 2.0.0-rc.1 验收
 
