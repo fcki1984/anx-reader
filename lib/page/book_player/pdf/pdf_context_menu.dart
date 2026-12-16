@@ -133,6 +133,7 @@ class PdfContextMenuOverlay extends StatefulWidget {
     this.existingNoteId,
     this.contextText,
     this.allowCopy = true,
+    this.isOcr = false,
     this.isCrossPageSelection = false,
     required this.onNoteSaved,
     required this.onNoteDeleted,
@@ -152,6 +153,7 @@ class PdfContextMenuOverlay extends StatefulWidget {
   final int? existingNoteId;
   final String? contextText;
   final bool allowCopy;
+  final bool isOcr;
   final bool isCrossPageSelection;
   final ValueChanged<BookNote> onNoteSaved;
   final ValueChanged<BookNote> onNoteDeleted;
@@ -198,7 +200,11 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
     _annoType = Prefs().annotationType;
     _annoColor = Prefs().annotationColor;
     _noteId = widget.existingNoteId;
-    if (widget.existingNoteId == null && Prefs().autoTranslateSelection) {
+    // OCR handles rebuild this menu as the range changes. Wait for an
+    // explicit action before translating or creating a synced note.
+    if (!widget.isOcr &&
+        widget.existingNoteId == null &&
+        Prefs().autoTranslateSelection) {
       _selectionMode = SelectionMode.translate;
     }
     _initNote();
@@ -222,7 +228,8 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
       return;
     }
 
-    if (Prefs().autoMarkSelection &&
+    if (!widget.isOcr &&
+        Prefs().autoMarkSelection &&
         widget.anchorCfi.isNotEmpty &&
         !widget.isCrossPageSelection) {
       await _persistNote(color: _annoColor, type: _annoType);
@@ -432,15 +439,16 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                                 _showNoteEditor = false;
                               }),
                             ),
-                          _actionItem(
-                            icon: Icons.headphones,
-                            label: l10n.contextMenuNarrate,
-                            onTap: () async {
-                              final cfi = widget.anchorCfi;
-                              widget.onDismiss();
-                              await widget.onNarrateFromHere(cfi);
-                            },
-                          ),
+                          if (!widget.isOcr)
+                            _actionItem(
+                              icon: Icons.headphones,
+                              label: l10n.contextMenuNarrate,
+                              onTap: () async {
+                                final cfi = widget.anchorCfi;
+                                widget.onDismiss();
+                                await widget.onNarrateFromHere(cfi);
+                              },
+                            ),
                           if (canAnnotate)
                             _actionItem(
                               icon: EvaIcons.edit_2_outline,

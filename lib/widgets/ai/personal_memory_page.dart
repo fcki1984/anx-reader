@@ -1,20 +1,31 @@
+import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/memory_background.dart';
 import 'package:anx_reader/service/ai/personal_memory.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 Future<void> editPersonalMemory(BuildContext context,
-    {PersonalMemory? entry, String? initial, String? source}) async {
+    {PersonalMemory? entry,
+    String? initial,
+    String? source,
+    List<PersonalMemory>? merge}) async {
   final l = L10n.of(context);
-  var text = entry?.text ?? initial ?? '';
-  var labels = entry?.tags.join(', ') ?? '';
-  var enabled = entry?.enabled ?? true;
+  var text =
+      entry?.text ?? initial ?? merge?.map((e) => e.text).join('\n') ?? '';
+  var labels = entry?.tags.join(', ') ??
+      merge?.expand((e) => e.tags).toSet().join(', ') ??
+      '';
+  var enabled = entry?.enabled ?? merge?.every((e) => e.enabled) ?? true;
   final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
           builder: (ctx, update) => AlertDialog(
                   scrollable: true,
-                  title: Text(l.aiPersonalMemory),
+                  title: Text(
+                      merge == null ? l.aiPersonalMemory : l.aiMemoryMerge),
                   content: Column(mainAxisSize: MainAxisSize.min, children: [
                     Text(l.aiMemoryHelp),
                     TextFormField(
@@ -46,22 +57,26 @@ Future<void> editPersonalMemory(BuildContext context,
                   ])));
   if (confirmed != true) return;
   try {
-    await PersonalMemory(
-            entry?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
-            text.trim(),
-            labels
-                .split(RegExp('[,，]'))
-                .map((e) => e.trim())
-                .where((e) => e.isNotEmpty)
-                .toSet()
-                .toList(),
-            enabled,
-            entry?.source ?? source)
-        .save();
+    final tags = labels
+        .split(RegExp('[,，]'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    if (merge != null) {
+      await PersonalMemory.merge(merge, text, tags: tags, enabled: enabled);
+    } else {
+      entry?.checkCurrent();
+      await (entry?.copyWith(text: text, tags: tags, enabled: enabled) ??
+              PersonalMemory(
+                  PersonalMemory.newId(), text.trim(), tags, enabled, source))
+          .save();
+    }
   } catch (_) {
-    if (context.mounted)
+    if (context.mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(l.commonFailed)));
+    }
   }
 }
 
@@ -73,69 +88,319 @@ class PersonalMemoryPage extends StatefulWidget {
 }
 
 class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
-  Future<void> edit([PersonalMemory? entry]) async {
-    await editPersonalMemory(context, entry: entry);
-    if (mounted) setState(() {});
+  final _selected = <String>{};
+  String _query = '';
+  bool? _enabled;
+
+  Future<void> _apply(Future<void> Function() action) async {
+    try {
+      await action();
+      if (mounted) setState(_selected.clear);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(L10n.of(context).commonFailed)));
+      }
+    }
   }
 
+  Future<void> _confirm(List<PersonalMemory> items, {bool undo = false}) async {
+    final l = L10n.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(undo ? l.aiMemoryUnmerge : l.aiMemoryForget),
+        content: Text([
+          undo ? l.aiMemoryUndoHint : l.aiMemoryForgetMany,
+          for (final m in undo ? items.single.originals : items) m.text,
+        ].join('\n\n')),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(l.commonCancel)),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(l.commonConfirm)),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await _apply(() async {
+      if (undo) return items.single.undoMerge();
+      for (final m in items) {
+        m.checkCurrent();
+        await m.forget();
+      }
+    });
+  }
+
+  Future<void> _enable(List<PersonalMemory> items, bool enabled) =>
+      _apply(() async {
+        for (final m in items) {
+          m.checkCurrent();
+          await m.copyWith(enabled: enabled).save();
+        }
+      });
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+      valueListenable: PersonalMemory.changes,
+      builder: (context, _, __) => _buildPage(context));
+
+  Widget _buildPage(BuildContext context) {
     final l = L10n.of(context);
     final used = widget.usedIds;
-    final memories =
-        PersonalMemory.all().where((m) => used == null || used.contains(m.id));
+    final memories = PersonalMemory.all()
+        .where((m) => used == null || used.contains(m.id))
+        .where((m) => _enabled == null || m.enabled == _enabled)
+        .where((m) => [
+              m.text,
+              ...m.tags,
+              m.source ?? '',
+              if (m.automatic) l.aiMemoryAutomatic
+            ].any((v) => v.toLowerCase().contains(_query)))
+        .toList();
+    final selected = memories.where((m) => _selected.contains(m.id)).toList();
+    void toggle(PersonalMemory m) => setState(() {
+          if (!_selected.add(m.id)) _selected.remove(m.id);
+        });
+    final selecting = selected.isNotEmpty;
     return Scaffold(
-        appBar: AppBar(
-            title: Text(used == null ? l.aiPersonalMemory : l.aiUsedMemory),
-            actions: [
-              if (used == null)
-                IconButton(
-                    icon: const Icon(Icons.add),
-                    tooltip: l.aiRemember,
-                    onPressed: () => edit())
-            ]),
-        body: ListView(children: [
+      appBar: AppBar(
+        leading: selecting
+            ? IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: l.commonCancel,
+                onPressed: () => setState(_selected.clear))
+            : null,
+        title: Text(selecting
+            ? '${selected.length}'
+            : used == null
+                ? l.aiPersonalMemory
+                : l.aiUsedMemory),
+        actions: [
+          if (selecting) ...[
+            IconButton(
+                icon: const Icon(Icons.select_all),
+                tooltip: l.aiMemorySelectAll,
+                onPressed: () => setState(
+                    () => _selected.addAll(memories.map((m) => m.id)))),
+            IconButton(
+                icon: const Icon(Icons.merge),
+                tooltip: l.aiMemoryMerge,
+                onPressed: selected.length < 2
+                    ? null
+                    : () => _apply(
+                        () => editPersonalMemory(context, merge: selected))),
+            IconButton(
+                icon: const Icon(Icons.delete_outline),
+                tooltip: l.aiMemoryForget,
+                onPressed: () => _confirm(selected)),
+          ] else if (used == null)
+            IconButton(
+                icon: const Icon(Icons.add),
+                tooltip: l.aiRemember,
+                onPressed: () => editPersonalMemory(context)),
+        ],
+      ),
+      bottomNavigationBar: !selecting
+          ? null
+          : SafeArea(
+              child: Wrap(alignment: WrapAlignment.center, children: [
+                TextButton.icon(
+                    icon: const Icon(Icons.play_arrow),
+                    label: Text(l.aiMemoryEnabled),
+                    onPressed: () => _enable(selected, true)),
+                TextButton.icon(
+                    icon: const Icon(Icons.pause),
+                    label: Text(l.readerMemoryPause),
+                    onPressed: () => _enable(selected, false)),
+              ]),
+            ),
+      body: ListView(children: [
+        if (used == null) ...[
+          _backgroundSettings(context),
           Padding(
               padding: const EdgeInsets.all(16), child: Text(l.aiMemoryHelp)),
-          if (used != null && memories.isEmpty)
+          Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: TextField(
+                decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: l.aiMemorySearch),
+                onChanged: (value) => setState(() {
+                  _query = value.trim().toLowerCase();
+                  _selected.clear();
+                }),
+              )),
+          Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Wrap(spacing: 8, children: [
+                for (final filter in <bool?>[null, true, false])
+                  ChoiceChip(
+                      label: Text(filter == null
+                          ? l.notesFilterAll
+                          : filter
+                              ? l.aiMemoryEnabled
+                              : l.aiMemoryPaused),
+                      selected: _enabled == filter,
+                      onSelected: (_) => setState(() {
+                            _enabled = filter;
+                            _selected.clear();
+                          })),
+              ])),
+        ],
+        if (used != null && memories.isEmpty)
+          Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(l.aiUsedMemoryGone)),
+        for (final m in memories)
+          ListTile(
+            key: ValueKey(m.id),
+            leading: Checkbox(
+                value: _selected.contains(m.id), onChanged: (_) => toggle(m)),
+            title: Text(m.text),
+            subtitle: Text([
+              if (!m.enabled) l.aiMemoryPaused,
+              if (m.automatic) l.aiMemoryAutomatic,
+              DateFormat.yMd()
+                  .format(DateTime.fromMicrosecondsSinceEpoch(int.parse(m.id))),
+              ...m.tags,
+              if (m.source != null) m.source!,
+            ].join(' · ')),
+            onTap: () =>
+                selecting ? toggle(m) : editPersonalMemory(context, entry: m),
+            onLongPress: () => toggle(m),
+            trailing: selecting
+                ? null
+                : PopupMenuButton<String>(
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                          value: 'enable',
+                          child: Text(m.enabled
+                              ? l.readerMemoryPause
+                              : l.aiMemoryEnabled)),
+                      if (m.originals.isNotEmpty)
+                        PopupMenuItem(
+                            value: 'undo', child: Text(l.aiMemoryUnmerge)),
+                      PopupMenuItem(
+                          value: 'delete', child: Text(l.aiMemoryForget)),
+                    ],
+                    onSelected: (action) {
+                      switch (action) {
+                        case 'enable':
+                          _enable([m], !m.enabled);
+                        case 'undo':
+                          _confirm([m], undo: true);
+                        case 'delete':
+                          _confirm([m]);
+                      }
+                    },
+                  ),
+          ),
+      ]),
+    );
+  }
+
+  Future<void> _choose(BuildContext context) async {
+    final l = L10n.of(context);
+    final choices = {
+      for (final p in loadAiProviders())
+        if (p.enabled && p.hasValidKey && p.url.trim().isNotEmpty)
+          for (final model in p.availableModels)
+            AiRoute(providerId: p.id, model: model): '${p.title} · $model',
+    };
+    final route = await showDialog<AiRoute>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(l.aiMemoryModel),
+        children: [
+          if (choices.isEmpty)
             Padding(
                 padding: const EdgeInsets.all(16),
-                child: Text(l.aiUsedMemoryGone)),
-          for (final m in memories)
+                child: Text(l.aiSceneNoModels)),
+          for (final option in choices.entries)
             ListTile(
-                leading: Icon(m.enabled
-                    ? Icons.lightbulb_outline
-                    : Icons.pause_circle_outline),
-                title: Text(m.text),
-                subtitle: Text([
-                  DateFormat.yMd().format(
-                      DateTime.fromMicrosecondsSinceEpoch(int.parse(m.id))),
-                  ...m.tags,
-                  if (m.source != null) m.source!
-                ].join(' · ')),
-                onTap: () => edit(m),
-                trailing: IconButton(
-                    tooltip: l.aiMemoryForget,
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () async {
-                      final ok = await showDialog<bool>(
-                          context: context,
-                          builder: (ctx) => AlertDialog(
-                                  content: Text(l.aiMemoryForgetHint),
-                                  actions: [
-                                    TextButton(
-                                        onPressed: () =>
-                                            Navigator.pop(ctx, false),
-                                        child: Text(l.commonCancel)),
-                                    TextButton(
-                                        onPressed: () =>
-                                            Navigator.pop(ctx, true),
-                                        child: Text(l.aiMemoryForget))
-                                  ]));
-                      if (ok != true) return;
-                      await m.forget();
-                      if (mounted) setState(() {});
-                    }))
-        ]));
+                title: Text(option.value),
+                selected: option.key == MemoryBackground.route,
+                onTap: () => Navigator.pop(ctx, option.key)),
+        ],
+      ),
+    );
+    if (route != null && route != MemoryBackground.route) {
+      await MemoryBackground.configure(route, enabled: false);
+    }
+  }
+
+  Widget _backgroundSettings(BuildContext context) {
+    final l = L10n.of(context);
+    final target = MemoryBackground.target;
+    final route = MemoryBackground.route;
+    final usage = MemoryBackground.usage;
+    return ExpansionTile(
+      leading: const Icon(Icons.auto_awesome_outlined),
+      title: Text(l.aiMemoryAutomatic),
+      subtitle: Text(route == null
+          ? l.aiMemoryNotConfigured
+          : target == null
+              ? l.aiSessionModelUnavailable
+              : '${target.model} · ${MemoryBackground.enabled ? l.settingsAiProviderEnabled : l.aiMemoryPaused}'),
+      children: [
+        ListTile(
+            title: Text(l.aiMemoryModel),
+            subtitle: Text(target == null
+                ? l.aiMemoryNotConfigured
+                : '${target.title} · ${target.model}'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _choose(context)),
+        if (target != null &&
+            supportsScenarioEffort(AiScenario.chat, target, target.model))
+          ListTile(
+              title: Text(l.settingsAiProviderReasoningEffort),
+              trailing: DropdownButton<AiReasoningEffort>(
+                value: MemoryBackground.effort,
+                items: [
+                  for (final e in AiReasoningEffort.values)
+                    DropdownMenuItem(
+                        value: e,
+                        child: Text(switch (e) {
+                          AiReasoningEffort.auto =>
+                            l.settingsAiProviderReasoningEffortAuto,
+                          AiReasoningEffort.low =>
+                            l.settingsAiProviderReasoningEffortLow,
+                          AiReasoningEffort.medium =>
+                            l.settingsAiProviderReasoningEffortMedium,
+                          AiReasoningEffort.high =>
+                            l.settingsAiProviderReasoningEffortHigh,
+                        })),
+                ],
+                onChanged: (v) {
+                  if (v != null) {
+                    MemoryBackground.configure(route,
+                        enabled: MemoryBackground.enabled, effort: v);
+                  }
+                },
+              )),
+        SwitchListTile(
+          title: Text(l.aiMemoryAutomatic),
+          subtitle: Text(l.aiMemoryAutomaticHint),
+          value: MemoryBackground.enabled,
+          onChanged: target == null && !MemoryBackground.enabled
+              ? null
+              : (v) => MemoryBackground.configure(route,
+                  enabled: v, effort: MemoryBackground.effort),
+        ),
+        ListTile(
+            title: Text(l.aiMemoryUsage),
+            subtitle: Text([
+              '${l.aiMemoryCalls} ${MemoryBackground.calls}',
+              '${l.aiReplyInput} ${usage.inputTokens ?? l.aiReplyUsageUnavailable}',
+              '${l.aiReplyOutput} ${usage.outputTokens ?? l.aiReplyUsageUnavailable}',
+              if (usage.cacheReadTokens != null)
+                '${l.aiReplyCacheHit} ${usage.cacheReadTokens}',
+            ].join(' · '))),
+      ],
+    );
   }
 }

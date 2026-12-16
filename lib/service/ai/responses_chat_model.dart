@@ -89,6 +89,23 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
         )));
         final response = await request.close();
         if (response.statusCode < 200 || response.statusCode >= 300) {
+          if (response.statusCode == 400 || response.statusCode == 413) {
+            // Gateways sometimes echo the prompt. Surface only a known code.
+            final bytes = <int>[];
+            await for (final part
+                in response.timeout(const Duration(seconds: 5))) {
+              if (bytes.length + part.length > 16384) break;
+              bytes.addAll(part);
+            }
+            try {
+              final body = jsonDecode(utf8.decode(bytes));
+              if (body is Map && _contextError(body['error'])) {
+                throw const _ResponsesError('context_length_exceeded');
+              }
+            } on FormatException {
+              // Otherwise report only the HTTP status.
+            }
+          }
           throw _ResponsesError('HTTP ${response.statusCode}');
         }
         final output = _Output();
@@ -274,6 +291,11 @@ Stream<_Json> _events(HttpClientResponse response) async* {
   if (data.isNotEmpty) yield decode();
 }
 
+bool _contextError(Object? error) =>
+    error is Map &&
+    (error['code'] == 'context_length_exceeded' ||
+        error['type'] == 'context_length_exceeded');
+
 class _Output {
   final items = SplayTreeMap<int, _Json>();
   final _text = StringBuffer();
@@ -283,6 +305,9 @@ class _Output {
     final index = event['output_index'] as int? ?? 0;
     final response = event['response'] as _Json? ?? event;
     _id = response['id'] as String? ?? event['response_id'] as String? ?? _id;
+    if (_contextError(response['error']) || _contextError(event)) {
+      throw const _ResponsesError('context_length_exceeded');
+    }
     if (response['error'] != null) {
       throw const _ResponsesError('Request failed');
     }

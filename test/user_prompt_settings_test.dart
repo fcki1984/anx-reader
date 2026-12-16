@@ -4,16 +4,16 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/page/settings_page/ai.dart';
-import 'package:anx_reader/providers/user_prompts.dart';
+import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  const permission = 'Let AI request this prompt';
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() async {
@@ -35,16 +35,8 @@ void main() {
         },
     ]);
     Prefs().prefs.setString('userPrompts', oldPrompts);
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    final prompts = container.read(userPromptsProvider);
-    expect(prompts.map((prompt) => prompt.allowTool), [false, false]);
-    final notifier = container.read(userPromptsProvider.notifier);
-    expect(notifier.getEnabledPrompts().single.id, 'true');
+    expect(AiToolRegistry.byId('saved_prompt'), isNull);
     expect(Prefs().prefs.getString('userPrompts'), oldPrompts);
-    notifier.addPrompt(name: 'Manual', content: 'Manual use');
-    expect(Prefs().userPrompts.last.allowTool, isFalse);
-    expect(notifier.getEnabledPrompts(), hasLength(2));
   });
 
   Future<void> tap(WidgetTester tester, Finder finder) async {
@@ -54,8 +46,18 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('prompt access is opt-in and saved separately from shortcuts',
+  testWidgets('legacy templates are export only with no public prompt settings',
       (tester) async {
+    const original = '[{"name":"old","content":"a draft"}]';
+    await Prefs().prefs.setString('userPrompts', original);
+    String? copied;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
     await tester.pumpWidget(ProviderScope(
       child: MaterialApp(
         navigatorKey: navigatorKey,
@@ -69,36 +71,18 @@ void main() {
     await tester.pumpAndSettle();
     final settings = tester.element(find.byType(AISettings));
     AnxToast.fToast.init(settings);
-    final add = find.text('Add Prompt');
-    await tester.scrollUntilVisible(add, 400,
+    final copy = find.text('Copy my old templates');
+    await tester.scrollUntilVisible(copy, 350,
         scrollable: find.byType(Scrollable).first);
-    await tap(tester, add);
-    final toggle = find.widgetWithText(SwitchListTile, permission);
-    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
-    await tap(tester, toggle);
-    await tap(tester, find.text('Cancel'));
-    expect(Prefs().userPrompts, isEmpty);
-    await tap(tester, add);
-    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
-    final fields = find.descendant(
-      of: find.byType(AlertDialog),
-      matching: find.byType(TextField),
-    );
-    await tester.enterText(fields.first, 'Outline');
-    await tester.enterText(fields.last, 'Draw an outline.');
-    await tap(tester, toggle);
-    await tap(tester, find.text('Confirm'));
-    expect(Prefs().userPrompts.single.allowTool, isTrue);
-    expect(Prefs().userPrompts.single.enabled, isTrue);
-    await tap(tester, find.byIcon(Icons.edit));
-    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
-    await tap(tester, toggle);
-    expect(Prefs().userPrompts.single.allowTool, isTrue);
-    await tap(tester, find.text('Save'));
-    expect(Prefs().userPrompts.single.allowTool, isFalse);
-    expect(Prefs().userPrompts.single.enabled, isTrue);
-    expect(Prefs().userPrompts.single.content, 'Draw an outline.');
-    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('Add Prompt'), findsNothing);
+    expect(find.text('AI Prompts'), findsNothing);
+    await tap(tester, copy);
+    expect(Prefs().prefs.getString('userPrompts'), original);
+    expect(copied, original);
+    expect(Prefs().prefs.getBool('legacyTemplatesCopied'), isTrue);
+    await tester.pumpAndSettle();
+    expect(copy, findsNothing);
+    await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
   });
 }

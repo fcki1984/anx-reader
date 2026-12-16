@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/iap_page.dart';
 import 'package:anx_reader/page/settings_page/more_settings_page.dart';
@@ -23,62 +24,61 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   late final ScrollController _scrollController =
       widget.controller ?? ScrollController();
   @override
+  void dispose() {
+    if (widget.controller == null) _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
-      body: SingleChildScrollView(
-        controller: _scrollController,
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 80),
-          child: Column(
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        centerTitle: false,
+        title: Text(L10n.of(context).navBarSettings),
+      ),
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(
+            controller: _scrollController,
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 80),
             children: [
-              GestureDetector(
-                onTap: () {},
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 60, 0, 20),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Container(
-                      constraints: const BoxConstraints(maxWidth: 500),
-                      child: Text(
-                        'Anx',
-                        style: TextStyle(
-                          fontSize: 130,
-                          fontWeight: FontWeight.bold,
-                          color: Theme.of(context).colorScheme.primary,
+              const Padding(
+                padding: EdgeInsets.only(bottom: 16),
+                child: ChangeThemeMode(),
+              ),
+              FilledContainer(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: ListTileTheme.merge(
+                    iconColor: theme.colorScheme.primary,
+                    child: Column(children: [
+                      webdavSwitch(context, setState, ref),
+                      const Divider(height: 1, indent: 50),
+                      const MoreSettings(),
+                      if (EnvVar.enableInAppPurchase)
+                        ListTile(
+                          title: Text(L10n.of(context).iapPageTitle),
+                          leading: const Icon(Icons.star_outline),
+                          subtitle: Text(ref.watch(iapProvider).maybeWhen(
+                                data: (state) => state.status.title(context),
+                                orElse: () => L10n.of(context).iapStatusUnknown,
+                              )),
+                          onTap: () {
+                            Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                    builder: (context) => const IAPPage()));
+                          },
                         ),
-                      ),
-                    ),
+                      const About(),
+                    ]),
                   ),
                 ),
               ),
-              const Divider(),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 8, 10, 8),
-                child: ChangeThemeMode(),
-              ),
-              const Divider(),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: webdavSwitch(context, setState, ref),
-              ),
-              const Divider(),
-              const MoreSettings(),
-              if (EnvVar.enableInAppPurchase)
-                ListTile(
-                  title: Text(L10n.of(context).iapPageTitle),
-                  leading: const Icon(Icons.star_outline),
-                  subtitle: Text(ref.watch(iapProvider).maybeWhen(
-                        data: (state) => state.status.title(context),
-                        orElse: () => L10n.of(context).iapStatusUnknown,
-                      )),
-                  onTap: () {
-                    Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                            builder: (context) => const IAPPage()));
-                  },
-                ),
-              const About(),
             ],
           ),
         ),

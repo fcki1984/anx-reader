@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -19,7 +20,7 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:anx_reader/service/ai/prompt_generate.dart';
+import 'package:anx_reader/service/translate/translation_template.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
@@ -39,9 +40,7 @@ String selectionPrompt(SelectionMode mode, String content,
     String? contextText,
     bool word = false}) {
   if (mode == SelectionMode.translate) {
-    return generatePromptFullTextTranslate(
-            content, to.nativeName, from.nativeName)
-        .buildString();
+    return TranslationTemplate.current().render(content, from, to);
   }
   final guidance = word
       ? 'Start with the meaning in this sentence. Give pronunciation if known, and a short usage note when helpful.'
@@ -265,8 +264,7 @@ class TranslationMenuState extends State<TranslationMenu> {
         key: ValueKey(from ? 'selection-from' : 'selection-to'),
         style: TextButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 6),
-            minimumSize: const Size(36, 40),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+            minimumSize: AnxUi.tapSize),
         onPressed: controller.isOpen ? controller.close : controller.open,
         child: Text(current.getNative(context),
             maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -275,10 +273,10 @@ class TranslationMenuState extends State<TranslationMenu> {
   }
 
   Widget _icon(IconData icon, String label, VoidCallback? action) => IconButton(
-      visualDensity: VisualDensity.compact,
+      visualDensity: VisualDensity.standard,
       tooltip: label,
       onPressed: action,
-      icon: Icon(icon, size: 19));
+      icon: Icon(icon, size: AnxUi.auxiliaryIcon));
 
   Widget _speak(String text, String label) => _icon(
       Icons.volume_up_outlined,
@@ -319,7 +317,8 @@ class TranslationMenuState extends State<TranslationMenu> {
                 if (_translate) ...[
                   Flexible(flex: 2, child: _langPicker(true)),
                   Icon(Icons.arrow_forward_rounded,
-                      size: 16, color: colors.onSurfaceVariant),
+                      size: AnxUi.auxiliaryIcon,
+                      color: colors.onSurfaceVariant),
                   Flexible(flex: 2, child: _langPicker(false)),
                 ] else
                   Expanded(
@@ -361,7 +360,7 @@ class TranslationMenuState extends State<TranslationMenu> {
                                                   ? null
                                                   : TextOverflow.ellipsis,
                                               style: TextStyle(
-                                                  fontSize: 15,
+                                                  fontSize: 16,
                                                   height: 1.45,
                                                   color: colors
                                                       .onSurfaceVariant))),
@@ -369,7 +368,7 @@ class TranslationMenuState extends State<TranslationMenu> {
                                           _expanded
                                               ? Icons.unfold_less_rounded
                                               : Icons.unfold_more_rounded,
-                                          size: 17,
+                                          size: AnxUi.auxiliaryIcon,
                                           color: colors.onSurfaceVariant),
                                     ])))),
                         Padding(
@@ -439,7 +438,7 @@ class TranslationMenuState extends State<TranslationMenu> {
                                 child: SelectableText(_text,
                                     key: const ValueKey('selection-output'),
                                     style: TextStyle(
-                                        fontSize: 17,
+                                        fontSize: AnxUi.readingText,
                                         height: 1.55,
                                         color: Color.lerp(colors.onSurface,
                                             colors.onPrimaryContainer, .50)))),

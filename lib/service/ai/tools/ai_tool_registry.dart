@@ -14,7 +14,9 @@ import 'package:anx_reader/service/ai/tools/current_chapter_content_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_reading_metadata_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_time_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_notes_digest_tool.dart';
-import 'package:anx_reader/service/ai/tools/saved_prompt_tool.dart';
+import 'chapter_rule_tool.dart';
+import 'companion_catalog_tool.dart';
+import 'personal_memory_tool.dart';
 import 'package:anx_reader/service/ai/tools/mindmap_tool.dart';
 import 'package:anx_reader/service/ai/tools/notes_search_tool.dart';
 import 'package:anx_reader/service/ai/tools/reading_history_tool.dart';
@@ -32,7 +34,8 @@ import 'package:langchain_core/tools.dart';
 
 /// Context object shared by AI tools so builders don't need long constructors.
 class AiToolContext {
-  AiToolContext({required this.ref, this.sources});
+  AiToolContext({required this.ref, this.sources, this.discussion = false});
+  final bool discussion;
   final ChatBookSources? sources;
 
   final WidgetRef ref;
@@ -135,7 +138,9 @@ class AiToolRegistry {
     bookshelfOrganizeToolDefinition,
     notesSearchToolDefinition,
     currentNotesDigestToolDefinition,
-    savedPromptToolDefinition,
+    chapterRuleToolDefinition,
+    companionCatalogToolDefinition,
+    personalMemoryToolDefinition,
     readingHistoryToolDefinition,
     currentReadingMetadataToolDefinition,
     currentBookTocToolDefinition,
@@ -172,15 +177,14 @@ class AiToolRegistry {
     return filtered;
   }
 
-  static List<Tool> buildTools(
-    AiToolContext context,
-    List<String> enabledIds,
-  ) {
+  static List<Tool> buildTools(AiToolContext context, List<String> enabledIds,
+      {bool allowWeb = false}) {
     final enabled = enabledIds.toSet();
     // Network access is separate from the synced list of ordinary tools.
     final selected = _definitions
         .where((def) => enabled.contains(def.id))
         .where((def) => switch (def.id) {
+              'chapter_rule' ||
               'create_book_note' ||
               'current_reading_metadata' ||
               'current_book_toc' ||
@@ -189,13 +193,12 @@ class AiToolRegistry {
                 context.isReading,
               'current_notes_digest' =>
                 context.isReading && enabled.contains('notes_search'),
-              'saved_prompt' => SavedPromptTool.sharedPrompts().isNotEmpty,
               _ => true,
             })
         .map((def) => def.build(context));
     return [
       ...selected,
-      if (TavilySettings.load().available)
+      if (allowWeb && TavilySettings.load().available)
         tavilySearchDefinition.build(context),
     ];
   }

@@ -162,15 +162,13 @@ class _FolderPreview extends ConsumerWidget {
     final label = Text(name,
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-            fontWeight: FontWeight.w600,
-            fontSize: list ? 16 : 15,
-            height: 1.35));
+        style:
+            TextStyle(fontWeight: FontWeight.w600, fontSize: 16, height: 1.35));
     final count = Text(L10n.of(context).statisticBooksRead(books.length),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
-            fontSize: 12, height: 1.4, color: colors.onSurfaceVariant));
+            fontSize: 14, height: 1.4, color: colors.onSurfaceVariant));
 
     return InkWell(
       onTap: () => showDialog(
@@ -188,14 +186,14 @@ class _FolderPreview extends ConsumerWidget {
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [label, count])),
-                const Icon(Icons.chevron_right),
+                const Icon(Icons.chevron_right, size: 18),
               ]),
             )
           : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Expanded(child: preview),
               const SizedBox(height: 8),
               SizedBox(
-                  height: MediaQuery.textScalerOf(context).scale(15) * 2.8,
+                  height: MediaQuery.textScalerOf(context).scale(16) * 2.8,
                   child: label),
               count,
             ]),

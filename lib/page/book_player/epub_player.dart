@@ -52,7 +52,6 @@ import 'package:anx_reader/utils/webView/epub_webview.dart';
 import 'package:anx_reader/utils/webView/epub_webview_controller.dart';
 import 'package:anx_reader/utils/webView/gererate_url.dart';
 import 'package:anx_reader/utils/webView/webview_console_message.dart';
-import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/context_menu/context_menu.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/diagram.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/types_and_icons.dart';
@@ -94,8 +93,7 @@ class EpubPlayer extends ConsumerStatefulWidget {
   ConsumerState<EpubPlayer> createState() => EpubPlayerState();
 }
 
-class EpubPlayerState extends ConsumerState<EpubPlayer>
-    with TickerProviderStateMixin {
+class EpubPlayerState extends ConsumerState<EpubPlayer> {
   late EpubWebViewController webViewController;
   late ContextMenu contextMenu;
   String cfi = '';
@@ -134,8 +132,6 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     if (mounted) setState(() => _selection = builder);
   }
 
-  AnimationController? _animationController;
-  Animation<double>? _animation;
   bool showHistory = false;
   bool canGoBack = false;
   bool canGoForward = false;
@@ -1261,17 +1257,6 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
         // removeOverlay();
       },
     );
-    if (Prefs().openBookAnimation) {
-      _animationController = AnimationController(
-        duration: const Duration(milliseconds: 600),
-        vsync: this,
-      );
-      _animation =
-          Tween<double>(begin: 1.0, end: 0.0).animate(_animationController!);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _animationController!.forward();
-      });
-    }
     super.initState();
   }
 
@@ -1310,7 +1295,6 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     _registeredBookHandle = null;
     _scrollDebounceTimer?.cancel();
     styleTimer?.cancel();
-    _animationController?.dispose();
     saveReadingProgress();
     _selection = null;
     _pageReady = false;
@@ -1612,14 +1596,6 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
                       child: LayoutBuilder(
                           builder: (_, constraints) =>
                               builder(Offset.zero & constraints.biggest))),
-                if (Prefs().openBookAnimation)
-                  SizedBox.expand(
-                      child: IgnorePointer(
-                    ignoring: true,
-                    child: FadeTransition(
-                        opacity: _animation!,
-                        child: BookCover(book: widget.book)),
-                  )),
               ],
             ),
           ),

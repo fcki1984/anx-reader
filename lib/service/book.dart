@@ -1,3 +1,5 @@
+import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
+import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -473,24 +475,27 @@ Future<void> pushToReadingPage(
   final currentReading = ref.read(currentReadingProvider.notifier);
   final chapterContentBridge = ref.read(chapterContentBridgeProvider.notifier);
   final tocSearch = ref.read(tocSearchProvider.notifier);
+  final animate = heroTag != null && animateBookOpening(context);
   final initialThemes = await themeDao.selectThemes();
 
   while (true) {
     chat.clear();
     currentReading.start(CurrentReadingState(book: book, cfi: cfi));
-    final route = CupertinoPageRoute<Book>(
+    final route = ReaderRoute<Book>(
+        cover: animate && heroTag != null
+            ? Hero(
+                tag: heroTag,
+                child: Material(
+                    type: MaterialType.transparency,
+                    child: BookCover(book: book)))
+            : null,
         builder: (c) => book.isPdf
-            ? PdfReadingPage(
-                book: book,
-                cfi: cfi,
-                initialThemes: initialThemes,
-                heroTag: heroTag)
+            ? PdfReadingPage(book: book, cfi: cfi, initialThemes: initialThemes)
             : ReadingPage(
                 key: readingPageKey,
                 book: book,
                 cfi: cfi,
-                initialThemes: initialThemes,
-                heroTag: heroTag));
+                initialThemes: initialThemes));
     final next = await Navigator.push(navigatorKey.currentContext!, route);
     currentReading.finish();
     chapterContentBridge.state = null;

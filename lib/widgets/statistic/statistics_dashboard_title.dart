@@ -45,8 +45,7 @@ class _StatisticDashboardTitleState
 
     return Row(
       children: [
-        TotalReadTime(),
-        const Spacer(),
+        const Expanded(child: TotalReadTime()),
         if (tilesState.isEditing)
           Row(
             mainAxisSize: MainAxisSize.min,
@@ -124,13 +123,11 @@ class _AddTileSheetContentState extends ConsumerState<AddTileSheetContent> {
             padding: const EdgeInsets.all(16.0),
             child: Row(
               children: [
-                Text(
+                Expanded(
+                    child: Text(
                   l10n.statisticsDashboardAddTileTitle,
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
-                ),
-                const Spacer(),
+                  style: Theme.of(context).textTheme.titleLarge,
+                )),
                 IconButton(
                   onPressed: () => Navigator.pop(context),
                   icon: const Icon(Icons.close),
@@ -148,7 +145,7 @@ class _AddTileSheetContentState extends ConsumerState<AddTileSheetContent> {
                 return PageViewModel(
                     titleWidget: Text(
                       metadata.title,
-                      style: Theme.of(context).textTheme.headlineMedium,
+                      style: Theme.of(context).textTheme.titleMedium,
                     ),
                     bodyWidget: Column(
                       children: [
@@ -181,7 +178,7 @@ class _AddTileSheetContentState extends ConsumerState<AddTileSheetContent> {
                 size: const Size.square(10.0),
                 activeSize: const Size(20.0, 10.0),
                 activeColor: Theme.of(context).primaryColor,
-                color: Colors.black26,
+                color: Theme.of(context).colorScheme.outlineVariant,
                 spacing: const EdgeInsets.symmetric(horizontal: 3.0),
                 activeShape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(25.0),
@@ -224,15 +221,10 @@ class TotalReadTime extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    TextStyle textStyle = const TextStyle(
-      fontSize: 30,
-      fontWeight: FontWeight.bold,
-    );
-
-    TextStyle digitStyle = const TextStyle(
-      fontSize: 24,
-      fontWeight: FontWeight.bold,
-    );
+    final theme = Theme.of(context);
+    final digits = theme.textTheme.headlineSmall!
+        .copyWith(color: theme.colorScheme.primary);
+    final unit = theme.textTheme.bodyLarge!;
 
     return AsyncSkeletonWrapper<int>(
         asyncValue: ref.watch(totalReadingTimeProvider),
@@ -243,28 +235,26 @@ class TotalReadTime extends ConsumerWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
+              Wrap(
+                spacing: 6,
                 children: [
                   highlightDigit(
                     context,
                     L10n.of(context).commonHours(hours),
-                    digitStyle,
-                    textStyle,
+                    unit,
+                    digits,
                   ),
                   highlightDigit(
                     context,
                     L10n.of(context).commonMinutes(minutes),
-                    digitStyle,
-                    textStyle,
+                    unit,
+                    digits,
                   ),
                 ],
               ),
               Text(
                 '${Prefs().beginDate.toString().substring(0, 10)} ${L10n.of(context).statisticToPresent}',
-                style: TextStyle(
-                  fontSize: 16,
-                  color: Colors.grey[600],
-                ),
+                style: theme.textTheme.bodySmall,
               )
             ],
           );

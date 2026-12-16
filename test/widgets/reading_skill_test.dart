@@ -1,14 +1,24 @@
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/session_tools.dart';
+import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/enums/hint_key.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/reading_skill.dart';
+import 'package:anx_reader/service/ai/tools/companion_catalog_tool.dart';
 import 'package:anx_reader/service/ai/tools/load_reading_skill.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
+import 'package:anx_reader/widgets/ai/companion_catalog_page.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langchain_core/chat_models.dart';
@@ -26,27 +36,276 @@ void main() {
     await Prefs().initPrefs();
     Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
   });
-  test(
-      'Skills are fixed, genre-specific and cannot store goals or create a method',
-      () {
+  test('The eight methods are read-only and selected by a single skill ID', () {
     final tool = LoadReadingSkill();
     final before = Prefs().prefs.getKeys();
-    expect(ReadingSkill.values.length, greaterThanOrEqualTo(20));
+    expect(ReadingSkill.values.length, 8);
     for (final skill in ReadingSkill.values) {
-      expect(tool.run({'genre': skill.name})['method'], skill.procedure);
+      expect(tool.run({'skill': skill.name})['method'], skill.procedure);
     }
     expect(ReadingSkill.values.map((s) => s.procedure).toSet().length,
         ReadingSkill.values.length);
-    expect(() => tool.run({'genre': 'custom'}), throwsFormatException);
-    expect(() => tool.run({'genre': 'history', 'goal': 'my goal'}),
+    expect(() => tool.run({'skill': 'custom'}), throwsFormatException);
+    expect(() => tool.run({'skill': 'structure', 'goal': 'my goal'}),
         throwsFormatException);
     expect(Prefs().prefs.getKeys(), before);
     Prefs().useReadingSkills = false;
-    expect(() => tool.run({'genre': 'history'}), throwsStateError);
+    expect(() => tool.run({'skill': 'structure'}), throwsStateError);
   });
+  test('Custom methods are local and pinned for each request', () async {
+    const first = (name: 'Find examples', body: 'Private method one');
+    const second = (name: 'Trace examples', body: 'Private method two');
+    await CompanionCatalog.save(skill: true, draft: first);
+    CatalogItem item() => CompanionCatalog.items(skill: true).single;
+    final original = item();
+    final tool = LoadReadingSkill();
+    final query = {'skill': original.id};
+    expect(CompanionCatalog.skillNames, contains(first.name));
+    expect(CompanionCatalog.skillNames, isNot(contains(first.body)));
+    expect(tool.run(query)['method'], first.body);
+    await CompanionCatalog.save(skill: true, draft: second, original: original);
+    expect(() => tool.run(query), throwsStateError);
+    expect(LoadReadingSkill().run(query)['method'], second.body);
+    await expectLater(CompanionCatalog.delete(original), throwsStateError);
+    final active = LoadReadingSkill();
+    await item().setEnabled(false);
+    expect(CompanionCatalog.skillNames, isNot(contains(second.name)));
+    expect(() => active.run(query), throwsStateError);
+    expect(() => LoadReadingSkill().run(query), throwsFormatException);
+    await item().restore();
+    expect(item().current, first);
+    expect(item().enabled, isFalse);
+    await item().setEnabled(true);
+    expect(LoadReadingSkill().run(query)['method'], first.body);
+    expect((await Prefs().buildPrefsBackupMap()).toString(),
+        isNot(contains(first.body)));
+    await CompanionCatalog.delete(item());
+    expect(CompanionCatalog.items(skill: true), isEmpty);
+  });
+
+  test(
+      'Built-in roles remain selectable after editing or deleting a custom role',
+      () async {
+    for (final preset in AiReadingPersona.values) {
+      await CompanionCatalog.selectPreset(preset);
+      expect(CompanionCatalog.roleInstruction, preset.systemInstruction);
+    }
+    const a = (name: 'Muse', body: 'Use brief examples');
+    const b = (name: 'New muse', body: 'Use longer examples');
+    await CompanionCatalog.save(skill: false, draft: a);
+    CatalogItem role() => CompanionCatalog.items(skill: false).single;
+    await CompanionCatalog.selectRole(role());
+    expect(CompanionCatalog.roleInstruction, a.body);
+    await CompanionCatalog.save(skill: false, draft: b, original: role());
+    expect(CompanionCatalog.roleInstruction, b.body);
+    await CompanionCatalog.selectPreset(AiReadingPersona.scholar);
+    expect(CompanionCatalog.selectedRole, isNull);
+    await CompanionCatalog.selectRole(role());
+    await CompanionCatalog.delete(role());
+    expect(CompanionCatalog.roleInstruction,
+        AiReadingPersona.scholar.systemInstruction);
+  });
+
+  for (final kind in ['role', 'skill']) {
+    test(
+        'Chat $kind changes require review each time and never send previous content back',
+        () async {
+      Prefs().enabledAiToolIds = [CompanionCatalogTool.id];
+      final skill = kind == 'skill';
+      final proposals = <CatalogDraft?>[];
+      var accept = false;
+      final tool = CompanionCatalogTool((isSkill, original, draft) async {
+        expect(isSkill, skill);
+        proposals.add(draft);
+        return accept;
+      });
+      final create = {
+        'kind': kind,
+        'action': 'create',
+        'name': 'Mine',
+        'instructions': 'My first draft'
+      };
+      final edit = {
+        ...create,
+        'action': 'edit',
+        'newName': 'New',
+        'instructions': 'Revised'
+      };
+      final delete = {'kind': kind, 'action': 'delete', 'name': 'New'};
+      List<CatalogItem> items() => CompanionCatalog.items(skill: skill);
+      expect((await tool.run(create))['applied'], isFalse);
+      expect(items(), isEmpty);
+      accept = true;
+      await tool.run(create);
+      expect(items().single.body, 'My first draft');
+      accept = false;
+      await tool.run(edit);
+      expect(items().single.name, 'Mine');
+      accept = true;
+      final response = await tool.run(edit);
+      expect(response.toString(), isNot(contains('My first draft')));
+      expect(items().single.body, 'Revised');
+      accept = false;
+      await tool.run(delete);
+      expect(items().single.name, 'New');
+      accept = true;
+      await tool.run(delete);
+      expect(items(), isEmpty);
+      expect(proposals, hasLength(6));
+      await expectLater(
+          tool.run({...create, 'confirm': true}), throwsFormatException);
+      await expectLater(tool.run(delete), throwsStateError);
+      Prefs().enabledAiToolIds = [];
+      await expectLater(tool.run(create), throwsStateError);
+      expect(proposals, hasLength(6));
+    });
+  }
+
+  testWidgets('A chat proposal shows both versions and waits for the reader',
+      (tester) async {
+    Prefs().enabledAiToolIds = [CompanionCatalogTool.id];
+    await CompanionCatalog.save(
+        skill: false, draft: (name: 'Tutor', body: 'Short examples'));
+    await tester.pumpWidget(const MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        home: Scaffold(body: SizedBox())));
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(Scaffold));
+    final tool = CompanionCatalogTool((skill, original, draft) =>
+        confirmCatalogChange(context,
+            skill: skill, original: original, draft: draft));
+    Future<Map<String, dynamic>> propose() => tool.run({
+          'kind': 'role',
+          'action': 'edit',
+          'name': 'Tutor',
+          'instructions': 'Long examples'
+        });
+    final first = propose();
+    await tester.pumpAndSettle();
+    expect(find.text('Short examples'), findsOneWidget);
+    expect(find.text('Long examples'), findsOneWidget);
+    expect(CompanionCatalog.items(skill: false).single.body, 'Short examples');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect((await first)['applied'], isFalse);
+    final second = propose();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect((await second)['applied'], isTrue);
+    expect(CompanionCatalog.items(skill: false).single.body, 'Long examples');
+  });
+
+  testWidgets(
+      'Create, revise, preview restore, disable and confirm deletion of a skill',
+      (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      home: CompanionCatalogPage(skills: true),
+    ));
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpAndSettle();
+    await tap(find.byIcon(Icons.add));
+    await tester.enterText(find.byType(TextField).first, 'My method');
+    await tester.enterText(find.byType(TextField).last, 'Check examples');
+    await tester.pumpAndSettle();
+    expect(CompanionCatalog.items(skill: true), isEmpty);
+    await tap(find.text('Save'));
+    await tap(find.text('My method'));
+    await tester.enterText(find.byType(TextField).last, 'Check claims');
+    await tester.pumpAndSettle();
+    await tap(find.text('Save'));
+    await tap(find.text('My method'));
+    await tap(find.text('Restore previous version'));
+    expect(find.text('Check examples'), findsOneWidget);
+    expect(CompanionCatalog.items(skill: true).single.body, 'Check claims');
+    await tap(find.text('Save'));
+    await tap(find.byType(Switch));
+    expect(CompanionCatalog.items(skill: true).single.enabled, isFalse);
+    await tap(find.text('My method'));
+    await tap(find.byIcon(Icons.delete_outline));
+    await tap(find.text('Cancel'));
+    expect(CompanionCatalog.items(skill: true), hasLength(1));
+    await tap(find.byIcon(Icons.delete_outline));
+    await tap(find.text('Delete'));
+    expect(CompanionCatalog.items(skill: true), isEmpty);
+  });
+
+  test(
+      'AI draft and trial use only the supplied sample and never save automatically',
+      () async {
+    final overrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = overrides);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <Map<String, dynamic>>[];
+    server.listen((request) async {
+      requests.add(jsonDecode(await utf8.decoder.bind(request).join()));
+      final text = switch (requests.length) {
+        1 => '```json\n{"name":"Questions","body":"Ask for evidence"}\n```',
+        2 => 'Which detail is important?',
+        3 => '{"name":"Gentle","body":"Use an encouraging voice"}',
+        _ => 'This is not a valid draft.',
+      };
+      request.response.write(jsonEncode({
+        'status': 'completed',
+        'output': [
+          {
+            'type': 'message',
+            'role': 'assistant',
+            'content': [
+              {'type': 'output_text', 'text': text}
+            ]
+          },
+        ]
+      }));
+      await request.response.close();
+    });
+    final provider = AiProvider(
+        id: 'fixture',
+        title: 'Fixture',
+        url: 'http://127.0.0.1:${server.port}/v1/responses',
+        protocol: AiProtocol.responses,
+        model: 'text',
+        apiKeys: const [AiApiKey(id: 'local', key: 'fake')]);
+    Prefs().saveAiProviders([provider]);
+    Prefs().selectedAiService = provider.id;
+    Prefs().aiCustomSystemPrompt = 'A private preference';
+    final assistant = CatalogAssistant(() => true);
+    Future<CatalogDraft> generate(bool skill) => assistant.generate(
+        locale: 'en',
+        skill: skill,
+        request: skill ? 'Ask me to think' : 'Be gentle',
+        current: (name: '', body: ''));
+    final draft = await generate(true);
+    expect(draft.name, 'Questions');
+    expect(
+        await assistant.trySkill(
+            locale: 'en', method: draft.body, sample: 'Sample question'),
+        'Which detail is important?');
+    expect((await generate(false)).name, 'Gentle');
+    await expectLater(generate(false), throwsFormatException);
+    expect(requests, hasLength(4));
+    expect(requests[1]['input'].toString(), contains(draft.body));
+    expect(requests[1]['input'].toString(), contains('Sample question'));
+    expect(requests[2]['input'].toString(), isNot(contains('Sample question')));
+    expect(requests.toString(), isNot(contains('A private preference')));
+    expect(requests.every((r) => !r.containsKey('tools')), isTrue);
+    expect(CompanionCatalog.items(skill: true), isEmpty);
+    expect(CompanionCatalog.items(skill: false), isEmpty);
+  });
+
   test(
       'A book conversation only fetches the requested method. Free chat and disabled skills do not load methods.',
       () async {
+    final overrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = overrides);
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final ref = _LocalRef();
     addTearDown(() async {
@@ -62,7 +321,7 @@ void main() {
               'id': 'fc_1',
               'call_id': 'call_1',
               'name': LoadReadingSkill.id,
-              'arguments': jsonEncode({'genre': 'philosophy'})
+              'arguments': jsonEncode({'skill': 'critique'})
             }
           : {
               'type': 'message',
@@ -85,6 +344,14 @@ void main() {
         model: 'text',
         apiKeys: const [AiApiKey(id: 'local', key: 'fake')]);
     Prefs().enabledAiToolIds = [];
+    const customRole = (name: 'Tutor', body: 'Brief Socratic questions');
+    const customSkill =
+        (name: 'My comparisons', body: 'Private comparison instructions');
+    await CompanionCatalog.save(skill: true, draft: customSkill);
+    await CompanionCatalog.save(skill: false, draft: customRole);
+    await CompanionCatalog.selectRole(
+        CompanionCatalog.items(skill: false).single);
+    Prefs().aiCustomSystemPrompt = 'Reply in short paragraphs';
     final book = Book.mock().copyWith(title: 'Meditations');
     final sources = ChatBookSources(book.id, skillBook: book);
     Future<String> ask(ChatBookSources? sources) =>
@@ -96,21 +363,68 @@ void main() {
             .last;
     final result = await ask(sources);
     expect(requests, hasLength(2));
+    expect(requests.first['input'].toString(), contains(customRole.body));
+    expect(requests.first['input'].toString(),
+        contains(Prefs().aiCustomSystemPrompt));
+    expect(requests.first['input'].toString(), contains(customSkill.name));
+    expect(requests.toString(), isNot(contains(customSkill.body)));
     expect(requests.first['tools'].toString(), contains(LoadReadingSkill.id));
     expect(requests.first.toString(),
-        isNot(contains(ReadingSkill.philosophy.procedure)));
+        isNot(contains(ReadingSkill.critique.steps)));
+    expect(
+        requests[1]['input'].toString(), contains(ReadingSkill.critique.steps));
     expect(requests[1]['input'].toString(),
-        contains(ReadingSkill.philosophy.procedure));
-    expect(requests[1]['input'].toString(),
-        isNot(contains(ReadingSkill.history.procedure)));
+        isNot(contains(ReadingSkill.structure.steps)));
     final step = parseReasoningContent(result).toolSteps.single;
     expect(step.output, isNull);
-    expect(step.input, contains('philosophy'));
+    expect(step.input, contains('critique'));
+    await SessionTools('quiet').setAllOff(true);
+    await aiGenerateStream(
+            [ChatMessage.humanText('How can I test this claim?')],
+            explicitProvider: provider,
+            ref: ref,
+            useAgent: true,
+            sources: sources,
+            sessionId: 'quiet')
+        .drain<void>();
+    expect(requests.last['tools'], isNull);
+    expect(requests.last.toString(), isNot(contains(customSkill.name)));
+    expect(requests.last.toString(), contains(customRole.body));
+    await const TavilySettings(enabled: true, url: 'https://example.org')
+        .save();
+    await SessionTools('network').setWeb(true);
+    Prefs().enabledAiToolIds = [
+      'book_content_search',
+      'personal_memory',
+      'companion_catalog',
+      'notes_search'
+    ];
+    await aiGenerateStream([ChatMessage.humanText('请联网搜索，修改角色，记住我，找笔记')],
+            explicitProvider: provider,
+            ref: ref,
+            useAgent: true,
+            scenario: AiScenario.inline,
+            discussion: true,
+            sources: sources,
+            sessionId: 'network')
+        .drain<void>();
+    final sent = requests.last;
+    final names = (sent['tools'] as List).map((e) => e['name']);
+    expect(
+        names, unorderedEquals(['book_content_search', LoadReadingSkill.id]));
+    expect(sent.toString(), isNot(contains(customRole.body)));
+    expect(sent.toString(), isNot(contains(Prefs().aiCustomSystemPrompt)));
+    expect(sent.toString(), contains('bookId ${book.id}'));
+    Prefs().enabledAiToolIds = [];
     await ask(null);
+    expect(
+        requests.last['input'].toString(), isNot(contains(customSkill.name)));
     expect(requests.last['tools'].toString(),
         isNot(contains(LoadReadingSkill.id)));
     Prefs().useReadingSkills = false;
     await ask(sources);
+    expect(
+        requests.last['input'].toString(), isNot(contains(customSkill.name)));
     expect(requests.last['tools'].toString(),
         isNot(contains(LoadReadingSkill.id)));
   });

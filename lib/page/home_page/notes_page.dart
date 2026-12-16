@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_notes_page.dart';
@@ -67,12 +68,10 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   Widget notesStatistic() {
     final notesStats = ref.watch(notesStatisticsProvider);
 
-    TextStyle digitStyle = const TextStyle(
-      fontSize: 24,
-      fontWeight: FontWeight.bold,
-    );
-    TextStyle textStyle =
-        const TextStyle(fontSize: 18, fontFamily: 'SourceHanSerif');
+    final theme = Theme.of(context);
+    final digitStyle = theme.textTheme.headlineSmall!
+        .copyWith(color: theme.colorScheme.primary);
+    final textStyle = theme.textTheme.bodyLarge!;
 
     return notesStats.when(
       data: (data) {
@@ -136,23 +135,12 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     required bool isMobile,
     required int readingTime,
   }) {
-    TextStyle digitStyle = const TextStyle(
-      fontSize: 28,
-      fontWeight: FontWeight.bold,
-    );
-    TextStyle textStyle = const TextStyle(
-      fontSize: 20,
-    );
-    TextStyle titleStyle = const TextStyle(
-      overflow: TextOverflow.ellipsis,
-      fontSize: 18,
-      fontFamily: 'SourceHanSerif',
-      fontWeight: FontWeight.bold,
-    );
-    TextStyle readingTimeStyle = const TextStyle(
-      fontSize: 14,
-      color: Colors.grey,
-    );
+    final theme = Theme.of(context);
+    final digitStyle =
+        theme.textTheme.titleMedium!.copyWith(color: theme.colorScheme.primary);
+    final textStyle = theme.textTheme.bodyMedium!;
+    final titleStyle = theme.textTheme.titleMedium;
+    final readingTimeStyle = theme.textTheme.bodySmall;
     return GestureDetector(
       onTap: () {
         if (isMobile) {
@@ -189,21 +177,28 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                     digitStyle,
                   ),
                   const SizedBox(height: 8),
-                  Text(book.title, style: titleStyle),
+                  Text(book.title,
+                      style: titleStyle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis),
                   const SizedBox(height: 18),
                   // Reading time
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
-                        Icon(Icons.access_time, size: 16, color: Colors.grey),
+                        Icon(Icons.access_time,
+                            size: AnxUi.auxiliaryIcon,
+                            color: theme.colorScheme.onSurfaceVariant),
                         const SizedBox(width: 4),
                         Text(
                           convertSeconds(readingTime),
                           style: readingTimeStyle,
                         ),
                         Text(" | ", style: readingTimeStyle),
-                        Icon(Icons.bar_chart, size: 16, color: Colors.grey),
+                        Icon(Icons.bar_chart,
+                            size: AnxUi.auxiliaryIcon,
+                            color: theme.colorScheme.onSurfaceVariant),
                         const SizedBox(width: 4),
                         Text(
                           '${(book.readingPercentage * 100).toStringAsFixed(1)}%',
@@ -222,9 +217,9 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                   : '${book.coverFullPath}notMobile',
               child: BookCover(
                 book: book,
-                height: 130,
-                width: 90,
-                radius: 20,
+                height: 108,
+                width: 72,
+                radius: 6,
               ),
             ),
           ],

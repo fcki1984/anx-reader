@@ -64,7 +64,9 @@ abstract class StatisticsDashboardTileBase {
                 if (title.isNotEmpty)
                   Text(
                     title,
-                    style: Theme.of(context).textTheme.titleMedium,
+                    style: Theme.of(context).textTheme.titleSmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 Expanded(
                   child: buildContent(context, ref),

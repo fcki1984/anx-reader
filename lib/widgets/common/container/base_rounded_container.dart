@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:flutter/material.dart';
 
 abstract class BaseRoundedContainer extends StatelessWidget {
@@ -14,8 +15,6 @@ abstract class BaseRoundedContainer extends StatelessWidget {
     this.animationCurve = Curves.easeInOut,
   });
 
-  static const double _defaultRadius = 30;
-
   final Widget child;
   final double? width;
   final double? height;
@@ -27,14 +26,16 @@ abstract class BaseRoundedContainer extends StatelessWidget {
   final Curve animationCurve;
 
   BorderRadiusGeometry get _borderRadius =>
-      BorderRadiusGeometry.circular(radius ?? _defaultRadius);
+      BorderRadiusGeometry.circular(radius ?? AnxUi.panelRadius);
 
   @override
   Widget build(BuildContext context) {
     final BorderRadiusGeometry borderRadius = _borderRadius;
 
     return AnimatedContainer(
-      duration: animationDuration,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : animationDuration,
       curve: animationCurve,
       margin: margin?.add(const EdgeInsets.all(1)) ?? const EdgeInsets.all(1),
       width: width,

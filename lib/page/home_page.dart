@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'dart:async';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
@@ -211,9 +212,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     final destinations = navBarItems
         .map((item) => NavigationDestination(
               icon: Icon(item['icon'] as IconData,
-                  size: 22, color: colors.onSurfaceVariant),
+                  size: AnxUi.navigationIcon, color: colors.onSurfaceVariant),
               selectedIcon: Icon(item['icon'] as IconData,
-                  size: 22, color: colors.onPrimaryContainer),
+                  size: AnxUi.navigationIcon, color: colors.onPrimaryContainer),
               label: item['label'] as String,
             ))
         .toList();
@@ -237,7 +238,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                         leading: InkWell(
                           onTap: () => openAboutDialog(),
                           child: Padding(
-                            padding: const EdgeInsets.only(right: 2.0),
+                            padding: const EdgeInsets.all(8),
                             child: Image.asset(
                               width: 32,
                               height: 32,

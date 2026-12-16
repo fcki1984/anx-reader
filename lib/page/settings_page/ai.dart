@@ -1,26 +1,21 @@
-import 'package:anx_reader/service/ai/reading_skill.dart';
+import 'package:anx_reader/service/ai/companion_catalog.dart';
+import 'package:anx_reader/widgets/ai/companion_catalog_page.dart';
+import 'package:anx_reader/widgets/ai/compaction_settings.dart';
 import 'package:anx_reader/page/settings_page/tavily_search.dart';
-import 'package:anx_reader/widgets/settings/built_in_prompt.dart';
 import 'package:anx_reader/widgets/ai/personal_memory_page.dart';
 import 'package:anx_reader/page/settings_page/subpage/ai_chat_page.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/enums/ai_prompts.dart';
 import 'package:anx_reader/enums/ai_chat_display_mode.dart';
 import 'package:anx_reader/enums/ai_panel_position.dart';
-import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
-import 'package:anx_reader/models/user_prompt.dart';
 import 'package:anx_reader/page/settings_page/ai_provider_list_page.dart';
 import 'package:anx_reader/providers/ai_cache_count.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
-import 'package:anx_reader/providers/user_prompts.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
-import 'package:anx_reader/widgets/common/anx_button.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
-import 'package:anx_reader/widgets/delete_confirm.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/widgets/settings/settings_title.dart';
@@ -38,66 +33,9 @@ class AISettings extends ConsumerStatefulWidget {
 }
 
 class _AISettingsState extends ConsumerState<AISettings> {
-  // User prompts state
-  String? _expandedUserPromptId;
-  bool _editAllowTool = false;
-  final Map<String, TextEditingController> _userPromptNameControllers = {};
-  final Map<String, TextEditingController> _userPromptContentControllers = {};
-
-  @override
-  void dispose() {
-    // Clean up user prompt controllers
-    for (var controller in _userPromptNameControllers.values) {
-      controller.dispose();
-    }
-    for (var controller in _userPromptContentControllers.values) {
-      controller.dispose();
-    }
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-
-    List<Map<String, dynamic>> prompts = [
-      {
-        "identifier": AiPrompts.test,
-        "title": l10n.settingsAiPromptTest,
-        "variables": ["language_locale"],
-      },
-      {
-        "identifier": AiPrompts.mindmap,
-        "title": l10n.settingsAiPromptMindmap,
-        "variables": [],
-      },
-      {
-        "identifier": AiPrompts.ocr,
-        "title": l10n.settingsAiPromptOcr,
-        "variables": [],
-      },
-      {
-        "identifier": AiPrompts.studyCards,
-        "title": l10n.settingsAiPromptStudyCards,
-        "variables": [],
-      },
-      {
-        "identifier": AiPrompts.notesDigest,
-        "title": l10n.settingsAiPromptNotesDigest,
-        "variables": [],
-      },
-    ];
-
-    var promptTile = CustomSettingsTile(
-      child: ListView.builder(
-        physics: const NeverScrollableScrollPhysics(),
-        shrinkWrap: true,
-        itemCount: prompts.length,
-        itemBuilder: (context, index) {
-          return builtInPromptTile(prompts[index]);
-        },
-      ),
-    );
 
     final toolDefs = AiToolRegistry.definitions;
     final enabledToolIds = Prefs().enabledAiToolIds;
@@ -208,6 +146,31 @@ class _AISettingsState extends ConsumerState<AISettings> {
         tiles: [
           _personaTile(l10n),
           SettingsTile.navigation(
+              leading: const Icon(Icons.compress_outlined),
+              title: Text(l10n.compactSettings),
+              onPressed: (context) => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                      builder: (_) => const CompactionSettingsPage()))),
+          if ((Prefs().prefs.getString('userPrompts') ?? '')
+                  .trim()
+                  .isNotEmpty &&
+              Prefs().prefs.getString('userPrompts') != '[]' &&
+              Prefs().prefs.getBool('legacyTemplatesCopied') != true)
+            SettingsTile.navigation(
+                leading: const Icon(Icons.copy_all_outlined),
+                title: Text(l10n.chatLegacyCopy),
+                description: Text(l10n.chatLegacyHint),
+                onPressed: (context) async {
+                  await Clipboard.setData(ClipboardData(
+                      text: Prefs().prefs.getString('userPrompts')!));
+                  await Prefs().prefs.setBool('legacyTemplatesCopied', true);
+                  if (mounted) {
+                    setState(() {});
+                    AnxToast.show(l10n.notesPageCopied);
+                  }
+                }),
+          SettingsTile.navigation(
             title: Text(l10n.aiCustomSystemPrompt),
             description: Text(
               Prefs().aiCustomSystemPrompt.trim().isNotEmpty
@@ -228,51 +191,14 @@ class _AISettingsState extends ConsumerState<AISettings> {
               description: Text(l10n.aiSkillsHelp),
               initialValue: Prefs().useReadingSkills,
               onToggle: (v) => setState(() => Prefs().useReadingSkills = v)),
-          CustomSettingsTile(
-              child: Material(
-                  type: MaterialType.transparency,
-                  child: ExpansionTile(
-                      title: Text(
-                          '${l10n.aiSkills} · ${ReadingSkill.values.length}'),
-                      children: [
-                        Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                            child: Text(
-                                ReadingSkill.values
-                                    .map((s) => s.label(l10n))
-                                    .join('  ·  '),
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .bodyMedium
-                                    ?.copyWith(height: 1.75)))
-                      ]))),
-        ],
-      ),
-      SettingsSection(
-        title: Row(children: [
-          Flexible(child: Text(l10n.settingsAiPrompt)),
-          IconButton(
-              tooltip: l10n.guideHelp,
-              icon: const Icon(Icons.info_outline, size: 19),
-              onPressed: () => showDialog<void>(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: Text(l10n.guideHelp),
-                      content: SingleChildScrollView(
-                          child: Text(
-                              '${l10n.guideTips}\n\n${l10n.guideExample}')),
-                      actions: [
-                        TextButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            child: Text(
-                                MaterialLocalizations.of(ctx).okButtonLabel))
-                      ],
-                    ),
-                  ))
-        ]),
-        tiles: [
-          userPromptsTile(),
-          promptTile,
+          SettingsTile.navigation(
+              title: Text(l10n.aiSkills),
+              leading: const Icon(Icons.auto_stories_outlined),
+              onPressed: (context) => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                      builder: (_) =>
+                          const CompanionCatalogPage(skills: true)))),
         ],
       ),
       SettingsSection(
@@ -372,40 +298,17 @@ class _AISettingsState extends ConsumerState<AISettings> {
     return Text(provider.title);
   }
 
-  AbstractSettingsTile _personaTile(L10n l10n) {
-    final current = Prefs().aiReadingPersona;
-    return CustomSettingsTile(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              l10n.aiPersonaLabel,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                for (final persona in AiReadingPersona.values)
-                  ChoiceChip(
-                    avatar: Icon(persona.icon, size: 16),
-                    label: Text(persona.label(l10n)),
-                    selected: persona == current,
-                    onSelected: (_) {
-                      Prefs().aiReadingPersona = persona;
-                      setState(() {});
-                    },
-                  ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  AbstractSettingsTile _personaTile(L10n l10n) => SettingsTile.navigation(
+      leading: const Icon(Icons.person_outline),
+      title: Text(l10n.aiPersonaLabel),
+      description: Text(CompanionCatalog.roleLabel(l10n)),
+      onPressed: (context) async {
+        await Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+                builder: (_) => const CompanionCatalogPage(skills: false)));
+        if (mounted) setState(() {});
+      });
 
   void _showCustomSystemPromptDialog(BuildContext context) {
     final l10n = L10n.of(context);
@@ -542,357 +445,6 @@ class _AISettingsState extends ConsumerState<AISettings> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  // User prompts management methods
-  AbstractSettingsTile userPromptsTile() {
-    final userPrompts = ref.watch(userPromptsProvider);
-    ref.read(userPromptsProvider.notifier);
-
-    return CustomSettingsTile(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Top button and hint
-          Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(
-                  width: double.infinity,
-                  child: AnxButton(
-                    onPressed: _showAddPromptDialog,
-                    child: Text(L10n.of(context).settingsAiUserPromptsAdd),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    const Icon(Icons.info_outline,
-                        size: 16, color: Colors.grey),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Text(
-                        L10n.of(context).settingsAiUserPromptsHint,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey[600],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-
-          // Prompts list
-          if (userPrompts.isEmpty)
-            Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Center(
-                child: Text(
-                  L10n.of(context).settingsAiUserPromptsEmpty,
-                  style: TextStyle(color: Colors.grey[600]),
-                ),
-              ),
-            )
-          else
-            ListView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: userPrompts.length,
-              itemBuilder: (context, index) {
-                final prompt = userPrompts[index];
-                final isExpanded = _expandedUserPromptId == prompt.id;
-
-                return _buildUserPromptItem(
-                  prompt,
-                  isExpanded,
-                  index,
-                  userPrompts.length,
-                );
-              },
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildUserPromptItem(
-    UserPrompt prompt,
-    bool isExpanded,
-    int index,
-    int totalCount,
-  ) {
-    final notifier = ref.read(userPromptsProvider.notifier);
-
-    // Initialize controllers
-    _userPromptNameControllers.putIfAbsent(
-      prompt.id,
-      () => TextEditingController(text: prompt.name),
-    );
-    _userPromptContentControllers.putIfAbsent(
-      prompt.id,
-      () => TextEditingController(text: prompt.content),
-    );
-
-    return AnimatedSize(
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeInOut,
-      alignment: Alignment.topCenter,
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          border: Border.all(color: Colors.grey.withAlpha(100)),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Title row: Switch + Name + Action buttons
-            Row(
-              children: [
-                Switch(
-                  value: prompt.enabled,
-                  onChanged: (_) {
-                    notifier.toggleEnabled(prompt.id);
-                  },
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    prompt.name,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w500,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-
-                // Edit button
-                IconButton(
-                  icon: Icon(isExpanded ? Icons.expand_less : Icons.edit),
-                  onPressed: () {
-                    setState(() {
-                      _expandedUserPromptId = isExpanded ? null : prompt.id;
-                      _editAllowTool = prompt.allowTool;
-                    });
-                  },
-                  tooltip: L10n.of(context).commonEdit,
-                ),
-
-                // Move up button
-                IconButton(
-                  icon: const Icon(Icons.arrow_upward, size: 20),
-                  onPressed: index > 0
-                      ? () => notifier.movePrompt(prompt.id, true)
-                      : null,
-                ),
-
-                // Move down button
-                IconButton(
-                  icon: const Icon(Icons.arrow_downward, size: 20),
-                  onPressed: index < totalCount - 1
-                      ? () => notifier.movePrompt(prompt.id, false)
-                      : null,
-                ),
-              ],
-            ),
-
-            // Expanded edit area
-            if (isExpanded) ...[
-              const Divider(height: 16),
-              _buildEditForm(prompt),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _allowToolSwitch(bool value, ValueChanged<bool> onChanged) {
-    final l10n = L10n.of(context);
-    return Material(
-      type: MaterialType.transparency,
-      child: SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: Text(l10n.settingsAiUserPromptsAllowTool),
-        subtitle: Text(l10n.settingsAiUserPromptsAllowToolHint),
-        value: value,
-        onChanged: onChanged,
-      ),
-    );
-  }
-
-  Widget _buildEditForm(UserPrompt prompt) {
-    final notifier = ref.read(userPromptsProvider.notifier);
-    final nameController = _userPromptNameControllers[prompt.id]!;
-    final contentController = _userPromptContentControllers[prompt.id]!;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // Name input
-        TextField(
-          controller: nameController,
-          decoration: InputDecoration(
-            labelText: L10n.of(context).settingsAiUserPromptsName,
-            border: const OutlineInputBorder(),
-          ),
-          maxLength: 50,
-        ),
-        const SizedBox(height: 12),
-
-        // Content input
-        TextField(
-          controller: contentController,
-          decoration: InputDecoration(
-            labelText: L10n.of(context).settingsAiUserPromptsContent,
-            border: const OutlineInputBorder(),
-            alignLabelWithHint: true,
-          ),
-          maxLines: 8,
-          minLines: 5,
-          maxLength: 2000,
-        ),
-        _allowToolSwitch(
-          _editAllowTool,
-          (value) => setState(() => _editAllowTool = value),
-        ),
-        const SizedBox(height: 12),
-
-        // Action buttons
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            // Delete button (uses default L10n text)
-            DeleteConfirm(
-              delete: () {
-                notifier.deletePrompt(prompt.id);
-                _userPromptNameControllers.remove(prompt.id)?.dispose();
-                _userPromptContentControllers.remove(prompt.id)?.dispose();
-                setState(() {
-                  _expandedUserPromptId = null;
-                });
-              },
-              useTextButton: true,
-            ),
-
-            // Save button
-            TextButton(
-              onPressed: () {
-                final name = nameController.text.trim();
-                final content = contentController.text.trim();
-
-                if (name.isEmpty || content.isEmpty) {
-                  AnxToast.show(L10n.of(context).commonInputCannotBeEmpty);
-                  return;
-                }
-
-                final updatedPrompt = prompt.copyWith(
-                  name: name,
-                  content: content,
-                  allowTool: _editAllowTool,
-                );
-                notifier.updatePrompt(updatedPrompt);
-
-                setState(() {
-                  _expandedUserPromptId = null;
-                });
-
-                AnxToast.show(L10n.of(context).commonSaveSuccess);
-              },
-              child: Text(L10n.of(context).commonSave),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  void _showAddPromptDialog() {
-    final notifier = ref.read(userPromptsProvider.notifier);
-    final nameController = TextEditingController();
-    final contentController = TextEditingController();
-    var allowTool = false;
-
-    SmartDialog.show(
-      builder: (context) => AlertDialog(
-        title: Text(L10n.of(context).settingsAiUserPromptsAdd),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameController,
-                decoration: InputDecoration(
-                  labelText: L10n.of(context).settingsAiUserPromptsName,
-                  border: const OutlineInputBorder(),
-                ),
-                maxLength: 50,
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: contentController,
-                decoration: InputDecoration(
-                  labelText: L10n.of(context).settingsAiUserPromptsContent,
-                  border: const OutlineInputBorder(),
-                  alignLabelWithHint: true,
-                ),
-                maxLines: 8,
-                minLines: 5,
-                maxLength: 2000,
-              ),
-              StatefulBuilder(
-                builder: (context, update) => _allowToolSwitch(
-                  allowTool,
-                  (value) => update(() => allowTool = value),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              SmartDialog.dismiss();
-              nameController.dispose();
-              contentController.dispose();
-            },
-            child: Text(L10n.of(context).commonCancel),
-          ),
-          TextButton(
-            onPressed: () {
-              final name = nameController.text.trim();
-              final content = contentController.text.trim();
-
-              if (name.isEmpty || content.isEmpty) {
-                AnxToast.show(L10n.of(context).commonInputCannotBeEmpty);
-                return;
-              }
-
-              notifier.addPrompt(
-                name: name,
-                content: content,
-                allowTool: allowTool,
-              );
-
-              SmartDialog.dismiss();
-              nameController.dispose();
-              contentController.dispose();
-
-              AnxToast.show(L10n.of(context).commonAddSuccess);
-            },
-            child: Text(L10n.of(context).commonConfirm),
-          ),
-        ],
       ),
     );
   }

@@ -13,6 +13,7 @@ class CancelableLangchainRunner {
   void Function()? _cancelAgent;
   AiMessageUsage _usage = const AiMessageUsage();
   AiMessageUsage get usage => _usage;
+  int? lastInputTokens;
   AiMessageUsage _usageFrom(ChatResult result) {
     final usage = result.usage;
     final cache = result.metadata['cacheReadTokens'];
@@ -107,7 +108,10 @@ class CancelableLangchainRunner {
             }
           },
           onDone: () {
-            if (!callUsage.isEmpty) _usage = _usage.plus(callUsage);
+            if (!callUsage.isEmpty) {
+              lastInputTokens = callUsage.inputTokens;
+              _usage = _usage.plus(callUsage);
+            }
             subscription = null;
             stop();
           },
@@ -143,12 +147,6 @@ class CancelableLangchainRunner {
 
     Future<void>(() async {
       final parser = const ToolsAgentOutputParser();
-      final toolMap = <String, Tool>{
-        for (final tool in tools) tool.name: tool,
-        ExceptionTool.toolName: ExceptionTool(),
-      };
-      final toolSpecs = tools.cast<ToolSpec>().toList(growable: false);
-      final toolCost = AiContextWindow.toolCost(toolSpecs);
       final steps = <AgentStep>[];
       final timeline = <_ReasoningItem>[];
       // String? pendingThought;
@@ -218,6 +216,13 @@ class CancelableLangchainRunner {
 
       try {
         while (iterations < maxIterations && !cancelled.isCompleted) {
+          // Discovery may grant another read-only schema for the next step.
+          final toolMap = <String, Tool>{
+            for (final tool in tools) tool.name: tool,
+            ExceptionTool.toolName: ExceptionTool(),
+          };
+          final toolSpecs = tools.cast<ToolSpec>().toList(growable: false);
+          final toolCost = AiContextWindow.toolCost(toolSpecs);
           final promptMessages =
               window.fit(buildConversation(), tools: toolCost);
           if (promptMessages.isEmpty) {
@@ -285,7 +290,10 @@ class CancelableLangchainRunner {
           // Cancelling a subscription does not fire its onDone callback.
           await Future.any([completer.future, cancelled.future]);
           if (cancelled.isCompleted) return;
-          if (!callUsage.isEmpty) _usage = _usage.plus(callUsage);
+          if (!callUsage.isEmpty) {
+            lastInputTokens = callUsage.inputTokens;
+            _usage = _usage.plus(callUsage);
+          }
 
           if (aggregated == null) {
             throw StateError('Model returned no output');
@@ -332,7 +340,7 @@ class CancelableLangchainRunner {
               consecutiveToolErrors = 0;
               toolStep.status = ToolStepStatus.success;
               // The method is transient model context. Keep only the selected
-              // genre on the timeline, so later turns can choose independently.
+              // skill identifier on the timeline, so later turns can choose independently.
               if (agentAction.tool != 'load_reading_skill') {
                 toolStep.output = observationText;
               }
@@ -364,7 +372,8 @@ class CancelableLangchainRunner {
                 ),
               );
               if (consecutiveToolErrors >= 3) {
-                appendReplyChunk('Tool ${agentAction.tool} failed: $message');
+                // The failed step already contains the diagnostic. Do not copy
+                // internal errors into the reader-visible response or comments.
                 emit();
                 shouldStop = true;
                 break;

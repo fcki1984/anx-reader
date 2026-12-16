@@ -129,9 +129,11 @@ class SyncReportView extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 7),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Icon(icon, size: 19, color: color),
+            Icon(icon, size: 18, color: color),
             const SizedBox(width: 8),
-            Expanded(flex: 2, child: Text(rows[module]!)),
+            Expanded(
+                flex: 2,
+                child: Text(rows[module]!, style: theme.textTheme.bodyLarge)),
             const SizedBox(width: 8),
             Flexible(
                 child: Align(
@@ -142,18 +144,18 @@ class SyncReportView extends StatelessWidget {
           ]),
           if (direction != null)
             Padding(
-                padding: const EdgeInsetsDirectional.only(start: 27, top: 3),
+                padding: const EdgeInsetsDirectional.only(start: 26, top: 3),
                 child: Text(direction,
                     style: theme.textTheme.bodySmall
                         ?.copyWith(color: colors.primary))),
           if (module == SyncV2Module.vectors && report.vectors != null)
             Padding(
-                padding: const EdgeInsetsDirectional.only(start: 27, top: 4),
+                padding: const EdgeInsetsDirectional.only(start: 26, top: 4),
                 child: Text(vectorSummary(t, report.vectors!),
                     style: theme.textTheme.bodySmall)),
           if (status == SyncV2Status.failed)
             Padding(
-                padding: const EdgeInsetsDirectional.only(start: 27, top: 4),
+                padding: const EdgeInsetsDirectional.only(start: 26, top: 4),
                 child: Text(_failure(report.errors[module], t),
                     style: theme.textTheme.bodySmall
                         ?.copyWith(color: colors.error))),
@@ -176,14 +178,14 @@ class SyncReportView extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(_time(report, t),
-                        style: const TextStyle(fontSize: 12)),
+                        style: theme.textTheme.labelSmall?.copyWith(color: fg)),
                     const SizedBox(height: 6),
                     Text(
                         pendingOnly
                             ? t.syncV2Pending(failed.length)
                             : _heading(report, t),
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w600, fontSize: 17)),
+                        style:
+                            theme.textTheme.titleMedium?.copyWith(color: fg)),
                     if (report.remoteStateUploaded && !pendingOnly)
                       Text(report.published
                           ? t.syncV2Published

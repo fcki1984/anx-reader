@@ -1,0 +1,186 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui';
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+
+import 'ocr_types.dart';
+
+class OcrPage {
+  const OcrPage({required this.lines, required this.corrected});
+
+  final List<OcrLine> lines;
+  final bool corrected;
+}
+
+/// Device-only data, outside the library, WebDAV and preference backups.
+/// Corrections live separately so that even a late OCR result or concurrent
+/// cache eviction can never replace a user's edits.
+class OcrStore {
+  OcrStore(String bookKey,
+      {Future<Directory> Function() supportDirectory =
+          getApplicationSupportDirectory})
+      : _bookId = sha256.convert(utf8.encode(bookKey)).toString(),
+        _supportDirectory = supportDirectory {
+    if (bookKey.trim().isEmpty) throw ArgumentError('Missing book key');
+  }
+
+  final String _bookId;
+  final Future<Directory> Function() _supportDirectory;
+
+  static Future<String> _root(Future<Directory> Function() support) async {
+    final parent = await support();
+    final root = Directory(p.join(parent.path, 'pdf_ocr'));
+    if (!await root.exists()) {
+      // createTemp uses owner-only permissions on POSIX. Retain the directory
+      // under a stable name so other OS users cannot read OCR text or tokens.
+      await parent.create(recursive: true);
+      final stage = await parent.createTemp('.ocr-');
+      try {
+        await stage.rename(root.path);
+      } on FileSystemException {
+        await stage.delete();
+        if (!await root.exists()) rethrow; // Another reader may have won.
+      }
+    }
+    return root.path;
+  }
+
+  Future<String> get _book async =>
+      p.join(await _root(_supportDirectory), _bookId);
+
+  static Future<void> _write(File file, Object value) async {
+    await file.parent.create(recursive: true);
+    final stage = File('${file.path}.${const Uuid().v4()}.tmp');
+    try {
+      await stage.writeAsString(jsonEncode(value), flush: true);
+      await stage.rename(file.path);
+    } finally {
+      if (await stage.exists()) await stage.delete();
+    }
+  }
+
+  static Future<Map<String, dynamic>?> _read(File file) async {
+    try {
+      final value = jsonDecode(await file.readAsString());
+      if (value is Map<String, dynamic>) return value;
+      throw const FormatException('Invalid OCR record');
+    } on PathNotFoundException {
+      return null;
+    }
+  }
+
+  static Future<void> saveConfig({
+    required String url,
+    required String token,
+    Future<Directory> Function() supportDirectory =
+        getApplicationSupportDirectory,
+  }) async {
+    final path = p.join(await _root(supportDirectory), 'settings.json');
+    await _write(File(path), {'url': url.trim(), 'token': token.trim()});
+  }
+
+  static Future<({String url, String token})> readConfig({
+    Future<Directory> Function() supportDirectory =
+        getApplicationSupportDirectory,
+  }) async {
+    final path = p.join(await _root(supportDirectory), 'settings.json');
+    try {
+      final config = await _read(File(path));
+      if (config == null) return (url: 'https://mineru.net', token: '');
+      if (config case {'url': String url, 'token': String token}) {
+        return (url: url, token: token);
+      }
+    } on FormatException {
+      // A damaged record must never route a private job to the public API.
+    }
+    return (url: '', token: '');
+  }
+
+  Future<void> saveJob(Map<String, dynamic>? job) async {
+    final file = File(p.join(await _book, 'job.json'));
+    if (job != null) {
+      await _write(file, job);
+    } else if (await file.exists()) {
+      await file.delete();
+    }
+  }
+
+  Future<Map<String, dynamic>?> readJob() async {
+    try {
+      return await _read(File(p.join(await _book, 'job.json')));
+    } on FormatException {
+      // A damaged checkpoint should not block access to saved corrections.
+      return null;
+    }
+  }
+
+  Future<void> clearMachineCache() async {
+    final cache = Directory(p.join(await _book, 'cache'));
+    if (await cache.exists()) await cache.delete(recursive: true);
+  }
+
+  static List<double> _box(Rect box) =>
+      [box.left, box.top, box.right, box.bottom];
+
+  static Rect _rect(Object? box) {
+    if (box case [num left, num top, num right, num bottom]) {
+      final rect = Rect.fromLTRB(
+          left.toDouble(), top.toDouble(), right.toDouble(), bottom.toDouble());
+      if (rect.isFinite) return rect;
+    }
+    throw const FormatException('Invalid OCR geometry');
+  }
+
+  Future<void> save(int page, List<OcrLine> lines,
+      {bool corrected = false}) async {
+    final book = await _book;
+    final file =
+        File(p.join(book, corrected ? 'edits' : 'cache', '$page.json'));
+    await _write(file, {
+      'lines': [
+        for (final line in lines)
+          {
+            'text': line.text,
+            'box': _box(line.box),
+            if (line.charBoxes.isNotEmpty)
+              'charBoxes': line.charBoxes.map(_box).toList(),
+          },
+      ],
+    });
+  }
+
+  Future<OcrPage?> read(int page) async {
+    final book = await _book;
+    for (final corrected in [true, false]) {
+      final file =
+          File(p.join(book, corrected ? 'edits' : 'cache', '$page.json'));
+      try {
+        final data = await _read(file);
+        if (data == null) continue;
+        final lines = <OcrLine>[];
+        if (data['lines'] is! List) throw const FormatException();
+        for (final line in data['lines'] as List) {
+          if (line case {'text': String text, 'box': final box}) {
+            final chars = line['charBoxes'];
+            lines.add(OcrLine(
+              text: text,
+              box: _rect(box),
+              charBoxes: chars is List ? chars.map(_rect).toList() : const [],
+            ));
+          } else {
+            throw const FormatException('Invalid OCR line');
+          }
+        }
+        return OcrPage(lines: lines, corrected: corrected);
+      } on FormatException {
+        // Only a machine result can be regenerated without loss.
+        if (corrected) rethrow;
+      }
+    }
+    return null;
+  }
+}

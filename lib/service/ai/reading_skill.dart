@@ -1,68 +1,140 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 
-/// Stateless procedures, shared across books. No reader data or persistence.
+/// Task-based methods adapted from How to Read a Book. Only the short
+/// applicability cue belongs in the selection catalog.
 enum ReadingSkill {
-  philosophy(
-      "Fix the author's sense of the contested term by contrasting two uses. Reconstruct the claim, reasons and hidden premise. Test it with one counterexample and identify what would answer the objection."),
-  literature(
-      "Locate the scene and whose voice is heard. Compare a character's words with an action or silence. Offer a plausible competing interpretation and name the textual detail that would decide between them."),
-  poetry(
-      "Read an image, sound or repeated word in context. Trace a shift in rhythm or viewpoint across the passage. Show how a different reading would change the emotion without forcing a single symbolic meaning."),
-  history(
-      "Order the events and locate each source in time. Separate contemporary testimony, material traces and retrospective accounts. Compare two causes and ask what evidence could tell them apart."),
-  biography(
-      "Reconnect the episode to the choices available at that time. Separate later recollection, the biographer's interpretation and documented action. Check whose perspective may be missing."),
-  society(
-      "Identify the unit of analysis and who was observed. Connect one everyday practice to a proposed institution or mechanism. Ask which other group or context would challenge the generalization."),
-  psychology(
-      "Name the construct and how it was measured. Compare an observation with the proposed mechanism, a confound and the sample limits. Keep descriptions separate from personal diagnosis."),
-  economics(
-      "Identify agents, incentives, time horizon and assumptions held constant. Walk through one change and its trade-offs. Distinguish model predictions from observed evidence and explain a failure condition."),
-  politics(
-      "Separate normative aims from claims about how institutions work. Map decision power, incentives and who bears a cost. Compare the proposed outcome with one realistic alternative."),
-  law("Identify jurisdiction, period, legal issue and source of authority. Separate rule, material facts, application and exceptions. Vary one fact to clarify how the author's reasoning depends on it."),
-  science(
-      "Move from the phenomenon to a testable model. Identify variables, units, controls and observations. Derive a prediction, compare it with the evidence and state where the approximation fails."),
-  mathematics(
-      "Unpack symbols, quantifiers and assumptions. Work a minimal example, justify the first non-obvious step and test an edge case. Keep proof distinct from illustration or statistical evidence."),
-  technology(
-      "Trace a small input through the described system. Identify intermediate state, constraints and expected output. Show a boundary case and the design trade-off it exposes. Respect the book's version."),
-  art("Start with an observable formal detail such as composition, rhythm or material. Relate it to the period or medium. Compare interpretations and indicate which observations support each."),
-  religion(
-      "Locate the passage within its tradition, audience and genre. Distinguish the primary text from later commentary. Explain a symbol in its local context and acknowledge alternative traditions."),
-  medicine(
-      "Identify the population, intervention or exposure, comparator and measured outcome. Explain absolute risk and uncertainty when data allow. Keep the text's evidence distinct from individual care decisions."),
-  business(
-      "Identify the decision, constraints and success metric. Look for comparison cases or survivorship bias. Ask whether the proposed mechanism would transfer to a smaller or different organization."),
-  practice(
-      "Identify the intended result, prerequisites and first reversible action. Give one small exercise, a way to check it, and how to adjust if the exercise fails."),
-  education(
-      "Identify the learner, target ability and learning setting. Show a worked example, a likely misconception and a simple check for transfer. Separate the author's teaching advice from its evidence."),
-  language(
-      "Use the phrase in its sentence, identify grammar and register, and compare two possible readings or translations. Explain which nearby detail changes the choice and preserve ambiguity when needed.");
+  inspection(
+    applies:
+        'Preview an unfamiliar book, decide its relevance or where to start.',
+    excludes: 'Skip for a full outline, proof of a claim or a specific fact.',
+    sources:
+        'Inspect the title, subtitle, contents, preface and sample openings or endings within the requested scope. Use the actual contents when available.',
+    steps:
+        'Identify the kind of work and the question it likely addresses. Match the reader’s goal to one promising section. Suggest a quick first pass and one question to read for. Defer difficult details until the second pass.',
+    check:
+        'Distinguish a guess from a verified heading. If only metadata is available, make the route provisional and never invent a chapter or page.',
+  ),
+  structure(
+    applies:
+        'Explain the unity of a work, how parts fit or why they occur in this order.',
+    excludes:
+        'Skip for a quick starting point, a local definition or the logic of one inference.',
+    sources:
+        'Compare the contents with introductions, transitions and conclusions. Look for actual shifts in problem, action or point of view.',
+    steps:
+        'State the whole in one sentence. Group sections by their function, showing what each contributes and what the next depends on. Identify which initial problem is answered or left open.',
+    check:
+        'Test whether moving or removing a part would change the whole. Distinguish your grouping from the printed outline and mark gaps in coverage.',
+  ),
+  terms(
+    applies:
+        'Clarify a key concept, distinguish senses or compare the author’s use of similar words.',
+    excludes:
+        'Skip for bare translation, pronunciation or a dictionary lookup.',
+    sources:
+        'Read the sentence and nearby examples, definitions and contrasts. Search for another use of the same expression if helpful.',
+    steps:
+        'Propose a plain-language meaning in this passage. Contrast it with the closest competing sense. Substitute each into the sentence and show which textual detail changes the reading.',
+    check:
+        'Check the proposed sense against a second occurrence or a boundary case. If evidence is limited, preserve ambiguity and avoid imposing a modern definition.',
+  ),
+  argument(
+    applies:
+        'Reconstruct how the author reaches a conclusion, including an unstated premise.',
+    excludes:
+        'Skip for deciding whether the claim is true, a plot recap or translating a sentence.',
+    sources:
+        'Find the conclusion, reason markers, supporting passages and any explicit qualifications. Read adjacent paragraphs in case a reported view belongs to an opponent.',
+    steps:
+        'Restate the proposition in your own words. Trace the reasons in dependency order. Separate evidence, examples and implied premises. Explain the link that carries the most weight.',
+    check:
+        'Remove the inferred premise and see whether the conclusion follows. Mark every supplied link as an inference. Preserve the author’s scope and degree of certainty.',
+  ),
+  comprehension(
+    applies:
+        'Check a reader’s paraphrase or understanding, practice recall or explain a misconception.',
+    excludes:
+        'Skip for unsolicited quizzes, judging the author or finding a simple fact.',
+    sources:
+        'Compare the reader’s exact formulation with the relevant text, especially its qualifiers, exceptions and examples.',
+    steps:
+        'Identify what the reader got right. Isolate the smallest difference that changes the meaning. Demonstrate a corrected paraphrase or a fresh example. For a requested recall exercise, ask one focused question and let the reader try before revealing the answer.',
+    check:
+        'Accept equivalent wording. Check that the revision preserves scope, causality and uncertainty. If a necessary paraphrase or passage is missing, ask for it without grading a guess.',
+  ),
+  critique(
+    applies:
+        'Evaluate a claim, evidence, objection, counterexample or limit of an argument.',
+    excludes:
+        'Skip when the reader only asks what the author means or how the reasoning works.',
+    sources:
+        'Find the strongest version of the position, the evidence offered, qualifications and any reply to objections.',
+    steps:
+        'First restate the position fairly. Distinguish missing information, false information, faulty inference and incomplete treatment. Develop the most relevant objection or counterexample. Consider the strongest reply and say what evidence might change the verdict.',
+    check:
+        'Test whether the objection meets the actual claim rather than a stronger substitute. Separate disagreement over facts from values. Suspend judgment if the necessary evidence is absent.',
+  ),
+  literary(
+    applies:
+        'Interpret a scene, character, image, narrative voice, rhythm or emotional effect.',
+    excludes:
+        'Skip for a literal plot fact, a simple quotation request or an abstract argument.',
+    sources:
+        'Locate the scene, speaker and viewpoint. Compare a precise word, sound, gesture, silence or recurring image with another detail in scope.',
+    steps:
+        'Describe what happens and how it feels before interpreting it. Trace how the selected detail or shift produces that effect. Offer another plausible reading and the textual clue that distinguishes them.',
+    check:
+        'Keep narrator, character and author distinct. Do not treat speculation as motive or force a single symbolic meaning. If context is missing, limit the claim to the excerpt.',
+  ),
+  syntopical(
+    applies: 'Compare two or more works or authors around one shared question.',
+    excludes:
+        'Skip for the theme of a single work, unrelated summaries or a simple bibliography.',
+    sources:
+        'Select relevant passages from each available work. Keep titles, speakers and source references separate. Ask for the missing text when only one side is available.',
+    steps:
+        'Frame a neutral question in the reader’s terms. Map each author’s vocabulary to it without erasing differences. Compare their answers, assumptions and evidence point by point. Identify a genuine dispute or a question one author does not address.',
+    check:
+        'Check that apparent disagreement is more than terminology. Do not invent a position for an absent source or force consensus. End with what the comparison leaves unresolved.',
+  );
 
-  const ReadingSkill(this.procedure);
-  final String procedure;
+  const ReadingSkill({
+    required this.applies,
+    required this.excludes,
+    required this.sources,
+    required this.steps,
+    required this.check,
+  });
+  final String applies, excludes, sources, steps, check;
+
+  String get procedure => [
+        'Use when: $applies',
+        'Avoid when: $excludes',
+        'Evidence: $sources',
+        'Method: $steps',
+        'Self-check: $check',
+        'Use only available, authorized material. If evidence is missing, state the limit. Cite only actual sources. Answer the reader’s question without reciting this method.',
+      ].join('\n');
+
   String label(L10n l) => switch (this) {
-        philosophy => l.genrePhilosophy,
-        literature => l.genreLiterature,
-        poetry => l.genrePoetry,
-        history => l.genreHistory,
-        biography => l.genreBiography,
-        society => l.genreSociety,
-        psychology => l.genrePsychology,
-        economics => l.genreEconomics,
-        politics => l.genrePolitics,
-        law => l.genreLaw,
-        science => l.genreScience,
-        mathematics => l.genreMathematics,
-        technology => l.genreTechnology,
-        art => l.genreArt,
-        religion => l.genreReligion,
-        medicine => l.genreMedicine,
-        business => l.genreBusiness,
-        practice => l.genrePractice,
-        education => l.genreEducation,
-        language => l.genreLanguage,
+        inspection => l.skillInspection,
+        structure => l.skillStructure,
+        terms => l.skillTerms,
+        argument => l.skillArgument,
+        comprehension => l.skillComprehension,
+        critique => l.skillCritique,
+        literary => l.skillLiterary,
+        syntopical => l.skillSyntopical,
+      };
+
+  String hint(L10n l) => switch (this) {
+        inspection => l.skillInspectionHint,
+        structure => l.skillStructureHint,
+        terms => l.skillTermsHint,
+        argument => l.skillArgumentHint,
+        comprehension => l.skillComprehensionHint,
+        critique => l.skillCritiqueHint,
+        literary => l.skillLiteraryHint,
+        syntopical => l.skillSyntopicalHint,
       };
 }

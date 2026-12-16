@@ -152,6 +152,7 @@ class PdfTopAppBar extends StatelessWidget {
     required this.onRotateClockwise,
     required this.onOpenThumbnails,
     required this.onStartRegionCapture,
+    this.onRecognizeText,
     required this.onFindInBook,
     required this.onToggleAiChat,
     required this.onCopyChapterContent,
@@ -170,6 +171,7 @@ class PdfTopAppBar extends StatelessWidget {
   final VoidCallback onRotateClockwise;
   final VoidCallback onOpenThumbnails;
   final VoidCallback onStartRegionCapture;
+  final VoidCallback? onRecognizeText;
   final VoidCallback onFindInBook;
   final VoidCallback onToggleAiChat;
   final VoidCallback onCopyChapterContent;
@@ -249,17 +251,12 @@ class PdfTopAppBar extends StatelessWidget {
             currentBookmarkExists ? Icons.bookmark : Icons.bookmark_border,
           ),
         ),
-        if (isWide)
-          IconButton(
-            tooltip: l10n.readingPageBookDetails,
-            icon: const Icon(EvaIcons.more_vertical),
-            onPressed: onOpenBookDetails,
-          )
-        else
-          PopupMenuButton<String>(
+        PopupMenuButton<String>(
             icon: const Icon(EvaIcons.more_vertical),
             onSelected: (value) {
               switch (value) {
+                case 'ocr':
+                  if (isDocumentReady) onRecognizeText?.call();
                 case 'thumbnails':
                   if (isDocumentReady) onOpenThumbnails();
                 case 'rotate':
@@ -271,6 +268,19 @@ class PdfTopAppBar extends StatelessWidget {
               }
             },
             itemBuilder: (ctx) => [
+              if (onRecognizeText != null)
+                PopupMenuItem(
+                  value: 'ocr',
+                  enabled: isDocumentReady,
+                  child: Row(
+                    children: [
+                      const Icon(Icons.document_scanner_outlined, size: 18),
+                      const SizedBox(width: 10),
+                      Flexible(child: Text(l10n.pdfOcrTitle)),
+                    ],
+                  ),
+                ),
+              if (!isWide) ...[
               PopupMenuItem(
                 value: 'thumbnails',
                 enabled: isDocumentReady,
@@ -304,6 +314,7 @@ class PdfTopAppBar extends StatelessWidget {
                   ],
                 ),
               ),
+              ],
               PopupMenuItem(
                 value: 'details',
                 child: Row(

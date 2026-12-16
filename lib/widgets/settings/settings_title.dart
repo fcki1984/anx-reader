@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:flutter/cupertino.dart';
@@ -17,7 +18,7 @@ Widget settingsTitle({
   return ListTile(
     leading: icon,
     title: Text(title),
-    trailing: const Icon(Icons.chevron_right),
+    trailing: const Icon(Icons.chevron_right, size: AnxUi.auxiliaryIcon),
     selected: !isMobile && selectedIndex == id,
     subtitle: Text(subtitle.join(' • ')),
     onTap: () {

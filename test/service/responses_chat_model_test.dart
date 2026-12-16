@@ -75,6 +75,20 @@ void main() {
     });
   }
 
+  test('context overflow reports only the safe code', () async {
+    serve((request) {
+      request.response.statusCode = 400;
+      request.response.write(jsonEncode({
+        'error': {'code': 'context_length_exceeded', 'message': 'private draft'}
+      }));
+    });
+    await expectLater(
+        model.stream(prompt).drain<void>(),
+        throwsA(predicate((e) =>
+            e.toString().contains('context_length_exceeded') &&
+            !e.toString().contains('private draft'))));
+  });
+
   test(
       'streams text once and sends the selected URL, model, history and images',
       () async {

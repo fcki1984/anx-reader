@@ -122,20 +122,36 @@ async function exercise() {
   press('close')
   check(doc.body.innerHTML === original && !calls.length, 'original and bridge untouched')
   await view.goTo(0)
-  const counts = { [second]: 2, [full]: 1 }
+  const multi = doc.createRange()
+  multi.setStart(first.firstChild, 0)
+  multi.setEnd(mixed.querySelector('em').firstChild, 9)
+  const twoParagraphs = view.getCFI(0, multi)
+  const sameEnd = cfi(6, 8)
+  const counts = { [second]: 2, [full]: 1, [sameEnd]: 3, [twoParagraphs]: 4 }
   view.setThoughtCounts(counts, '想法')
   const markers = () => view.shadowRoot.querySelectorAll('#anx-thoughts button')
   // A WebView resize clears the layer and schedules a fresh draw, which
   // can land after the second animation frame during startup.
-  await waitFor(() => markers().length, 'paragraph marker did not appear', calls)
-  check(markers().length === 1 && markers()[0].textContent === '3', 'one count per paragraph')
-  check(view.thoughtAnchors(second).includes(full), 'same paragraph, different selections')
+  await waitFor(() => markers().length, 'selection markers did not appear', calls)
+  check(markers().length === 4, 'separate counts for ranges in one paragraph, including shared ends')
   check(!calls.length && doc.body.innerHTML === original, 'private markers leave original and bridge untouched')
-  markers()[0].click()
-  const markerClick = calls.pop()
-  check(markerClick?.name === 'onThoughtClick' && Object.hasOwnProperty.call(counts, markerClick.text), 'open only the requested location')
+  for (const [location, count] of Object.entries(counts)) {
+    const matches = view.thoughtAnchors(location)
+    check(matches.length === 1 && matches[0] === location, 'match both selection boundaries')
+    const button = Array.from(markers()).find(b => b.textContent === String(count))
+    button.click()
+    const markerClick = calls.pop()
+    check(markerClick?.name === 'onThoughtClick' && markerClick.text === location, 'open only the requested location')
+    if (location === second || location === twoParagraphs) {
+      const rect = button.getBoundingClientRect()
+      const target = Array.from(resolve(location).getClientRects()).at(-1)
+      const frame = doc.defaultView.frameElement.getBoundingClientRect()
+      check(Math.abs(rect.left + rect.width / 2 - frame.left - target.right) < 2 &&
+        Math.abs(rect.bottom - frame.top - target.top) < 5, 'marker follows the selected end in the correct paragraph')
+    }
+  }
   view.setThoughtCounts(counts, '想法', false)
-  check(!markers().length && view.thoughtAnchors(full).length === 2, 'hide counts but keep selection access')
+  check(!markers().length && view.thoughtAnchors(full).length === 1, 'hide counts but keep selection access')
   view.setThoughtCounts({}, '想法')
   check(!view.shadowRoot.querySelector('#anx-thoughts'), 'remove layer after last deletion')
   check(!calls.length, 'off makes no requests')
@@ -166,6 +182,13 @@ async function exercise() {
   const pair = view.adjustSelection(word.cfi, 'previous')
   check(pair.text.startsWith(para.text + '\nDr. Smith') && pair.text.endsWith('明天见')
     && !pair.text.includes('译'), 'previous + selected paragraphs: ' + pair.text)
+  view.setThoughtCounts({ [word.cfi]: 1, [phrase.cfi]: 2, [para.cfi]: 3, [pair.cfi]: 4 }, '想法')
+  await waitFor(() => markers().length === 4, 'four distinct scopes in translated text', calls)
+  for (const { cfi } of [word, phrase, para, pair]) {
+    const matches = view.thoughtAnchors(cfi)
+    check(matches.length === 1 && matches[0] === cfi, 'translations preserve exact selection groups')
+  }
+  view.setThoughtCounts({}, '想法')
   check(view.adjustSelection(pair.cfi, 'previous') === null, 'stop at section start')
   check(view.adjustSelection(word.cfi, 'restore').text === 'Smith', 'restore manual CFI')
   check(calls.length === before, 'no extra translation or AI call')
@@ -383,10 +406,10 @@ async function parallel(view, doc, mixed, original, second, resolve) {
   const marker = () => view.shadowRoot.querySelector('#anx-thoughts button')
   view.setThoughtCounts({ [cfi]: 1, [last]: 2 }, '想法')
   await wait(170)
-  check(!marker(), 'no duplicate marker at beginning of split paragraph')
+  check(marker()?.textContent === '1', 'first selection stays on its page')
   await view.renderer.scrollToAnchor(end)
-  await until(() => marker()?.textContent === '3', 'one marker at the end of a long paragraph')
-  check(view.thoughtAnchors(last).includes(cfi), 'same group across pages')
+  await until(() => marker()?.textContent === '2', 'last selection stays on its page')
+  check(!view.thoughtAnchors(last).includes(cfi), 'separate selections across pages')
   view.setThoughtCounts({}, '想法')
   await view.goTo(1)
   check(view.setReadingFocus(true) && passage() === '第1行。', 'first paragraph of the next chapter')

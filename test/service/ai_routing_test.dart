@@ -265,6 +265,6 @@ void main() {
     expect(requests.first['store'], isFalse);
     expect(jsonEncode(requests.first), contains('input_image'));
     expect(jsonEncode(requests.first), isNot(contains('reader-preference')));
-    expect(jsonEncode(requests.last), contains('reader-preference'));
+    expect(jsonEncode(requests.last), isNot(contains('reader-preference')));
   });
 }

@@ -25,7 +25,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
-import 'package:iconsx_plus/iconsx_plus.dart';
 import 'package:path/path.dart' as p;
 
 class BookBottomSheet extends ConsumerWidget {
@@ -186,7 +185,7 @@ class BookBottomSheet extends ConsumerWidget {
               const SizedBox(height: 10),
               Text(
                 L10n.of(context).bookBottomSheetReplaceWarning,
-                style: const TextStyle(color: Colors.red),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             ],
           ),
@@ -272,22 +271,22 @@ class BookBottomSheet extends ConsumerWidget {
 
     final actions = [
       {
-        "icon": EvaIcons.share,
+        "icon": Icons.ios_share,
         "text": L10n.of(context).shareFile,
         "onTap": () => handleShare()
       },
       {
-        "icon": EvaIcons.refresh,
+        "icon": Icons.refresh,
         "text": L10n.of(context).bookBottomSheetReplaceFile,
         "onTap": () => handleReplace(context)
       },
       {
-        "icon": EvaIcons.cloud_upload,
+        "icon": Icons.cloud_upload_outlined,
         "text": L10n.of(context).bookSyncStatusReleaseSpace,
         "onTap": () => handleUpload(context)
       },
       {
-        "icon": EvaIcons.more_vertical,
+        "icon": Icons.more_vert,
         "text": L10n.of(context).notesPageDetail,
         "onTap": () => handleDetail(context)
       },
@@ -313,13 +312,13 @@ class BookBottomSheet extends ConsumerWidget {
               handleDelete(context);
             },
             deleteIcon: IconAndText(
-              icon: const Icon(EvaIcons.trash),
+              icon: const Icon(Icons.delete_outline),
               text: L10n.of(context).commonDelete,
             ),
             confirmIcon: IconAndText(
-              icon: const Icon(
-                EvaIcons.checkmark_circle_2,
-                color: Colors.red,
+              icon: Icon(
+                Icons.check_circle_outline,
+                color: Theme.of(context).colorScheme.error,
               ),
               text: L10n.of(context).commonConfirm,
             ),
@@ -335,13 +334,13 @@ class BookBottomSheet extends ConsumerWidget {
                         children: [
                           Icon(action["icon"] as IconData),
                           const SizedBox(width: 8),
-                          Text(action["text"] as String),
+                          Expanded(child: Text(action["text"] as String)),
                         ],
                       ));
                 }).toList();
               },
               child: IconAndText(
-                icon: const Icon(EvaIcons.more_vertical),
+                icon: const Icon(Icons.more_vert),
                 text: L10n.of(context).more,
               ))
         ],

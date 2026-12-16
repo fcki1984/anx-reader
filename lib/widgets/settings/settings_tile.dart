@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:flutter/material.dart';
 
 abstract class AbstractSettingsTile extends StatelessWidget {
@@ -125,140 +126,82 @@ class AndroidSettingsTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const scaleFactor = 0.6;
-
-    final cantShowAnimation = tileType == SettingsTileType.switchTile
-        ? onToggle == null && onPressed == null
-        : onPressed == null;
-
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isSwitch = tileType == SettingsTileType.switchTile;
+    final subtitle = value ?? description;
+    final leadingColor = enabled ? colors.primary : theme.disabledColor;
+    final muted = enabled ? colors.onSurfaceVariant : theme.disabledColor;
     return IgnorePointer(
       ignoring: !enabled,
       child: Material(
-        color: Colors.transparent,
+        type: MaterialType.transparency,
         child: InkWell(
-          onTap: cantShowAnimation
+          onTap: !enabled
               ? null
-              : () {
-                  if (tileType == SettingsTileType.switchTile) {
-                    onToggle?.call(!initialValue);
-                  } else {
-                    onPressed?.call(context);
-                  }
-                },
-          highlightColor: Theme.of(context).listTileTheme.selectedColor,
-          child: Row(
-            children: [
-              if (leading != null)
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(start: 8),
-                  child: IconTheme(
-                    data: IconTheme.of(context).copyWith(
-                      color: enabled
-                          ? Theme.of(context).iconTheme.color
-                          : Theme.of(context).disabledColor,
-                    ),
+              : isSwitch && onToggle != null
+                  ? () => onToggle!(!initialValue)
+                  : onPressed == null
+                      ? null
+                      : () => onPressed!(context),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 56),
+            child: Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(16, 10, 12, 10),
+              child: Row(children: [
+                if (leading != null) ...[
+                  IconTheme.merge(
+                    data: IconThemeData(
+                        color: leadingColor, size: AnxUi.toolbarIcon),
                     child: leading!,
                   ),
-                ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsetsDirectional.only(
-                    start: 10,
-                    end: 8,
-                    bottom: 19 * scaleFactor,
-                    top: 19 * scaleFactor,
-                  ),
+                  const SizedBox(width: 12),
+                ],
+                Expanded(
                   child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       DefaultTextStyle(
-                        style: TextStyle(
-                          color: enabled
-                              ? Theme.of(context).textTheme.bodyLarge!.color!
-                              : Theme.of(context).disabledColor,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w400,
+                        style: theme.textTheme.bodyLarge!.copyWith(
+                          color:
+                              enabled ? colors.onSurface : theme.disabledColor,
                         ),
-                        child: title ?? Container(),
+                        child: title ?? const SizedBox.shrink(),
                       ),
-                      if (value != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4.0),
-                          child: DefaultTextStyle(
-                            style: TextStyle(
-                              color: enabled
-                                  ? Theme.of(context)
-                                      .textTheme
-                                      .bodySmall!
-                                      .color!
-                                  : Theme.of(context).disabledColor,
-                            ),
-                            child: value!,
-                          ),
-                        )
-                      else if (description != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4.0),
-                          child: DefaultTextStyle(
-                            style: TextStyle(
-                              color: enabled
-                                  ? Theme.of(context)
-                                      .textTheme
-                                      .bodySmall!
-                                      .color!
-                                  : Theme.of(context).disabledColor,
-                            ),
-                            child: description!,
-                          ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 4),
+                        DefaultTextStyle(
+                          style:
+                              theme.textTheme.bodySmall!.copyWith(color: muted),
+                          child: subtitle,
                         ),
+                      ],
                     ],
                   ),
                 ),
-              ),
-              if (trailing != null && tileType == SettingsTileType.switchTile)
-                Row(
-                  children: [
-                    trailing!,
-                    Padding(
-                      padding: const EdgeInsetsDirectional.only(end: 8),
-                      child: Switch(
-                        value: initialValue,
-                        onChanged: onToggle,
-                        activeThumbColor: enabled
-                            ? activeSwitchColor
-                            : Theme.of(context).disabledColor,
-                      ),
-                    ),
-                  ],
-                )
-              else if (tileType == SettingsTileType.switchTile)
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(start: 16, end: 8),
-                  child: Switch(
-                    value: initialValue,
-                    onChanged: onToggle,
-                    activeThumbColor: enabled
-                        ? activeSwitchColor
-                        : Theme.of(context).disabledColor,
+                if (trailing != null ||
+                    isSwitch ||
+                    tileType == SettingsTileType.navigationTile)
+                  const SizedBox(width: 8),
+                if (trailing != null)
+                  IconTheme.merge(
+                    data:
+                        IconThemeData(size: AnxUi.auxiliaryIcon, color: muted),
+                    child: trailing!,
                   ),
-                )
-              else if (tileType == SettingsTileType.navigationTile)
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(end: 8),
-                  child: trailing ??
-                      Icon(
-                        Icons.chevron_right_sharp,
-                        color: enabled
-                            ? Theme.of(context).iconTheme.color
-                            : Theme.of(context).disabledColor,
-                      ),
-                )
-              else if (trailing != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: trailing!,
-                )
-            ],
+                if (isSwitch)
+                  Switch(
+                    value: initialValue,
+                    onChanged: enabled ? onToggle : null,
+                    activeThumbColor: activeSwitchColor,
+                  )
+                else if (tileType == SettingsTileType.navigationTile &&
+                    trailing == null)
+                  Icon(Icons.chevron_right,
+                      size: AnxUi.auxiliaryIcon, color: muted),
+              ]),
+            ),
           ),
         ),
       ),

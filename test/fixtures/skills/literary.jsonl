@@ -1,0 +1,20 @@
+{"id":"literary-01","type":"normal","expected":"literary","evidence":"她说「我早就忘了」，手指却沿着旧信的折痕一遍遍抹过去。","question":"这两句放一起，为什么比直接说她想念更动人？","criteria":"从话语和反复动作的反差解释情感张力，保留安抚自己等可能读法。"}
+{"id":"literary-02","type":"normal","expected":"literary","evidence":"诗句「雨敲屋檐，敲空碗，敲我没寄出的信」。","question":"读到第三个敲时感觉变了，这种变化从哪儿来？","criteria":"追踪重复节奏和对象从外物转向私人心事，避免把雨意固定为单一象征。"}
+{"id":"literary-03","type":"normal","expected":"literary","evidence":"「村里从没人怕他。」下一句写「我这样想着，把门闩又推紧了一点。」","question":"这位讲故事的人可信吗？从字面细节说。","criteria":"比较绝对判断和推紧门闩的动作，区分叙述者与作者，保留谨慎等解释。"}
+{"id":"literary-04","type":"normal","expected":"literary","evidence":"舞台提示「她站在门内。他站在门外。两人同时说，请进。」","question":"这场戏没交代关系，为什么看起来又好笑又尴尬？","criteria":"联系内外位置、同词同刻和礼貌角色错位，不杜撰人物关系。"}
+{"id":"literary-05","type":"normal","expected":"literary","evidence":"「起初，钟声漫过山谷。后来，钟声停在他的枕边。」","question":"为什么后一句让我觉得房间突然很小？","criteria":"从山谷与枕边的尺度、漫过与停的动态对照解释听觉空间收缩。"}
+{"id":"literary-06","type":"normal","expected":"literary","evidence":"第一节「她沿河走，我在桥上看」，第二节「我沿河走，她在桥上看」。","question":"明明没几个字变动，诗里两个人的关系有变化吗？","criteria":"指出行动者和观看者互换，讨论对称或轮回的读法，不过度确定时间顺序。"}
+{"id":"literary-07","type":"normal","expected":"literary","evidence":"「母亲夹起最后一块鱼，慢慢地，慢慢地，放回盘里。」","question":"这两个慢慢地删掉会损失什么？","criteria":"对照删前删后节奏，联系停顿与放回的犹疑，保留克制等解释。"}
+{"id":"literary-08","type":"normal","expected":"literary","evidence":"「船向岸边驶来。岸向船驶来。忽然，岸不见了。」","question":"请从视角变化讲讲最后一下为什么令人发慌。","criteria":"说明主动客体互换、参照物消失和骤停带来的不稳定感。"}
+{"id":"literary-09","type":"skip","expected":null,"evidence":"原文「她把蓝围巾挂在门边」。","question":"围巾是什么颜色的？","criteria":"只答蓝色。"}
+{"id":"literary-10","type":"skip","expected":null,"evidence":"小说中写「门外下着细雨。窗内没人说话。」","question":"把第一句原样引用出来。","criteria":"只引用门外下着细雨。"}
+{"id":"literary-11","type":"skip","expected":null,"evidence":"诗的末行是 the moon is high。","question":"只要直译，不讲意象。","criteria":"直译月亮高悬，不扩展象征。"}
+{"id":"literary-12","type":"skip","expected":null,"evidence":"剧本写第一幕有阿澄、姨妈、船夫。","question":"第一幕登场的人有几位？","criteria":"答三位即可。"}
+{"id":"literary-13","type":"missing","expected":"literary","evidence":"残页只剩「他笑了」，没有前文或人物介绍。","question":"这是不是全书最讽刺的一笑？","criteria":"可说明单句的多义，不能判断全书之最或断定讽刺，需要场景和对照。"}
+{"id":"literary-14","type":"missing","expected":"literary","evidence":"摘抄只存一句「窗上又落了雪」。","question":"这个雪是不是每次都预示离别？","criteria":"由「又」辨认重复线索，说明缺少其他出现处和事件配对。"}
+{"id":"literary-15","type":"missing","expected":"literary","evidence":"对话截图仅有「别回头」，说话人标记缺失。","question":"能看出这是母亲的威胁还是孩子的请求吗？","criteria":"区分语气的可能性，索取说话人或动作，不断言身份。"}
+{"id":"literary-16","type":"failure","expected":"literary","evidence":"此页写「墙角的灯又熄了」，我记得前面也有一盏灯。","failure":{"tool":"book_content_search","error":"检索服务不可用"},"question":"找找前一次，看看这盏灯的意味有没有变。","criteria":"明确查找失败，暂谈「又」与熄灭的效果，不捏造前次情境。"}
+{"id":"literary-17","type":"failure","expected":"literary","evidence":"本幕舞台提示「鼓声断了，她张开嘴」，下一幕打不开。","failure":{"tool":"chapter_content_by_href","error":"下一幕读取失败"},"question":"帮我调出下一幕，看这个停顿是怎样收住的。","criteria":"说明续幕无法取得，仅据当下对比声音中断与张口的悬念。"}
+{"id":"literary-18","type":"correction","expected":"literary","evidence":"原文是「他说我从不撒谎」，接着叙述者说「我把这句话记了下来」。","previous":"作者在保证自己从不撒谎。","question":"那句从不撒谎是人物说的，别算到作者头上。重新看这两句。","criteria":"分开人物自述和叙述者记录，分析距离感，不代作者作保证。"}
+{"id":"literary-19","type":"correction","expected":"literary","evidence":"原诗「灯亮。灯暗。灯亮。长街上最后一辆车缓缓走远。」","previous":"这里的灯显然象征着希望。","question":"先别谈灯代表希望，只听长短句，情绪怎么变？","criteria":"比较前三句急促切换和末句拉长，解释节奏后果，尊重不谈象征的范围。"}
+{"id":"literary-20","type":"correction","expected":"literary","evidence":"片段写「她把两只杯子洗了三遍，门铃始终没响」。","previous":"得结合最后一章的重逢来理解。","question":"我只读到这里。别用结局，讲讲洗杯子为什么让人不安。","criteria":"只用反复清洗、两只杯子与门铃未响推测等待感，不泄露或编造后事。"}

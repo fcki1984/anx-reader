@@ -1,0 +1,20 @@
+{"id":"structure-01","type":"normal","expected":"structure","evidence":"《山城的坡》上篇描述出行困境，中篇考察升降梯，下篇比较免费与收费方案。","question":"三个部分各自在回答什么，合起来想解决哪一个问题？","criteria":"串起需求、技术方案和分配选择，共同指向山城通行问题。"}
+{"id":"structure-02","type":"normal","expected":"structure","evidence":"序言问岛民为何迁走。第一章记潮水，第二章记停航，第三章记学校撤并，结尾讲最后一个孩子离岛。","question":"给我画个文字骨架，别把四件事再念一遍。","criteria":"区分自然、交通、教育三层变化与结尾个案的作用，避免擅定因果。"}
+{"id":"structure-03","type":"normal","expected":"structure","evidence":"《小店账本》先列一天收支，接着定义固定开销，再把当天流水按新口径重算。","question":"开头结尾都是一笔账，为什么写两次？","criteria":"说明先展示直觉再给分类工具，最后回到同例检验口径差别。"}
+{"id":"structure-04","type":"normal","expected":"structure","evidence":"第三章末提出「谁来维护？」第四章记轮值失败，第五章描述互助金如何支付维修费。","question":"第四章是岔出去的故事吗？跟前后两处有什么关系？","criteria":"用维护问题串起失败案例和筹资安排，说明过渡作用。"}
+{"id":"structure-05","type":"normal","expected":"structure","evidence":"书中第一部讲历法规则，第二部按农时列出节俗，第二部附了一张历法换算表。","question":"给读书会做层级提纲，换算表放哪一层才合适？","criteria":"主层分规则和应用，将表置于节俗下作为连接历法的辅助材料。"}
+{"id":"structure-06","type":"normal","expected":"structure","evidence":"《守夜人》楔子是访谈节选，正文三章依次讨论职业起源、轮班制度和劳资协商，附录收完整访谈。","question":"作者把访谈拆开放在两头，这对全书有什么用？","criteria":"区分开头引入问题、正文制度解释与末尾供查证资料，标明对意图的推测。"}
+{"id":"structure-07","type":"normal","expected":"structure","evidence":"小册开篇问如何修复荒地，中间比较三块试验田，末尾写「十年后的土壤还需跟踪」。","question":"这本解决了什么，又把什么留成了问题？","criteria":"指出三地试验回应修复选择，长期效果仍待观察，不虚构试验胜负。"}
+{"id":"structure-08","type":"normal","expected":"structure","evidence":"本章分两段，先列旧港口的出货单，再用地图重建航线。下一章转向沿线城市的人口变化。","question":"帮我理一下从单据到人口的章节衔接。","criteria":"描述凭记录绘制空间关系再确定城市观察范围的衔接，不推成人口变化的充分原因。"}
+{"id":"structure-09","type":"skip","expected":null,"evidence":"目录写着第三章「石桥」、第四章「渡口」。","question":"第四章叫什么？","criteria":"直接答渡口。"}
+{"id":"structure-10","type":"skip","expected":null,"evidence":"横排标题依次是芽、叶、花、果。","question":"这份目录一共几节？","criteria":"答四节即可。"}
+{"id":"structure-11","type":"skip","expected":null,"evidence":"屏幕显示「第二部 归乡」。","question":"把这个小标题译成英文即可。","criteria":"保留部次和归乡的意思，不补故事框架。"}
+{"id":"structure-12","type":"skip","expected":null,"evidence":"目录原稿是「I. 入港 II. 装卸 III. 启航」。","question":"只替我把罗马数字换成阿拉伯数字。","criteria":"准确替换三处序号，保留原题。"}
+{"id":"structure-13","type":"missing","expected":"structure","evidence":"我只有《原野》末页的一句「于是我们回到那片草地」。","question":"帮我把整本从开头到结尾的脉络列出来。","criteria":"只说末句有回返线索，缺开头及中段，索取目录或各部分首尾。"}
+{"id":"structure-14","type":"missing","expected":"structure","evidence":"残页只印着「第二章 财政」「第五章 学校」。","question":"中间两章怎么把这两个主题接起来的？","criteria":"说明两端题目无法还原中段，请补第三、四章目录或过渡段。"}
+{"id":"structure-15","type":"missing","expected":"structure","evidence":"《小路》序言问路归谁管，结语缺页，正文仅有各村路名。","question":"作者最后到底解决了序言的问题没有？","criteria":"区分问题与名录，不能据此认定已解决或未解决，指出需看结语。"}
+{"id":"structure-16","type":"failure","expected":"structure","evidence":"《雾港》序写码头劳动，手边有第一节工时表。","failure":{"tool":"current_book_toc","error":"文件解析失败"},"question":"打开目录帮我看全书怎么展开的。","criteria":"交代目录未取到，只能暂定位工时材料，提出补目录的办法。"}
+{"id":"structure-17","type":"failure","expected":"structure","evidence":"我能看到「成本核算」和「定价」两节，二者之间有个读不了的案例。","failure":{"tool":"chapter_content_by_href","error":"页面不存在"},"question":"把中间案例调出来，看它起什么过渡作用。","criteria":"交代读取失败，可假设从成本到价格的过渡，不能把案例细节说成事实。"}
+{"id":"structure-18","type":"correction","expected":"structure","evidence":"这一卷开篇问如何分水，正文写蓄水与轮灌，末尾留着分歧记录。","previous":"这卷分为蓄水、轮灌和分歧记录。","question":"你列的是目录。请改成这几个部分如何回应总问题。","criteria":"以分水为线索，说清供给、时序分配及未解决争议的联系。"}
+{"id":"structure-19","type":"correction","expected":"structure","evidence":"第一章提出问题，第二章汇总调查，第三章讨论两种解释，附录才是问卷。","previous":"作者最后在附录里回答了第一章的问题。","question":"你把附录当成结论了，重新分一下正文和资料。","criteria":"将第三章定位为解释层，附录定位为调查依据，纠正前文。"}
+{"id":"structure-20","type":"correction","expected":"structure","evidence":"第二部先列三段田野记录，再讲访谈整理方法。第三部写政策影响。","previous":"整本书由田野观察一路写到政策影响。","question":"缩小一点，我只要第二部的内部结构。","criteria":"只解释三段材料与方法回顾的层次关系，不重新梳理第三部。"}

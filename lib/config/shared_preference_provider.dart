@@ -62,6 +62,7 @@ bool _localOnly(String key) =>
     key == removedProviderKeys ||
     key == pendingAiHistoryDeletesKey ||
     key == 'localTavily' ||
+    key.startsWith('localChatTools.') ||
     key == 'autoChatTitles' ||
     key.startsWith(localChatSummaryPrefix) ||
     key.startsWith(localChatBudgetPrefix) ||
@@ -713,6 +714,23 @@ class Prefs extends ChangeNotifier {
     return getLang(prefs.getString('translateTo') ?? getCurrentLanguageCode());
   }
 
+  String get translationRequirements {
+    // Both the selection menu and the reader used the body template. Keep
+    // both old values intact, including after an explicit reset to default.
+    final saved = prefs.get('translationRequirements');
+    if (saved is String) return saved;
+    for (final key in ['aiPrompt_fullTextTranslate', 'aiPrompt_translate']) {
+      final old = prefs.get(key);
+      if (old is String && old.trim().isNotEmpty) return old.trim();
+    }
+    return '';
+  }
+
+  set translationRequirements(String value) {
+    prefs.setString('translationRequirements', value.trim());
+    notifyListeners();
+  }
+
   set autoTranslateSelection(bool status) {
     prefs.setBool('autoTranslateSelection', status);
     notifyListeners();
@@ -1029,11 +1047,7 @@ class Prefs extends ChangeNotifier {
     if (stored.isEmpty) {
       return const [];
     }
-    final sanitized = AiToolRegistry.sanitizeIds(stored);
-    if (sanitized.isEmpty && stored.isNotEmpty) {
-      return AiToolRegistry.defaultEnabledToolIds();
-    }
-    return sanitized;
+    return AiToolRegistry.sanitizeIds(stored);
   }
 
   set enabledAiToolIds(List<String> ids) {

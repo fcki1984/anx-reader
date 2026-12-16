@@ -13,6 +13,7 @@ import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/service/book_player/local_book_chapter.dart';
 import 'package:anx_reader/widgets/bookshelf/book_bottom_sheet.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
+import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/widgets/bookshelf/book_sync_status_icon.dart';
 import 'package:anx_reader/widgets/bookshelf/continue_reading_card.dart';
 import 'package:flutter/material.dart';
@@ -27,10 +28,10 @@ SliverGridDelegateWithFixedCrossAxisCount shelfGridDelegate(
   double gap = 16,
 }) {
   final scaler = MediaQuery.textScalerOf(context);
-  final target = math.max(Prefs().bookCoverWidth, scaler.scale(15) * 6);
+  final target = math.max(Prefs().bookCoverWidth, scaler.scale(16) * 6);
   final columns = math.max(1, ((width + gap) / target).round());
   final coverWidth = (width - (columns - 1) * gap) / columns;
-  final captionHeight = scaler.scale(15) * 2.8 + scaler.scale(12) * 1.5 + 14;
+  final captionHeight = scaler.scale(16) * 2.8 + scaler.scale(14) * 1.5 + 14;
   return SliverGridDelegateWithFixedCrossAxisCount(
     crossAxisCount: columns,
     mainAxisExtent: coverWidth * 1.5 + captionHeight,
@@ -135,29 +136,29 @@ class _BookItemState extends ConsumerState<BookItem> {
     }
 
     final location = savedLocation();
-    final cover = Hero(
-      tag: _heroTag,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(6),
-          boxShadow: Prefs().eInkMode
-              ? null
-              : [
-                  BoxShadow(
-                      color: colors.shadow.withAlpha(40),
-                      blurRadius: 9,
-                      offset: const Offset(0, 4)),
-                ],
-        ),
-        child: BookCover(book: book, radius: 5),
+    final artwork = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(6),
+        boxShadow: Prefs().eInkMode
+            ? null
+            : [
+                BoxShadow(
+                    color: colors.shadow.withAlpha(40),
+                    blurRadius: 9,
+                    offset: const Offset(0, 4)),
+              ],
       ),
+      child: BookCover(book: book, radius: 5),
     );
+    final cover = animateBookOpening(context)
+        ? Hero(tag: _heroTag, child: artwork)
+        : artwork;
     final title = Text(
       book.title,
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-          fontSize: widget.layout == BookLayout.list ? 16 : 15,
+          fontSize: 16,
           height: 1.35,
           fontWeight: FontWeight.w600,
           color: colors.onSurface),
@@ -167,13 +168,13 @@ class _BookItemState extends ConsumerState<BookItem> {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
-              fontSize: 12, height: 1.4, color: colors.onSurfaceVariant),
+              fontSize: 14, height: 1.4, color: colors.onSurfaceVariant),
         );
     final progress = Text(percent,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
-            fontSize: widget.layout == BookLayout.list ? 13 : 12,
+            fontSize: widget.layout == BookLayout.list ? 14 : 12,
             height: 1.4,
             color: colors.primary,
             fontWeight: FontWeight.w500));
@@ -199,7 +200,7 @@ class _BookItemState extends ConsumerState<BookItem> {
             ])),
             const SizedBox(height: 8),
             SizedBox(
-                height: MediaQuery.textScalerOf(context).scale(15) * 2.8,
+                height: MediaQuery.textScalerOf(context).scale(16) * 2.8,
                 child: title),
             Row(children: [
               Expanded(child: detail(book.author)),
@@ -212,7 +213,7 @@ class _BookItemState extends ConsumerState<BookItem> {
     Widget listTile() => LayoutBuilder(builder: (context, constraints) {
           final wide = constraints.maxWidth > 640;
           final narrow = constraints.maxWidth <
-              MediaQuery.textScalerOf(context).scale(15) * 15;
+              MediaQuery.textScalerOf(context).scale(16) * 15;
           return Padding(
             padding: const EdgeInsets.symmetric(vertical: 12),
             child: Row(children: [
@@ -238,7 +239,7 @@ class _BookItemState extends ConsumerState<BookItem> {
               if (syncIcon != null) syncIcon,
               if (!narrow)
                 SizedBox(
-                    width: MediaQuery.textScalerOf(context).scale(13) * 4.4,
+                    width: MediaQuery.textScalerOf(context).scale(14) * 4.4,
                     child: Align(
                         alignment: AlignmentDirectional.centerEnd,
                         child: progress)),

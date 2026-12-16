@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/utils/toast/common.dart';
@@ -57,6 +58,51 @@ class ReadingSelection {
   }
 }
 
+/// Shared controls for changing selection ranges and the More row.
+class SelectionAction extends StatelessWidget {
+  const SelectionAction({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.selected = false,
+    this.icon,
+  });
+
+  final String label;
+  final VoidCallback onPressed;
+  final bool selected;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Semantics(
+      selected: selected,
+      child: TextButton(
+        style: TextButton.styleFrom(
+          minimumSize: AnxUi.tapSize,
+          visualDensity: VisualDensity.standard,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          backgroundColor: selected ? colors.primary : Colors.transparent,
+          foregroundColor: selected ? colors.onPrimary : colors.onSurface,
+          textStyle: theme.textTheme.labelLarge,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        onPressed: onPressed,
+        child: icon == null
+            ? Text(label)
+            : Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(icon, size: AnxUi.auxiliaryIcon),
+                const SizedBox(width: 6),
+                Flexible(child: Text(label)),
+              ]),
+      ),
+    );
+  }
+}
+
 class SelectionScopeBar extends StatefulWidget {
   const SelectionScopeBar(
       {super.key,
@@ -99,7 +145,6 @@ class _SelectionScopeBarState extends State<SelectionScopeBar> {
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
-    final colors = Theme.of(context).colorScheme;
     return Material(
         color: Colors.transparent,
         child: SingleChildScrollView(
@@ -114,26 +159,15 @@ class _SelectionScopeBarState extends State<SelectionScopeBar> {
                     'paragraph': l.selectionParagraph,
                     'previous': l.selectionAddPrevious,
                   }.entries)
-                    Semantics(
-                        selected: widget.value.scope == entry.key,
-                        child: TextButton(
-                            style: TextButton.styleFrom(
-                                backgroundColor: widget.value.scope == entry.key
-                                    ? colors.primary
-                                    : null,
-                                foregroundColor: widget.value.scope == entry.key
-                                    ? colors.onPrimary
-                                    : colors.onSurface,
-                                minimumSize: const Size(46, 40),
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 10),
-                                tapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap),
-                            onPressed: () => change(entry.key),
-                            child: Text(entry.value))),
+                    SelectionAction(
+                      label: entry.value,
+                      selected: widget.value.scope == entry.key,
+                      onPressed: () => change(entry.key),
+                    ),
                   IconButton(
                       tooltip: l.selectionUndo,
-                      icon: const Icon(Icons.undo_rounded),
+                      icon: const Icon(Icons.undo_rounded,
+                          size: AnxUi.auxiliaryIcon),
                       onPressed: widget.value.previous == null
                           ? null
                           : () => change('restore')),

@@ -990,12 +990,11 @@ const ttsPrevSection = window.ttsPrevSection;
       await Prefs().initPrefs();
     });
 
-    test('system prompt populates non-empty tool descriptions, persona, custom prompt & followups',
+    test('system prompt omits full tool catalog and includes persona, custom prompt & followups',
         () {
       const registry = LangchainAiRegistry(null);
       final msg = registry.buildAgentSystemMessageForTest(
         isReading: true,
-        enabledTools: AiToolRegistry.definitions,
         persona: AiReadingPersona.feynman,
         customSystemPrompt: 'Always include historical dates.',
         showFollowUps: true,
@@ -1003,7 +1002,7 @@ const ttsPrevSection = window.ttsPrevSection;
       final text = msg.contentAsString;
       for (final def in AiToolRegistry.definitions) {
         expect(def.descriptionOrDefault().trim(), isNotEmpty);
-        expect(text, contains('**${def.id}** → '));
+        expect(text, isNot(contains('**${def.id}** → ')));
         expect(text, isNot(contains('**${def.id}** → \n')));
       }
       expect(text, contains('Feynman Technique'));

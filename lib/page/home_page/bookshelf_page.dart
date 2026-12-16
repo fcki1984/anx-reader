@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'dart:io';
 import 'dart:math';
 
@@ -29,7 +30,6 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:iconsx_plus/iconsx_plus.dart';
 import 'package:provider/provider.dart';
 
 class BookshelfPage extends ConsumerStatefulWidget {
@@ -142,14 +142,14 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
             : ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 48, maxWidth: 155),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  const Icon(Icons.sort, size: 19),
+                  const Icon(Icons.sort, size: AnxUi.auxiliaryIcon),
                   const SizedBox(width: 5),
                   Flexible(
                       child: Text(prefs.sortField.getL10n(context),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                              fontSize: 13, color: colors.onSurfaceVariant))),
+                              fontSize: 14, color: colors.onSurfaceVariant))),
                 ]),
               ),
       );
@@ -382,7 +382,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
           ),
           IconButton(
             key: _tagButtonKey,
-            icon: const Icon(EvaIcons.pricetags_outline, size: 21),
+            icon: const Icon(Icons.sell_outlined, size: AnxUi.toolbarIcon),
             tooltip: l10n.bookshelfFilterTagsTooltip,
             onPressed: showTagMenu,
           ),
@@ -604,7 +604,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      EvaIcons.arrowhead_down_outline,
+                      Icons.keyboard_double_arrow_down,
                       size: 48,
                       color: Theme.of(context).colorScheme.onSurface,
                     ),
@@ -629,9 +629,10 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
         onTap: search,
         borderRadius: BorderRadius.circular(14),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
           child: Row(children: [
-            Icon(Icons.search, size: 21, color: colors.onSurfaceVariant),
+            Icon(Icons.search,
+                size: AnxUi.toolbarIcon, color: colors.onSurfaceVariant),
             const SizedBox(width: 10),
             Expanded(
                 child: Text(l10n.librarySearch,
@@ -662,8 +663,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
               title: Row(children: [
                 Flexible(
                     child: Text(l10n.navBarBookshelf,
-                        style: const TextStyle(
-                            fontSize: 23, fontWeight: FontWeight.w600),
+                        style: Theme.of(context).textTheme.headlineSmall,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis)),
                 if (wide) ...[

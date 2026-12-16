@@ -36,8 +36,15 @@ class _ReaderProgressBarState extends State<ReaderProgressBar> {
         Row(children: [
           Expanded(
               child: Text(widget.chapter,
-                  maxLines: 1, overflow: TextOverflow.ellipsis)),
-          Text('$percent%'),
+                  style: Theme.of(context).textTheme.bodyLarge,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis)),
+          const SizedBox(width: 8),
+          Text('$percent%',
+              style: Theme.of(context)
+                  .textTheme
+                  .labelLarge
+                  ?.copyWith(color: Theme.of(context).colorScheme.primary)),
         ]),
         Row(children: [
           IconButton(
@@ -87,20 +94,12 @@ class ProgressDisplay extends StatelessWidget {
           Text(
             mainText,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 20,
-              fontFamily: 'SourceHanSerif',
-              fontWeight: FontWeight.bold,
-            ),
+            style: Theme.of(context).textTheme.titleLarge,
           ),
           Text(
             subText,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 10,
-              fontFamily: 'SourceHanSerif',
-              fontWeight: FontWeight.w300,
-            ),
+            style: Theme.of(context).textTheme.bodySmall,
           )
         ],
       ),

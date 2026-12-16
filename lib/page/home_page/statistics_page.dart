@@ -42,9 +42,6 @@ class _StatisticPageState extends State<StatisticPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      // appBar: AppBar(
-      //   title: Text(context.navBarStatistics),
-      // ),
       body: SafeArea(
         bottom: false,
         child: Padding(
@@ -117,13 +114,6 @@ class DateBooks extends ConsumerStatefulWidget {
 }
 
 class _DateBooksState extends ConsumerState<DateBooks> {
-  final TextStyle titleStyle = const TextStyle(
-    fontSize: 30,
-    fontFamily: 'SourceHanSerif',
-    fontWeight: FontWeight.bold,
-    overflow: TextOverflow.ellipsis,
-  );
-
   List<int> deleteBookIds = [];
 
   @override
@@ -143,7 +133,7 @@ class _DateBooksState extends ConsumerState<DateBooks> {
         if (deleteBookIds.contains(bookId)) {
           return OutlinedContainer(
             margin: const EdgeInsets.only(bottom: 10),
-            height: 146,
+            constraints: const BoxConstraints(minHeight: 146),
             padding: const EdgeInsets.all(8.0),
             child: Column(
               children: [
@@ -151,20 +141,17 @@ class _DateBooksState extends ConsumerState<DateBooks> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Column(
+                    Expanded(
+                        child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(
-                          Icons.delete,
-                          size: 30,
-                        ),
+                        const Icon(Icons.delete_outline),
                         Text(
                           L10n.of(context).statisticDeletedRecords,
-                          style: TextStyle(
-                              fontSize: 20, fontWeight: FontWeight.bold),
+                          style: Theme.of(context).textTheme.titleMedium,
                         ),
                       ],
-                    ),
+                    )),
                     FilledButton(
                         onPressed: () {
                           localSetState(() {
@@ -174,12 +161,14 @@ class _DateBooksState extends ConsumerState<DateBooks> {
                         child: Text(L10n.of(context).commonUndo)),
                   ],
                 ),
-                const Spacer(),
+                const SizedBox(height: 8),
                 const Divider(),
                 Row(
                   children: [
                     Icon(Icons.info_outline, size: 18),
-                    Text(L10n.of(context).statisticDeletedRecordsTips),
+                    Expanded(
+                        child:
+                            Text(L10n.of(context).statisticDeletedRecordsTips)),
                   ],
                 ),
               ],
@@ -229,7 +218,10 @@ class _DateBooksState extends ConsumerState<DateBooks> {
               padding: const EdgeInsets.only(left: 10, top: 10, right: 10),
               child: Align(
                 alignment: AlignmentDirectional.centerStart,
-                child: Text(title, style: titleStyle, maxLines: 2),
+                child: Text(title,
+                    style: Theme.of(context).textTheme.titleLarge,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis),
               ),
             ),
             if (books.isEmpty)
@@ -278,24 +270,14 @@ class BookStatisticItem extends StatelessWidget {
 
   final int bookId;
   final int readingTime;
-  final TextStyle bookTitleStyle = const TextStyle(
-    fontSize: 20,
-    fontFamily: 'SourceHanSerif',
-    fontWeight: FontWeight.bold,
-    overflow: TextOverflow.ellipsis,
-  );
-  final TextStyle bookAuthorStyle = const TextStyle(
-    fontSize: 12,
-    color: Colors.grey,
-    overflow: TextOverflow.ellipsis,
-  );
-  final TextStyle bookReadingTimeStyle = const TextStyle(
-    fontSize: 18,
-    fontWeight: FontWeight.bold,
-  );
-
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bookTitleStyle = theme.textTheme.titleMedium;
+    final bookAuthorStyle = theme.textTheme.bodySmall;
+    final bookReadingTimeStyle = theme.textTheme.titleSmall?.copyWith(
+      color: theme.colorScheme.primary,
+    );
     return FutureBuilder<Book>(
       future: bookDao.selectBookById(bookId),
       builder: (context, snapshot) {
@@ -316,30 +298,35 @@ class BookStatisticItem extends StatelessWidget {
                       tag: snapshot.data!.coverFullPath,
                       child: BookCover(
                         book: snapshot.data!,
-                        height: 130,
-                        width: 90,
-                        radius: 20,
+                        height: 108,
+                        width: 72,
+                        radius: 6,
                       )),
                   const SizedBox(width: 15),
                   Flexible(
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(snapshot.data!.title, style: bookTitleStyle),
+                          Text(snapshot.data!.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: bookTitleStyle),
                           const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                flex: 3,
-                                child: Text(snapshot.data!.author,
-                                    style: bookAuthorStyle),
-                              ),
-                              Text(
-                                  // getReadingTime(context),
-                                  convertSeconds(readingTime),
-                                  textAlign: TextAlign.end,
-                                  style: bookReadingTimeStyle),
-                            ],
+                          SizedBox(
+                            width: double.infinity,
+                            child: Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              children: [
+                                Text(snapshot.data!.author,
+                                    style: bookAuthorStyle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis),
+                                Text(convertSeconds(readingTime),
+                                    style: bookReadingTimeStyle),
+                              ],
+                            ),
                           ),
                           const SizedBox(height: 20),
                           Row(
@@ -347,7 +334,8 @@ class BookStatisticItem extends StatelessWidget {
                               Expanded(
                                 child: LinearProgressIndicator(
                                   value: snapshot.data!.readingPercentage,
-                                  backgroundColor: Colors.grey[300],
+                                  backgroundColor:
+                                      theme.colorScheme.primaryContainer,
                                   valueColor: AlwaysStoppedAnimation<Color>(
                                       Theme.of(context).colorScheme.primary),
                                 ),

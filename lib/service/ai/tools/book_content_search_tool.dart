@@ -9,9 +9,8 @@ import 'repository/book_content_search_repository.dart';
 
 class BookContentSearchTool
     extends RepositoryTool<BookContentSearchInput, Map<String, dynamic>> {
-  BookContentSearchTool(
-    this._repository,
-  ) : super(
+  BookContentSearchTool(this._repository, {this.onlyBookId})
+      : super(
           name: 'book_content_search',
           description:
               'Search this book locally. Use keyword for exact words or names, semantic for questions, events and paraphrases. Check conflicting passages before answering. Cite returned source numbers as [1], [2].',
@@ -56,6 +55,7 @@ class BookContentSearchTool
         );
 
   final BookContentSearchRepository _repository;
+  final int? onlyBookId;
 
   @override
   BookContentSearchInput parseInput(Map<String, dynamic> json) {
@@ -64,6 +64,9 @@ class BookContentSearchTool
 
   @override
   Future<Map<String, dynamic>> run(BookContentSearchInput input) async {
+    if (onlyBookId != null && input.bookId != onlyBookId) {
+      throw ArgumentError('The discussion is limited to the attached book.');
+    }
     return _repository.search(input);
   }
 }
@@ -72,6 +75,7 @@ final AiToolDefinition bookContentSearchToolDefinition = AiToolDefinition(
   id: 'book_content_search',
   displayNameBuilder: (L10n l10n) => l10n.aiToolBookContentSearchName,
   descriptionBuilder: (L10n l10n) => l10n.aiToolBookContentSearchDescription,
-  build: (context) =>
-      BookContentSearchTool(context.bookContentSearchRepository).tool,
+  build: (context) => BookContentSearchTool(context.bookContentSearchRepository,
+          onlyBookId: context.discussion ? context.sources!.bookId : null)
+      .tool,
 );

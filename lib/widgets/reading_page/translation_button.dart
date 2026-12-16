@@ -3,6 +3,7 @@ import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/settings_page/translate.dart';
+import 'package:anx_reader/page/settings_page/translation_template.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
@@ -306,6 +307,18 @@ class ReaderTranslationButton extends StatelessWidget {
                                 onTap: () async {
                                   await showBookGlossary(context, book);
                                   refresh();
+                                }),
+                          if (EnvVar.enableAIFeature && session.isAi)
+                            ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                leading: const Icon(Icons.translate),
+                                title: Text(l.translationTemplate),
+                                onTap: () async {
+                                  final saved =
+                                      await showTranslationTemplate(context);
+                                  if (!context.mounted || saved != true) return;
+                                  refresh(
+                                      resetCache: session.refreshSettings());
                                 }),
                           ExpansionTile(
                               tilePadding: EdgeInsets.zero,

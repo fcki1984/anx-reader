@@ -1,5 +1,11 @@
 import 'package:anx_reader/models/book_note.dart';
 
+typedef ThoughtRow = ({BookNote post, int depth, int floor, int reply});
+
+extension ThoughtPosition on ThoughtRow {
+  String get number => depth == 0 ? '$floor' : '$floor-$reply';
+}
+
 /// Imported or synced data can have detached parents. Keep those posts visible.
 class ThoughtThread {
   ThoughtThread(this.posts) {
@@ -14,6 +20,12 @@ class ThoughtThread {
       (_children[parent] ??= []).add(n);
     }
   }
+
+  /// A CFI may have aliases that resolve to exactly the same range.
+  static List<BookNote> atSelection(
+          Iterable<BookNote> notes, Set<String> anchors) =>
+      notes.where((n) => n.hasThought && anchors.contains(n.cfi)).toList();
+
   final List<BookNote> posts;
   final _posts = <(String, String), BookNote>{};
   final _parent = <BookNote, BookNote>{};
@@ -24,8 +36,9 @@ class ThoughtThread {
     final stack = [post];
     while (stack.isNotEmpty) {
       final current = stack.removeLast();
-      if (seen.add(current))
+      if (seen.add(current)) {
         stack.addAll(_children[current]?.reversed ?? const []);
+      }
     }
     return seen.toList();
   }
@@ -39,28 +52,33 @@ class ThoughtThread {
     return seen.toList().reversed.toList();
   }
 
-  List<({BookNote post, int depth, int floor})> visible(Set<String> collapsed) {
-    final result = <({BookNote post, int depth, int floor})>[];
+  static int _chronological(BookNote a, BookNote b) {
+    final time =
+        (a.createTime ?? a.updateTime).compareTo(b.createTime ?? b.updateTime);
+    if (time != 0) return time;
+    final order = (a.id ?? 0).compareTo(b.id ?? 0);
+    return order != 0 ? order : a.type.compareTo(b.type);
+  }
+
+  /// Flatten only for display. Deleting or editing still follows the actual
+  /// parent links, even when two reply chains are interleaved by time.
+  List<ThoughtRow> visible(Set<String> collapsed) {
+    final result = <ThoughtRow>[];
     final seen = <BookNote>{};
+    final ordered = [...posts]..sort(_chronological);
     int floor = 0;
     for (final root in [
-      ...posts.where((n) => !_parent.containsKey(n)),
-      ...posts
+      ...ordered.where((n) => !_parent.containsKey(n)),
+      ...ordered, // A cycle in an imported discussion has no root.
     ]) {
       if (seen.contains(root)) continue;
-      floor++;
-      final stack = [(root, 0)];
-      while (stack.isNotEmpty) {
-        final (post, depth) = stack.removeLast();
-        if (!seen.add(post)) continue;
-        result.add((post: post, depth: depth, floor: floor));
-        if (collapsed.contains(post.thoughtId)) {
-          seen.addAll(branch(post));
-        } else {
-          for (final child in _children[post]?.reversed ?? const <BookNote>[]) {
-            stack.add((child, depth + 1));
-          }
-        }
+      final replies = branch(root).skip(1).toList()..sort(_chronological);
+      seen.add(root);
+      seen.addAll(replies);
+      result.add((post: root, depth: 0, floor: ++floor, reply: 0));
+      if (collapsed.contains(root.thoughtId)) continue;
+      for (final (index, post) in replies.indexed) {
+        result.add((post: post, depth: 1, floor: floor, reply: index + 1));
       }
     }
     return result;

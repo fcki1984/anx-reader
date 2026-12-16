@@ -13,7 +13,6 @@ import 'package:anx_reader/providers/book_toc.dart';
 import 'package:anx_reader/providers/bookmark.dart';
 import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
-import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
 import 'package:anx_reader/service/ai/reading_guide.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/reading_guide_button.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
@@ -162,15 +161,13 @@ void main() {
           readerBook: _book,
           bookId: _book.id,
           bookTitle: _book.title,
-          quickPromptChips: buildDefaultAiQuickPromptChips(context),
         )),
       ]),
     )));
     await tester.pumpAndSettle();
     final context = key.currentContext!;
     final l10n = L10n.of(context);
-    expect(buildDefaultAiQuickPromptChips(context).map((c) => c.label),
-        isNot(contains(l10n.aiReadingGuide)));
+
     final scope = ProviderScope.containerOf(context);
     final chat = scope.read(aiChatProvider.notifier);
     chat.restore([ChatMessage.humanText('Previous topic')],

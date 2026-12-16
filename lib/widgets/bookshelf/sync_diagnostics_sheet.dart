@@ -113,9 +113,7 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
                 Expanded(
                   child: Text(
                     l10n.syncV2DiagnosticsTitle,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
+                    style: theme.textTheme.titleLarge,
                   ),
                 ),
                 IconButton(
@@ -226,7 +224,7 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
                     badgeColor = theme.colorScheme.error;
                     break;
                   case 'warning':
-                    badgeColor = Colors.orange;
+                    badgeColor = theme.colorScheme.tertiary;
                     break;
                   default:
                     badgeColor = theme.colorScheme.primary;
@@ -260,7 +258,6 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
                               maxLines: 4,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.bodySmall?.copyWith(
-                                fontSize: 11,
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),
                             ),

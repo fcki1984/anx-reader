@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/constants/note_annotations.dart';
 import 'package:anx_reader/dao/book_note.dart';
@@ -12,7 +13,6 @@ import 'package:anx_reader/widgets/book_share/excerpt_share_service.dart';
 import 'package:anx_reader/widgets/context_menu/translation_menu.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:iconsx_plus/iconsx_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class ExcerptMenu extends StatefulWidget {
@@ -154,11 +154,11 @@ class ExcerptMenuState extends State<ExcerptMenu> {
 
   Icon deleteIcon() {
     return deleteConfirm
-        ? const Icon(
-            EvaIcons.close_circle,
-            color: Colors.red,
+        ? Icon(
+            Icons.cancel_outlined,
+            color: Theme.of(context).colorScheme.error,
           )
-        : const Icon(Icons.delete);
+        : const Icon(Icons.delete_outline);
   }
 
   Future<void> deleteHandler() async {
@@ -219,11 +219,9 @@ class ExcerptMenuState extends State<ExcerptMenu> {
 
   Widget iconButton({required Icon icon, required Function() onPressed}) {
     return IconButton(
-      padding: const EdgeInsets.all(2),
-      constraints: const BoxConstraints(),
-      style: const ButtonStyle(
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
+      iconSize: AnxUi.toolbarIcon,
+      constraints: const BoxConstraints.tightFor(
+          width: kMinInteractiveDimension, height: kMinInteractiveDimension),
       icon: icon,
       onPressed: onPressed,
     );
@@ -316,14 +314,16 @@ class ExcerptMenuState extends State<ExcerptMenu> {
                   onTap: onTap,
                   borderRadius: BorderRadius.circular(12),
                   child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
+                    constraints: const BoxConstraints(
+                        minHeight: kMinInteractiveDimension),
                     padding:
                         const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
                     child: Column(
                         mainAxisSize: MainAxisSize.min,
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(icon, size: 22, color: foreground),
+                          Icon(icon,
+                              size: AnxUi.toolbarIcon, color: foreground),
                           if (labels) ...[
                             const SizedBox(height: 3),
                             FittedBox(
@@ -331,7 +331,7 @@ class ExcerptMenuState extends State<ExcerptMenu> {
                                 child: Text(label,
                                     maxLines: 1,
                                     style: TextStyle(
-                                        fontSize: 13,
+                                        fontSize: 14,
                                         height: 1.25,
                                         color: foreground,
                                         fontWeight: active
@@ -391,57 +391,71 @@ class ExcerptMenuState extends State<ExcerptMenu> {
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Padding(
             padding: const EdgeInsets.all(6),
-            child: Row(children: [
-              for (final action in actions) Expanded(child: action)
-            ])),
-        if (widget.expanded) ...[
+            child: LayoutBuilder(builder: (_, constraints) {
+              final width = constraints.maxWidth;
+              final slots = (width / kMinInteractiveDimension)
+                  .floor()
+                  .clamp(1, actions.length);
+              // Balance two rows on compact phones instead of squeezing
+              // seven independent touch targets into 280 logical pixels.
+              final rows = (actions.length / slots).ceil();
+              final columns = (actions.length / rows).ceil();
+              return Wrap(alignment: WrapAlignment.center, children: [
+                for (final action in actions)
+                  SizedBox(width: width / columns, child: action),
+              ]);
+            })),
+        if (widget.expanded ||
+            (widget.showRanges &&
+                !widget.footnote &&
+                (widget.selection != null || widget.id != null))) ...[
           Divider(height: 1, color: colors.outlineVariant),
           Material(
-            key: const ValueKey('selection-extra-actions'),
-            color: colors.surfaceContainerLow,
-            child: Wrap(alignment: WrapAlignment.spaceEvenly, children: [
-              for (final (id, icon, label) in [
-                ('search', Icons.search, l.contextMenuSearch),
-                ('share', Icons.ios_share, l.contextMenuShare),
-                if (widget.owner?.widget.reference != true &&
-                    EnvVar.enableAIFeature &&
-                    widget.followUp?.call() != null)
-                  ('follow', Icons.chat_bubble_outline, l.selectionAskFollowUp),
-              ])
-                TextButton.icon(
-                  onPressed: () => _more(id),
-                  icon: Icon(icon, size: 18),
-                  label: Text(label),
-                ),
-            ]),
-          ),
-        ] else if (widget.showRanges &&
-            !widget.footnote &&
-            (widget.selection != null || widget.id != null)) ...[
-          Divider(height: 1, color: colors.outlineVariant),
-          ColoredBox(
+              key: ValueKey(widget.expanded
+                  ? 'selection-extra-actions'
+                  : 'selection-range-actions'),
               color: colors.surfaceContainerLow,
-              child: SizedBox(
-                  width: double.infinity,
-                  child: Center(
-                      child: widget.selection != null
-                          ? SelectionScopeBar(
-                              value: widget.selection!,
-                              onBusy: (value) =>
-                                  setState(() => adjusting = value),
-                              onChanged: widget.onRangeChanged)
-                          : SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              padding: const EdgeInsets.all(4),
-                              child: Row(children: [
-                                iconButton(
-                                    onPressed: deleteHandler,
-                                    icon: deleteIcon()),
-                                for (final type in notesType)
-                                  typeButton(type.type, type.icon),
-                                for (final color in notesColors)
-                                  colorButton(color),
-                              ]))))),
+              child: widget.expanded
+                  ? Wrap(alignment: WrapAlignment.spaceEvenly, children: [
+                      for (final (id, icon, label) in [
+                        ('search', Icons.search, l.contextMenuSearch),
+                        ('share', Icons.ios_share, l.contextMenuShare),
+                        if (widget.owner?.widget.reference != true &&
+                            EnvVar.enableAIFeature &&
+                            widget.followUp?.call() != null)
+                          (
+                            'follow',
+                            Icons.chat_bubble_outline,
+                            l.selectionAskFollowUp
+                          ),
+                      ])
+                        SelectionAction(
+                          onPressed: () => _more(id),
+                          icon: icon,
+                          label: label,
+                        ),
+                    ])
+                  : SizedBox(
+                      width: double.infinity,
+                      child: Center(
+                          child: widget.selection != null
+                              ? SelectionScopeBar(
+                                  value: widget.selection!,
+                                  onBusy: (value) =>
+                                      setState(() => adjusting = value),
+                                  onChanged: widget.onRangeChanged)
+                              : SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  padding: const EdgeInsets.all(4),
+                                  child: Row(children: [
+                                    iconButton(
+                                        onPressed: deleteHandler,
+                                        icon: deleteIcon()),
+                                    for (final type in notesType)
+                                      typeButton(type.type, type.icon),
+                                    for (final color in notesColors)
+                                      colorButton(color),
+                                  ]))))),
         ],
       ]),
     );

@@ -1,0 +1,20 @@
+{"id":"terms-01","type":"normal","expected":"terms","evidence":"上页说「小林的信用很高，同事都信她」，下页说「信用扩张使贷款增加」。","question":"这两个信用能互换吗？代进去给我看看。","criteria":"分别用个人信誉和信贷代换，说明互换会改变主体与含义。"}
+{"id":"terms-02","type":"normal","expected":"terms","evidence":"作者约定「本书所说的家户，以共用一口锅为准」，旁例写兄弟同院分灶。","question":"那作者这里说的家户和户口簿上的户是一回事吗？","criteria":"回到共灶标准，以同院分灶说明书内口径，避免替户籍部门下定义。"}
+{"id":"terms-03","type":"normal","expected":"terms","evidence":"「闲置」在本报告指连续三个月没有出租，房东自住的单元另列，不计入统计。","question":"一直自住的房子算闲置吗？我想搞清这个词的边界。","criteria":"指出自住例外，以空置逾三个月未租作对照。"}
+{"id":"terms-04","type":"normal","expected":"terms","evidence":"第一节写「可达性用公交时间衡量」，附图图例用「到站耗时」标示同一组数据。","question":"两个说法是一回事吗，做笔记时能合并吗？","criteria":"说明概念和测量指标的关系，只在图中按同一口径关联，不扩大到所有可达性。"}
+{"id":"terms-05","type":"normal","expected":"terms","evidence":"文中「平台」一处能让船停靠，另一处按成交额收费。","question":"同一个词怎么读着像换了意思？","criteria":"用停靠与收费的搭配区分实体设施和交易中介。"}
+{"id":"terms-06","type":"normal","expected":"terms","evidence":"「有效需求」指既愿意又买得起。文中举例，有十个人想买，只有六个人付得起。","question":"这里的有效有筛选谁的意思吗？","criteria":"解释意愿和支付能力同时满足，十人中六人符合，把例子代回定义。"}
+{"id":"terms-07","type":"normal","expected":"terms","evidence":"第一段把「记忆」写成档案中可查的记录，后段说老人们的记忆互相矛盾。","question":"我要做词条，如何避免把两种记忆混在一起？","criteria":"比较档案记录与个人回忆的载体、可查性和各自语境。"}
+{"id":"terms-08","type":"normal","expected":"terms","evidence":"作者说「本章的空白指样本未覆盖」，表注又写「空白格表示数值为零」。","question":"这里空白到底是没量还是量到零？","criteria":"按章内叙述和表格标注区分缺测与零，避免一概处理。"}
+{"id":"terms-09","type":"skip","expected":null,"evidence":"摘录只有 The river is wide.","question":"把 river 译成中文，一个词就好。","criteria":"答河或河流，不作上下文分析。"}
+{"id":"terms-10","type":"skip","expected":null,"evidence":"书末词表把「方差」排在第 88 页。","question":"方差这个词在哪一页？","criteria":"答第 88 页。"}
+{"id":"terms-11","type":"skip","expected":null,"evidence":"原文为「制度和制定只有一个字相同」。","question":"把「制度」标上汉语拼音。","criteria":"给出 zhì dù，省略概念讨论。"}
+{"id":"terms-12","type":"skip","expected":null,"evidence":"术语表列出熵、焓、功三项。","question":"只按原顺序用逗号分开这三个词。","criteria":"输出熵、焓、功的原序列表，不解释词义。"}
+{"id":"terms-13","type":"missing","expected":"terms","evidence":"我抄下「自由是这里的起点」，前后文丢了。","question":"作者的自由指免受干涉还是有能力行动？","criteria":"承认单句不能定夺，列出能区分两义的搭配或例句并索取原段。"}
+{"id":"terms-14","type":"missing","expected":"terms","evidence":"研究报告里只留有一句「我们以恢复力计分」，定义表遗失。","question":"恢复力在这里看恢复时间还是最终恢复程度？","criteria":"说明指标方向和单位都缺失，需要量表或计算示例。"}
+{"id":"terms-15","type":"missing","expected":"terms","evidence":"照片只拍到「共同体」，连书名也没拍到。","question":"它在这位作者手里是否特指同乡？","criteria":"拒绝把同乡当作已确定义，索取出现这个词的句子与例子。"}
+{"id":"terms-16","type":"failure","expected":"terms","evidence":"正文说「中心已转移」，最近一行是商铺搬迁记录。","failure":{"tool":"book_content_search","error":"本地索引不可用"},"question":"帮我搜一搜前面的定义，这个中心是地理中心还是商业中心？","criteria":"说明查找失败，商铺只支持商业义的暂定猜测，指出需查判据。"}
+{"id":"terms-17","type":"failure","expected":"terms","evidence":"正文写「每月活跃数」，脚注编号 7 指向附录。","failure":{"tool":"chapter_content_by_href","error":"附录读取失败"},"question":"打开附录查下，活跃指登录还是发过言？","criteria":"交代附录打不开，两种口径未定，建议补脚注或判定示例。"}
+{"id":"terms-18","type":"correction","expected":"terms","evidence":"本章开头写「此处的风险专指损失概率，不含金额」。","previous":"金额越大，本章定义的风险就越大。","question":"你又把损失额算进去了。按本章定义重新举个例子。","criteria":"按概率独立比较，举金额不同但概率相同的例子更佳。"}
+{"id":"terms-19","type":"correction","expected":"terms","evidence":"表格用「户」记同住的人，访谈中说「我们户籍还在外地」。","previous":"这里的户都是户籍家庭。","question":"请只讲表格里的户，别用访谈的意思。","criteria":"限定同住的统计单位，说明不能因异地户籍自动排除。"}
+{"id":"terms-20","type":"correction","expected":"terms","evidence":"译注说 agency 在本章指行动能力，下一章指代理机构。","previous":"这里 agency 应该译为行动能力。","question":"我问的是下一章。用那里的意思把 agency hires staff 讲通。","criteria":"将机构义代入雇员句，修正上一轮用行动能力作主体的误读。"}

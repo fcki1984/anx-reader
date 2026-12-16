@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:flutter/material.dart';
@@ -51,7 +52,7 @@ class SettingsSection extends AbstractSettingsSection {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: FilledContainer(
-            radius: 18,
+            radius: AnxUi.panelRadius,
             padding: EdgeInsetsGeometry.zero,
             // Custom tiles may contain ListTiles which paint their ink
             // on the closest Material, above the filled section background.

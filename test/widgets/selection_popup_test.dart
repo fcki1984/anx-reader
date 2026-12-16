@@ -114,6 +114,40 @@ void main() {
     }
   });
 
+  testWidgets('More and range actions share surfaces, feedback and hit areas',
+      (t) async {
+    for (final brightness in Brightness.values) {
+      final colors = ReaderPalette.scheme(
+          Color(ReaderPalette.indigo.seed), brightness,
+          oled: false);
+      await t.pumpWidget(const SizedBox.shrink());
+      await open(
+          t,
+          (mode, text, {required from, required to, contextText}) =>
+              Stream.value('sample'),
+          scheme: colors);
+      final ranges = t.widget<Material>(
+          find.byKey(const ValueKey('selection-range-actions')));
+      final word = find.widgetWithText(TextButton, '词');
+      final style = t.widget<TextButton>(word).style!;
+      final height = t.getSize(word).height;
+      expect(height, greaterThanOrEqualTo(48));
+      expect(t.getSize(more).width, greaterThanOrEqualTo(48));
+      await t.tap(more);
+      await t.pumpAndSettle();
+      final extra = t.widget<Material>(
+          find.byKey(const ValueKey('selection-extra-actions')));
+      expect(extra.color, ranges.color);
+      final search = find.widgetWithText(TextButton, '搜索');
+      final other = t.widget<TextButton>(search).style!;
+      expect(t.getSize(search).height, height);
+      expect(other.minimumSize, style.minimumSize);
+      expect(other.foregroundColor, style.foregroundColor);
+      expect(other.overlayColor?.resolve({WidgetState.pressed}),
+          style.overlayColor?.resolve({WidgetState.pressed}));
+    }
+  });
+
   test('translation is translation only and explanation uses app language', () {
     String prompt(SelectionMode mode) => selectionPrompt(mode, 'sample',
         language: 'zh-CN',

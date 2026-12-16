@@ -7,7 +7,6 @@ import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
 import 'package:anx_reader/service/ai/prompt_generate.dart';
-import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
 import 'package:anx_reader/service/notes/export_notes.dart';
 import 'package:anx_reader/service/notes/import_notes.dart';
 import 'package:anx_reader/utils/env_var.dart';
@@ -426,7 +425,6 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
               bookTitle: book.title,
             ),
             sendImmediate: true,
-            quickPromptChips: buildDefaultAiQuickPromptChips(ctx),
           ),
         ),
       );

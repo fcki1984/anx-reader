@@ -30,7 +30,7 @@ class AiContextWindow {
           [provider.id, provider.url, provider.protocol.name, provider.model])))
       .toString();
 
-  static const defaultLimit = 32768;
+  static const defaultLimit = 256000;
   final int limit;
   int get replyTokens => math.min(limit ~/ 4, 8192);
   int get inputTokens => limit - replyTokens;

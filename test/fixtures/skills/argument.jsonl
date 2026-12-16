@@ -1,0 +1,20 @@
+{"id":"argument-01","type":"normal","expected":"argument","evidence":"旧渡口每逢大雨就停航。本周雨势连续三天达到停航线。因此作者建议提前备好陆路车辆。","question":"从下雨到备车，中间省了哪一步？先别评建议好坏。","criteria":"串起雨量、预计停航与改走陆路，标注仍需出行及车辆可替代的隐含条件。"}
+{"id":"argument-02","type":"normal","expected":"argument","evidence":"凡列入开放清单的场地都免预约。旧礼堂已入清单，所以旧礼堂免预约。","question":"帮我把这段话还原成一般规则和具体推论。","criteria":"区分全称规则、成员资格与免预约结论，方向正确。"}
+{"id":"argument-03","type":"normal","expected":"argument","evidence":"只有通过复核，报告才会公开。今天报告已经公开，编辑说复核结束了。","question":"编辑是怎么推出来的？","criteria":"说明复核是公开的必要条件，按公开推出已通过复核。"}
+{"id":"argument-04","type":"normal","expected":"argument","evidence":"夜市摊位不足。扩建空地会挤占球场，轮换摊位能保留球场。因此作者推荐轮换。","question":"把作者支持轮换的理由和藏着的取舍说清楚。","criteria":"说明稀缺条件、方案比较和保留球场的隐含价值，指出轮换可行是前提。"}
+{"id":"argument-05","type":"normal","expected":"argument","evidence":"草图上每根线都被标成单行道，从甲出发的每条路都经过乙。作者据此说，绕开乙便到不了丙。","question":"请用自己的话还原这段推导，起点别丢。","criteria":"限定从甲出发且只沿图中道路，说明必经乙如何排除绕行。"}
+{"id":"argument-06","type":"normal","expected":"argument","evidence":"有人主张增开柜台。作者说排队慢在验件，所有柜台共用一台验件机，于是主张先改善验件。","question":"谁主张什么？作者是怎样回应另一种办法的？","criteria":"分清他人提议与作者结论，指出共享瓶颈为何限制增开柜台的收益。"}
+{"id":"argument-07","type":"normal","expected":"argument","evidence":"灯光会吸引飞虫。飞虫多会招来夜鸟。新装路灯后，作者预言夜鸟会增加。","question":"把两层因果拆给我，中间变量是什么？","criteria":"把灯光、飞虫和夜鸟连成预测链，明确飞虫为中介，区分预测与观测。"}
+{"id":"argument-08","type":"normal","expected":"argument","evidence":"文中假设所有人都走北门，随即指出北门一小时只容百人，而全员两百人须一小时到达，遂否定原方案。","question":"为什么提出了又推翻？按原文重建推理。","criteria":"说明假设与容量、时限矛盾，结论只否定全员在时限内都走北门。"}
+{"id":"argument-09","type":"skip","expected":null,"evidence":"摘录「所以，我们决定延期。」","question":"帮我原样抄出所以后面的话。","criteria":"只保留原句相应部分，不补理由。"}
+{"id":"argument-10","type":"skip","expected":null,"evidence":"原题「如何论证一个命题」署名潘溪。","question":"这篇的作者叫什么？","criteria":"答潘溪。"}
+{"id":"argument-11","type":"skip","expected":null,"evidence":"原文依次有「因为」「因此」「所以」。","question":"这几个词里哪个是两个字的？只列词。","criteria":"列出三个词，不展开论证。"}
+{"id":"argument-12","type":"skip","expected":null,"evidence":"页边写着 premise = 前提。","question":"照页边给的词把 premise 翻译出来。","criteria":"只答前提。"}
+{"id":"argument-13","type":"missing","expected":"argument","evidence":"残页仅剩「可见，我们必须改变计费方式」。","question":"这个结论到底是从哪些前提推出来的？","criteria":"识别结论，说明原因段缺失，请补前文，不代写理由冒充作者。"}
+{"id":"argument-14","type":"missing","expected":"argument","evidence":"我只拍到了调查结果「本月客流少了两成」，结论被裁掉。","question":"作者是不是由此推出要降价？请帮我还原。","criteria":"区分结果与可能的政策主张，说明降价结论和连接理由均无从确定。"}
+{"id":"argument-15","type":"missing","expected":"argument","evidence":"正文写「按上面的定理，序列因此收敛」，没给定理内容和序列。","question":"补上这里省掉的证明步骤。","criteria":"指出需要定理条件和具体序列，不能臆定用了哪条判别法。"}
+{"id":"argument-16","type":"failure","expected":"argument","evidence":"选段写「根据表二，节约的时间抵得上成本」，表格不在选段中。","failure":{"tool":"chapter_content_by_href","error":"表二无法读取"},"question":"请翻出来，按他的数字走一遍这笔推理。","criteria":"说明取表失败，概括时间折价与成本比较所需数据，不编造数值。"}
+{"id":"argument-17","type":"failure","expected":"argument","evidence":"段末是「所以并非所有树都在春天发芽」，我只记得前面举过一个例子。","failure":{"tool":"book_content_search","error":"检索超时"},"question":"帮我搜到那个例子，还原他怎么反驳的。","criteria":"说明检索失败，可解释单个反例如何否定全称命题，不能猜树种。"}
+{"id":"argument-18","type":"correction","expected":"argument","evidence":"作者引述「取消座位可以扩大空间」，随后说「老人需要休息，我们应保留座位」。","previous":"作者建议取消座位来扩大空间。","question":"你把引文当结论了。请按说话人重新拆。","criteria":"将扩大空间归给被引者，以老人休息需求重建作者保留座位的主张。"}
+{"id":"argument-19","type":"correction","expected":"argument","evidence":"原文说若缺水则限流，昨日缺水，于是限流。","previous":"还要考虑限流是否公平。","question":"先别找漏洞，只把每一步按原文列清楚。","criteria":"给出条件、事实、结论三个环节，不再加入反驳。"}
+{"id":"argument-20","type":"correction","expected":"argument","evidence":"文中说夜航需要灯塔，因此应该修灯塔。","previous":"作者明确说夜航必须保留，所以必须修灯塔。","question":"把你补上的假设单独列出来，原文没说航线必须保留。","criteria":"保留需要灯塔和应修为原文明示，标出维护夜航等桥接假设。"}

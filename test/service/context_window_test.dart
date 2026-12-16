@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
+import 'package:anx_reader/service/ai/compaction_options.dart';
 import 'package:anx_reader/service/ai/conversation_compaction.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +23,19 @@ void main() {
     apiKeys: [AiApiKey(id: 'test', key: 'test')],
     modelContextLimits: {'small': 1024, 'large': 16000},
   );
+  test('only explicit per-model settings override 256000 tokens', () {
+    expect(AiContextWindow.defaultLimit, 256000);
+    expect(AiContextWindow.forProvider(provider).limit, 1024);
+    expect(AiContextWindow.forProvider(provider.copyWith(model: 'large')).limit,
+        16000);
+    final imported = AiProvider.fromJson({
+      ...provider.toJson(),
+      'context_length': 32000,
+      'context_window': 65536
+    });
+    expect(AiContextWindow.forProvider(imported).limit, 1024);
+  });
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
@@ -51,18 +65,18 @@ void main() {
       'automatic compaction counts the system, selected materials and tools independently of the model limit',
       () async {
     final chat = ConversationCompaction('one', provider, [
-      for (var i = 0; i < 3; i++) ...[
+      for (var i = 0; i < 7; i++) ...[
         ChatMessage.humanText('Q $i'),
         ChatMessage.ai('A $i'),
       ],
     ]);
     expect(chat.automatic, isFalse);
-    await chat.setAutomatic(true);
+    await const CompactionOptions(enabled: true).save();
     expect(chat.shouldCompact('question'), isFalse);
-    expect(chat.shouldCompact('question', overhead: 720), isTrue);
-    await chat.setAutomatic(false);
+    expect(chat.shouldCompact('question', overhead: 800), isTrue);
+    await chat.setPaused(true);
     expect(chat.budget, 1024);
-    expect(chat.shouldCompact('question', overhead: 720), isFalse);
+    expect(chat.shouldCompact('question', overhead: 800), isFalse);
   });
 
   test(

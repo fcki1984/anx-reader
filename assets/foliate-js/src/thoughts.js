@@ -1,30 +1,37 @@
 // The book document must remain untouched. Text offsets are shared by CFIs,
 // narration, selections and translations, including when a paragraph wraps.
-const paragraph = range => {
-  const node = range.startContainer
-  const el = node.nodeType === 1 ? node : node.parentElement
-  return el?.closest('p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,div') ?? el
-}
-
-function lastLine(el) {
-  const doc = el.ownerDocument
-  const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-  let last
-  for (let node = walker.nextNode(); node; node = walker.nextNode())
-    if (node.data.trim() && !node.parentElement.closest('[data-translation-mark], [hidden], script, style'))
-      last = node
-  if (!last) return
-  const range = doc.createRange()
-  // A chapter can be a single paragraph spanning hundreds of pages.
-  // Measure only its final character, without splitting a surrogate pair.
-  const end = last.data.trimEnd().length
-  const trail = last.data.charCodeAt(end - 1)
-  const pair = end > 1 && trail >= 0xdc00 && trail <= 0xdfff &&
-    last.data.codePointAt(end - 2) > 0xffff
-  range.setStart(last, end - (pair ? 2 : 1))
-  range.setEnd(last, end)
-  const rects = range.getClientRects()
-  return rects[rects.length - 1]
+// Work backwards from the end boundary, including selections that end
+// between elements. Never measure the entire range of a long selection.
+function lastCharacter(range) {
+  const { endContainer, endOffset } = range
+  const doc = endContainer.ownerDocument
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+  let node = endContainer
+  if (node.nodeType === Node.ELEMENT_NODE && endOffset > 0) {
+    node = node.childNodes[endOffset - 1]
+    while (node.lastChild) node = node.lastChild
+  }
+  walker.currentNode = node
+  if (node.nodeType !== Node.TEXT_NODE) node = walker.previousNode()
+  for (; node && range.intersectsNode(node); node = walker.previousNode()) {
+    if (node.parentElement.closest('[data-translation-mark], [hidden], script, style')) continue
+    const limit = node === endContainer ? endOffset : node.length
+    const end = node.data.slice(0, limit).trimEnd().length
+    if (!end || node === range.startContainer && end <= range.startOffset && !range.collapsed) continue
+    const pair = end > 1 && node.data.codePointAt(end - 2) > 0xffff
+    const tail = doc.createRange()
+    tail.setStart(node, end - (pair ? 2 : 1))
+    tail.setEnd(node, end)
+    const rects = tail.getClientRects()
+    const rect = rects[rects.length - 1]
+    if (!rect?.height || !rect.width) continue
+    const el = node.parentElement
+    const block = el.closest('p,li,blockquote,h1,h2,h3,h4,h5,h6,dt,dd,div,pre')
+    let next = node
+    while (next !== block && !next.nextSibling && next.parentElement) next = next.parentElement
+    const inline = end < node.length || next !== block && next.nextSibling != null
+    return { rect, el, inline }
+  }
 }
 
 export class ThoughtMarkers {
@@ -45,6 +52,7 @@ export class ThoughtMarkers {
         border:1px solid currentColor; border-radius:7px 7px 7px 2px; padding:0 3px;
         min-width:20px; font:500 12px/17px system-ui; opacity:.78;
         background:transparent; cursor:pointer; touch-action:manipulation; }
+      #anx-thoughts button.inline { min-width:14px; padding:0 2px; font:600 10px/12px system-ui; }
       #anx-thoughts button::before { content:""; position:absolute; inset:-5px -4px; }
     `
     this.#root.id = 'anx-thoughts'
@@ -77,10 +85,12 @@ export class ThoughtMarkers {
     const groups = new Map()
     for (const entry of this.#bySection.get(index) ?? []) {
       try {
-        const el = paragraph(entry.anchor(doc))
-        if (!el) continue
-        if (!groups.has(el)) groups.set(el, [])
-        groups.get(el).push(entry)
+        const range = entry.anchor(doc)
+        // Canonicalize aliases, but keep both boundaries in the key. Even
+        // selections ending at the same character can be different threads.
+        const key = this.#view.getCFI(index, range)
+        if (!groups.has(key)) groups.set(key, { range, entries: [] })
+        groups.get(key).entries.push(entry)
       } catch { /* Skip just this unresolved anchor. */ }
     }
     return groups
@@ -89,8 +99,8 @@ export class ThoughtMarkers {
     const { index, anchor } = this.#view.resolveCFI(cfi)
     const page = this.#view.renderer.getContents().find(x => x.index === index)
     if (!page) return []
-    const el = paragraph(anchor(page.doc))
-    return this.#groups(page).get(el)?.map(entry => entry.cfi) ?? []
+    const key = this.#view.getCFI(index, anchor(page.doc))
+    return this.#groups(page).get(key)?.entries.map(entry => entry.cfi) ?? []
   }
   relocate() {
     cancelAnimationFrame(this.#frame)
@@ -101,12 +111,14 @@ export class ThoughtMarkers {
     const { renderer } = this.#view
     const bounds = renderer.readingBounds ?? renderer.getBoundingClientRect()
     const base = this.#root.getBoundingClientRect()
+    const placed = []
     for (const page of renderer.getContents()) {
       const frame = page.doc?.defaultView?.frameElement?.getBoundingClientRect()
       if (!frame) continue
-      for (const [el, entries] of this.#groups(page)) {
-        const rect = lastLine(el)
-        if (!rect?.height || !rect.width) continue
+      for (const { range, entries } of this.#groups(page).values()) {
+        const tail = lastCharacter(range)
+        if (!tail) continue
+        const { rect, el, inline } = tail
         const style = getComputedStyle(el)
         const rtl = style.direction === 'rtl'
         const end = frame.left + (rtl ? rect.left : rect.right)
@@ -117,18 +129,29 @@ export class ThoughtMarkers {
         button.textContent = count > 99 ? '99+' : String(count)
         button.setAttribute('aria-label', this.#label + ' ' + count)
         button.style.color = style.color
-        button.style.top = y - base.top + 'px'
         this.#root.append(button)
-        // Prefer whitespace at the end of the line. Never cover the last word.
+        // Use the line gap for mid-sentence posts. Shifting the book text to
+        // make room would change pagination and invalidate saved positions.
+        const room = rtl ? end - base.left : base.right - end
+        const raised = inline || room < button.offsetWidth + 6
+        if (raised) button.classList.add('inline')
         const width = button.offsetWidth
-        const left = rtl ? end - width - 6 : end + 6
-        const x = Math.max(base.left, Math.min(left, base.right - width))
-        if (rtl ? x + width > end : x < end) {
-          // On justified text the margin may only fit a narrow tab.
-          // Keep the full count in the accessibility label and in the sheet.
-          button.style.cssText += ';min-width:0;width:5px;height:15px;padding:0;background:currentColor;font-size:0'
-          button.style.left = (rtl ? 0 : base.width - 5) + 'px'
-        } else button.style.left = x - base.left + 'px'
+        const height = button.offsetHeight
+        const top = Math.max(base.top, Math.min(base.bottom - height,
+          raised ? frame.top + rect.top - height + 2 : y - height / 2))
+        const preferred = raised ? end - width / 2 : rtl ? end - width - 6 : end + 6
+        const left = Math.max(base.left, Math.min(preferred, base.right - width))
+        // Same end, different starts. Keep both buttons independently tappable.
+        let x = left
+        const overlaps = x => placed.some(p => p.top < top + height && p.bottom > top &&
+          p.left < x + width + 2 && p.right > x - 2)
+        for (let d = width + 3; overlaps(x) && d < base.width; d += width + 3) {
+          if (left + d + width <= base.right && !overlaps(left + d)) x = left + d
+          else if (left - d >= base.left && !overlaps(left - d)) x = left - d
+        }
+        placed.push({ left: x, right: x + width, top, bottom: top + height })
+        button.style.top = top + height / 2 - base.top + 'px'
+        button.style.left = x - base.left + 'px'
         button.addEventListener('click', event => {
           event.stopPropagation()
           window.flutter_inappwebview?.callHandler('onThoughtClick', entries[0].cfi)

@@ -1,61 +1,47 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/models/user_prompt.dart';
-import 'package:anx_reader/service/ai/tools/saved_prompt_tool.dart';
+import 'package:anx_reader/service/ai/session_tools.dart';
+import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
+import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  group('opt-in templates', () {
-    final first = UserPrompt(
-        id: 'x',
-        name: 'Shared',
-        content: 'shared instructions',
-        order: 0,
-        createdAt: DateTime.utc(2025),
-        updatedAt: DateTime.utc(2025),
-        allowTool: true);
-    setUp(() async {
-      SharedPreferences.setMockInitialValues({});
-      await Prefs().initPrefs();
-      Prefs().userPrompts = [
-        first,
-        first.copyWith(
-            id: 'y',
-            name: 'Private name',
-            content: 'Private contents',
-            allowTool: false),
-        first.copyWith(id: 'z', name: 'Disabled', enabled: false)
-      ];
-    });
-    test('only authorized names are sent until the correct tool call',
-        () async {
-      final tool = SavedPromptTool();
-      expect(tool.tool.description, contains('Shared'));
-      for (final hidden in ['Private', 'Disabled', 'shared instructions']) {
-        expect(tool.tool.description, isNot(contains(hidden)));
-      }
-      expect(await tool.tool.invoke({'number': 1}),
-          contains('shared instructions'));
-      for (final n in [0, 2, '1', null]) {
-        expect(() => tool.run({'number': n}), throwsStateError);
-      }
-    });
-    test(
-        'edits, revocation and disabling the tool take effect during a request',
-        () {
-      final tool = SavedPromptTool();
-      for (final updated in [
-        first.copyWith(content: 'changed'),
-        first.copyWith(allowTool: false),
-        first.copyWith(enabled: false)
-      ]) {
-        Prefs().userPrompts = [updated];
-        expect(() => tool.run({'number': 1}), throwsStateError);
-      }
-      Prefs().userPrompts = [first];
-      Prefs().enabledAiToolIds = [];
-      expect(() => tool.run({'number': 1}), throwsStateError);
-    });
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+  });
+  test(
+      'conversation overrides cannot grant disabled permissions or change global settings',
+      () async {
+    final a = SessionTools('one');
+    final b = SessionTools('two');
+    Prefs().enabledAiToolIds = ['current_time', 'calculator'];
+    expect(AiToolRegistry.byId('saved_prompt'), isNull);
+    expect(() => a.setEnabled('personal_memory', true), throwsArgumentError);
+    await a.setEnabled('calculator', false);
+    expect(SessionTools('one').enabled, ['current_time']);
+    expect(b.enabled, ['current_time', 'calculator']);
+    await a.setAllOff(true);
+    expect(a.enabled, isEmpty);
+    await a.setAllOff(false);
+    expect(a.enabled, ['current_time']);
+    await a.clear();
+    expect(a.enabled, b.enabled);
+    expect(Prefs().enabledAiToolIds, ['current_time', 'calculator']);
+  });
+  test('web is local to this chat and requires a configured device', () async {
+    final a = SessionTools('one');
+    await a.setWeb(true);
+    expect(a.web, isFalse);
+    await const TavilySettings(enabled: true, url: 'https://example.net')
+        .save();
+    expect(a.web, isFalse);
+    await a.setWeb(true);
+    expect(SessionTools('one').web, isTrue);
+    expect(SessionTools('two').web, isFalse);
+    await SessionTools.clearAll();
+    expect(a.web, isFalse);
+    expect(TavilySettings.load().available, isTrue);
   });
 }

@@ -1,6 +1,11 @@
 import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'package:anx_reader/models/thought_thread.dart';
 import 'dart:io';
+import 'dart:convert';
+
+import 'package:anx_reader/service/ai/thought_discussion.dart';
+import 'package:anx_reader/service/ai/context_window.dart';
+import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 
 import 'package:anx_reader/service/ai/reading_memory.dart';
 import 'package:anx_reader/enums/hint_key.dart';
@@ -80,12 +85,14 @@ void main() {
     final a = await post('a');
     final b = await post('b');
     final c = await post('c', replyTo: a.thoughtId);
-    final d = await post('d', replyTo: c.thoughtId);
     final sibling = await post('sibling', replyTo: a.thoughtId);
+    final d = await post('d', replyTo: c.thoughtId);
     final thread = ThoughtThread([a, b, c, d, sibling]);
-    expect(thread.visible({}).map((row) => row.post), [a, c, d, sibling, b]);
-    expect(thread.visible({c.thoughtId!}).map((row) => row.post),
-        [a, c, sibling, b]);
+    expect(thread.visible({}).map((row) => row.post), [a, c, sibling, d, b]);
+    expect(thread.visible({}).map((row) => row.number),
+        ['1', '1-1', '1-2', '1-3', '2']);
+    expect(thread.visible({a.thoughtId!}).map((row) => row.post), [a, b]);
+    expect(thread.ancestors(d), [a, c, d]);
     await expectLater(bookNoteDao.changeThought(c, 'edit', removeReplies: []),
         throwsStateError);
     await bookNoteDao.changeThought(c, 'edit', removeReplies: [d]);
@@ -103,6 +110,77 @@ void main() {
             expectedParent: c),
         throwsStateError);
   });
+  test(
+      'AI sees other floors and replies, keeping the target when context is limited',
+      () async {
+    addTearDown(() async {
+      for (final note in await all()) {
+        await bookNoteDao.changeThought(note, null);
+      }
+    });
+    final first = await post('First');
+    final second = await post('Second');
+    final ai = await post('Context', ai: true, replyTo: first.thoughtId);
+    final target = await post('@AI Check this', replyTo: ai.thoughtId);
+    final other = await post('detail' * 400, replyTo: second.thoughtId);
+    final note = await editSelectionNote(quote, (_) => 'Private note');
+    final elsewhere = await bookNoteDao.addThought(
+        bookId: 1,
+        cfi: 'different-selection',
+        content: target.content,
+        chapter: target.chapter,
+        text: 'Same phrase elsewhere');
+    final posts = ThoughtThread.atSelection(
+        [other, second, first, ai, target, note, elsewhere], {target.cfi});
+    expect(posts, isNot(contains(elsewhere)));
+    List<dynamic> prompt(int budget) {
+      final messages = thoughtDiscussion(
+          title: 'Mock Book',
+          target: target,
+          posts: posts,
+          inputTokens: budget);
+      expect(messages.map(AiContextWindow.messageCost).reduce((a, b) => a + b),
+          lessThanOrEqualTo(budget));
+      return chatMessageDisplayContent(messages.last)
+          .split('\n')
+          .map(jsonDecode)
+          .toList();
+    }
+
+    final full = prompt(8000);
+    expect(full.first, {
+      'book': 'Mock Book',
+      'chapter': 'A',
+      'selection': 'An idea',
+      'target': '1-2',
+      'posts': 5
+    });
+    expect(full.skip(1).map((r) => r['text']),
+        ['First', 'Context', '@AI Check this', 'Second', other.readerNote]);
+    expect(full[2]['author'], 'AI');
+    expect(full[3]['replyTo'], '1-1');
+    expect(prompt(400).skip(1).map((r) => r['text']),
+        ['First', 'Context', '@AI Check this', 'Second']);
+    expect(() => prompt(50), throwsA(isA<AiContextTooLong>()));
+  });
+
+  test('Only the final answer is saved, with no tool observations or reasoning',
+      () {
+    expect(
+        thoughtAnswer(
+            "<think>private</think>Answer<followups>why?</followups>"),
+        'Answer');
+    expect(
+        thoughtAnswer(
+            "<reply text='looking'/><tool-step name='lookup' output='secret'/><think-block text='private'/><reply text='done'/>"),
+        'done');
+    expect(
+        thoughtAnswer(
+            "<reply text='looking'/><tool-step name='lookup' output='secret'/>"),
+        isEmpty);
+    expect(thoughtAnswer("<think>unfinished"), isEmpty);
+  });
+
   test('Separate entries preserve legacy highlights, visibility and identity',
       () async {
     final old = await editSelectionNote(quote, (_) => 'old');
@@ -162,10 +240,12 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     const expanded = 'epubcfi(/6/2!/4/2:12)';
+    const manual = 'epubcfi(/6/2!/4/2:11)';
+    final source = quote.copyWith(cfi: manual);
     const paragraph = 'An idea in a longer paragraph.';
-    final selection = ReadingSelection(quote, (cfi, action) async {
-      expect(cfi, quote.cfi);
-      if (action == 'restore') return {'text': 'An idea', 'cfi': quote.cfi};
+    final selection = ReadingSelection(source, (cfi, action) async {
+      expect(cfi, manual);
+      if (action == 'restore') return {'text': 'An idea', 'cfi': manual};
       expect(action, 'paragraph');
       return {
         'text': paragraph,
@@ -183,7 +263,7 @@ void main() {
                 body: ReaderPanel(
                     child: ThoughtSheet(
                         book: book,
-                        quote: quote,
+                        quote: source,
                         write: true,
                         selection: selection))))));
     for (int i = 0; i < 10 && find.byType(TextField).evaluate().isEmpty; i++) {
@@ -195,6 +275,10 @@ void main() {
     for (final name in ['Paragraph', 'undo', 'Paragraph']) {
       final button =
           name == 'undo' ? find.byIcon(Icons.undo_rounded) : find.text(name);
+      for (int i = 0; i < 20 && button.evaluate().isEmpty; i++) {
+        await tester.runAsync(all);
+        await tester.pump(const Duration(milliseconds: 50));
+      }
       await tester.ensureVisible(button);
       await tester.pump();
       await tester.tap(button);
@@ -219,9 +303,14 @@ void main() {
     });
     expect(saved?.cfi, expanded);
     expect(saved?.content, paragraph);
-    await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)));
-    await tester.pump(const Duration(milliseconds: 100));
+    for (int i = 0;
+        i < 20 && find.text('Passage locked').evaluate().isEmpty;
+        i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byType(SelectionScopeBar), findsNothing);
+    expect(find.text('Passage locked'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() async {
       await bookNoteDao.changeThought(saved!, null);
@@ -325,7 +414,7 @@ void main() {
     await tester.pumpAndSettle();
   });
   testWidgets(
-      'A quoted reply stays in its branch, with separate drafts and explicit AI opt-in',
+      'A flat reply stays in its branch, with separate drafts and explicit AI opt-in',
       (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;
@@ -380,7 +469,7 @@ void main() {
     }
 
     await waitFor(find.text('Post 1'));
-    expect(find.text('Private'), findsOneWidget);
+    expect(find.text('Passage locked'), findsOneWidget);
     expect(find.text('AI reply'), findsOneWidget);
     expect(find.text('Post 2'), findsOneWidget);
     final branch = find.byKey(ValueKey('thought-branch-$first'));
@@ -391,11 +480,8 @@ void main() {
     await tester.pumpAndSettle();
     final ai = (await tester.runAsync(all))!
         .singleWhere((post) => post.isAiThought && post.cfi == anchor);
-    final parent = find.byKey(ValueKey('thought-quote-${ai.thoughtId}'));
-    await tester.tap(parent);
-    await tester.pumpAndSettle();
-    expect(
-        find.bySemanticsLabel(RegExp('Collapse quoted post')), findsOneWidget);
+    expect(find.byKey(ValueKey('thought-quote-${ai.thoughtId}')), findsNothing);
+    expect(find.text('1-1'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Top-level draft');
     await tester.tap(find.byKey(ValueKey('thought-reply-$first')));
     await tester.pumpAndSettle();
@@ -403,12 +489,12 @@ void main() {
         isEmpty);
     await tester.tap(find.text('@AI'));
     await tester.pumpAndSettle();
-    expect(find.text('Send the passage and this reply chain to AI'),
-        findsOneWidget);
+    expect(
+        find.text('Send the passage and its discussion to AI'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Personal reply');
     await tester.pump();
     expect(
-        find.text('Send the passage and this reply chain to AI'), findsNothing);
+        find.text('Send the passage and its discussion to AI'), findsNothing);
     await tester.tap(find.byType(FilledButton));
     await waitFor(find.text('Top-level draft'));
     final saved = (await tester.runAsync(all))!.where((n) => n.cfi == anchor);
@@ -454,12 +540,13 @@ void main() {
           text: 'Reply',
           replyTo: original.thoughtId);
     });
-    await tester.pumpWidget(MaterialApp(
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
       localizationsDelegates: L10n.localizationsDelegates,
       supportedLocales: L10n.supportedLocales,
       locale: const Locale('en'),
       home: Scaffold(body: ThoughtSheet(book: Book.mock(), quote: passage)),
-    ));
+    )));
     final replyButton =
         find.byKey(ValueKey('thought-reply-${target!.thoughtId}'));
     for (int i = 0; i < 20 && replyButton.evaluate().isEmpty; i++) {

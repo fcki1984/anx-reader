@@ -1,0 +1,245 @@
+import 'package:anx_reader/enums/ai_reasoning_effort.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/compaction_options.dart';
+import 'package:flutter/material.dart';
+
+class CompactionSettingsPage extends StatefulWidget {
+  const CompactionSettingsPage({super.key});
+
+  @override
+  State<CompactionSettingsPage> createState() => _CompactionSettingsPageState();
+}
+
+class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
+  final _form = GlobalKey<FormState>();
+  final _initial = CompactionOptions.read();
+  final _providers = loadAiProviders();
+  late final _chat = resolveAiProvider(_providers, AiScenario.chat);
+  late bool? _enabled = _initial.enabled;
+  late bool _recall = _initial.recall;
+  late AiReasoningEffort _effort = _initial.effort;
+  late AiRoute? _route = _initial.route;
+  final _template = TextEditingController();
+  bool _initialized = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_initialized) {
+      _template.text = _initial.template.isEmpty
+          ? L10n.of(context).compactDefaultTemplate
+          : _initial.template;
+      _initialized = true;
+    }
+  }
+
+  late final _numbers = [
+    _initial.trigger,
+    _initial.release,
+    _initial.recent,
+    _initial.output,
+    _initial.material,
+    _initial.batch,
+    _initial.retries,
+    _initial.timeout,
+    _initial.concurrency,
+  ].map((v) => TextEditingController(text: v.toString())).toList();
+
+  @override
+  void dispose() {
+    _template.dispose();
+    for (final controller in _numbers) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  double _percent(int i) =>
+      double.tryParse(_numbers[i].text.replaceAll(',', '.')) ?? 0;
+
+  Future<void> _save() async {
+    if (!_form.currentState!.validate()) return;
+    int number(int index) => int.parse(_numbers[index].text);
+    final config = CompactionOptions(
+      enabled: _enabled,
+      route: _route,
+      effort: _effort,
+      trigger: _percent(0),
+      release: _percent(1),
+      recent: number(2),
+      output: number(3),
+      material: number(4),
+      batch: number(5),
+      retries: number(6),
+      timeout: number(7),
+      concurrency: number(8),
+      recall: _recall,
+      template: _template.text == L10n.of(context).compactDefaultTemplate
+          ? ''
+          : _template.text.trim(),
+    );
+    final ok = await config.save();
+    if (!mounted) return;
+    if (ok) {
+      Navigator.pop(context);
+    } else {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(L10n.of(context).commonFailed)));
+    }
+  }
+
+  Widget _number(int index, String label) {
+    final decimal = index < 2;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: TextFormField(
+        controller: _numbers[index],
+        keyboardType: TextInputType.numberWithOptions(decimal: decimal),
+        decoration: InputDecoration(labelText: label, errorMaxLines: 3),
+        validator: (text) {
+          if (decimal) {
+            if (_percent(1) > 0 &&
+                _percent(1) < _percent(0) &&
+                _percent(0) <= 100) {
+              return null;
+            }
+            return L10n.of(context).compactRatioError;
+          }
+          final min = switch (index) { 4 => 1024, 6 => 0, _ => 1 };
+          final value = int.tryParse(text ?? '');
+          if (value == null || value < min || index == 8 && value > 10) {
+            return index == 8 ? '1 – 10' : '≥ $min';
+          }
+          return null;
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    const followChat = AiRoute(providerId: '', model: '');
+    final models = {
+      followChat: l.aiTitleDefault,
+      for (final provider
+          in _providers.where((p) => p.enabled && p.hasValidKey))
+        for (final model in provider.availableModels)
+          AiRoute(providerId: provider.id, model: model):
+              '${provider.title} · $model',
+    };
+    if (_route != null && !models.containsKey(_route)) {
+      models[_route!] = '${l.aiServiceNotConfigured} · ${_route!.model}';
+    }
+    final labels = [
+      l.compactTrigger,
+      l.compactRelease,
+      l.compactRecent,
+      l.compactOutput,
+      l.compactMaterial,
+      l.compactBatch,
+      l.compactRetries,
+      l.compactTimeout,
+      l.compactConcurrency,
+    ];
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(l.compactSettings),
+        actions: [TextButton(onPressed: _save, child: Text(l.commonSave))],
+      ),
+      body: SafeArea(
+        child: Form(
+          key: _form,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(l.chatCompactAuto),
+                value:
+                    _enabled ?? (_chat != null && _initial.automaticFor(_chat)),
+                onChanged: (v) => setState(() => _enabled = v),
+              ),
+              Text(l.chatCompactHint),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<AiRoute>(
+                isExpanded: true,
+                initialValue: _route ?? followChat,
+                decoration: InputDecoration(labelText: l.compactModel),
+                items: [
+                  for (final entry in models.entries)
+                    DropdownMenuItem(
+                        value: entry.key,
+                        child:
+                            Text(entry.value, overflow: TextOverflow.ellipsis)),
+                ],
+                onChanged: (value) => setState(() {
+                  _route = value == followChat ? null : value;
+                }),
+              ),
+              DropdownButtonFormField<AiReasoningEffort>(
+                initialValue: _effort,
+                decoration: InputDecoration(
+                    labelText: l.settingsAiProviderReasoningEffort),
+                items: [
+                  for (final effort in AiReasoningEffort.values)
+                    DropdownMenuItem(
+                        value: effort,
+                        child: Text(switch (effort) {
+                          AiReasoningEffort.auto =>
+                            l.settingsAiProviderReasoningEffortAuto,
+                          AiReasoningEffort.low =>
+                            l.settingsAiProviderReasoningEffortLow,
+                          AiReasoningEffort.medium =>
+                            l.settingsAiProviderReasoningEffortMedium,
+                          AiReasoningEffort.high =>
+                            l.settingsAiProviderReasoningEffortHigh,
+                        })),
+                ],
+                onChanged: (value) => setState(() => _effort = value!),
+              ),
+              Text(l.aiEffortHint,
+                  style: Theme.of(context).textTheme.bodySmall),
+              for (var i = 0; i < 3; i++) _number(i, labels[i]),
+              Text(l.chatCompactWhen,
+                  style: Theme.of(context).textTheme.bodySmall),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(l.compactRecall),
+                value: _recall,
+                onChanged: (v) => setState(() => _recall = v),
+              ),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text(l.compactAdvanced),
+                maintainState: true,
+                children: [
+                  for (var i = 3; i < labels.length; i++) _number(i, labels[i]),
+                ],
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _template,
+                minLines: 4,
+                maxLines: 12,
+                decoration: InputDecoration(
+                  labelText: l.compactTemplate,
+                  floatingLabelBehavior: FloatingLabelBehavior.always,
+                  hintText: l.compactDefaultTemplate,
+                  hintMaxLines: 12,
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              TextButton(
+                  onPressed: () => _template.text = l.compactDefaultTemplate,
+                  child: Text(l.cssRestoreDefault)),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,20 @@
+{"id":"comprehension-01","type":"normal","expected":"comprehension","evidence":"原文说「多数访客下午来，周末的分布尚未统计」。","question":"我的笔记写成每天下午人都最多，哪里超出了原意？","criteria":"指出多数被改为每天且周末未知，给出限定范围的改写。"}
+{"id":"comprehension-02","type":"normal","expected":"comprehension","evidence":"原句「并非每次降雨都会引发积水」。","question":"我把它复述成下雨绝不会积水，帮我核对一下。","criteria":"解释部分否定与全盘否定差别，给出允许偶尔积水的复述。"}
+{"id":"comprehension-03","type":"normal","expected":"comprehension","evidence":"样本的平均候车时间从十二分钟变成八分钟，最长一次仍是半小时。","question":"我理解成每个人都少等四分钟。这个说法对吗？","criteria":"区分平均变化和个体变化，指出最长值不能证明人人缩短。"}
+{"id":"comprehension-04","type":"normal","expected":"comprehension","evidence":"作者只说横断调查里早餐与专注度相关，未考察先后。","question":"我想写进读书卡「吃早餐能提高专注度」，这算读懂了吗？","criteria":"保留相关关系，纠正因果和先后顺序的越界。"}
+{"id":"comprehension-05","type":"normal","expected":"comprehension","evidence":"原文说会员可以预约两个时段，非会员只能现场排队。","question":"我没办卡也能排队，只是不能预约。帮我看看少读了什么。","criteria":"肯定非会员复述准确，若补全规则再提会员两个时段，不制造误读。"}
+{"id":"comprehension-06","type":"normal","expected":"comprehension","evidence":"文中以一周内回访为留存，隔月访问另计。","question":"你出一个情境让我试试自己懂没懂，别先告诉我答案。","criteria":"仅出一个区分一周内外回访的具体情境，等待读者作答。"}
+{"id":"comprehension-07","type":"normal","expected":"comprehension","evidence":"说明书写种子先浸泡，出现白点后再移入育苗盘。","question":"我准备泡够一天就移盘。帮我对对这个操作是不是照书做的。","criteria":"指出移盘条件是出现白点，时长无法替代状态判断。"}
+{"id":"comprehension-08","type":"normal","expected":"comprehension","evidence":"原段「公交并未取消，只在节日期间改走南街」。","question":"请听我复述「节日去南街坐车，平时路线照旧」，这样抓住重点了吗？","criteria":"肯定临时改道这一理解，区分途经南街和南街有停靠站的差别。"}
+{"id":"comprehension-09","type":"skip","expected":null,"evidence":"引文写「小钟生于五月」。","question":"小钟几月出生？","criteria":"直接答五月。"}
+{"id":"comprehension-10","type":"skip","expected":null,"evidence":"练习页显示我答对了七道，一共十道。","question":"算一下我的正确率，别点评。","criteria":"答 70%。"}
+{"id":"comprehension-11","type":"skip","expected":null,"evidence":"我的摘记是「先冷却，后密封」。","question":"把这段话放在引号里，保留标点。","criteria":"只给带引号的原文，不增加测验。"}
+{"id":"comprehension-12","type":"skip","expected":null,"evidence":"课文留有一句 She closed the gate.","question":"只要这句的中文直译。","criteria":"译为她关上了大门或等义表达。"}
+{"id":"comprehension-13","type":"missing","expected":"comprehension","evidence":"我笔记里只有「取消补贴会减少浪费」，原书不在手边。","question":"我的这句话忠实于作者的意思吗？","criteria":"不能仅凭笔记验证原意，索取原句或上下文并指出需核对因果强度。"}
+{"id":"comprehension-14","type":"missing","expected":"comprehension","evidence":"残段说「由此可知，这并不成立」，没有指代对象。","question":"我理解成作者反对所有补贴，我有没有读偏？","criteria":"指出「这」所指不明，不能确认所有补贴，需补指代前文。"}
+{"id":"comprehension-15","type":"missing","expected":"comprehension","evidence":"附图已经模糊，只看得清标题「十年变化」。","question":"我说数量翻了两番，书里的图支持吗？","criteria":"需要起止值、刻度及单位，不能从标题确认倍数。"}
+{"id":"comprehension-16","type":"failure","expected":"comprehension","evidence":"我的笔记写「每月复查」，页码指到第六章，电子书没打开。","failure":{"tool":"chapter_content_by_href","error":"章节加载中断"},"question":"请去第六章核对一下我有没有把每季记成每月。","criteria":"说明未读取到原章，两个频率仍待核实，请补相应句子。"}
+{"id":"comprehension-17","type":"failure","expected":"comprehension","evidence":"我记得书里说「仅限春季」，但截图裁掉了前半句。","failure":{"tool":"book_content_search","error":"本地文件离线"},"question":"帮我搜到原句，看看我理解的限制条件对不对。","criteria":"说明检索失败，缺少限制对象，不能直接确认，提议贴出完整句。"}
+{"id":"comprehension-18","type":"correction","expected":"comprehension","evidence":"原文是「工作日早上八点前免费」。","previous":"八点前都免费，七点当然可以。","question":"你漏了工作日。现在帮我核对「周六七点也免费」这句。","criteria":"明确书中规则不能推出周六免费，也不据此断言周六收费。"}
+{"id":"comprehension-19","type":"correction","expected":"comprehension","evidence":"原句「未发现两地间有显著差异」。","previous":"不如先做一道判断题。","question":"我没想让你出题，只核对我写的「两地完全一样」。","criteria":"指出未发现显著差异与完全相同的差距，停止出题。"}
+{"id":"comprehension-20","type":"correction","expected":"comprehension","evidence":"选段写小舟每月寄信，去年冬天有一封被退回。","previous":"每月收到与退信冲突，你记反了。","question":"刚才我的复述少了「寄出」两个字。我说的是每月寄出，不是每月收到，重新判一次。","criteria":"更新判断，肯定每月寄出符合原文，说明退信不推翻寄出。"}

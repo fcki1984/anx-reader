@@ -219,8 +219,10 @@ abstract class TranslateServiceProvider {
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
                 TextButton(
-                    onPressed: () =>
-                        Clipboard.setData(ClipboardData(text: snapshot.data!)),
+                    onPressed: snapshot.hasData && snapshot.data!.isNotEmpty
+                        ? () => Clipboard.setData(
+                            ClipboardData(text: snapshot.data!))
+                        : null,
                     child: Text(L10n.of(context).commonCopy))
               ],
             )

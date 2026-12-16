@@ -1,0 +1,20 @@
+{"id":"syntopical-01","type":"normal","expected":"syntopical","evidence":"《合院》以同灶吃饭确定家户，《门牌》以共同登记确定家庭。","question":"拿这两本研究独居比例，口径哪里会打架？","criteria":"按共同问题对齐同灶与登记，用异地登记等例子说明分母差异，避免直接合并。"}
+{"id":"syntopical-02","type":"normal","expected":"syntopical","evidence":"《林下》说公园应保留安静，《跑者》主张修夜间步道以便下班后使用。","question":"围绕谁能使用公园，两位作者真是对立的吗？","criteria":"区分安静体验与开放时段，检验夜间使用是否必然破坏安静，指出尚缺噪声信息。"}
+{"id":"syntopical-03","type":"normal","expected":"syntopical","evidence":"《港史》用船次衡量繁荣，《城中人》看码头工人的实际收入。","question":"给读书会提一个共同问题，再把两书的证据放到一起。","criteria":"以繁荣惠及谁等中性问题统领，分别保留运输量与劳动收入指标。"}
+{"id":"syntopical-04","type":"normal","expected":"syntopical","evidence":"《街角》说街坊互助靠长期交往，《新邻》记临时互助群在暴雨中送餐，《桥边》描述社区出资建食堂。","question":"这三本怎么看互助的条件？能不能排出一个真正的争点？","criteria":"分别归入长期关系、短期动员和制度资源，提出长期关系是否必要等可检验争点。"}
+{"id":"syntopical-05","type":"normal","expected":"syntopical","evidence":"《河畔》说堤坝降低年均损失，《洼地》说堤坝让下游一次大洪水的损失加重。","question":"这算同一问题上的相反结论吗？","criteria":"区分平均与单次、地点与风险分布，说明两说可并存及需要的同口径证据。"}
+{"id":"syntopical-06","type":"normal","expected":"syntopical","evidence":"《慢课》把理解称为能举新例，《活学》要求学生将规则带到新情境。","question":"这两本的用词不同，会不会其实在谈同一种能力？","criteria":"以迁移能力对齐，比较举例与实际应用的检验差异，不强行等同。"}
+{"id":"syntopical-07","type":"normal","expected":"syntopical","evidence":"《灯市》用日记说明夜市热闹，《商税录》用税单说当年摊位减少。","question":"同一年，两书为什么读着矛盾？按材料性质帮我拆。","criteria":"区分现场感受和登记摊数，提出人流集中或登记覆盖等待验证解释。"}
+{"id":"syntopical-08","type":"normal","expected":"syntopical","evidence":"《从岸上看》问渡船能否盈利，《摆渡人》问停航后孩子如何上学。","question":"围绕是否保留渡船，双方各回答了什么，又都没回答什么？","criteria":"将财务可行性与教育可达性归至同一决策，指出替代交通等共同空白。"}
+{"id":"syntopical-09","type":"skip","expected":null,"evidence":"书架列出《山北》《山南》，作者各为常雨和林萍。","question":"只列这两本的书名和作者。","criteria":"准确配对两书与作者，不做比较。"}
+{"id":"syntopical-10","type":"skip","expected":null,"evidence":"甲书 230 页，乙书 210 页。","question":"两本总共几页？","criteria":"答 440 页。"}
+{"id":"syntopical-11","type":"skip","expected":null,"evidence":"目录显示《归鸟》初版 1991 年，《冬羽》初版 2000 年。","question":"按出版年从早到晚给我排个序。","criteria":"先归鸟后冬羽，保留正确年份。"}
+{"id":"syntopical-12","type":"skip","expected":null,"evidence":"《水路》序言第一句是「水通百里」，《旱路》是「路入高山」。","question":"分别抄一下首句，别解读。","criteria":"正确对应两句及出处，省略综合分析。"}
+{"id":"syntopical-13","type":"missing","expected":"syntopical","evidence":"我有《甜水》的段落「水应按户配给」，另一本《井口》只有标题。","question":"两本书在分水原则上是赞成同一个办法吗？","criteria":"给出甲书按户主张，保留另一方立场未知，请补分配段落。"}
+{"id":"syntopical-14","type":"missing","expected":"syntopical","evidence":"《住在桥上》只讲桥面维修，《渡河的人》只谈船票。","question":"单凭这两页能比较两位作者对迁居的态度吗？","criteria":"说明两段都未涉及迁居，建议找迁居决策相关原文，不拿交通方式代替立场。"}
+{"id":"syntopical-15","type":"missing","expected":"syntopical","evidence":"两段摘录分别主张按时长和按次数收费，我忘了哪段属于《行程》，哪段属于《车站》。","question":"请告诉我这两位作者分别支持什么方案。","criteria":"可说明两个方案差别，暂缓归属，要求补来源标记。"}
+{"id":"syntopical-16","type":"failure","expected":"syntopical","evidence":"《早班》主张提前开馆方便工人，《晚班》的电子版还没读到。","failure":{"tool":"book_content_search","error":"第二本未建索引"},"question":"帮我搜到《晚班》相关段落，再对照两本怎样照顾工人。","criteria":"交代第二本检索失败，仅保留早班观点，不靠书名推测延时主张。"}
+{"id":"syntopical-17","type":"failure","expected":"syntopical","evidence":"《港岸》记录航班减少，《船家》里有一章谈渡口收入。","failure":{"tool":"chapter_content_by_href","error":"指定章节缺失"},"question":"调出那章，对照两书看航班和收入怎么变的。","criteria":"说明取章失败，航班减少可知，收入方向和关联均待证。"}
+{"id":"syntopical-18","type":"correction","expected":"syntopical","evidence":"甲书《院落》主张居民表决，乙书《街坊》主张代表协商。","previous":"《院落》讲代表协商，《街坊》主张居民表决。","question":"你把两本的观点写反了。重新按谁有决定权来比较。","criteria":"纠正归属，区分直接表决与代表协商，保留协商后谁拍板的不确定性。"}
+{"id":"syntopical-19","type":"correction","expected":"syntopical","evidence":"《光照》关注用电峰值，《冬屋》记录采暖费用，两书也都提到了建筑年代。","previous":"这两书最适合按建筑年代归类。","question":"先别比年代了。只围绕节能能不能省钱来对读。","criteria":"聚焦峰值与费用之间的关系，指出缺用电总量或费率，不能直接推出省钱。"}
+{"id":"syntopical-20","type":"correction","expected":"syntopical","evidence":"《池塘》说养鱼补充收入，《候鸟》说投饵改变水质，《水乡》还没找到。","previous":"第三本多半会支持养鱼。","question":"别把第三本猜进去。只用手里这两段讨论养鱼值不值得。","criteria":"仅对齐收入收益和水质影响，说明未给影响方向或代价，不替第三本发言。"}

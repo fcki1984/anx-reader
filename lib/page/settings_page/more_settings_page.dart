@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -17,7 +18,6 @@ import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/widgets/settings/about.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:iconsx_plus/iconsx_plus.dart';
 
 class MoreSettings extends StatelessWidget {
   const MoreSettings({super.key});
@@ -27,7 +27,7 @@ class MoreSettings extends StatelessWidget {
     return ListTile(
       leading: const Icon(Icons.settings_outlined),
       title: Text(L10n.of(context).settingsMoreSettings),
-      trailing: const Icon(Icons.chevron_right),
+      trailing: const Icon(Icons.chevron_right, size: AnxUi.auxiliaryIcon),
       onTap: () {
         Navigator.push(
           context,
@@ -86,7 +86,7 @@ class _SubMoreSettingsState extends State<SubMoreSettings> {
               },
               {
                 "title": L10n.of(context).settingsReading,
-                "icon": Icons.book_rounded,
+                "icon": Icons.menu_book_outlined,
                 "sections": const ReadingSettings(),
                 "subtitles": [
                   L10n.of(context).readingPageReading,
@@ -106,7 +106,7 @@ class _SubMoreSettingsState extends State<SubMoreSettings> {
               },
               {
                 "title": L10n.of(context).settingsNarrate,
-                "icon": EvaIcons.headphones,
+                "icon": Icons.headphones_outlined,
                 "sections": const NarrateSettings(),
                 "subtitles": [
                   L10n.of(context).settingsNarrateVoice,
@@ -124,11 +124,11 @@ class _SubMoreSettingsState extends State<SubMoreSettings> {
               if (EnvVar.enableAIFeature)
                 {
                   "title": L10n.of(context).settingsAi,
-                  "icon": Icons.auto_awesome,
+                  "icon": Icons.auto_awesome_outlined,
                   "sections": const AISettings(),
                   "subtitles": [
                     L10n.of(context).settingsAiServices,
-                    L10n.of(context).settingsAiPrompt,
+                    L10n.of(context).aiSkills,
                   ],
                 },
               if (Platform.isAndroid || Platform.isWindows)
@@ -198,7 +198,8 @@ class _SubMoreSettingsState extends State<SubMoreSettings> {
                     leading: Icon(Icons.developer_mode,
                         color: Theme.of(context).colorScheme.primary),
                     title: const Text('Developer Options'),
-                    trailing: const Icon(Icons.chevron_right),
+                    trailing: const Icon(Icons.chevron_right,
+                        size: AnxUi.auxiliaryIcon),
                     onTap: () {
                       Navigator.push(
                         context,

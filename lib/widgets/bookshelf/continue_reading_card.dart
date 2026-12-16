@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'dart:math' as math;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -61,14 +62,14 @@ class ContinueReadingCard extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                        fontSize: compact ? 19 : 23,
+                        fontSize: compact ? 18 : 20,
                         height: 1.35,
                         color: foreground,
                         fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
                 DefaultTextStyle(
                   style:
-                      TextStyle(color: foreground, fontSize: 13, height: 1.45),
+                      TextStyle(color: foreground, fontSize: 14, height: 1.45),
                   child: Wrap(spacing: 8, children: [
                     if (detail.isNotEmpty)
                       Text(detail,
@@ -90,7 +91,7 @@ class ContinueReadingCard extends StatelessWidget {
                               : local
                                   ? Icons.menu_book_outlined
                                   : Icons.file_download_outlined,
-                          size: 18,
+                          size: AnxUi.auxiliaryIcon,
                           color: colors.onPrimary),
                       const SizedBox(width: 8),
                       Flexible(

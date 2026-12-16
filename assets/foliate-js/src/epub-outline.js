@@ -21,31 +21,103 @@ function rankOf(label) {
 function firstText(doc, element) {
     const walker = doc.createTreeWalker(element, NodeFilter.SHOW_TEXT)
     for (let node = walker.nextNode(); node; node = walker.nextNode())
-        if (/\S/.test(node.data) && !node.parentElement.closest(skip)) return node
+        if (/\S/.test(node.data) && !node.parentElement.closest(skip + ',' + note)) return node
+}
+
+const note = 'sup,[role="doc-noteref"],[epub\\:type~="noteref"]'
+const tocLabel = /^(?:[总總]?目[录錄]|tableofcontents|contents)$/i
+
+function headingLabel(element) {
+    // Removing anchors from the real document would change later CFI paths.
+    let text = element
+    if (element.querySelector(note)) {
+        text = element.cloneNode(true)
+        for (const ref of text.querySelectorAll(note)) ref.remove()
+    }
+    return text.textContent.trim().replace(/\s+/g, ' ')
+        .replace(/(?:\s*\[\d+\])+$/, '').trim()
+}
+
+// Locate publisher links in the same detached spine as the headings. Keep
+// their href for navigation and a separate CFI for current-chapter lookup.
+async function publisherAnchors(view) {
+    const bySection = new Map()
+    const visit = async (items, depth) => {
+        for (const item of items ?? []) {
+            const href = item.href || item.subitems?.[0]?.href
+            const location = href && await view.resolveNavigation(href)
+            if (!view.book.sections[location?.index]?.createDocument)
+                throw new Error('Unresolved contents entry')
+            const { index, anchor } = location
+            if (!bySection.has(index)) bySection.set(index, [])
+            bySection.get(index).push({ href, label: item.label, depth, anchor })
+            await visit(item.subitems, depth + 1)
+        }
+    }
+    await visit(view.book.toc, 1)
+    return bySection
 }
 
 export async function scanEpubOutline(view, rule = null) {
-    const pattern = rule ? new RegExp(rule.pattern,
+    const publisher = rule?.supplement ? await publisherAnchors(view) : null
+    const pattern = rule && !publisher ? new RegExp(rule.pattern,
         (rule.caseSensitive ? '' : 'i') + (rule.multiLine ? 'm' : '')) : null
     const fractions = view.getSectionFractions()
     const sections = view.book.sections
     const rows = []
     let lastYield = performance.now()
+    let inContents = false
+    let lastLink
     for (const [i, section] of sections.entries()) {
-        if (!section.createDocument || section.linear === 'no') continue
+        const links = publisher?.get(i) ?? []
+        if (!section.createDocument || section.linear === 'no' && !links.length) continue
         const doc = await section.createDocument()
-        if (!doc?.body) continue
+        if (!doc?.body) {
+            if (links.length) throw new Error('Unreadable contents entry')
+            continue
+        }
         const start = fractions[i]?.fraction ?? i / sections.length
         const end = fractions[i + 1]?.fraction ?? (i + 1) / sections.length
         const candidates = doc.body.querySelectorAll(pattern ? blocks : headings)
+        const anchors = links.map(({ anchor, ...link }) => {
+            const target = anchor?.(doc) ?? (anchor ? null : 0)
+            const node = target === 0 ? doc.body : target?.startContainer ?? target
+            if (!node || !doc.body.contains(node)) throw new Error('Broken contents fragment')
+            const range = doc.createRange()
+            range.setStart(node, target?.startOffset ?? 0)
+            range.collapse(true)
+            return { ...link, node, position: view.getCFI(i, range) }
+        })
+        let cursor = 0
+        const addLink = fraction => {
+            const { node, label, href, depth, position } = anchors[cursor++]
+            lastLink = { node, label }
+            inContents = true
+            // Publisher levels must always close the headings added since
+            // the previous link, including before an existing subchapter.
+            rows.push({ label, href, position, rank: depth, fraction })
+        }
         for (const [j, element] of candidates.entries()) {
             if (performance.now() - lastYield > 24) {
                 await new Promise(resolve => setTimeout(resolve, 0))
                 lastYield = performance.now()
             }
-            if (element.closest(skip) || element.querySelector(blocks)) continue
-            const label = element.textContent.trim().replace(/\s+/g, ' ')
-            if (!label || label.length > 200) continue
+            const fraction = start + (end - start) * j / candidates.length
+            while (cursor < anchors.length) {
+                const { node } = anchors[cursor]
+                if (!element.contains(node) && !(node.compareDocumentPosition(element)
+                    & Node.DOCUMENT_POSITION_FOLLOWING)) break
+                addLink(fraction)
+            }
+            if (publisher && !inContents || element.closest(skip) || element.querySelector(blocks)) continue
+            const label = headingLabel(element)
+            if (!label || label.length > 200 || tocLabel.test(label.replace(/\s+/g, ''))) continue
+            if (lastLink) {
+                const duplicate = element.contains(lastLink.node) ||
+                    label.replace(/\s/g, '') === lastLink.label?.replace(/\s/g, '')
+                lastLink = null
+                if (duplicate) continue
+            }
             const rank = rankOf(label)
             if (pattern && !pattern.test(label)) {
                 // Keep the parents of a matching chapter or section. A mixed
@@ -63,10 +135,12 @@ export async function scanEpubOutline(view, rule = null) {
             rows.push({
                 href: view.getCFI(i, range),
                 label,
-                rank: rank || (element.matches(headings) ? structural : 2),
-                fraction: start + (end - start) * j / candidates.length,
+                rank: publisher ? 100 + Math.min(9, Math.max(1, Math.floor(structural)))
+                    : rank || (element.matches(headings) ? structural : 2),
+                fraction,
             })
         }
+        while (cursor < anchors.length) addLink(candidates.length ? end : start)
     }
     return rows
 }

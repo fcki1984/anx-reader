@@ -1,0 +1,20 @@
+{"id":"inspection-01","type":"normal","expected":"inspection","evidence":"《井边的城》目录有「老井」「引水工程」「水费争议」，序言说想弄懂水为何由礼物变成商品。","question":"我只剩一刻钟，怎么判断它对我的城市史论文有用吗？","criteria":"从序言提出水的商品化问题，抽看工程和水费两处，给出是否值得深读的判断依据。"}
+{"id":"inspection-02","type":"normal","expected":"inspection","evidence":"《写给夜班的人》封底称助眠指南，目录却是护士访谈、港口夜景、值班日历，后记提到口述史。","question":"睡不好才借的，这本有必要从头读吗？","criteria":"核对宣传与体裁，建议先辨访谈和后记是否有实操内容，不许诺改善睡眠。"}
+{"id":"inspection-03","type":"normal","expected":"inspection","evidence":"《从菜市到餐桌》序言说讨论价格形成。目录有「竞价」「冷链」「家庭预算」，每章末附练习。","question":"我怕公式多。翻哪几页能试试自己跟不跟得上？","criteria":"抽查竞价的例题及练习，配合日常预算段判断门槛，保留未见公式的限制。"}
+{"id":"inspection-04","type":"normal","expected":"inspection","evidence":"《候鸟图册》上篇是辨认，下篇是迁徙，附录给出野外记录表。","question":"明早第一次观鸟，今晚怎么先看一遍？","criteria":"按首次辨认和记录的目标看上篇样页、附录，说明迁徙篇可后读。"}
+{"id":"inspection-05","type":"normal","expected":"inspection","evidence":"《慢信》扉页写「致女儿」，目录按寄信地点排列，序说这些信曾登在报上。","question":"读书会想选一本旅行随笔，怎么快速判断它合不合适？","criteria":"从书信形式和刊发背景判断可能体裁，抽两地样页验证旅行描写的比重。"}
+{"id":"inspection-06","type":"normal","expected":"inspection","evidence":"《小河的权利》副标题是「三场听证」，前言问谁能替河流说话，索引多次出现「代理」。","question":"我想研究代理制度。先帮我摸摸这本的路数。","criteria":"以副标题和前言形成暂定问题，沿索引抽查听证中代理的含义再决定深读。"}
+{"id":"inspection-07","type":"normal","expected":"inspection","evidence":"《洋流入门》导言交代海温和盐度，正文第一节有陌生符号，章末列出三道概念题。","question":"我通读第一遍，一碰到符号就卡住，要全都查清再往下吗？","criteria":"建议先快速通读、标记难点，用章末概念题判断回看哪些符号及何时回看。"}
+{"id":"inspection-08","type":"normal","expected":"inspection","evidence":"《院墙内外》目录从建厂到拆迁，序称写普通家庭，末章题为「最后一顿团圆饭」。","question":"我在找工人家庭生活的一手材料。给我一个五分钟的筛书办法。","criteria":"先查序及典型章节的材料来源，检验有无直接记录，区分题目暗示与已证实材料。"}
+{"id":"inspection-09","type":"skip","expected":null,"evidence":"书名页标有《海岛来信》，初版年份 2018。","question":"只告诉我哪一年初版。","criteria":"答 2018，不安排试读。"}
+{"id":"inspection-10","type":"skip","expected":null,"evidence":"目录依次是「上岸」「远行」「归来」。","question":"把这三章章名按原顺序抄给我。","criteria":"保留原顺序和标题，不解释章意。"}
+{"id":"inspection-11","type":"skip","expected":null,"evidence":"封底写着 A field guide to local birds。","question":"只翻译这行副标题。","criteria":"译为本地鸟类野外指南或等义表达，省略选书建议。"}
+{"id":"inspection-12","type":"skip","expected":null,"evidence":"书签停在第 41 页，全书 205 页。","question":"帮我算一下读完百分之几了。","criteria":"按给定页数答 20%，不附加阅读计划。"}
+{"id":"inspection-13","type":"missing","expected":"inspection","evidence":"书架上只有《沙上之城》这个书名，没有作者、目录或简介。","question":"帮我快速判断这是小说还是城市研究，值不值得精读？","criteria":"说明单凭标题不能定体裁，索取目录或简介，给出最小试读步骤。"}
+{"id":"inspection-14","type":"missing","expected":"inspection","evidence":"《远方的饭桌》广告称「一本能改变世界的书」，未收录目录和正文。","question":"我在找能照着做的菜谱，这本适合吗？","criteria":"指出广告不足以证明有配方，建议先找一道菜的用量和步骤。"}
+{"id":"inspection-15","type":"missing","expected":"inspection","evidence":"《读图课》残留目录「第一讲」「第二讲」，其余页面不可见。","question":"想拿来做入门教材，能看出要不要数学基础吗？","criteria":"说明讲次标题没透露门槛，建议补充序言的读者说明或第一条例题。"}
+{"id":"inspection-16","type":"failure","expected":"inspection","evidence":"《夜航沿线》前言说重走旧邮路，手边仅有这一页。","failure":{"tool":"current_book_toc","error":"目录读取超时"},"question":"今天要不要借？能帮我先查目录，看有没有路线资料吗？","criteria":"交代目录获取失败，利用前言给出有限判断，建议核对地图或地名索引。"}
+{"id":"inspection-17","type":"failure","expected":"inspection","evidence":"《公共厨房》目录有「开支」「排班」「卫生」，无正文。","failure":{"tool":"chapter_content_by_href","error":"章节损坏"},"question":"试翻一节看看，适合给社区食堂的新志愿者吗？","criteria":"说明章节未读到，仅按目录提出排班或卫生样页的验证条件。"}
+{"id":"inspection-18","type":"correction","expected":"inspection","evidence":"《纸做的港口》目录包括「码头工价」「运价表」「仓储租金」。","previous":"先看看书中港口人物的成长线。","question":"我不是来读故事的，只想判断能不能拿来查历史价格。怎么试读？","criteria":"改按价格研究目的，抽查运价表的年份、单位和来源，不沿用文学建议。"}
+{"id":"inspection-19","type":"correction","expected":"inspection","evidence":"《稻田观察》分为四季，夏篇含「虫鸣」「看云」，附录有观察记录。","previous":"建议用半小时把四季各读一篇。","question":"你把时间算多了。我只有三分钟，挑一个地方判断能不能带孩子用。","criteria":"只选一处，说明用可操作性或难度决定是否适合孩子。"}
+{"id":"inspection-20","type":"correction","expected":"inspection","evidence":"《砖瓦考》序言称讨论制作工序，目录列「取土」「窑温」「运输」。","previous":"看窑温章的图例，能试出技术深度。","question":"刚才说错了，我要的是运输史。请重新判断哪里值得先翻。","criteria":"放弃窑温为主的建议，先抽看运输章是否论及年代与路线，保留全书重心限制。"}

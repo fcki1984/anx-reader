@@ -1,4 +1,4 @@
-import 'package:anx_reader/widgets/settings/built_in_prompt.dart';
+import 'package:anx_reader/page/settings_page/translation_template.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/lang_list.dart';
@@ -121,9 +121,14 @@ class _TranslateSettingState extends State<TranslateSetting> {
           ],
         ),
         if (EnvVar.enableAIFeature)
-          SettingsSection(
-              title: Text(L10n.of(context).settingsAiPrompt),
-              tiles: translationPromptTiles(L10n.of(context))),
+          SettingsSection(tiles: [
+            SettingsTile.navigation(
+              leading: const Icon(Icons.translate),
+              title: Text(L10n.of(context).translationTemplate),
+              description: Text(L10n.of(context).translationTemplateScope),
+              onPressed: showTranslationTemplate,
+            ),
+          ]),
         SettingsSection(
           title: Text(L10n.of(context).translationServiceConfiguration),
           tiles: [

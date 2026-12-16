@@ -101,44 +101,6 @@ PromptTemplatePayload generatePromptNotesDigest() {
   );
 }
 
-PromptTemplatePayload generatePromptTranslate(
-    String text, String toLocale, String fromLocale,
-    {String? contextText}) {
-  final prompt = Prefs().getAiPrompt(AiPrompts.translate);
-  final normalized = _normalizePrompt(prompt);
-  final template = ChatPromptTemplate.fromPromptMessages([
-    HumanChatMessagePromptTemplate.fromTemplate(normalized),
-  ]);
-  return PromptTemplatePayload(
-    template: template,
-    variables: {
-      'text': text.trim(),
-      'to_locale': toLocale,
-      'from_locale': fromLocale,
-      'contextText': (contextText ?? '').trim(),
-    },
-    identifier: AiPrompts.translate,
-  );
-}
-
-PromptTemplatePayload generatePromptFullTextTranslate(
-    String text, String toLocale, String fromLocale) {
-  final prompt = Prefs().getAiPrompt(AiPrompts.fullTextTranslate);
-  final normalized = _normalizePrompt(prompt);
-  final template = ChatPromptTemplate.fromPromptMessages([
-    HumanChatMessagePromptTemplate.fromTemplate(normalized),
-  ]);
-  return PromptTemplatePayload(
-    template: template,
-    variables: {
-      'text': text.trim(),
-      'to_locale': toLocale,
-      'from_locale': fromLocale,
-    },
-    identifier: AiPrompts.fullTextTranslate,
-  );
-}
-
 String _normalizePrompt(String template) {
   return template.replaceAll('{{', '{').replaceAll('}}', '}');
 }

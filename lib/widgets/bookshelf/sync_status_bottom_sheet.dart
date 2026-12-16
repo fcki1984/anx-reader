@@ -217,11 +217,13 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
   Widget _buildNonExistentTip(ThemeData theme, L10n l10n) {
     return Row(
       children: [
-        Icon(Icons.info_outline, size: 16),
+        Icon(Icons.info_outline,
+            size: 18, color: theme.colorScheme.onSurfaceVariant),
+        const SizedBox(width: 8),
         Expanded(
           child: Text(
             l10n.bookSyncStatusNonExistentTip,
-            style: TextStyle(fontSize: 12),
+            style: theme.textTheme.bodySmall,
           ),
         ),
       ],
@@ -321,26 +323,6 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     );
   }
 
-  List<BookSyncStatusEnum> _getBookDistributionStatus(
-    bool showUploading,
-    bool showChecking,
-  ) {
-    return [
-      BookSyncStatusEnum.localOnly,
-      BookSyncStatusEnum.remoteOnly,
-      BookSyncStatusEnum.both,
-      BookSyncStatusEnum.nonExistent,
-      if (showUploading) BookSyncStatusEnum.uploading,
-      if (showChecking) BookSyncStatusEnum.checking,
-    ];
-  }
-
-  List<Color> _getBookDistributionColors() {
-    return _getBookDistributionStatus(false, false)
-        .map((e) => BookSyncStatusIcon(syncStatus: e).color)
-        .toList();
-  }
-
   Widget _buildBookDistributionChart(
     int localOnly,
     int remoteOnly,
@@ -353,22 +335,26 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     return LinearProportionBar(segments: [
       SegmentData(
         proportion: total > 0 ? localOnly / total : 0,
-        color: _getBookDistributionColors()[0],
+        color: BookSyncStatusIcon.colorFor(
+            BookSyncStatusEnum.localOnly, theme.colorScheme),
         showLabel: true,
       ),
       SegmentData(
         proportion: total > 0 ? remoteOnly / total : 0,
-        color: _getBookDistributionColors()[1],
+        color: BookSyncStatusIcon.colorFor(
+            BookSyncStatusEnum.remoteOnly, theme.colorScheme),
         showLabel: true,
       ),
       SegmentData(
         proportion: total > 0 ? both / total : 0,
-        color: _getBookDistributionColors()[2],
+        color: BookSyncStatusIcon.colorFor(
+            BookSyncStatusEnum.both, theme.colorScheme),
         showLabel: true,
       ),
       SegmentData(
         proportion: total > 0 ? nonExistent / total : 0,
-        color: _getBookDistributionColors()[3],
+        color: BookSyncStatusIcon.colorFor(
+            BookSyncStatusEnum.nonExistent, theme.colorScheme),
         showLabel: true,
       ),
     ]);

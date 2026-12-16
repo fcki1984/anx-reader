@@ -2,36 +2,73 @@ import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:flutter/foundation.dart';
 
-/// Confirmed by the reader. This namespace is excluded from backup/sync.
+/// Local to this installation. Only the active text is shared with chat.
 class PersonalMemory {
-  const PersonalMemory(
-      this.id, this.text, this.tags, this.enabled, this.source);
+  const PersonalMemory(this.id, this.text, this.tags, this.enabled, this.source,
+      {this.originals = const [], this.automatic = false});
   final String id, text;
   final List<String> tags;
-  final bool enabled;
+  final bool enabled, automatic;
   final String? source;
+  final List<PersonalMemory> originals;
   static const _prefix = 'localReadingMemory.personal.';
+  static final changes = ValueNotifier<int>(0);
+
+  static String newId() {
+    var id = DateTime.now().microsecondsSinceEpoch;
+    while (Prefs().prefs.containsKey('$_prefix$id')) {
+      id++;
+    }
+    return id.toString();
+  }
+
+  PersonalMemory copyWith({String? text, List<String>? tags, bool? enabled}) =>
+      PersonalMemory(id, text ?? this.text, tags ?? this.tags,
+          enabled ?? this.enabled, source,
+          automatic: automatic, originals: originals);
+
+  Map<String, dynamic> _encode() => {
+        'text': text.trim(),
+        'tags': tags,
+        'source': source,
+        'enabled': enabled,
+        if (automatic) 'automatic': true,
+        if (originals.isNotEmpty)
+          'originals': {for (final m in originals) m.id: m._encode()},
+      };
+
+  factory PersonalMemory._decode(String id, Map data) {
+    DateTime.fromMicrosecondsSinceEpoch(int.parse(id));
+    return PersonalMemory(
+        id,
+        data['text'] as String,
+        List<String>.from(data['tags'] as List),
+        data['enabled'] == true,
+        data['source'] as String?,
+        automatic: data['automatic'] == true,
+        originals: [
+          if (data['originals'] case final Map originals)
+            for (final m in originals.entries)
+              PersonalMemory._decode(m.key, m.value),
+        ]);
+  }
 
   static List<PersonalMemory> all() {
     final prefs = Prefs().prefs;
     final result = <PersonalMemory>[];
     for (final key in prefs.getKeys().where((k) => k.startsWith(_prefix))) {
+      final id = key.substring(_prefix.length);
+      if (int.tryParse(id) == null) continue;
       try {
-        final data = jsonDecode(prefs.getString(key)!) as Map;
-        final id = key.substring(_prefix.length);
-        if (int.tryParse(id) == null) continue;
-        result.add(PersonalMemory(
-            id,
-            data['text'] as String,
-            List<String>.from(data['tags'] as List),
-            data['enabled'] == true,
-            data['source'] as String?));
+        result
+            .add(PersonalMemory._decode(id, jsonDecode(prefs.getString(key)!)));
       } catch (_) {
         // A corrupt item must not prevent chat or hide other entries.
       }
     }
-    return result..sort((a, b) => b.id.compareTo(a.id));
+    return result..sort((a, b) => int.parse(b.id).compareTo(int.parse(a.id)));
   }
 
   static List<PersonalMemory> relevant(String question, Book? book) {
@@ -48,21 +85,66 @@ class PersonalMemory {
         .toList();
   }
 
+  void checkCurrent() {
+    final raw = Prefs().prefs.getString(_prefix + id);
+    if (raw == null ||
+        jsonEncode(PersonalMemory._decode(id, jsonDecode(raw))._encode()) !=
+            jsonEncode(_encode())) {
+      throw StateError('Memory has changed');
+    }
+  }
+
   Future<void> save() async {
-    if (text.trim().isEmpty || text.length > 500)
+    if (int.tryParse(id) == null || text.trim().isEmpty || text.length > 500) {
       throw ArgumentError('Invalid memory');
-    if (!await Prefs().prefs.setString(
-        _prefix + id,
-        jsonEncode({
-          'text': text.trim(),
-          'tags': tags,
-          'source': source,
-          'enabled': enabled
-        }))) throw StateError('Memory write failed');
+    }
+    if (!await Prefs().prefs.setString(_prefix + id, jsonEncode(_encode()))) {
+      throw StateError('Memory write failed');
+    }
+    changes.value++;
   }
 
   Future<void> forget() async {
-    if (!await Prefs().prefs.remove(_prefix + id))
+    if (!await Prefs().prefs.remove(_prefix + id)) {
       throw StateError('Memory removal failed');
+    }
+    changes.value++;
+  }
+
+  static Future<PersonalMemory> merge(List<PersonalMemory> entries, String text,
+      {List<String>? tags, bool? enabled}) async {
+    if (entries.map((m) => m.id).toSet().length < 2) {
+      throw ArgumentError('Select at least two memories');
+    }
+    for (final m in entries) {
+      m.checkCurrent();
+    }
+    final merged = PersonalMemory(
+        newId(),
+        text.trim(),
+        tags ?? entries.expand((m) => m.tags).toSet().toList(),
+        enabled ?? entries.every((m) => m.enabled),
+        null,
+        originals: entries);
+    // Persist the originals before removing any individual keys. Undo survives
+    // app restarts and later edits without keeping a separate trash archive.
+    await merged.save();
+    for (final m in entries) {
+      await m.forget();
+    }
+    return merged;
+  }
+
+  Future<void> undoMerge() async {
+    checkCurrent();
+    if (originals.isEmpty) throw StateError('Not a merged memory');
+    for (final m in originals) {
+      if (Prefs().prefs.containsKey(_prefix + m.id)) {
+        m.checkCurrent();
+      } else {
+        await m.save();
+      }
+    }
+    await forget();
   }
 }

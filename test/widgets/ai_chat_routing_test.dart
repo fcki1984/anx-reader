@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/ai/session_tools.dart';
+import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 import 'package:anx_reader/models/book.dart';
 import 'dart:async';
 import 'dart:typed_data';
@@ -10,7 +12,6 @@ import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
-import 'package:anx_reader/service/ai/quick_prompt_chips.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -73,9 +74,7 @@ Future<ProviderContainer> _showChat(
       supportedLocales: L10n.supportedLocales,
       locale: const Locale('en'),
       home: Builder(
-        builder: (context) => AiChatStream(
-          quickPromptChips: buildDefaultAiQuickPromptChips(context),
-        ),
+        builder: (context) => AiChatStream(),
       ),
     ),
   ));
@@ -148,36 +147,40 @@ void main() {
     expect(chat.requests, isEmpty);
   });
 
-  testWidgets('quick prompts use their assigned model until a session override',
+  testWidgets('web and tool switches stay with one conversation on a phone',
       (tester) async {
-    await setAiRoute(
-        AiScenario.mindmap, AiRoute(providerId: 'beta', model: 'other'));
-    final chat = _RecordingChat();
-    await _showChat(tester, chat: chat);
-    final chips =
-        tester.widget<AiChatStream>(find.byType(AiChatStream)).quickPromptChips;
-    expect(chips.map((chip) => chip.scenario), [
-      AiScenario.mindmap,
-      AiScenario.cards,
-      AiScenario.summary,
-    ]);
-    await tester.tap(find.text(chips.first.label));
-    await tester.pump();
-    expect(chat.requests.single.scenario, AiScenario.mindmap);
-    expect(chat.requests.single.route.providerId, 'beta');
-    expect(chat.requests.single.route.model, 'other');
-    expect(find.text('Beta · other'), findsOneWidget);
-    chat.finish.complete();
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await const TavilySettings(enabled: true, url: 'https://example.org')
+        .save();
+    Prefs().enabledAiToolIds = ['calculator'];
+    final container = await _showChat(tester);
+    final chat = container.read(aiChatProvider.notifier);
+    expect(find.text('Try a quick prompt'), findsNothing);
+    final web = find.byKey(const ValueKey('chat-web-search'));
+    expect(tester.widget<IconButton>(web).isSelected, false);
+    await tester.tap(web);
+    await tester.pumpAndSettle();
+    final selected = SessionTools(chat.currentSessionId);
+    expect(selected.web, isTrue);
+    expect(tester.widget<IconButton>(web).isSelected, true);
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    expect(find.text('Try a quick prompt'), findsNothing);
+    await tester.tap(find.text('AI Tools'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('chat-all-tools')));
+    await tester.pumpAndSettle();
+    expect(selected.allOff, isTrue);
+    expect(Prefs().enabledAiToolIds, ['calculator']);
+    Navigator.pop(tester.element(find.byType(SimpleDialog)));
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.edit_document));
     await tester.pumpAndSettle();
-    chat.selectSessionRoute(AiRoute(providerId: 'alpha', model: 'text'));
-    await tester.pump();
-    await tester.tap(find.text(chips.first.label));
-    await tester.pumpAndSettle();
-    expect(chat.requests.last.scenario, AiScenario.mindmap);
-    expect(chat.requests.last.route.providerId, 'alpha');
-    expect(chat.requests.last.route.model, 'text');
+    expect(tester.widget<IconButton>(web).isSelected, false);
+    expect(SessionTools(chat.currentSessionId).enabled, ['calculator']);
+    expect(TavilySettings.load().available, isTrue);
+    expect(tester.takeException(), isNull);
   });
 
   test('editing keeps the session choice, opening another chat resets it',

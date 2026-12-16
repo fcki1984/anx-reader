@@ -19,7 +19,7 @@ class IconAndText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final double width = compact ? 42 : 48;
+    const width = kMinInteractiveDimension;
     final double height = compact ? 50 : 60;
 
     if (!Prefs().showActionLabels) {
@@ -34,10 +34,6 @@ class IconAndText extends StatelessWidget {
       return IconButton(
         onPressed: onTap,
         padding: const EdgeInsets.all(8),
-        constraints: const BoxConstraints(),
-        style: const ButtonStyle(
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
         icon: icon,
         tooltip: text,
       );
@@ -59,7 +55,10 @@ class IconAndText extends StatelessWidget {
                 constraints: BoxConstraints(maxWidth: compact ? 72 : 96),
                 child: Text(
                   text,
-                  style: TextStyle(fontSize: fontSize),
+                  style: Theme.of(context)
+                      .textTheme
+                      .labelLarge
+                      ?.copyWith(fontSize: fontSize),
                   textAlign: TextAlign.center,
                 ),
               ),

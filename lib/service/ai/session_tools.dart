@@ -1,0 +1,56 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
+
+/// Local conversation restrictions never expand device permissions.
+class SessionTools {
+  SessionTools(this.id);
+  final String? id;
+  static const prefix = 'localChatTools.';
+  String get _key => '$prefix$id';
+  Set<String> get _flags => id == null
+      ? {}
+      : (Prefs().prefs.getStringList(_key) ?? const <String>[]).toSet();
+  bool get web => _flags.contains('+web') && TavilySettings.load().available;
+  bool get allOff => _flags.contains('-all');
+  List<String> get enabled {
+    final flags = _flags;
+    if (flags.contains('-all')) return [];
+    return Prefs().enabledAiToolIds.where((id) => !flags.contains(id)).toList();
+  }
+
+  Future<void> _flag(String name, bool on) async {
+    if (id == null || id!.isEmpty) throw StateError('Missing conversation id');
+    final flags = _flags;
+    if (on) {
+      flags.add(name);
+    } else {
+      flags.remove(name);
+    }
+    if (flags.isEmpty) {
+      await clear();
+    } else {
+      await Prefs().prefs.setStringList(_key, flags.toList());
+    }
+  }
+
+  Future<void> setWeb(bool on) =>
+      _flag('+web', on && TavilySettings.load().available);
+  Future<void> setAllOff(bool off) => _flag('-all', off);
+  Future<void> setEnabled(String tool, bool on) {
+    if (!Prefs().enabledAiToolIds.contains(tool))
+      throw ArgumentError.value(tool);
+    return _flag(tool, !on);
+  }
+
+  Future<void> clear() async {
+    if (id != null) await Prefs().prefs.remove(_key);
+  }
+
+  static Future<void> clearAll() async {
+    final store = Prefs().prefs;
+    for (final key
+        in store.getKeys().where((k) => k.startsWith(prefix)).toList()) {
+      await store.remove(key);
+    }
+  }
+}

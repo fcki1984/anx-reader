@@ -1,5 +1,8 @@
+import 'package:anx_reader/service/ai/companion_catalog.dart';
+import 'package:anx_reader/widgets/ai/companion_catalog_page.dart';
+import 'package:anx_reader/service/ai/session_tools.dart';
+import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 import 'dart:convert';
-import 'package:anx_reader/service/ai/reading_skill.dart';
 import 'package:anx_reader/service/ai/tools/load_reading_skill.dart';
 import 'package:anx_reader/service/ai/reading_memory.dart';
 import 'package:anx_reader/page/settings_page/tavily_search.dart';
@@ -11,7 +14,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
@@ -22,12 +24,10 @@ import 'package:anx_reader/service/ai/conversation_compaction.dart';
 import 'package:anx_reader/widgets/ai/chat_compaction_dialog.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
-import 'package:anx_reader/models/ai_quick_prompt_chip.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
-import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/conversation_title.dart';
@@ -67,7 +67,6 @@ class AiChatStream extends ConsumerStatefulWidget {
     this.initialImageBytes,
     this.initialQuoteContext,
     this.sendImmediate = false,
-    this.quickPromptChips = const [],
     this.trailing,
     this.onCaptureCurrentPage,
   });
@@ -82,7 +81,6 @@ class AiChatStream extends ConsumerStatefulWidget {
   final Uint8List? initialImageBytes;
   final AiReadingQuoteContext? initialQuoteContext;
   final bool sendImmediate;
-  final List<AiQuickPromptChip> quickPromptChips;
   final List<Widget>? trailing;
   final Future<Uint8List?> Function()? onCaptureCurrentPage;
 
@@ -100,8 +98,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   bool _isNearBottom = true;
   bool _showScrollToBottom = false;
 
-  late List<String> _suggestedPrompts;
-  late List<String> _starterPrompts;
   double _fontSize = 17.0;
   Uint8List? _pendingImageBytes;
   AiReadingQuoteContext? _quoteContext;
@@ -177,44 +173,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     _scrollToBottom(force: true);
   }
 
-  List<Map<String, String>> _getQuickPrompts(BuildContext context) {
-    return [
-      {
-        'label': L10n.of(context).aiQuickPromptExplain,
-        'prompt': L10n.of(context).aiQuickPromptExplainText,
-      },
-      {
-        'label': L10n.of(context).aiQuickPromptOpinion,
-        'prompt': L10n.of(context).aiQuickPromptOpinionText,
-      },
-      {
-        'label': L10n.of(context).aiQuickPromptAnalyze,
-        'prompt': L10n.of(context).aiQuickPromptAnalyzeText,
-      },
-      {
-        'label': L10n.of(context).aiQuickPromptSuggest,
-        'prompt': L10n.of(context).aiQuickPromptSuggestText,
-      },
-    ];
-  }
-
   @override
   void initState() {
     super.initState();
-    _starterPrompts = [
-      L10n.of(navigatorKey.currentContext!).quickPrompt1,
-      L10n.of(navigatorKey.currentContext!).quickPrompt2,
-      L10n.of(navigatorKey.currentContext!).quickPrompt3,
-      L10n.of(navigatorKey.currentContext!).quickPrompt4,
-      L10n.of(navigatorKey.currentContext!).quickPrompt5,
-      L10n.of(navigatorKey.currentContext!).quickPrompt6,
-      L10n.of(navigatorKey.currentContext!).quickPrompt7,
-      L10n.of(navigatorKey.currentContext!).quickPrompt8,
-      L10n.of(navigatorKey.currentContext!).quickPrompt9,
-      L10n.of(navigatorKey.currentContext!).quickPrompt10,
-      L10n.of(navigatorKey.currentContext!).quickPrompt11,
-      L10n.of(navigatorKey.currentContext!).quickPrompt12,
-    ];
     _fontSize = Prefs().aiChatFontSize;
     _quoteContext = (widget.initialQuoteContext != null &&
             !widget.initialQuoteContext!.isEmpty)
@@ -230,7 +191,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         if (mounted) _openConversation();
       });
     }
-    _suggestedPrompts = _pickSuggestedPrompts();
 
     _scrollController.addListener(_onScrollChanged);
 
@@ -319,11 +279,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       if (p.id == id) return p;
     }
     return null;
-  }
-
-  List<String> _pickSuggestedPrompts() {
-    final prompts = List<String>.from(_starterPrompts)..shuffle();
-    return prompts.take(3).toList(growable: false);
   }
 
   bool _scrollScheduled = false;
@@ -520,31 +475,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }));
   }
 
-  void _useQuickPrompt(
-    String prompt, {
-    bool organizeCurrentNotes = false,
-    bool sendImmediately = false,
-    AiScenario scenario = AiScenario.chat,
-  }) {
-    if (organizeCurrentNotes) {
-      _clearMessage();
-      _sendMessage(
-          overrideMessage: prompt,
-          scenario: scenario,
-          organizeCurrentNotes: true);
-      return;
-    }
-    _templateScenario = scenario;
-    final existing = inputController.text.trim();
-    inputController.text = existing.isEmpty ? prompt : '$prompt $existing';
-    inputController.selection = TextSelection.collapsed(
-      offset: inputController.text.length,
-    );
-    if (sendImmediately) {
-      _sendMessage(scenario: scenario);
-    }
-  }
-
   Future<void> _pickImageAttachment() async {
     if (_isStreaming) return;
     try {
@@ -588,7 +518,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     _templateScenario = null;
     _pendingImageBytes = null;
     _quoteContext = null;
-    _suggestedPrompts = _pickSuggestedPrompts();
   }
 
   void _clearMessage() {
@@ -705,12 +634,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         PopupMenuItem(
             value: 'role',
             enabled: !_isStreaming,
-            child: Text(
-                '${l.aiPersonaLabel} · ${Prefs().aiReadingPersona.label(l)}')),
-        PopupMenuItem(
-            value: 'prompts',
-            enabled: !_isStreaming,
-            child: Text(l.tryAQuickPrompt)),
+            child:
+                Text('${l.aiPersonaLabel} · ${CompanionCatalog.roleLabel(l)}')),
         PopupMenuItem(
           enabled: false,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -772,78 +697,67 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                   revision == chat.revision &&
                   identical(_activeHistory, entry)));
     } else if (action == 'role') {
-      final persona = await showDialog<AiReadingPersona>(
-          context: context,
-          builder: (ctx) =>
-              SimpleDialog(title: Text(l.aiPersonaLabel), children: [
-                for (final p in AiReadingPersona.values)
-                  ListTile(
-                      leading: Icon(p.icon),
-                      title: Text(p.label(l)),
-                      trailing: p == Prefs().aiReadingPersona
-                          ? const Icon(Icons.check)
-                          : null,
-                      onTap: () => Navigator.pop(ctx, p)),
-              ]));
-      if (mounted && persona != null)
-        setState(() => Prefs().aiReadingPersona = persona);
+      await Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+              builder: (_) => const CompanionCatalogPage(skills: false)));
+      if (mounted) setState(() {});
     } else if (action == 'tools') {
-      await showDialog<void>(
-          context: context,
-          builder: (ctx) =>
-              SimpleDialog(title: Text(l.settingsAiTools), children: [
-                ListTile(
-                  leading: const Icon(Icons.public),
-                  title: Text(l.tavilyTitle),
-                  onTap: () => Navigator.push(
-                      ctx,
-                      MaterialPageRoute<void>(
-                          builder: (_) => const TavilySearchPage())),
-                ),
-                for (final def in AiToolRegistry.definitions)
-                  StatefulBuilder(
-                      builder: (_, update) => SwitchListTile(
-                          value: Prefs().enabledAiToolIds.contains(def.id),
-                          title: Text(def.displayName(l)),
-                          subtitle: Text(def.description(l)),
-                          onChanged: (v) {
-                            final enabled = Prefs().enabledAiToolIds.toSet();
-                            if (v) {
-                              enabled.add(def.id);
-                            } else {
-                              enabled.remove(def.id);
-                            }
-                            Prefs().enabledAiToolIds = enabled.toList();
-                            update(() {});
-                          }))
-              ]));
-    } else if (action == 'prompts') {
-      final choice = await showDialog<AiQuickPromptChip>(
-          context: context,
-          builder: (ctx) =>
-              SimpleDialog(title: Text(l.tryAQuickPrompt), children: [
-                for (final prompt in _getQuickPrompts(context))
-                  SimpleDialogOption(
-                      onPressed: () => Navigator.pop(
-                          ctx,
-                          AiQuickPromptChip(
-                              icon: Icons.chat_outlined,
-                              label: prompt['label']!,
-                              prompt: prompt['prompt']!)),
-                      child: Text(prompt['label']!)),
-                for (final chip in widget.quickPromptChips)
-                  ListTile(
-                      leading: Icon(chip.icon),
-                      title: Text(chip.label),
-                      onTap: () => Navigator.pop(ctx, chip)),
-              ]));
-      if (mounted && choice != null) {
-        setState(() {});
-        _useQuickPrompt(choice.prompt,
-            scenario: choice.scenario,
-            organizeCurrentNotes: choice.organizeCurrentNotes);
-      }
+      await _showTools();
     }
+  }
+
+  Future<void> _showTools() async {
+    final chat = ref.read(aiChatProvider.notifier);
+    final settings = SessionTools(chat.ensureSessionId());
+    final l = L10n.of(context);
+    final allowed = Prefs().enabledAiToolIds.toSet();
+    await showDialog<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+            builder: (ctx, refresh) => SimpleDialog(
+                  title: Text(l.chatTurnTools),
+                  children: [
+                    Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: Text(l.chatLocalToolsHint,
+                            style: Theme.of(ctx).textTheme.bodyMedium)),
+                    SwitchListTile(
+                        key: const ValueKey('chat-all-tools'),
+                        title: Text(l.chatUseTools),
+                        value: !settings.allOff,
+                        onChanged: (v) async {
+                          await settings.setAllOff(!v);
+                          if (ctx.mounted) refresh(() {});
+                        }),
+                    const Divider(),
+                    for (final def in AiToolRegistry.definitions)
+                      if (allowed.contains(def.id))
+                        SwitchListTile(
+                            value: settings.enabled.contains(def.id),
+                            title: Text(def.displayName(l)),
+                            subtitle: Text(def.description(l)),
+                            onChanged: settings.allOff
+                                ? null
+                                : (v) async {
+                                    await settings.setEnabled(def.id, v);
+                                    if (ctx.mounted) refresh(() {});
+                                  }),
+                  ],
+                )));
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _toggleWeb() async {
+    if (!TavilySettings.load().available) {
+      await Navigator.push(context,
+          MaterialPageRoute<void>(builder: (_) => const TavilySearchPage()));
+    } else {
+      final settings =
+          SessionTools(ref.read(aiChatProvider.notifier).ensureSessionId());
+      await settings.setWeb(!settings.web);
+    }
+    if (mounted) setState(() {});
   }
 
   ChatMessage? _getLastAssistantMessage() {
@@ -949,6 +863,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final chat = ref.read(aiChatProvider.notifier);
     final sessionRoute = chat.sessionRoute;
     final sending = chat.sendingRoute;
+    final turnTools = SessionTools(chat.currentSessionId);
     final scenario = chat.scenarioFor(
       _templateScenario ?? AiScenario.chat,
       hasImage:
@@ -1109,6 +1024,15 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                     onPressed: _isStreaming ? null : _captureCurrentPdfPage,
                   ),
                 IconButton(
+                    key: const ValueKey('chat-web-search'),
+                    tooltip: turnTools.web ? l10n.chatWebOn : l10n.chatWebOff,
+                    isSelected: turnTools.web,
+                    visualDensity: VisualDensity.compact,
+                    selectedIcon: Icon(Icons.public,
+                        color: Theme.of(context).colorScheme.primary),
+                    icon: const Icon(Icons.public_off_outlined, size: 20),
+                    onPressed: _isStreaming ? null : _toggleWeb),
+                IconButton(
                   icon: Icon(_isStreaming ? Icons.stop : Icons.send, size: 18),
                   onPressed: _isStreaming ? _cancelStreaming : _sendMessage,
                 ),
@@ -1118,99 +1042,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         ),
       ),
     );
-
-    Widget buildEmptyState() {
-      if (widget.readerBook != null) return const SizedBox.shrink();
-      final theme = Theme.of(context);
-
-      Widget buildQuickChipColumn() {
-        if (widget.quickPromptChips.isEmpty) {
-          return const SizedBox.shrink();
-        }
-
-        final chips = <Widget>[];
-        for (var i = 0; i < widget.quickPromptChips.length; i++) {
-          final chip = widget.quickPromptChips[i];
-          if (chip.organizeCurrentNotes &&
-              !ref.watch(currentReadingProvider).isReading) continue;
-          chips.add(
-            Padding(
-              padding: EdgeInsets.only(top: i == 0 ? 0 : 8.0),
-              child: GestureDetector(
-                onLongPress: () => _useQuickPrompt(chip.prompt,
-                    organizeCurrentNotes: chip.organizeCurrentNotes,
-                    sendImmediately: true,
-                    scenario: chip.scenario),
-                child: ActionChip(
-                  avatar: Icon(chip.icon, size: 18),
-                  label: Text(chip.label),
-                  onPressed: () => _useQuickPrompt(chip.prompt,
-                      organizeCurrentNotes: chip.organizeCurrentNotes,
-                      sendImmediately: true,
-                      scenario: chip.scenario),
-                ),
-              ),
-            ),
-          );
-        }
-
-        return Positioned(
-          right: 16,
-          bottom: 16,
-          child: SizedBox(
-            height: MediaQuery.of(context).size.height * 0.34,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: chips,
-              ),
-            ),
-          ),
-        );
-      }
-
-      return Stack(
-        children: [
-          if (widget.quickPromptChips.isEmpty)
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      l10n.tryAQuickPrompt,
-                      style: theme.textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _suggestedPrompts
-                          .map(
-                            (prompt) => GestureDetector(
-                              onLongPress: () => _useQuickPrompt(
-                                prompt,
-                                sendImmediately: true,
-                              ),
-                              child: ActionChip(
-                                label: Text(prompt),
-                                onPressed: () => _useQuickPrompt(prompt),
-                              ),
-                            ),
-                          )
-                          .toList(growable: false),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          buildQuickChipColumn(),
-        ],
-      );
-    }
 
     if (_opening) return const Center(child: CircularProgressIndicator());
     final sessionId = chat.currentSessionId;
@@ -1227,30 +1058,27 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       backgroundColor: Colors.transparent,
       appBar: AppBar(
         automaticallyImplyLeading: false,
-        leading: widget.showBackButton ? const BackButton() : null,
-        titleSpacing: 4,
-        title: TextButton.icon(
-          icon: const Icon(Icons.forum_outlined, size: 20),
-          label: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _scopeBookId == null ? l10n.aiHistoryChats : l10n.aiChat,
-                overflow: TextOverflow.ellipsis,
-                maxLines: 1,
-              ),
-              if (topic.isNotEmpty)
-                Text(
-                  topic,
-                  overflow: TextOverflow.ellipsis,
-                  maxLines: 1,
-                  style: Theme.of(context).textTheme.labelSmall,
-                ),
-            ],
-          ),
-          onPressed: () => _scaffoldKey.currentState?.openDrawer(),
-        ),
+        centerTitle: true,
+        leadingWidth: widget.showBackButton ? 96 : 48,
+        leading: Row(children: [
+          if (widget.showBackButton) const BackButton(),
+          IconButton(
+              tooltip: l10n.aiHistoryChats,
+              icon: const Icon(Icons.forum_outlined, size: 21),
+              onPressed: () => _scaffoldKey.currentState?.openDrawer()),
+        ]),
+        titleSpacing: 0,
+        title: InkWell(
+            onTap: () => _scaffoldKey.currentState?.openDrawer(),
+            child: Text(
+              topic.isNotEmpty
+                  ? topic
+                  : (_scopeBookId == null ? l10n.aiHistoryChats : l10n.aiChat),
+              overflow: TextOverflow.ellipsis,
+              maxLines: 1,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleMedium,
+            )),
         actions: [
           IconButton(
             icon: const Icon(Icons.edit_document),
@@ -1293,7 +1121,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                       chatState.when(
                         data: (messages) {
                           if (messages.isEmpty) {
-                            return buildEmptyState();
+                            return const SizedBox.shrink();
                           }
 
                           return _buildMessageList(messages);
@@ -1884,19 +1712,16 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     if (step.name == LoadReadingSkill.id && step.status == 'success') {
       try {
         final raw = jsonDecode(step.input ?? '');
-        if (raw case {'genre': String genre}) {
-          final skill =
-              ReadingSkill.values.where((s) => s.name == genre).firstOrNull;
-          if (skill != null)
-            return Row(children: [
-              Icon(Icons.auto_stories_outlined,
-                  size: 16, color: Theme.of(context).colorScheme.primary),
-              const SizedBox(width: 6),
-              Flexible(
-                  child: Text(
-                      '${L10n.of(context).aiSkills} · ${skill.label(L10n.of(context))}',
-                      style: Theme.of(context).textTheme.labelMedium))
-            ]);
+        if (raw case {'skill': String skill}) {
+          return Row(children: [
+            Icon(Icons.auto_stories_outlined,
+                size: 16, color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 6),
+            Flexible(
+                child: Text(
+                    '${L10n.of(context).aiSkills} · ${CompanionCatalog.skillLabel(skill, L10n.of(context))}',
+                    style: Theme.of(context).textTheme.labelMedium))
+          ]);
         }
       } on FormatException {
         /* A partial event still has the standard status tile. */

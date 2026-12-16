@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/enums/ai_prompts.dart';
 import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
@@ -30,7 +29,8 @@ String translationProfile(
       target?.protocol.name,
       target?.model,
       target?.reasoningEffort.name,
-      prefs.getAiPrompt(AiPrompts.fullTextTranslate),
+      'translation-template-v1',
+      prefs.translationRequirements,
       if (bookKey != null) prefs.bookGlossary(bookKey, to),
     ] else ...[
       config?['api_url'],

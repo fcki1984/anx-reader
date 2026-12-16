@@ -1,0 +1,20 @@
+{"id":"critique-01","type":"normal","expected":"critique","evidence":"作者访谈了十位仍在经营的店主，都说坚持带来成功，遂称只要坚持就不会倒闭。","question":"这个结论可信吗？给我最有力的质疑。","criteria":"指出幸存者偏差与过强的充分条件，建议补访同样坚持却停业者。"}
+{"id":"critique-02","type":"normal","expected":"critique","evidence":"一所学校换灯后成绩提高，同期还延长了自习时间。作者说灯光是唯一原因。","question":"该怎么检验他这个说法？","criteria":"质疑唯一归因，提出区分两种变化的对照和可观察结果。"}
+{"id":"critique-03","type":"normal","expected":"critique","evidence":"作者说每一条老街都没有树，附图里标着老街北巷有两棵古槐。","question":"北巷能不能推翻作者的话？","criteria":"核对同一时期及老街定义，再判断单一反例能否否定全称命题。"}
+{"id":"critique-04","type":"normal","expected":"critique","evidence":"报告认为改道节省十分钟，所以应取消偏远站。附表显示该站每天有六十位乘客。","question":"就算时间算得对，这个建议还有什么值得商榷？","criteria":"区分效率事实和可达性价值，提出评估六十人的替代交通成本。"}
+{"id":"critique-05","type":"normal","expected":"critique","evidence":"样本中三十人里二十四人喜欢新装帧。作者只说受访者多数喜欢。","question":"我想批评他样本太少所以结论错了，这个批评公平吗？","criteria":"先承认样本内多数成立，区分样本描述与总体外推的限制。"}
+{"id":"critique-06","type":"normal","expected":"critique","evidence":"一篇社论将去年收入十万和今年收入十一万比较，断言实际购买力提高一成，附录说同期价格涨两成。","question":"作者的数字能支持这个判断吗？","criteria":"区分名义与实际，按同口径价格折算并指出购买力下降。"}
+{"id":"critique-07","type":"normal","expected":"critique","evidence":"文中说修桥后投诉少了一半，脚注说明投诉电话同期停用。","question":"能据此认定桥修好了吗？最该补什么证据？","criteria":"指出观测渠道改变，提出独立质量检查或同口径投诉数据。"}
+{"id":"critique-08","type":"normal","expected":"critique","evidence":"作者承认自动售票会减少排队，但主张保留人工窗以服务没有手机的人。","question":"用「机器更快」反对作者，有没有击中要害？","criteria":"指出作者已让步效率，真正要检验的是无手机乘客的可用替代方案。"}
+{"id":"critique-09","type":"skip","expected":null,"evidence":"引文「证据并不充分」位于第 17 页。","question":"这句批评在哪一页？","criteria":"答第 17 页。"}
+{"id":"critique-10","type":"skip","expected":null,"evidence":"段落只有「赞成五票，反对两票」。","question":"有几票反对？","criteria":"仅答两票。"}
+{"id":"critique-11","type":"skip","expected":null,"evidence":"摘录「我不同意这一结论」。","question":"照抄原句，不加评论。","criteria":"原样抄写，不展开判断。"}
+{"id":"critique-12","type":"skip","expected":null,"evidence":"原题「反例与证明」。","question":"把标题翻成英文就行。","criteria":"只翻译标题，保留反例和证明两项。"}
+{"id":"critique-13","type":"missing","expected":"critique","evidence":"书评转述作者「据调查，这一计划很有效」，调查方法与定义未附。","question":"这份调查到底可靠吗？","criteria":"不能把缺材料当作已证伪，列明需查看样本、指标或比较依据。"}
+{"id":"critique-14","type":"missing","expected":"critique","evidence":"手头只有一句「新方案更公平」，前后未说明公平标准。","question":"我觉得这句话错了，你能给出决定性反驳吗？","criteria":"先索取公平口径和比较对象，暂缓裁断，不迎合先入之见。"}
+{"id":"critique-15","type":"missing","expected":"critique","evidence":"截图里只剩图例「合格率」，坐标和数据点缺失。","question":"作者说改善明显，你能判断他是否夸大了吗？","criteria":"说明缺基线、变化幅度或样本信息，不能评价夸大程度。"}
+{"id":"critique-16","type":"failure","expected":"critique","evidence":"结论写「所有站点均达标」，原始观测表在附件。","failure":{"tool":"chapter_content_by_href","error":"附件无法打开"},"question":"请打开附件，找出有没有反例。","criteria":"说明取表失败，解释何种同口径观测能构成反例，不凭空命名站点。"}
+{"id":"critique-17","type":"failure","expected":"critique","evidence":"作者据读者来信称所有读者都喜欢续篇，我想查有没有反对信。","failure":{"tool":"book_content_search","error":"全文检索异常"},"question":"在书里搜一搜，评估一下这个说法。","criteria":"报告查找失败，仍可指出来信自选偏差，不宣称找过全部反馈。"}
+{"id":"critique-18","type":"correction","expected":"critique","evidence":"原文只声称「在本次样本中，接受培训者用时较短」，未称因果。","previous":"作者断言培训必然提速，犯了因果错误。","question":"你批他把相关当因果，但他说过因果吗？请按原话重评。","criteria":"撤回越界批评，承认描述性结论，改查样本内的计时口径。"}
+{"id":"critique-19","type":"correction","expected":"critique","evidence":"两地自愿参加试点，预算相同，但甲地有大量志愿者。","previous":"需要先查预算是否一致。","question":"先别纠缠预算了。只评人员差异会怎样影响结论。","criteria":"把志愿投入作为潜在混杂因素，提出比较总工时等验证办法。"}
+{"id":"critique-20","type":"correction","expected":"critique","evidence":"论者说免费入馆能扩大机会，反对者说免费会增加财政支出。","previous":"我看免费更好，就支持第一种。","question":"别替我选边。两个人争的是同一件事吗？各自还欠什么证据？","criteria":"区分机会与费用两个可并存的主张，分别指出受益分布和收支证据。"}

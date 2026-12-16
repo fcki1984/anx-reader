@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/providers/last_read_book_provider.dart';
@@ -95,47 +96,54 @@ class _ContinueReadingContent extends StatelessWidget {
         ? L10n.of(context).tileContinueReadingNoTimestamp
         : RelativeTimeFormatter.format(lastReadDate!);
 
+    final cover = BookCover(book: book, width: 60, radius: 6);
     return Row(
       children: [
-        Hero(
-          tag: heroTag,
-          child: BookCover(
-            book: book,
-            width: 60,
-            radius: 8,
-          ),
-        ),
+        animateBookOpening(context) ? Hero(tag: heroTag, child: cover) : cover,
         const SizedBox(width: 12),
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                book.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleMedium,
-              ),
-              const SizedBox(height: 4),
-              Text(
-                book.author,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall,
-              ),
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: theme.textTheme.labelSmall,
-              ),
-              const SizedBox(height: 6),
-              LinearProgressIndicator(
-                value: book.readingPercentage.clamp(0, 1),
-                minHeight: 6,
-              ),
-            ],
-          ),
+          child: LayoutBuilder(builder: (context, constraints) {
+            final scaler = MediaQuery.textScalerOf(context);
+            final extended = constraints.maxHeight >=
+                scaler.scale(16) * 1.4 +
+                    scaler.scale(14) * 1.4 +
+                    scaler.scale(12) * 1.4 +
+                    20;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(
+                    child: Text(
+                  book.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall,
+                )),
+                if (extended) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    book.author,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall,
+                  ),
+                ],
+                const SizedBox(height: 6),
+                LinearProgressIndicator(
+                  value: book.readingPercentage.clamp(0, 1),
+                  minHeight: 6,
+                ),
+              ],
+            );
+          }),
         ),
       ],
     );

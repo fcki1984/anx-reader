@@ -1,11 +1,14 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/chapter_split_presets.dart';
 import 'package:anx_reader/models/toc_item.dart';
+import 'package:anx_reader/service/ai/tools/chapter_rule_tool.dart';
 import 'package:anx_reader/service/book_player/epub_outline.dart';
+import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/webView/epub_webview_controller.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/epub_outline_page.dart';
 import 'package:flutter/material.dart';
@@ -20,6 +23,22 @@ class _Web implements EpubWebViewController {
   Future<EpubJavaScriptResult> callAsyncJavaScript(
       {required String functionBody}) async {
     scripts.add(functionBody);
+    if (functionBody.contains('getChapterContentByHref')) {
+      return EpubJavaScriptResult(value: 'Sample text for chapter');
+    }
+    if (functionBody.contains('"supplement":true')) {
+      return EpubJavaScriptResult(
+          value: jsonEncode([
+        for (final (i, label) in ['Book A', 'First', 'Book B', 'First'].indexed)
+          {
+            'href': i.isEven ? 'book$i.xhtml' : 'epubcfi(/6/${2 * i}!/4/2/1:0)',
+            if (i.isEven) 'position': 'epubcfi(/6/${2 * (i + 1)}!/4)',
+            'label': label,
+            'fraction': i / 4,
+            'rank': i.isEven ? 1 : 101,
+          },
+      ]));
+    }
     const labels = ['第一卷', '第一章', '第一节', '第二节', '第二章', '第二卷'];
     return EpubJavaScriptResult(
         value: jsonEncode([
@@ -40,6 +59,10 @@ class _Web implements EpubWebViewController {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    await L10n.delegate.load(const Locale('en'));
+    await L10n.delegate.load(const Locale('zh', 'CN'));
+  });
   test(
       'chapter lookup uses the active outline and keeps children within a volume',
       () {
@@ -150,13 +173,149 @@ void main() {
     expect((await EpubOutline.open(book, original, web)).items, same(original));
   });
 
+  test(
+      'supplement keeps publisher links, position lookup, and a recoverable cache',
+      () async {
+    final cache = await Directory.systemTemp.createTemp('outline');
+    testCacheDirOverride = cache;
+    addTearDown(() async {
+      testCacheDirOverride = null;
+      await cache.delete(recursive: true);
+    });
+    final revision = book.copyWith(md5: 'abc');
+    final outline = await EpubOutline.original(original)
+        .preview(web, EpubOutlineSource.supplement, null);
+    expect(outline.items.map((e) => e.label), ['Book A', 'Book B']);
+    expect(outline.items.last.subitems.single.label, 'First');
+    expect(outline.at('epubcfi(/6/6!/4/1:1)')?.href, 'book2.xhtml');
+    expect(outline.at('epubcfi(/6/6!/4/2/1:2)', offset: -1)?.label, 'Book B');
+    await outline.apply(revision);
+    final reopened = await EpubOutline.open(revision, original, web);
+    expect(reopened.source, EpubOutlineSource.supplement);
+    expect(web.scripts, hasLength(1));
+    expect(
+        (await EpubOutline.open(revision.copyWith(md5: 'def'), original, web))
+            .items,
+        same(original));
+    final file = cache.listSync(recursive: true).whereType<File>().single;
+    await file.writeAsString('corrupt json');
+    expect((await EpubOutline.open(revision, original, web)).source,
+        EpubOutlineSource.supplement);
+    expect(web.scripts, hasLength(2));
+    await EpubOutline.original(original).apply(revision);
+    expect((await EpubOutline.open(revision, original, web)).items,
+        same(original));
+  });
+
+  testWidgets(
+      'chat rule operations require review and cannot overwrite built-ins',
+      (tester) async {
+    late BuildContext context;
+    var active = EpubOutline.original(original);
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      supportedLocales: L10n.supportedLocales,
+      localizationsDelegates: L10n.localizationsDelegates,
+      home: Builder(builder: (ctx) {
+        context = ctx;
+        return const Scaffold();
+      }),
+    ));
+    await tester.pumpAndSettle();
+    final tool = ChapterRuleTool(
+        () => (book: book, outline: active, web: web, context: context));
+    Future<Map<String, dynamic>> run(
+        Map<String, dynamic> input, String verb) async {
+      final result = tool.run(input);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, verb));
+      await tester.pumpAndSettle();
+      return result;
+    }
+
+    final l = L10n.of(context);
+    expect((await tool.run({'action': 'analyze'}))['headingCount'], 6);
+    await expectLater(
+        tool.run({'action': 'delete', 'id': 'default_chapter_rule'}),
+        throwsFormatException);
+    final draft = {
+      'action': 'create',
+      'pattern': '^Chapter',
+      'name': 'Example'
+    };
+    expect((await run(draft, l.commonCancel))['cancelled'], true);
+    expect(Prefs().chapterSplitCustomRules, isEmpty);
+    final id = (await run(draft, l.commonSave))['id'];
+    expect(Prefs().chapterSplitCustomRules.single.id, id);
+    expect((await EpubOutline.open(book, original, web)).items, same(original));
+    await run({'action': 'update', 'id': id, 'pattern': '^Part'}, l.commonSave);
+    expect(Prefs().chapterSplitCustomRules.single.pattern, '^Part');
+    await run({'action': 'apply', 'id': id}, l.commonApply);
+    active = await EpubOutline.open(book, original, web);
+    expect(active.rule?.id, id);
+    await run({'action': 'delete', 'id': id}, l.commonDelete);
+    expect(Prefs().chapterSplitCustomRules, isEmpty);
+    expect((await EpubOutline.open(book, original, web)).items, same(original));
+  });
+
+  testWidgets(
+      'edit and delete the applied rule in the book without replacing the global default',
+      (tester) async {
+    final custom = getDefaultChapterSplitRule().copyWith(
+      id: 'custom_demo',
+      name: 'Demo',
+      pattern: '^Chapter',
+      isBuiltin: false,
+    );
+    Prefs().saveCustomChapterSplitRule(custom);
+    final selected = await EpubOutline.original(original)
+        .preview(web, EpubOutlineSource.rule, custom);
+    await selected.apply(book);
+    await tester.binding.setSurfaceSize(const Size(320, 620));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: L10n.supportedLocales,
+      localizationsDelegates: L10n.localizationsDelegates,
+      home: Scaffold(
+          body: Builder(
+              builder: (context) => TextButton(
+                  onPressed: () =>
+                      showEpubOutline(context, book, selected, web),
+                  child: const Text('Open')))),
+    ));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Open'));
+    await tap(find.byIcon(Icons.edit_outlined));
+    expect(find.text('让 AI 修正规则'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'Edited');
+    await tap(find.text('保存'));
+    expect(Prefs().chapterSplitCustomRules.single.name, 'Edited');
+    expect((await EpubOutline.open(book, original, web)).rule?.name, 'Demo');
+    await tap(find.byIcon(Icons.delete_outline));
+    await tap(find.text('取消'));
+    expect(Prefs().chapterSplitCustomRules, hasLength(1));
+    await tap(find.byIcon(Icons.delete_outline));
+    await tap(find.widgetWithText(TextButton, '删除'));
+    expect(Prefs().chapterSplitCustomRules, isEmpty);
+    expect(Prefs().activeChapterSplitRule.id, kDefaultChapterSplitRuleId);
+    expect((await EpubOutline.open(book, original, web)).items, same(original));
+    expect(find.text('Original'), findsOneWidget);
+  });
+
   testWidgets(
       'a small phone can preview ordinary paragraphs then apply to just this book',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 620));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(MaterialApp(
-      locale: const Locale('zh'),
+      locale: const Locale('zh', 'CN'),
       supportedLocales: L10n.supportedLocales,
       localizationsDelegates: L10n.localizationsDelegates,
       home: Scaffold(
@@ -175,6 +334,13 @@ void main() {
     expect(find.text('第一卷'), findsOneWidget);
     expect(find.text('第一章'), findsOneWidget);
     expect((await EpubOutline.open(book, original, web)).items, same(original));
+    await tester.ensureVisible(find.text('第一章'));
+    await tester.tap(find.text('第一章'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sample text for chapter'), findsOneWidget);
+    expect(web.scripts.last, contains('nextHref'));
+    Navigator.of(tester.element(find.byType(AlertDialog))).pop();
+    await tester.pumpAndSettle();
     await tester.tap(find.text('应用'));
     await tester.pumpAndSettle();
     expect((await EpubOutline.open(book, original, web)).source,

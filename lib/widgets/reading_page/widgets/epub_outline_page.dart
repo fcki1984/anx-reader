@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
@@ -36,6 +38,7 @@ class _OutlineState extends State<_OutlinePage> {
   late ChapterSplitRule _rule =
       widget.outline.rule ?? Prefs().activeChapterSplitRule;
   late final _original = _flatten(widget.outline.original).toList();
+  late EpubOutline _applied = widget.outline;
   bool _saving = false;
   bool _failed = false;
   int _revision = 0;
@@ -70,12 +73,128 @@ class _OutlineState extends State<_OutlinePage> {
     }
   }
 
-  Future<void> _addRule() async {
-    final rule = await Navigator.of(context).push<ChapterSplitRule>(
-        MaterialPageRoute(builder: (_) => const ChapterSplitRuleEditorPage()));
+  Future<void> _editRule([ChapterSplitRule? existing]) async {
+    final rule =
+        await Navigator.of(context).push<ChapterSplitRule>(MaterialPageRoute(
+            builder: (_) => ChapterSplitRuleEditorPage(
+                  rule: existing,
+                  preview: _previewDraft,
+                )));
     if (rule == null || !mounted) return;
     Prefs().saveCustomChapterSplitRule(rule);
     await _select(EpubOutlineSource.rule, rule: rule);
+  }
+
+  Future<void> _deleteRule() async {
+    final l = L10n.of(context);
+    final restore = _applied.rule?.id == _rule.id;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l.deleteCustomRule),
+        content: Text(
+            restore ? l.epubOutlineRestoreDelete : l.removeRule(_rule.name)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(l.commonCancel)),
+          TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(l.commonDelete)),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _saving = true);
+    try {
+      if (restore) {
+        final native = EpubOutline.original(widget.outline.original);
+        await native.apply(widget.book);
+        _applied = native;
+      }
+      Prefs().deleteCustomChapterSplitRule(_rule.id);
+      if (!mounted) return;
+      ++_revision;
+      setState(() {
+        _rule = _applied.rule ?? Prefs().activeChapterSplitRule;
+        _source = _applied.source;
+        _preview = _applied;
+        _failed = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(l.txtOutlineError)));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _previewDraft(
+      BuildContext context, ChapterSplitRule rule) async {
+    final outline =
+        await widget.outline.preview(widget.web, EpubOutlineSource.rule, rule);
+    if (!context.mounted) return;
+    final l = L10n.of(context);
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (context) => Scaffold(
+        appBar: AppBar(
+            title: Text('${l.txtOutlinePreview} · ${outline.flat.length}')),
+        body: outline.flat.isEmpty
+            ? Center(child: Text(l.epubOutlineEmpty))
+            : ListView.builder(
+                itemCount: outline.flat.length,
+                itemBuilder: (_, index) =>
+                    _previewRow(context, outline, outline.flat[index])),
+      ),
+    ));
+  }
+
+  Widget _previewRow(BuildContext context, EpubOutline outline, TocItem item) {
+    final l = L10n.of(context);
+    return ListTile(
+      contentPadding: EdgeInsetsDirectional.only(
+          start: 16.0 * (item.level - 1).clamp(0, 6), end: 8),
+      title: Text(item.label,
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+          style: item.subitems.isEmpty
+              ? null
+              : Theme.of(context).textTheme.titleMedium),
+      trailing: Tooltip(
+          message: l.epubOutlinePreviewChapter,
+          child: const Icon(Icons.preview_outlined)),
+      onTap: () async {
+        final options = jsonEncode({
+          'maxChars': 800,
+          'nextHref': nextChapterHref(outline.items, item.href)
+        });
+        String text;
+        try {
+          final result = await widget.web.callAsyncJavaScript(
+              functionBody:
+                  'return await getChapterContentByHref(${jsonEncode(item.href)}, $options);');
+          text = (result.value as String?)?.trim() ?? '';
+        } catch (_) {
+          text = l.txtOutlineError;
+        }
+        if (!context.mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(item.label),
+            scrollable: true,
+            content: Text(text.isEmpty ? l.epubOutlineNoText : text),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(l.commonOk))
+            ],
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -88,8 +207,13 @@ class _OutlineState extends State<_OutlinePage> {
         !_saving && _preview != null && (native || entries.isNotEmpty);
     final rules = {
       for (final item in Prefs().allChapterSplitRules) item.id: item,
-      _rule.id: _rule,
     };
+    // A book retains its applied copy even after a shared rule is revised.
+    // Keep the new version selectable without applying it on open.
+    final selectedId = rules[_rule.id]?.toJson() == _rule.toJson()
+        ? _rule.id
+        : 'applied:${_rule.id}';
+    rules[selectedId] = _rule;
     return Scaffold(
       appBar: AppBar(
         title: Text(l.epubOutline),
@@ -104,17 +228,7 @@ class _OutlineState extends State<_OutlinePage> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           itemBuilder: (_, index) {
             if (index > 0) {
-              final item = entries[index - 1];
-              return ListTile(
-                contentPadding: EdgeInsetsDirectional.only(
-                    start: 16.0 * (item.level - 1).clamp(0, 6)),
-                title: Text(item.label,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: item.subitems.isEmpty
-                        ? null
-                        : theme.textTheme.titleMedium),
-              );
+              return _previewRow(context, _preview!, entries[index - 1]);
             }
             return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -128,26 +242,36 @@ class _OutlineState extends State<_OutlinePage> {
                   const SizedBox(height: 12),
                   Wrap(spacing: 8, children: [
                     for (final source in EpubOutlineSource.values)
-                      ChoiceChip(
-                          label: Text(switch (source) {
-                            EpubOutlineSource.original => l.epubOutlineOriginal,
-                            EpubOutlineSource.headings => l.epubOutlineHeadings,
-                            EpubOutlineSource.rule => l.epubOutlineRule,
-                          }),
-                          selected: source == _source,
-                          onSelected: _saving ? null : (_) => _select(source)),
+                      if (source != EpubOutlineSource.supplement ||
+                          _original.isNotEmpty)
+                        ChoiceChip(
+                            label: Text(switch (source) {
+                              EpubOutlineSource.original =>
+                                l.epubOutlineOriginal,
+                              EpubOutlineSource.headings =>
+                                l.epubOutlineHeadings,
+                              EpubOutlineSource.supplement =>
+                                l.epubOutlineSupplement,
+                              EpubOutlineSource.rule => l.epubOutlineRule,
+                            }),
+                            selected: source == _source,
+                            onSelected:
+                                _saving ? null : (_) => _select(source)),
                   ]),
                   if (_source == EpubOutlineSource.rule)
                     Row(children: [
                       Expanded(
                           child: DropdownButton<String>(
                         isExpanded: true,
-                        value: _rule.id,
+                        value: selectedId,
                         items: [
-                          for (final rule in rules.values)
+                          for (final entry in rules.entries)
                             DropdownMenuItem(
-                                value: rule.id,
-                                child: Text(chapterRuleName(l, rule),
+                                value: entry.key,
+                                child: Text(
+                                    entry.key == entry.value.id
+                                        ? chapterRuleName(l, entry.value)
+                                        : '${chapterRuleName(l, entry.value)} · ${l.currentlyInUse}',
                                     overflow: TextOverflow.ellipsis)),
                         ],
                         onChanged: _saving
@@ -155,9 +279,21 @@ class _OutlineState extends State<_OutlinePage> {
                             : (id) => _select(_source, rule: rules[id]),
                       )),
                       IconButton(
-                          onPressed: _saving ? null : _addRule,
+                          onPressed: _saving ? null : () => _editRule(),
                           tooltip: l.addCustomRule,
                           icon: const Icon(Icons.add)),
+                      if (!_rule.isBuiltin) ...[
+                        IconButton(
+                            onPressed: _saving
+                                ? null
+                                : () => _editRule(rules[_rule.id] ?? _rule),
+                            tooltip: l.commonEdit,
+                            icon: const Icon(Icons.edit_outlined)),
+                        IconButton(
+                            onPressed: _saving ? null : _deleteRule,
+                            tooltip: l.commonDelete,
+                            icon: const Icon(Icons.delete_outline)),
+                      ],
                     ]),
                   const Divider(height: 28),
                   Text(

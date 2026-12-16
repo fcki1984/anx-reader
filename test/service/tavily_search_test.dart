@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/session_tools.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -37,7 +38,9 @@ void main() {
             url: 'https://proxy.example.net',
             apiKey: 'local-key')
         .save();
-    expect(AiToolRegistry.buildTools(context, []).single.name, 'web_search');
+    expect(AiToolRegistry.buildTools(context, []), isEmpty);
+    expect(AiToolRegistry.buildTools(context, [], allowWeb: true).single.name,
+        'web_search');
     final backup = await Prefs().buildPrefsBackupMap();
     expect(backup.containsKey('localTavily'), isFalse);
     await Prefs().applyPrefsBackupMap({
@@ -208,15 +211,17 @@ void main() {
     await TavilySettings(
             enabled: true, url: '$host/private-service', apiKey: 'search-key')
         .save();
-    final pipeline = LangchainAiRegistry(_Ref()).resolveByProtocol(
-        AiProtocol.responses,
-        LangchainAiConfig(
-          identifier: 'local',
-          model: 'test',
-          apiKey: 'model-key',
-          baseUrl: '$host/v1',
-        ),
-        useAgent: true);
+    await SessionTools('web').setWeb(true);
+    final pipeline =
+        LangchainAiRegistry(_Ref(), sessionId: 'web').resolveByProtocol(
+            AiProtocol.responses,
+            LangchainAiConfig(
+              identifier: 'local',
+              model: 'test',
+              apiKey: 'model-key',
+              baseUrl: '$host/v1',
+            ),
+            useAgent: true);
     final result = await CancelableLangchainRunner()
         .streamAgent(
           model: pipeline.model,

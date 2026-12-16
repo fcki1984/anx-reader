@@ -8,6 +8,7 @@ import { View } from '../assets/foliate-js/src/view.js'
 import { readChapter, scanEpubOutline } from '../assets/foliate-js/src/epub-outline.js'
 const check = (v, msg) => { if (!v) throw new Error(msg) }
 try {
+  if (!new URLSearchParams(location.search).has('style')) history.replaceState(null, '', '?style=%7B%7D')
   const xhtml = body => '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>demo</title></head><body>' + body + '</body></html>'
   const resources = {
     'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
@@ -43,6 +44,30 @@ try {
     const target = anchor(await book.sections[index].createDocument())
     check(target.startContainer.data === row.label, 'wrong target ' + row.href)
   }
+  const supplement = await scanEpubOutline(view, { supplement: true })
+  check(supplement.map(r => r.rank).join() === '1,101,102,102', 'preserve publisher parent')
+  check(supplement[0].href === 'a.xhtml' && supplement[0].position.startsWith('epubcfi('),
+    'publisher link and position')
+  const collection = {
+    book: {
+      toc: [{ label: 'Book A', href: 'text#a' }, { label: 'Book B', href: 'text#b' }],
+      sections: [{ createDocument: async () => new DOMParser().parseFromString(xhtml(
+        '<h1>总目录</h1><h1 id="a">Book A</h1><h1>总 目 录</h1><h1>第一部</h1>' +
+        '<h2>一<a href="#note"><sup>[1]</sup></a></h2><h3>第一章 地下室[29]</h3>' +
+        '<h1 id="b">Book B</h1><h1>第一部</h1><h2>一</h2>'), 'application/xhtml+xml') }],
+    },
+    resolveNavigation: href => ({ index: 0, anchor: doc => doc.getElementById(href.split('#')[1]) }),
+    getCFI: (i, range) => view.getCFI(i, range),
+    getSectionFractions: () => [],
+  }
+  const combined = await scanEpubOutline(collection, { supplement: true })
+  check(combined.map(r => r.rank).join() === '1,101,102,103,1,101,102' &&
+    combined.map(r => r.label).join() === 'Book A,第一部,一,第一章 地下室,Book B,第一部,一',
+    'collection scope and notes ' + JSON.stringify(combined))
+  collection.book.toc[0].subitems = [collection.book.toc.pop()]
+  const nested = await scanEpubOutline(collection, { supplement: true })
+  check(nested[4].rank === 2 && nested[3].rank > nested[4].rank,
+    'preserve publisher children after supplementary headings')
   const first = await readChapter(view, rows.at(-2).href, { nextHref: rows.at(-1).href })
   const last = await readChapter(view, rows.at(-1).href)
   check(first === '第一节 途中\n正文', 'CFI first section ' + first)

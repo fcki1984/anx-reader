@@ -1,3 +1,4 @@
+import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/utils/theme_mode_to_string.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -23,21 +24,25 @@ class ChangeThemeModeState extends State<ChangeThemeMode> {
   @override
   Widget build(BuildContext context) {
     return AnxSegmentedButton<String>(
+      style: const ButtonStyle(
+        iconSize: WidgetStatePropertyAll(AnxUi.auxiliaryIcon),
+        minimumSize: WidgetStatePropertyAll(AnxUi.tapSize),
+      ),
       segments: <SegmentButtonItem<String>>[
         SegmentButtonItem(
           value: 'auto',
           label: L10n.of(context).settingsSystemMode,
-          icon: const Icon(Icons.brightness_auto),
+          icon: const Icon(Icons.brightness_auto_outlined),
         ),
         SegmentButtonItem(
           value: 'dark',
           label: L10n.of(context).settingsDarkMode,
-          icon: const Icon(Icons.brightness_2),
+          icon: const Icon(Icons.dark_mode_outlined),
         ),
         SegmentButtonItem(
           value: 'light',
           label: L10n.of(context).settingsLightMode,
-          icon: const Icon(Icons.brightness_5),
+          icon: const Icon(Icons.light_mode_outlined),
         ),
       ],
       selected: {_themeMode},
