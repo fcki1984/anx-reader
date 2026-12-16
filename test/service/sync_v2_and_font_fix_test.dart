@@ -54,6 +54,7 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
   bool failNextManifestWrite = false;
   bool offline = false;
   bool rejectCalibrePush = false;
+  Future<void> Function()? afterFileListings;
   void Function()? duringVerification;
   final failWrites = <String>{};
   void Function()? onManifestWrite;
@@ -167,7 +168,13 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
       await hook?.call();
     }
     await mkdirAll(path);
-    return readDir(path);
+    final listed = await readDir(path);
+    if (_norm(path) == 'anx/data/cover') {
+      final hook = afterFileListings;
+      afterFileListings = null;
+      await hook?.call();
+    }
+    return listed;
   }
 
   @override
@@ -1998,6 +2005,27 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         final id = await _insertBookRow(await DBHelper().initDB(),
             title: name, filePath: 'file/$name', md5: digest);
         return bookDao.selectBookById(id);
+      }
+
+      for (final extension in ['epub', 'pdf', 'cbz', 'cover']) {
+        test('concurrent upload preserves both local and remote $extension', () async {
+          final book = await sample('race.$extension');
+          final relative = extension == 'cover' ? book.coverPath : book.filePath;
+          final file = File(getBasePath(relative));
+          await file.parent.create(recursive: true);
+          await file.writeAsBytes([1, 2, 3]);
+          final path = 'anx/data/$relative';
+          server.afterFileListings = () async {
+            await server.writeBytes(path, Uint8List.fromList([7, 8, 9]));
+          };
+          await expectLater(
+              sync.syncFiles(), throwsA(isA<SyncPreconditionFailedException>()));
+          expect(server.files[path], [7, 8, 9]);
+          expect(await file.readAsBytes(), [1, 2, 3]);
+          await sync.syncFiles();
+          expect(server.files[path], [7, 8, 9]);
+          expect(await file.readAsBytes(), [1, 2, 3]);
+        });
       }
 
       test('stale cloud badge cannot discard the last copy offline', () async {

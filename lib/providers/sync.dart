@@ -1049,7 +1049,7 @@ class Sync extends _$Sync {
     for (var file in currentCover) {
       if (!_canSyncFile(file)) continue;
       if (!remoteCoversName.contains(file) && localCovers.contains(file)) {
-        await uploadFile(getBasePath(file), 'anx/data/$file');
+        await _uploadMissingFile(getBasePath(file), 'anx/data/$file');
         onUpload?.call();
       }
       if (!io.File(getBasePath(file)).existsSync() &&
@@ -1063,7 +1063,7 @@ class Sync extends _$Sync {
     for (var file in currentBooks) {
       if (!_canSyncFile(file)) continue;
       if (!remoteBooksName.contains(file) && localBooks.contains(file)) {
-        await uploadFile(getBasePath(file), 'anx/data/$file');
+        await _uploadMissingFile(getBasePath(file), 'anx/data/$file');
         onUpload?.call();
       }
     }
@@ -1345,6 +1345,12 @@ class Sync extends _$Sync {
     return false;
   }
 
+  // Another device can create the file after the directory listing. Avoid
+  // pre-deleting it and require the server to check If-None-Match: * on PUT.
+  Future<void> _uploadMissingFile(String localPath, String remotePath) async {
+    await uploadFile(localPath, remotePath, false, null, true);
+  }
+
   Future<RemoteTransferMetadata?> uploadFile(
     String localPath,
     String remotePath, [
@@ -1498,8 +1504,7 @@ class Sync extends _$Sync {
       }
       var remote = await client.readProps(path);
       if (remote == null && account == _bookAccount(book)) {
-        // Never replace another device's upload between PROPFIND and PUT.
-        await uploadFile(local.path, path, false, null, true);
+        await _uploadMissingFile(local.path, path);
         if (account != _bookAccount(book)) return;
         remote = await client.readProps(path);
       }
