@@ -47,7 +47,7 @@ class _ToolStepTileState extends State<ToolStepTile> {
               label: 'Input',
               value: widget.step.input!,
             ),
-          if (widget.step.output != null)
+          if (widget.step.output != null && widget.step.name != 'notes_search')
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: _ExpandableField(

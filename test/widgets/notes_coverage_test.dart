@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'dart:convert';
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -55,6 +56,28 @@ Future<void> _show(WidgetTester tester, List<ParsedToolStep> steps) async {
 }
 
 void main() {
+  testWidgets(
+      'a saved receipt displays coverage without saving source material',
+      (tester) async {
+    final page = _page(0, 3, 10, clipped: true);
+    expect(page.output, contains('private body'));
+    final saved = toolReceipt(page.name, page.output!);
+    expect(saved, isNot(contains('private body')));
+    expect(toolReceipt(page.name, 'private body'), isNull);
+    await _show(tester,
+        [ParsedToolStep(name: page.name, status: page.status, output: saved)]);
+    expect(find.textContaining('第 1–3 条，共 10 条'), findsOneWidget);
+    expect(find.textContaining('部分内容已截短'), findsOneWidget);
+    expect(
+        chatAnswerForContext(
+            "<think>hidden</think><tool-step name='notes_search' output='private'/><reply text='answer'/>"),
+        'answer');
+    expect(
+        chatAnswerForContext(
+            "<tool-step name='notes_search' output='private'/>"),
+        isEmpty);
+  });
+
   testWidgets(
       'a collapsed note search shows its actual range, clipping and continuation without raw contents',
       (tester) async {

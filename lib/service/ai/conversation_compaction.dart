@@ -115,7 +115,7 @@ class ConversationCompaction {
 
   static int estimate(String text) => AiContextWindow.estimate(text);
   static String _text(ChatMessage m) => m is AIChatMessage
-      ? splitReasoningEnvelope(m.content).answerContent
+      ? chatAnswerForContext(m.content)
       : chatMessageDisplayContent(m);
   static int _size(Iterable<ChatMessage> items) =>
       items.fold(0, (sum, m) => sum + estimate(_text(m)) + 8);

@@ -339,11 +339,9 @@ class CancelableLangchainRunner {
               _checkToolResult(observationText);
               consecutiveToolErrors = 0;
               toolStep.status = ToolStepStatus.success;
-              // The method is transient model context. Keep only the selected
-              // skill identifier on the timeline, so later turns can choose independently.
-              if (agentAction.tool != 'load_reading_skill') {
-                toolStep.output = observationText;
-              }
+              // The model receives the observation for this run. Only the
+              // display receipt goes into saved messages and sync.
+              toolStep.output = toolReceipt(agentAction.tool, observationText);
               toolStep.observation = observationText;
               emit();
               steps.add(
@@ -530,6 +528,40 @@ class CancelableLangchainRunner {
   }
 }
 
+/// Preserve pagination and truncation notices, never private note bodies,
+/// IDs or anchors. A malformed response must also fail closed.
+String? toolReceipt(String name, String observation) {
+  if (name == 'load_reading_skill') return null;
+  if (name != 'notes_search') return observation;
+  try {
+    final raw = jsonDecode(observation);
+    if (raw case {'status': 'ok', 'name': 'notes_search', 'data': Map data}) {
+      final rows = data['results'];
+      if (rows is! List) return null;
+      return jsonEncode({
+        'status': 'ok',
+        'name': name,
+        'data': {
+          for (final key in ['offset', 'returned', 'total', 'nextOffset'])
+            if (data[key] is int) key: data[key],
+          if (data['thoughtsDenied'] == true) 'thoughtsDenied': true,
+          if (const {'page_limit', 'response_budget'}.contains(data['reason']))
+            'reason': data['reason'],
+          'results': [
+            for (final row in rows)
+              <String, bool>{
+                if (row is Map && row['clipped'] == true) 'clipped': true
+              }
+          ],
+        }
+      });
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
+}
+
 class _ToolStep {
   _ToolStep({
     required this.action,
@@ -558,7 +590,9 @@ class _ToolStep {
       '<tool-step name=\'${_escapeAttr(action.tool)}\' '
       "status='${status.name}'",
     );
-    final inputEncoded = encode(jsonEncode(action.toolInput));
+    final inputEncoded = action.tool == 'notes_search'
+        ? null
+        : encode(jsonEncode(action.toolInput));
     if (inputEncoded != null) {
       buffer.write(" input_b64='$inputEncoded'");
     }

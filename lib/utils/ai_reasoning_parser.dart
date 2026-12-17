@@ -154,7 +154,9 @@ ParsedReasoning parseReasoningContent(String content) {
   void addCandidate(String raw) {
     var cleaned = raw.trim();
     cleaned = cleaned.replaceFirst(RegExp(r'^[-*•\d.)\s]+'), '').trim();
-    if (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length > 2) {
+    if (cleaned.startsWith('"') &&
+        cleaned.endsWith('"') &&
+        cleaned.length > 2) {
       cleaned = cleaned.substring(1, cleaned.length - 1).trim();
     }
     if (cleaned.length >= 2 && cleaned.length <= 120 && seen.add(cleaned)) {
@@ -285,8 +287,9 @@ List<Uint8List> extractChatMessageImageBytes(ChatMessage message) {
       continue;
     }
     try {
-      final normalized =
-          raw.contains(',') && raw.startsWith('data:') ? raw.split(',').last : raw;
+      final normalized = raw.contains(',') && raw.startsWith('data:')
+          ? raw.split(',').last
+          : raw;
       result.add(base64Decode(normalized));
     } catch (_) {}
   }
@@ -400,6 +403,18 @@ void _parseTimeline(
     buffer.write(trailing);
   }
   flushBuffer();
+}
+
+/// Previous tool calls and private reasoning are not reusable instructions.
+/// Keep only the answer the reader saw, including interactive Markdown.
+String chatAnswerForContext(String content) {
+  if (!content.contains('<')) return content;
+  return parseReasoningContent(content)
+      .answerTimeline
+      .map((entry) => entry.text)
+      .whereType<String>()
+      .join('\n\n')
+      .trim();
 }
 
 String reasoningContentToPlainText(String content) {

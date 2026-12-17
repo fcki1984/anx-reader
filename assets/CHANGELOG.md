@@ -1,3 +1,11 @@
+## 2.0.5
+- Edit formatted Markdown or source in chats and thoughts. Both modes send the same formatted message.
+- Use your current chat to organize notes, discuss images, compare sources, explore mind maps and flip flashcards. Four separate model settings have been retired.
+- Fixed book filters for notes and reading history. Search can include adjacent passages. Reading private thoughts requires your permission for that turn.
+- AI 会话和写想法都能直接编辑排版后的文字，一键切换 Markdown 源码。两种模式发送后均显示排版结果。
+- 直接在会话中整理笔记、讨论图片、对照出处、展开导图和翻卡。移除四个重复的模型设置。
+- 修复检索笔记和阅读记录时混入其他书籍的问题。正文可按需查找相邻段落。检索私人想法须经本轮授权。
+
 ## 2.0.4
 - Keep the comic image in place as controls appear. Refresh just the active reply while streaming and reduce work during chat transitions.
 - Cite saved passages, notes and conversation turns. Pin references locally, edit Markdown with inline formatting and review AI-proposed changes to conversation titles, tags and archives.

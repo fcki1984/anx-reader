@@ -88,8 +88,13 @@ void main() {
     final reopened = await AiHistoryStore.hydrateEntry(saved);
     expect(
         extractChatMessageImageBytes(reopened.messages.first).single, picture);
+    final oldTurn = reopened.copyWith(messages: [
+      reopened.messages.first,
+      assistantMessageFromDisplayContent(
+          "<tool-step name='notes_search' output='private_note'/><reply text='It is a ferry.'/>")
+    ]);
     for (final retry in [false, true]) {
-      chat.loadHistoryEntry(reopened);
+      chat.loadHistoryEntry(oldTurn);
       await chat
           .sendMessageStream('Where is it?', ref, retry,
               scenario: AiScenario.chat, route: second, allowCompaction: true)
@@ -104,6 +109,7 @@ void main() {
       final payload = jsonEncode(body);
       expect(payload, contains('What is in this picture?'));
       expect(payload, contains('It is a ferry.'));
+      expect(payload, isNot(contains('private_note')));
       expect(payload, contains('Where is it?'));
       expect(payload, contains('Keep it brief'));
       expect(payload, isNot(contains('input_image')));
