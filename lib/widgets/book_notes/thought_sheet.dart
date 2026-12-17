@@ -126,6 +126,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   bool busy = false;
   bool get canAsk =>
       widget.allowAI &&
+      isAiScenarioEnabled(AiScenario.inline) &&
       EnvVar.enableAIFeature &&
       !(EnvVar.isAppStore &&
           Prefs().shouldShowHint(HintKey.aiDataSharingConsent));

@@ -12,6 +12,7 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/ai/conversation_title.dart';
+import 'package:anx_reader/service/ai/follow_up_suggestions.dart';
 import 'package:anx_reader/service/ai/conversation_compaction.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/models/book.dart';
@@ -37,6 +38,9 @@ class AiChat extends _$AiChat {
   int _revision = 0;
   int get revision => _revision;
   final _naming = <String>{};
+  final _suggestions = FollowUpSuggestions();
+  List<String> suggestionsFor(String answer) =>
+      _suggestions.forAnswer(_currentSessionId, answer);
   final _usedMemories = <String, Set<String>>{};
   Set<String> get usedMemories => _usedMemories[_currentSessionId] ?? const {};
   final _jobs = <String, _ReplyJob>{};
@@ -145,6 +149,7 @@ class AiChat extends _$AiChat {
   }
 
   void markSessionDeleted(String sessionId) {
+    _suggestions.clear(sessionId);
     unawaited(SessionTools(sessionId).clear());
     unawaited(SessionRole(sessionId).select(null));
     _usedMemories.remove(sessionId);
@@ -153,6 +158,7 @@ class AiChat extends _$AiChat {
   }
 
   void markAllSessionsDeleted() {
+    _suggestions.clearAll();
     unawaited(SessionTools.clearAll());
     unawaited(SessionRole.clearAll());
     for (final id in _jobs.keys.toList()) {
@@ -165,6 +171,7 @@ class AiChat extends _$AiChat {
 
   @override
   FutureOr<List<ChatMessage>> build() async {
+    ref.onDispose(_suggestions.clearAll);
     _switchSession(null);
     ref.listen(aiHistoryProvider, (previous, next) {
       final id = _currentSessionId;
@@ -230,6 +237,10 @@ class AiChat extends _$AiChat {
   }) {
     _revision++;
     final sessionId = _ensureSessionId();
+    _suggestions.clear(sessionId);
+    final followRoute = isAiScenarioEnabled(AiScenario.followUp)
+        ? getAiRoute(AiScenario.followUp)
+        : null;
     _usedMemories.remove(sessionId);
     _lastScenario = scenario;
     _deletedSessionIds.remove(sessionId);
@@ -522,6 +533,13 @@ class AiChat extends _$AiChat {
               scenario == AiScenario.chat &&
               digest == null &&
               imageBytes == null) {
+            if (followRoute != null) {
+              unawaited(_suggestions.generate(sessionId, message,
+                  (completedEntry.messages.last as AIChatMessage).content,
+                  route: followRoute, onReady: () {
+                if (_currentSessionId == sessionId) ref.notifyListeners();
+              }));
+            }
             if (!isRegenerate) {
               unawaited(MemoryBackground.schedule(
                   sessionId, completedEntry.messages));

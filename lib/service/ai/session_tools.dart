@@ -42,6 +42,16 @@ class SessionTools {
     return _flag(tool, !on);
   }
 
+  bool get followsGlobal => !_flags.any((name) => name != '+web');
+
+  Future<void> followGlobal() async {
+    if (_flags.contains('+web')) {
+      await Prefs().prefs.setStringList(_key, ['+web']);
+    } else {
+      await clear();
+    }
+  }
+
   Future<void> clear() async {
     if (id != null) await Prefs().prefs.remove(_key);
   }

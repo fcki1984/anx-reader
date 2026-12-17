@@ -296,17 +296,28 @@ void main() {
       'current_book_toc',
       'chapter_content_by_href',
       'current_reading_metadata',
+      'create_book_note',
+      'current_time',
       'reading_history'
     ].map(_tool).toList();
-    for (final query in ['请根据上一轮解释', '记录本证明了什么', '读到结尾再回头看她的判断']) {
+    for (final query in [
+      '请根据上一轮解释',
+      '记录本证明了什么',
+      '读到结尾再回头看她的判断',
+      '接下来我们只按这段选文聊，请用中文简短回答，每次约九十字，不查其他资料，不追加问题。水尺里的草为什么值得注意？从一个细节推断，别猜后续。',
+      '作者为什么几乎没写林菱心里害不害怕？',
+      '我们最初关于草的看法，现在应该怎样修订？',
+    ]) {
       final names =
           (await selectTurnTools(granted, query)).map((tool) => tool.name);
       expect(names, ['book_content_search', 'discover_tools']);
     }
     for (final pair in {
       '总结第三章': 'chapter_content_by_href',
+      '帮我写笔记': 'create_book_note',
       '我上周读了多久': 'reading_history',
-      '本书作者是谁': 'current_reading_metadata'
+      '本书作者是谁': 'current_reading_metadata',
+      '现在几点了？': 'current_time',
     }.entries) {
       final names =
           (await selectTurnTools(granted, pair.key)).map((tool) => tool.name);

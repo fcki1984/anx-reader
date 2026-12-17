@@ -67,6 +67,8 @@ bool _localOnly(String key) =>
     key == pendingAiHistoryDeletesKey ||
     key == 'localTavily' ||
     key.startsWith('localChatTools.') ||
+    key.startsWith('localChatScene.') ||
+    key == 'aiShowFollowUpSuggestions' ||
     key == 'autoChatTitles' ||
     key.startsWith(localChatSummaryPrefix) ||
     key.startsWith(localChatBudgetPrefix) ||

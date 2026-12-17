@@ -21,6 +21,7 @@ class VisionOcr {
   bool _closed = false;
 
   static AiProvider? configured() {
+    if (!isAiScenarioEnabled(AiScenario.ocr)) return null;
     final p = resolveAiProvider(loadAiProviders(), AiScenario.ocr);
     if (p == null ||
         !p.hasValidKey ||
@@ -44,7 +45,7 @@ class VisionOcr {
       scenario: AiScenario.ocr,
       explicitProvider: provider,
       runner: _runner,
-      isCurrent: () => !_closed,
+      isCurrent: () => !_closed && isAiScenarioEnabled(AiScenario.ocr),
     ).last;
     final text = splitReasoningEnvelope(result).answerContent.trim();
     if (_closed || text.length > 512000) throw const FormatException();

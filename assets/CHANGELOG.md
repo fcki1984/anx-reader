@@ -1,3 +1,11 @@
+## 2.0.3
+- Choose models for follow-up suggestions and @AI comments, turn scenes on or off, and see the active model in translation and OCR settings. Reasoning defaults to automatic.
+- Refresh available tools in existing conversations, switch long conversations more smoothly and see the share of cached input for each reply. New compression settings use eight turns per batch and two retries.
+- Keep comic pages still while showing controls and tap the page number to jump. Improve multilingual chapter detection and check for updates from this fork.
+- 智能追问和写想法 @AI 可独立选模型。各场景可开关，推理默认自动。翻译和文字识别设置可查看模型并进入配置。
+- 旧会话可识别新开启的工具，优化长会话切换，回复用量显示本轮输入缓存命中率。会话压缩默认每批 8 轮，最多缩小批次重试 2 次。
+- 漫画呼出工具栏时保持画面位置，点页码可跳页。完善多语言分章，更新检查改用本分支的正式安装包。
+
 ## 2.0.2
 - EPUB narration follows page breaks. Background playback and resume controls are more reliable.
 - Improve chat and comment prompt reuse, book search, synced chats and comic progress. Retire chapter summaries and the unused answer cache limit.

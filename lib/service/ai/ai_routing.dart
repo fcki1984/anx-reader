@@ -13,7 +13,8 @@ enum AiScenario {
   vision,
   mindmap,
   cards,
-  title;
+  title,
+  followUp;
 
   // Keep the model and effort previously selected for organizing book notes.
   String get preferenceName => this == notesDigest ? 'summary' : name;
@@ -37,7 +38,21 @@ class AiRoute {
   int get hashCode => Object.hash(providerId, model);
 }
 
-String _key(AiScenario scenario) => 'aiRoute_${scenario.preferenceName}';
+// A separate follow-up model sends a second request after each reply.
+// Selecting that destination is a per-device decision.
+String _key(AiScenario scenario) => scenario == AiScenario.followUp
+    ? 'localChatScene.followUpRoute'
+    : 'aiRoute_${scenario.preferenceName}';
+
+String _enabledKey(AiScenario scenario) => scenario == AiScenario.followUp
+    ? 'aiShowFollowUpSuggestions'
+    : 'localChatScene.${scenario.name}';
+
+bool isAiScenarioEnabled(AiScenario scenario) =>
+    Prefs().prefs.getBool(_enabledKey(scenario)) ?? true;
+
+Future<bool> setAiScenarioEnabled(AiScenario scenario, bool enabled) =>
+    Prefs().prefs.setBool(_enabledKey(scenario), enabled);
 
 // Store independently of the model so a scene can inherit the default model
 // and still request a different effort. Empty resets are synced to other devices.
@@ -112,13 +127,18 @@ void migrateScenarioEfforts(List<AiProvider> providers) {
     return;
   }
   for (final scenario in AiScenario.values) {
-    if (getScenarioEffort(scenario) != null ||
+    if (scenario == AiScenario.followUp ||
+        getScenarioEffort(scenario) != null ||
         (scenario == AiScenario.title && getAiRoute(scenario) == null)) {
       continue;
     }
     final provider = resolveAiProvider(providers, scenario);
     if (provider != null) {
-      setScenarioEffort(scenario, provider.reasoningEffort);
+      final original = providers.firstWhere((p) => p.id == provider.id);
+      if (original.reasoningEffort != AiReasoningEffort.auto &&
+          supportsScenarioEffort(scenario, provider, provider.model)) {
+        setScenarioEffort(scenario, original.reasoningEffort);
+      }
     }
   }
 }
@@ -149,7 +169,7 @@ AiProvider? resolveAiProvider(
     model: model,
     protocol: protocol,
     reasoningEffort: supportsEffort
-        ? getScenarioEffort(scenario) ?? provider.reasoningEffort
+        ? getScenarioEffort(scenario) ?? AiReasoningEffort.auto
         : AiReasoningEffort.auto,
   );
 }

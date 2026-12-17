@@ -1,3 +1,5 @@
+import 'dart:ffi';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
@@ -15,7 +17,6 @@ Future<void> checkUpdate(bool manualCheck) async {
   if (!EnvVar.enableCheckUpdate) {
     return;
   }
-  // if is today
   if (!manualCheck &&
       DateTime.now().difference(Prefs().lastShowUpdate) <
           const Duration(days: 1)) {
@@ -23,76 +24,60 @@ Future<void> checkUpdate(bool manualCheck) async {
   }
   Prefs().lastShowUpdate = DateTime.now();
 
-  BuildContext context = navigatorKey.currentContext!;
-  Response response;
+  final context = navigatorKey.currentContext;
+  if (context == null) return;
+  final client = Dio(BaseOptions(
+    connectTimeout: const Duration(seconds: 10),
+    receiveTimeout: const Duration(seconds: 15),
+    headers: {
+      'User-Agent': 'Anx-Reader',
+      'Accept': 'application/vnd.github+json'
+    },
+  ));
   try {
-    response = await Dio().get('https://api.anx.anxcye.com/api/info/latest');
-  } catch (e) {
-    if (manualCheck) {
-      AnxToast.show(L10n.of(context).commonFailed);
-    }
-    AnxLog.severe('Update: Failed to check for updates $e');
-    return;
-  }
-  final data = response.data;
-  final newVersion = data is Map ? data['version']?.toString() ?? '' : '';
-  final currentVersion = (await getAppVersion()).split('+').first;
-  final needUpdate = hasNewerRelease(currentVersion, newVersion);
-  if (!context.mounted) return;
-  if (needUpdate == null) {
-    AnxLog.warning('Update: invalid release version');
-    if (manualCheck) AnxToast.show(L10n.of(context).commonFailed);
-    return;
-  }
-  if (needUpdate) {
-    if (manualCheck) {
-      Navigator.of(context).pop();
+    final response = await client.get<Map<String, dynamic>>(latestReleaseApi);
+    final release = forkReleaseFor(response.data, Abi.current());
+    final currentVersion = (await getAppVersion()).split('+').first;
+    if (!context.mounted) return;
+    if (release == null ||
+        hasNewerRelease(currentVersion, release.version) != true) {
+      if (manualCheck) AnxToast.show(L10n.of(context).commonNoNewVersion);
+      return;
     }
     SmartDialog.show(
-      builder: (BuildContext context) {
-        final body =
-            response.data['body'].toString().split('\n').skip(1).join('\n');
+      builder: (context) {
+        final l = L10n.of(context);
         return AlertDialog(
-          title: Text(L10n.of(context).commonNewVersion,
-              style: const TextStyle(
-                fontWeight: FontWeight.bold,
-              )),
+          title: Text(l.commonNewVersion,
+              style: const TextStyle(fontWeight: FontWeight.bold)),
           content: SingleChildScrollView(
             child: StyledMarkdown(
-                data: '''### ${L10n.of(context).updateNewVersion} $newVersion\n
-${L10n.of(context).updateCurrentVersion} $currentVersion\n
-$body'''),
+              allowRemoteImages: false,
+              data: '### ${l.updateNewVersion} ${release.version}\n\n'
+                  '${l.updateCurrentVersion} $currentVersion\n\n'
+                  '${release.notes}',
+            ),
           ),
-          actions: <Widget>[
+          actions: [
             TextButton(
-              onPressed: () {
-                SmartDialog.dismiss();
-              },
-              child: Text(L10n.of(context).commonCancel),
+              onPressed: () => SmartDialog.dismiss(),
+              child: Text(l.commonCancel),
             ),
             TextButton(
-              onPressed: () {
-                launchUrl(
-                    Uri.parse(
-                        'https://github.com/Anxcye/anx-reader/releases/latest'),
-                    mode: LaunchMode.externalApplication);
-              },
-              child: Text(L10n.of(context).updateViaGithub),
-            ),
-            TextButton(
-              onPressed: () {
-                launchUrl(Uri.parse('https://anx.anxcye.com/download'),
-                    mode: LaunchMode.externalApplication);
-              },
-              child: Text(L10n.of(context).updateViaOfficialWebsite),
+              onPressed: () =>
+                  launchUrl(release.page, mode: LaunchMode.externalApplication),
+              child: Text(l.updateViaGithub),
             ),
           ],
         );
       },
     );
-  } else {
-    if (manualCheck) {
-      AnxToast.show(L10n.of(context).commonNoNewVersion);
+  } catch (e) {
+    if (manualCheck && context.mounted) {
+      AnxToast.show(L10n.of(context).commonFailed);
     }
+    AnxLog.warning('Update: Failed to check for updates $e');
+  } finally {
+    client.close();
   }
 }

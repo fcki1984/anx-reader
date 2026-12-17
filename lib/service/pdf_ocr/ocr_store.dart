@@ -9,7 +9,9 @@ import 'package:uuid/uuid.dart';
 
 import 'ocr_types.dart';
 
-typedef OcrConfig = ({String url, String token, bool remote});
+enum OcrEngine { local, mineru, vision }
+
+typedef OcrConfig = ({String url, String token, OcrEngine engine});
 
 /// Only machine-created files count toward the amount that can be cleared.
 typedef OcrCacheEntry = ({
@@ -91,13 +93,17 @@ class OcrStore {
   static Future<void> saveConfig({
     required String url,
     required String token,
-    required bool remote,
+    required OcrEngine engine,
     Future<Directory> Function() supportDirectory =
         getApplicationSupportDirectory,
   }) async {
     final path = p.join(await _root(supportDirectory), 'settings.json');
-    await _write(File(path),
-        {'url': url.trim(), 'token': token.trim(), 'remote': remote});
+    await _write(File(path), {
+      'url': url.trim(),
+      'token': token.trim(),
+      'remote': engine == OcrEngine.mineru,
+      if (engine == OcrEngine.vision) 'vision': true
+    });
   }
 
   static Future<OcrConfig> readConfig({
@@ -108,15 +114,23 @@ class OcrStore {
     try {
       final config = await _read(File(path));
       if (config == null) {
-        return (url: 'https://mineru.net', token: '', remote: false);
+        return (url: 'https://mineru.net', token: '', engine: OcrEngine.local);
       }
       if (config case {'url': String url, 'token': String token}) {
-        return (url: url, token: token, remote: config['remote'] == true);
+        return (
+          url: url,
+          token: token,
+          engine: config['vision'] == true
+              ? OcrEngine.vision
+              : config['remote'] == true
+                  ? OcrEngine.mineru
+                  : OcrEngine.local
+        );
       }
     } on FormatException {
       // A damaged record must never route a private job to the public API.
     }
-    return (url: '', token: '', remote: false);
+    return (url: '', token: '', engine: OcrEngine.local);
   }
 
   Future<void> saveJob(Map<String, dynamic>? job) async {

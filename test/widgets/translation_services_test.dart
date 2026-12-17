@@ -1,9 +1,12 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/page/settings_page/reading_cache.dart';
 import 'package:anx_reader/page/settings_page/translate.dart';
 import 'package:anx_reader/service/translate/index.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -103,5 +106,72 @@ void main() {
     await tap(find.widgetWithText(TextButton, '移除').last);
     expect(p.translationServices,
         unorderedEquals([TranslateService.bingWeb, deepl]));
+  });
+  testWidgets('AI translation displays its effective scene model', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    Prefs().saveAiProviders(const [
+      AiProvider(
+          id: 'test',
+          title: 'Test',
+          model: 'global',
+          models: ['translation'],
+          protocol: AiProtocol.openai,
+          url: 'https://translate.invalid',
+          apiKeys: [AiApiKey(id: 'k', key: 'secret')])
+    ]);
+    await setAiRoute(AiScenario.translate,
+        const AiRoute(providerId: 'test', model: 'translation'));
+    Prefs().translateService = TranslateService.ai;
+    await t.pumpWidget(const ProviderScope(
+        child: MaterialApp(
+            locale: Locale('zh', 'CN'),
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            home: Scaffold(body: TranslateSetting()))));
+    await t.pumpAndSettle();
+    expect(find.text('Test · translation'), findsOneWidget);
+    expect(find.textContaining('global'), findsNothing);
+    await t.tap(find.text('Test · translation'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey(AiScenario.translate)), findsOneWidget);
+    expect(find.byKey(const ValueKey(AiScenario.ocr)), findsNothing);
+    await t.tap(find.byKey(const ValueKey('scene-translate')));
+    await t.pumpAndSettle();
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    final l = L10n.of(t.element(find.byType(TranslateSetting)));
+    expect(find.text(l.aiSceneOff), findsOneWidget);
+    await setAiScenarioEnabled(AiScenario.translate, true);
+    await t.tap(find.byKey(const ValueKey(TranslateService.ai)));
+    await t.pumpAndSettle();
+    expect(
+        find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.text('Test · translation')),
+        findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('an unconfigured AI translation links to provider setup',
+      (t) async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    Prefs().translateService = TranslateService.ai;
+    await t.pumpWidget(const ProviderScope(
+        child: MaterialApp(
+            locale: Locale('zh', 'CN'),
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            home: Scaffold(body: TranslateSetting()))));
+    await t.pumpAndSettle();
+    final action = find.textContaining('前往配置');
+    await t.ensureVisible(action);
+    await t.pumpAndSettle();
+    await t.tap(action);
+    await t.pumpAndSettle();
+    expect(find.text('供应商配置中心'), findsOneWidget);
+    expect(find.byKey(const ValueKey(AiScenario.translate)), findsOneWidget);
   });
 }

@@ -49,7 +49,11 @@ void main() {
     final txt = File('${root.path}/memoir.txt')
       ..writeAsStringSync(
           '第一章 清晨\r\n$first\r\n过桥\r\n第二节 到站\r\n等车\r\n第二章 午后\r\n$last\r\n抵达');
+    // Keep a two-spine import as an older book would have been stored.
+    // Following the mixed default can now find sections inside those spines.
+    Prefs().selectChapterSplitRule('cn_only_numeric');
     epub = await convertFromTxt(txt);
+    Prefs().selectChapterSplitRule(kDefaultChapterSplitRuleId);
     book = Book.mock().copyWith(
       filePath: 'memoir.epub',
       lastReadPosition: 'epubcfi(/6/2!/4/10/1:1)',
@@ -75,7 +79,10 @@ void main() {
     final saved = book.toMap();
     final base = (await TxtOutline.open(book, original))!;
     expect(base.followGlobal, isTrue);
-    expect(base.items.map((e) => e.href), original.map((e) => e.href));
+    expect(base.items.map((e) => e.label),
+        ['第一章 清晨', first, '第二节 到站', '第二章 午后', last]);
+    expect(base.original.map((e) => e.href), original.map((e) => e.href));
+    expect(base.at(book.lastReadPosition)?.label, '第二节 到站');
     final next = (await base.preview(book, custom))!;
     expect(next.items.map((e) => e.label), [first, '第二节 到站', last]);
     expect(next.items.map((e) => e.href), [
@@ -215,7 +222,7 @@ void main() {
 
     Future<void> choose() async {
       await tap('Open');
-      expect(find.text('目录预览 · 2'), findsOneWidget);
+      expect(find.text('目录预览 · 5'), findsOneWidget);
       await tap('仅本书使用');
       await tap('多语言混合');
       await tap('小节');

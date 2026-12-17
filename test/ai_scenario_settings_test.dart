@@ -121,4 +121,26 @@ void main() {
     expect(getAiRoute(AiScenario.notesDigest), isNull);
     expect(Prefs().selectedAiService, provider.id);
   });
+
+  testWidgets('a comment or suggestion switch keeps the selected model',
+      (tester) async {
+    await setAiRoute(AiScenario.inline, route);
+    await open(tester);
+    final toggle = find.byKey(const ValueKey('scene-inline'));
+    await tap(tester, toggle);
+    expect(isAiScenarioEnabled(AiScenario.inline), isFalse);
+    expect(getAiRoute(AiScenario.inline), route);
+    expect(isAiScenarioEnabled(AiScenario.chat), isTrue);
+    await tap(tester, toggle);
+    expect(isAiScenarioEnabled(AiScenario.inline), isTrue);
+    expect(getAiRoute(AiScenario.inline), route);
+    await tester.scrollUntilVisible(tile(AiScenario.followUp), 260,
+        scrollable: find.byType(Scrollable).first);
+    await tap(tester, tile(AiScenario.followUp));
+    await tap(tester, find.text('First · other'));
+    expect(getAiRoute(AiScenario.followUp), route);
+    await tap(tester, find.byKey(const ValueKey('scene-followUp')));
+    expect(Prefs().aiShowFollowUpSuggestions, isFalse);
+    expect(getAiRoute(AiScenario.followUp), route);
+  });
 }

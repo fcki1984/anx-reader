@@ -2,20 +2,43 @@ import 'package:anx_reader/models/chapter_split_rule.dart';
 
 const String kDefaultChapterSplitRuleId = 'default_chapter_rule';
 
+// Foliate tests one normalized block at a time. TXT runs the same expression
+// over the whole file, so spaces around a number must never consume a newline.
+const _space = r'[ \t\u00a0　]';
+const _number = r'[0-9０-９一二三四五六七八九十零〇百千万萬两兩壹貳贰參叁肆伍陸陆柒捌玖拾佰仟]+';
+const _eastAsian =
+    '第$_space*$_number$_space*[章卷巻回节節部篇编編话話幕]|[卷巻]$_space*$_number|'
+    r'[上中下][卷巻篇部]|序章?|序言|序幕|前言|前[记記]|楔子|引子|引言|导言|導言|'
+    r'[后後][记記]|尾[声聲]|[终終]章|跋|附[录錄]|'
+    r'まえがき|あとがき|プロローグ|エピローグ|'
+    '(?:제$_space*)?[0-9０-９일이삼사오육칠팔구십백천]+$_space*[장절부권화]|'
+    r'프롤로그|에필로그|머리말|맺음말';
+const _western = r'chap(?:ter)?\.?|ch\.|vol(?:ume)?\.?|book|bk\.?|part|section|'
+    r'chapitre|partie|livre|tome|kapitel|teil|band|buch|'
+    r'cap[ií]tulo|capitolo|parte|libro|livro|глава|часть|том|книга|hoofdstuk|rozdział';
+const _westernNumber =
+    r'[0-9０-９]+|[ivxlcdm]{1,15}|[Ⅰ-Ⅻⅰ-ⅻ]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve';
+const _mixedHeadings =
+    '^$_space*(?:(?:$_eastAsian|(?:$_western)$_space*(?:$_westernNumber))'
+    r'(?:[ \t\u00a0　：:、.．·—–-].*)?|'
+    r'(?:prologue|epilogue|foreword|preface|introduction|afterword)'
+    '$_space*(?:[:：—–-].*)?)'
+    r'$';
+
 final List<ChapterSplitRule> builtinChapterSplitRules = [
   ChapterSplitRule(
     id: kDefaultChapterSplitRuleId,
     name: 'Default (mixed languages)',
-    pattern:
-        r'^(?:(.+[ 　]+)|())(第[一二三四五六七八九十零〇百千万两0123456789]+[章卷]|卷[一二三四五六七八九十零〇百千万两0123456789]+|chap(?:ter)\.?|vol(?:ume)?\.?|book|bk)(?:[ 　]+(?:\S.*)?)?[ 　]*$',
+    pattern: _mixedHeadings,
     samples: [
       '第一章 起始之地',
-      '第十二卷 风云再起',
-      'Chapter 12: The Journey',
-      'chap 3. another life',
-      'Book 1 - Dawn of Era',
+      '第１２節：歸途',
+      '楔子',
+      'Chap. IV — The Journey',
       'Vol.2 A new world',
-      'bk 4 - outside sample',
+      '第３話　旅立ち',
+      '제2장 출발',
+      'Chapitre XII',
     ],
     isBuiltin: true,
     caseSensitive: false,

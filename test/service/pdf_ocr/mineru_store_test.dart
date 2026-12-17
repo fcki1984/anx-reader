@@ -104,16 +104,19 @@ void main() {
       'configuration has a separate local file and never falls back to public OCR on corruption',
       () async {
     expect(await OcrStore.readConfig(supportDirectory: support),
-        (url: 'https://mineru.net', token: '', remote: false));
+        (url: 'https://mineru.net', token: '', engine: OcrEngine.local));
     await OcrStore.saveConfig(
         url: 'https://ocr.example',
         token: 'private-key',
-        remote: true,
+        engine: OcrEngine.mineru,
         supportDirectory: support);
     await store().saveJob({'pages': '1'});
     await store().save(1, machine);
-    expect(await OcrStore.readConfig(supportDirectory: support),
-        (url: 'https://ocr.example', token: 'private-key', remote: true));
+    expect(await OcrStore.readConfig(supportDirectory: support), (
+      url: 'https://ocr.example',
+      token: 'private-key',
+      engine: OcrEngine.mineru
+    ));
     await for (final entity in root.list(recursive: true)) {
       if (entity is! File) continue;
       if (entity.path.endsWith('settings.json')) {
@@ -123,7 +126,7 @@ void main() {
       }
     }
     expect(await OcrStore.readConfig(supportDirectory: support),
-        (url: '', token: '', remote: false));
+        (url: '', token: '', engine: OcrEngine.local));
   });
   test(
       'book summaries count only cache entries and delete only the selected book',
@@ -157,6 +160,6 @@ void main() {
     final file = File('${root.path}/pdf_ocr/settings.json');
     await file.writeAsString('{"url":"https://custom.test","token":"key"}');
     expect(await OcrStore.readConfig(supportDirectory: support),
-        (url: 'https://custom.test', token: 'key', remote: false));
+        (url: 'https://custom.test', token: 'key', engine: OcrEngine.local));
   });
 }

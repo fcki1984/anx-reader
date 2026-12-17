@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/page/settings_page/ai.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/pdf_ocr/vision_ocr.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/pdf_ocr/mineru.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
@@ -57,7 +60,9 @@ class _OcrSettingsState extends State<OcrSettings> {
         _saved = config;
         _loadError = false;
       });
-      if (!config.remote && !widget.remoteOnly) await _checkModel();
+      if (config.engine == OcrEngine.local && !widget.remoteOnly) {
+        await _checkModel();
+      }
     } catch (_) {
       if (mounted) setState(() => _loadError = true);
     }
@@ -85,27 +90,30 @@ class _OcrSettingsState extends State<OcrSettings> {
     }
   }
 
-  Future<void> _save({bool? remote}) async {
+  Future<void> _save({OcrEngine? engine}) async {
     final l = L10n.of(context);
     final config = _saved!;
     // Switching the default does not silently commit unfinished credentials.
     final next = (
-      remote: remote ?? config.remote,
-      url: remote == null ? _url.text.trim() : config.url,
-      token: remote == null ? _token.text.trim() : config.token,
+      engine: engine ?? config.engine,
+      url: engine == null ? _url.text.trim() : config.url,
+      token: engine == null ? _token.text.trim() : config.token,
     );
     await _run(l.ocrSettingsSaveError, () async {
-      if (remote == null &&
+      if (engine == null &&
           !MineruOcr.validConfig(
               url: next.url, token: next.token, requireToken: false)) {
         return l.pdfOcrConfigError;
       }
       await OcrStore.saveConfig(
-          url: next.url, token: next.token, remote: next.remote);
+          url: next.url, token: next.token, engine: next.engine);
       _saved = next;
-      return remote == null ? l.commonSaved : null;
+      return engine == null ? l.commonSaved : null;
     });
-    if (mounted && !_saved!.remote && !widget.remoteOnly && _status == null) {
+    if (mounted &&
+        _saved!.engine == OcrEngine.local &&
+        !widget.remoteOnly &&
+        _status == null) {
       await _checkModel();
     }
   }
@@ -195,22 +203,26 @@ class _OcrSettingsState extends State<OcrSettings> {
                   children: [
                     if (!widget.remoteOnly)
                       Wrap(spacing: 8, runSpacing: 4, children: [
-                        for (final remote in [false, true])
+                        for (final engine in OcrEngine.values)
                           ChoiceChip(
-                            label:
-                                Text(remote ? l.pdfOcrRemote : l.pdfOcrLocal),
-                            selected: remote == config.remote,
+                            label: Text(switch (engine) {
+                              OcrEngine.local => l.pdfOcrLocal,
+                              OcrEngine.mineru => l.pdfOcrRemote,
+                              OcrEngine.vision => l.pdfOcrAi,
+                            }),
+                            selected: engine == config.engine,
                             onSelected: _busy
                                 ? null
                                 : (_) {
-                                    if (remote != config.remote) {
-                                      _save(remote: remote);
+                                    if (engine != config.engine) {
+                                      _save(engine: engine);
                                     }
                                   },
                           ),
                       ]),
                     const SizedBox(height: 12),
-                    if (config.remote || widget.remoteOnly) ...[
+                    if (config.engine == OcrEngine.mineru ||
+                        widget.remoteOnly) ...[
                       Text(l.ocrSettingsRemoteInfo),
                       TextField(
                         controller: _url,
@@ -245,6 +257,9 @@ class _OcrSettingsState extends State<OcrSettings> {
                             onPressed: _busy ? null : _connect,
                             child: Text(l.ocrSettingsTest)),
                       ]),
+                    ] else if (config.engine == OcrEngine.vision) ...[
+                      const OcrModelTile(),
+                      Text(l.ocrSettingsRemoteInfo, style: muted),
                     ] else ...[
                       Text(
                           '${l.ocrSettingsModel} · ${RapidOcr.version} · 15 MB',
@@ -396,6 +411,35 @@ class _CachePageState extends State<_CachePage> {
           );
         },
       ),
+    );
+  }
+}
+
+class OcrModelTile extends StatefulWidget {
+  const OcrModelTile({super.key});
+
+  @override
+  State<OcrModelTile> createState() => _OcrModelTileState();
+}
+
+class _OcrModelTileState extends State<OcrModelTile> {
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    final provider = VisionOcr.configured();
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(l.settingsAiProviderModel),
+      subtitle: Text(provider != null
+          ? VisionOcr.destination(provider)
+          : isAiScenarioEnabled(AiScenario.ocr)
+              ? l.pdfOcrAiMissing
+              : l.aiSceneOff),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () async {
+        await showAiScenarioSettings(context, AiScenario.ocr);
+        if (mounted) setState(() {});
+      },
     );
   }
 }

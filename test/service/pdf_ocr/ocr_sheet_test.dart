@@ -1,5 +1,10 @@
 import 'dart:typed_data';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/pdf_ocr/vision_ocr.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'package:anx_reader/page/book_player/pdf/pdf_ocr_area.dart';
 import 'package:image/image.dart' as img;
 import 'package:anx_reader/models/ai_provider.dart';
@@ -35,10 +40,10 @@ class _Session extends Fake implements PdfOcrSession {
   bool get storageFailed => false;
   @override
   bool get installFailed => false;
-  bool remoteDefault = false;
+  OcrEngine defaultEngine = OcrEngine.local;
   @override
   Future<OcrConfig> readConfig() async =>
-      (url: 'https://mineru.net', token: 'secret-token', remote: remoteDefault);
+      (url: 'https://mineru.net', token: 'secret-token', engine: defaultEngine);
 
   final calls = <List<int>>[];
   @override
@@ -131,9 +136,46 @@ void main() {
     expect(session.calls.single, [...List.generate(16, (i) => i + 37), 80]);
   });
 
+  testWidgets('vision default shows the global model and requires confirmation',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    Prefs().saveAiProviders(const [
+      AiProvider(
+          id: 'test',
+          title: 'Test',
+          model: 'image-model',
+          protocol: AiProtocol.openai,
+          url: 'https://vision.invalid',
+          apiKeys: [AiApiKey(id: 'k', key: 'secret')])
+    ]);
+    final session = _Session()..defaultEngine = OcrEngine.vision;
+    final l = await _show(tester, session);
+    expect(find.text('image-model · vision.invalid'), findsOneWidget);
+    await tester.ensureVisible(find.text(l.pdfOcrStart));
+    await tester.tap(find.text(l.pdfOcrStart));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('image-model · vision.invalid\n\n'),
+        findsOneWidget);
+    await tester.tap(find.text(l.commonCancel));
+    await tester.pumpAndSettle();
+    expect(session.calls, isEmpty);
+    await setAiScenarioEnabled(AiScenario.ocr, false);
+    expect(VisionOcr.configured(), isNull);
+    await tester.tap(find.text(l.pdfOcrStart));
+    await tester.pumpAndSettle();
+    expect(find.text(l.aiSceneOff), findsWidgets);
+    expect(session.calls, isEmpty);
+    await tester.tap(find.text(l.commonOk));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l.pdfOcrLocal));
+    await tester.pumpAndSettle();
+    expect(find.text(l.pdfOcrLocalInfo), findsOneWidget);
+  });
+
   testWidgets('a remote default can be overridden without changing settings',
       (tester) async {
-    final session = _Session()..remoteDefault = true;
+    final session = _Session()..defaultEngine = OcrEngine.mineru;
     final l = await _show(tester, session);
     expect(find.text('https://mineru.net'), findsOneWidget);
     expect(find.text(l.ocrSettingsTitle), findsOneWidget);
@@ -149,7 +191,7 @@ void main() {
     await tester.tap(find.text(l.pdfOcrLocal));
     await tester.pumpAndSettle();
     expect(find.text(l.pdfOcrLocalInfo), findsOneWidget);
-    expect((await session.readConfig()).remote, isTrue);
+    expect((await session.readConfig()).engine, OcrEngine.mineru);
     expect(session.calls, isEmpty);
   });
 

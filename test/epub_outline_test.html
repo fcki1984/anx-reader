@@ -37,6 +37,23 @@ try {
   check(h.length === 3 && h.map(row => row.rank).join() === '1,2,2', 'incomplete headings')
   const rows = await scanEpubOutline(view, { id: 'default_chapter_rule', pattern: '^第.+章' })
   check(rows.length === 7 && rows.map(row => row.rank).join() === '1,2,2,1,2,3,3', 'paragraph hierarchy ' + JSON.stringify(rows))
+  // The Android fixture supplies the app's Dart preset, avoiding a second regex here.
+  const mixed = /* mixedChapterRule */ null
+  if (mixed) {
+    const titles = ['楔子', '第１部', '第一回', '第２節：出發', '卷三', '後記', 'Vol.2 A new world',
+      'Chap. IV — Home', 'Part III', '第３話 旅立ち', '제2장 출발', 'Chapitre XII', 'Kapitel 4', 'Capítulo V']
+    const prose = ['My book was very heavy', 'Book a ticket.', '他想起第二节课', 'Part of the morning was gone.']
+    const sample = {
+      book: { sections: [{ createDocument: async () => new DOMParser().parseFromString(xhtml(
+        [...titles, ...prose].map(s => '<p>' + s + '</p>').join('')), 'application/xhtml+xml') }] },
+      getCFI: (i, range) => view.getCFI(i, range),
+      getSectionFractions: () => [],
+    }
+    const found = await scanEpubOutline(sample, mixed)
+    check(JSON.stringify(found.map(r => r.label)) === JSON.stringify(titles),
+      'mixed heading matches ' + JSON.stringify(found))
+    check(new Set(found.map(r => r.href)).size === titles.length, 'mixed heading locations')
+  }
   check(before && before === view.lastLocation.cfi && book.toc.length === 1, 'preview moved the reader')
   check(new Set(rows.map(row => row.href)).size === rows.length, 'duplicate CFI')
   for (const row of rows) {

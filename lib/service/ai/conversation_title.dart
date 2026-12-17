@@ -65,6 +65,7 @@ abstract final class ConversationTitle {
   }
 
   static AiProvider? target(AiChatHistoryEntry entry) {
+    if (!isAiScenarioEnabled(AiScenario.title)) return null;
     final route = getAiRoute(AiScenario.title) ??
         AiRoute(providerId: entry.serviceId, model: entry.model);
     final service =

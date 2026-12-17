@@ -77,12 +77,66 @@ void main() {
     await t.pump();
   }
 
+  Future<void> changeMode(WidgetTester t, String label) async {
+    expect(find.text(label), findsNothing);
+    await t.tap(find.byIcon(Icons.tune));
+    await t.pumpAndSettle();
+    await t.tap(find.text(label));
+    await t.pump();
+    Navigator.of(t.element(find.byType(ComicSettings))).pop();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 450));
+  }
+
+  testWidgets(
+      'slider previews and validates numeric page jumps inside safe area',
+      (t) async {
+    t.view.padding = const FakeViewPadding(top: 32, bottom: 24);
+    await open(t, page: 2);
+    final image = t.getRect(find.byType(RawImage));
+    await tap(t, const Offset(200, 320));
+    expect(t.getRect(find.byType(RawImage)), image);
+    expect(t.getTopLeft(find.byIcon(Icons.tune)).dy, greaterThanOrEqualTo(32));
+    final slider = find.byType(Slider);
+    final number = find.text('2 / 6');
+    expect(t.getCenter(number).dy, t.getCenter(slider).dy);
+    expect(t.getBottomRight(number).dy, lessThan(720 - 24));
+    expect(
+        t.widget<Slider>(slider).semanticFormatterCallback!(2), 'Page 2 of 6');
+    final gesture = await t.startGesture(t.getCenter(slider));
+    await gesture.moveTo(t.getRect(slider).centerRight);
+    await t.pump();
+    expect(find.text('6 / 6'), findsOneWidget);
+    expect(events.single.$1, 2);
+    await gesture.up();
+    await waitFor(t, () => events.last.$1 == 6);
+    await t.tap(find.text('6 / 6'));
+    await t.pumpAndSettle();
+    final field = find.byType(TextFormField);
+    for (final value in ['', '0', '7', '1.2', 'abc']) {
+      await t.enterText(field, value);
+      await t.tap(find.byType(FilledButton));
+      await t.pumpAndSettle();
+      expect(field, findsOneWidget);
+      expect(events.last.$1, 6);
+    }
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(events.last.$1, 6);
+    await t.tap(find.text('6 / 6'));
+    await t.pumpAndSettle();
+    await t.enterText(field, '1');
+    await t.testTextInput.receiveAction(TextInputAction.go);
+    await waitFor(t, () => events.last.$1 == 1);
+    expect(events.map((e) => e.$1), [2, 6, 1]);
+  });
+
   testWidgets('paged opening and mode switches preserve a synced strip offset',
       (t) async {
     await open(t, page: 2, fraction: .563);
     expect(events.single, (2, 6, .563));
     await tap(t, const Offset(200, 360));
-    await t.tap(find.text('Vertical'));
+    await changeMode(t, 'Vertical');
     await t.pump();
     await waitFor(
         t,
@@ -95,7 +149,7 @@ void main() {
     final top = t.getTopLeft(find.byType(InteractiveViewer)).dy;
     expect((top - image.top) / image.height, closeTo(.563, .001));
     expect(events.last.$3, closeTo(.563, .001));
-    await t.tap(find.text('Right to left'));
+    await changeMode(t, 'Right to left');
     await t.pumpAndSettle();
     expect(events.last.$3, closeTo(.563, .001));
     await tap(t, const Offset(20, 320));
@@ -137,7 +191,7 @@ void main() {
     await waitFor(t, () => events.last.$1 == 2);
     await tap(t, const Offset(200, 360));
     expect(find.textContaining('2 / 6'), findsOneWidget);
-    await t.tap(find.text('Right to left'));
+    await changeMode(t, 'Right to left');
     await t.pumpAndSettle();
     expect(
         Directionality.of(t.element(find.byType(Slider))), TextDirection.rtl);
@@ -174,6 +228,18 @@ void main() {
 
     await twice();
     expect(scale(), 2);
+    final zoomed = t.getRect(find.byType(RawImage));
+    for (var i = 0; i < 2; i++) {
+      await tap(t, const Offset(200, 320));
+      if (i == 0) {
+        await t.tap(find.text('2 / 6'));
+        await t.pumpAndSettle();
+        await t.tap(find.byType(FilledButton));
+        await t.pumpAndSettle();
+      }
+      expect(scale(), 2);
+      expect(t.getRect(find.byType(RawImage)), zoomed);
+    }
     await t.drag(viewer, const Offset(-180, 0));
     await t.pumpAndSettle();
     expect(events.single.$1, 2);
@@ -216,7 +282,7 @@ void main() {
       (t) async {
     await open(t, page: 2);
     await tap(t, const Offset(200, 360));
-    await t.tap(find.text('Vertical'));
+    await changeMode(t, 'Vertical');
     await t.pump();
     await tap(t, const Offset(200, 300));
     await t.dragFrom(const Offset(200, 480), const Offset(0, -270));
@@ -229,6 +295,12 @@ void main() {
             .isEmpty);
     await t.pumpAndSettle();
     final offset = events.last.$3;
+    final stripImage = t.getRect(find.byType(RawImage).first);
+    for (var i = 0; i < 2; i++) {
+      await tap(t, const Offset(200, 320));
+      expect(t.getRect(find.byType(RawImage).first), stripImage);
+      expect(events.last.$3, offset);
+    }
     expect(events.last.$1, 2);
     t.view.physicalSize = const Size(720, 400);
     await t.pump();
@@ -262,7 +334,11 @@ void main() {
     await t.pumpAndSettle();
     expect(t.widget<RawImage>(find.byType(RawImage)).fit, BoxFit.contain);
     await tap(t, const Offset(360, 170));
-    expect(find.textContaining('1 / 1'), findsOneWidget);
+    expect(
+        t
+            .widget<TextButton>(find.widgetWithText(TextButton, '1 / 1'))
+            .onPressed,
+        isNull);
     expect(t.widget<Slider>(find.byType(Slider)).onChanged, isNull);
     await tap(t, const Offset(705, 160));
     expect(events, [(1, 1, 0.0)]);

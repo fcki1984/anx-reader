@@ -121,14 +121,11 @@ class _AISettingsState extends ConsumerState<AISettings> {
             initialValue: Prefs().autoChatTitles,
             onToggle: (value) => setState(() => Prefs().autoChatTitles = value),
           ),
-          SettingsTile.switchTile(
-            initialValue: Prefs().aiShowFollowUpSuggestions,
-            onToggle: (value) {
-              Prefs().aiShowFollowUpSuggestions = value;
-              setState(() {});
-            },
+          SettingsTile.navigation(
             title: Text(l10n.aiFollowUpSuggestionsToggle),
             description: Text(l10n.aiFollowUpSuggestionsDesc),
+            onPressed: (context) =>
+                showAiScenarioSettings(context, AiScenario.followUp),
           ),
         ],
       ),
@@ -380,8 +377,19 @@ class _AISettingsState extends ConsumerState<AISettings> {
   }
 }
 
+Future<void> showAiScenarioSettings(
+    BuildContext context, AiScenario scenario) async {
+  await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => AiScenarioSettingsPage(focus: scenario),
+      ));
+}
+
 class AiScenarioSettingsPage extends ConsumerStatefulWidget {
-  const AiScenarioSettingsPage({super.key});
+  const AiScenarioSettingsPage({super.key, this.focus});
+
+  final AiScenario? focus;
 
   @override
   ConsumerState<AiScenarioSettingsPage> createState() =>
@@ -393,7 +401,8 @@ class _AiScenarioSettingsPageState
   String _title(L10n l10n, AiScenario scenario) => switch (scenario) {
         AiScenario.chat => l10n.aiChat,
         AiScenario.title => l10n.aiTitleScene,
-        AiScenario.inline => l10n.inlineCompanionAsk,
+        AiScenario.inline => l10n.aiSceneThought,
+        AiScenario.followUp => l10n.aiFollowUpSuggestionsToggle,
         AiScenario.notesDigest => l10n.aiNotesDigestSummary,
         AiScenario.translate => l10n.aiSceneTranslation,
         AiScenario.ocr => l10n.aiSceneOcr,
@@ -402,8 +411,11 @@ class _AiScenarioSettingsPageState
         AiScenario.cards => l10n.settingsAiPromptStudyCards,
       };
 
-  String _default(L10n l10n, AiScenario scenario) =>
-      scenario == AiScenario.title ? l10n.aiTitleDefault : l10n.aiSceneGlobal;
+  String _default(L10n l10n, AiScenario scenario) => switch (scenario) {
+        AiScenario.title => l10n.aiTitleDefault,
+        AiScenario.followUp => l10n.aiFollowInline,
+        _ => l10n.aiSceneGlobal,
+      };
 
   String? _issue(L10n l10n, AiProvider? provider, String model) {
     if (provider == null) return l10n.aiSceneUnavailable;
@@ -425,8 +437,26 @@ class _AiScenarioSettingsPageState
       body: SafeArea(
         child: ListView(
           children: [
+            Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+                child: Text(l10n.aiSceneSwitchHint,
+                    style: Theme.of(context).textTheme.bodySmall)),
+            if (!providers.any((p) =>
+                p.enabled &&
+                p.hasValidKey &&
+                p.url.trim().isNotEmpty &&
+                p.availableModels.isNotEmpty))
+              ListTile(
+                leading: const Icon(Icons.settings_outlined),
+                title: Text(l10n.settingsAiProviders),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const AiProviderListPage())),
+              ),
             for (final scenario in AiScenario.values)
-              if (scenario != AiScenario.inline)
+              if (widget.focus == null || widget.focus == scenario)
                 _tile(l10n, providers, scenario),
           ],
         ),
@@ -436,7 +466,10 @@ class _AiScenarioSettingsPageState
 
   Widget _tile(L10n l10n, List<AiProvider> providers, AiScenario scenario) {
     final route = getAiRoute(scenario);
-    final remoteDefault = scenario == AiScenario.title && route == null;
+    final enabled = isAiScenarioEnabled(scenario);
+    final remoteDefault =
+        (scenario == AiScenario.title || scenario == AiScenario.followUp) &&
+            route == null;
     final providerId = route?.providerId ?? Prefs().selectedAiService;
     final provider = resolveAiProvider(providers, scenario) ??
         providers.where((p) => p.id == providerId).firstOrNull;
@@ -467,19 +500,33 @@ class _AiScenarioSettingsPageState
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (details.isNotEmpty) Text(details.join(' · ')),
-            if (issue != null)
+            if (scenario == AiScenario.followUp)
+              Text(l10n.aiFollowSeparateHint,
+                  style: Theme.of(context).textTheme.bodySmall),
+            if (issue != null && enabled)
               Text(issue,
                   style: TextStyle(color: Theme.of(context).colorScheme.error)),
           ],
         ),
-        trailing: const Icon(Icons.chevron_right),
+        trailing: Switch.adaptive(
+          key: ValueKey('scene-${scenario.name}'),
+          value: enabled,
+          onChanged: (v) async {
+            await setAiScenarioEnabled(scenario, v);
+            if (mounted) setState(() {});
+          },
+        ),
         onTap: () => _choose(l10n, providers, scenario, route),
       ),
-      if (canSetEffort)
+      if (enabled && canSetEffort)
         Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _effortButton(l10n, scenario,
-                remoteDefault ? null : provider?.reasoningEffort)),
+            child: _effortButton(
+                l10n,
+                scenario,
+                remoteDefault
+                    ? AiReasoningEffort.auto
+                    : provider?.reasoningEffort)),
     ]);
   }
 

@@ -2041,5 +2041,22 @@
   "aiToolCleanupRuleDesc": "List this book’s rules or draft changes. Preview locally and save to confirm. Preview text stays on your device.",
   "cleanupDraftTitle": "AI draft · This book only",
   "cleanupDraftHint": "Preview before saving. Preview text stays on this device.",
-  "cleanupCurrentRule": "Current rule"
+  "cleanupCurrentRule": "Current rule",
+  "chatFollowGlobalTools": "Use global tool settings",
+  "comicJumpToPage": "Go to page",
+  "comicJump": "Go",
+  "comicPageRange": "Enter a whole number from 1 to {total}",
+  "aiSceneThought": "Ask @AI in comments",
+  "aiSceneOff": "This AI task is off. Enable it in AI model settings.",
+  "aiFollowInline": "Generate with the main reply",
+  "aiFollowSeparateHint": "Selecting a separate model sends a short excerpt of the latest question and answer to it after each text reply. This can cost extra.",
+  "aiSceneSwitchHint": "Turning a task off stops requests and keeps its model selection on this device.",
+  "@comicPageRange": {
+    "placeholders": {
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "aiSceneConfigureModel": "No model selected · Configure"
 }

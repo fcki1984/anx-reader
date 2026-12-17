@@ -44,4 +44,26 @@ void main() {
     expect(a.web, isFalse);
     expect(TavilySettings.load().available, isTrue);
   });
+
+  test('restoring global tools clears chat restrictions but preserves web',
+      () async {
+    await const TavilySettings(enabled: true, url: 'https://example.org')
+        .save();
+    Prefs().enabledAiToolIds = ['calculator'];
+    for (final web in [true, false]) {
+      final chat = SessionTools('chat-$web');
+      await chat.setWeb(web);
+      expect(chat.followsGlobal, isTrue);
+      await chat.setEnabled('calculator', false);
+      await chat.setAllOff(true);
+      expect(chat.followsGlobal, isFalse);
+      await chat.followGlobal();
+      expect(chat.followsGlobal, isTrue);
+      expect(chat.web, web);
+      expect(chat.enabled, ['calculator']);
+      Prefs().enabledAiToolIds = ['calculator', 'cleanup_rule'];
+      expect(chat.enabled, ['calculator', 'cleanup_rule']);
+      Prefs().enabledAiToolIds = ['calculator'];
+    }
+  });
 }

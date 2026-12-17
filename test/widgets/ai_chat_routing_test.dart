@@ -208,6 +208,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(selected.allOff, isTrue);
     expect(Prefs().enabledAiToolIds, ['calculator']);
+    await tester.tap(find.text('Use global tool settings'));
+    await tester.pumpAndSettle();
+    expect(selected.followsGlobal, isTrue);
+    expect(selected.web, isTrue);
+    expect(selected.enabled, ['calculator']);
+    expect(find.text('Use global tool settings'), findsNothing);
     Navigator.pop(tester.element(find.byType(SimpleDialog)));
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.edit_document));

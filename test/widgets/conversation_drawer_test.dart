@@ -673,6 +673,84 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+      'long chats open at the latest turn and keep their own position and draft',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    testDocumentsPathOverride = '/unused';
+    addTearDown(() => testDocumentsPathOverride = null);
+    final long = _letters.copyWith(messages: [
+      for (var i = 0; i < 200; i++) ...[
+        ChatMessage.humanText('Question $i'),
+        ChatMessage.ai('Answer $i'),
+      ]
+    ]);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        aiHistoryProvider.overrideWith((ref) => _History([long, _general])),
+        conversationBooksProvider.overrideWith((ref) async => _catalog),
+      ],
+      child: const MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: Locale('en'),
+        home: AiChatStream(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Chats');
+    await tester.tap(find.text(long.id));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Question 199'), findsOneWidget);
+    expect(find.text('Question 0'), findsNothing);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Draft for the long chat');
+    await tester.drag(find.byType(ListView), const Offset(0, 620));
+    await tester.pumpAndSettle();
+    double offset() =>
+        tester.widget<ListView>(find.byType(ListView)).controller!.offset;
+    final previous = offset();
+    expect(previous, greaterThan(180));
+    await tester.tap(find.byIcon(Icons.forum_outlined).first);
+    await tester.pumpAndSettle();
+    await _tap(tester, _general.id);
+    expect(find.text('Draft for the long chat'), findsNothing);
+    await tester.tap(find.byIcon(Icons.forum_outlined).first);
+    await tester.pumpAndSettle();
+    await _tap(tester, long.id);
+    expect(find.text('Draft for the long chat'), findsOneWidget);
+    expect(offset(), closeTo(previous, 1));
+    await tester.tap(find.byIcon(Icons.arrow_downward));
+    await tester.pumpAndSettle();
+    expect(find.text('Question 199'), findsOneWidget);
+
+    // Two selections within the same frame. Even if the first one has
+    // attachments to resolve, closing the drawer cannot wait for that I/O.
+    final scope =
+        ProviderScope.containerOf(tester.element(find.byType(AiChatStream)));
+    final history = scope.read(aiHistoryProvider.notifier) as _History;
+    history._edit(
+        _general.id,
+        (entry) => entry.copyWith(messages: [
+              ChatMessage.human(ChatMessageContent.image(data: 'AA==')),
+              ChatMessage.ai('A photo'),
+            ]));
+    await tester.tap(find.byIcon(Icons.forum_outlined).first);
+    await tester.pumpAndSettle();
+    final drawer =
+        tester.widget<ConversationDrawer>(find.byType(ConversationDrawer));
+    final pending = drawer.onOpen(history.findById(_general.id)!);
+    expect(
+        tester.state<ScaffoldState>(find.byType(Scaffold).first).isDrawerOpen,
+        isFalse);
+    await drawer.onOpen(long);
+    await pending;
+    await tester.pumpAndSettle();
+    expect(scope.read(aiChatProvider.notifier).currentSessionId, long.id);
+    expect(find.text('Draft for the long chat'), findsOneWidget);
+  });
+
   testWidgets('open a saved chat from the toolbar, then start a new topic',
       (tester) async {
     Prefs().setShowHint(HintKey.aiDataSharingConsent, false);

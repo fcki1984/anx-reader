@@ -66,7 +66,21 @@ Stream<String> aiGenerateStream(
   CancelableLangchainRunner? runner,
 }) async* {
   assert(!useAgent || ref != null);
+  // Explicit background/diagnostic calls without a scene have their
+  // own controls (automatic memory, compression and connection tests).
+  final checkScene =
+      explicitProvider == null || scenario != AiScenario.chat || useAgent;
+  void checkEnabled() {
+    if (checkScene && !isAiScenarioEnabled(scenario)) {
+      final context = navigatorKey.currentContext;
+      throw StateError(
+          context == null ? 'AI task disabled' : L10n.of(context).aiSceneOff);
+    }
+  }
+
+  checkEnabled();
   await _throttleIfNeeded();
+  checkEnabled();
   // The reader can be paused or closed while waiting for the rate limit.
   if (isCurrent?.call() == false) return;
   final registry = LangchainAiRegistry(ref,
@@ -109,15 +123,25 @@ Stream<String> aiGenerateStream(
           scenario == AiScenario.vision);
   final available =
       registry.resolveByProtocol(provider.protocol, config, useAgent: agent);
+  final query =
+      toolQuery ?? _latestHumanMessage(messages)?.contentAsString ?? '';
+  final status = agent && !discussion
+      ? toolAvailabilityForTurn(query, available.tools, sessionId)
+      : null;
   final pipeline = LangchainPipeline(
     model: available.model,
     systemMessage: available.systemMessage,
-    tools: !agent || available.tools.isEmpty
-        ? available.tools
-        : await selectTurnTools(available.tools,
-            toolQuery ?? _latestHumanMessage(messages)?.contentAsString ?? '',
-            bookAttached: sources != null),
+    tools: status != null
+        ? const []
+        : !agent || available.tools.isEmpty
+            ? available.tools
+            : await selectTurnTools(available.tools, query,
+                bookAttached: sources != null),
   );
+  if (checkScene && !isAiScenarioEnabled(scenario)) {
+    pipeline.model.close();
+    checkEnabled();
+  }
   if (isCurrent?.call() == false) {
     pipeline.model.close();
     return;
@@ -129,6 +153,7 @@ Stream<String> aiGenerateStream(
     final extra = [
       ...input,
       if (pipeline.systemMessage != null) pipeline.systemMessage!,
+      if (status != null) ChatMessage.system(status),
     ];
     try {
       final prepared = await prepareChat(
@@ -145,6 +170,9 @@ Stream<String> aiGenerateStream(
       pipeline.model.close();
       rethrow;
     }
+  }
+  if (status != null && input.isNotEmpty) {
+    input.insert(input.length - 1, ChatMessage.system(status));
   }
   yield* _executeStream(
     window: window,

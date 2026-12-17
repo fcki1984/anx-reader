@@ -62,12 +62,13 @@ void main() {
       6,
       8192,
       60000,
-      32,
-      5,
+      8,
+      2,
       600,
       1
     ]);
     expect(config.recall, isFalse);
+    expect(config.effort, AiReasoningEffort.auto);
     final chat = ConversationCompaction('one', provider, turns(9));
     expect(chat.automatic, isFalse);
     expect(chat.budget, 256000);
@@ -198,6 +199,7 @@ void main() {
   test(
       'request splitting, retry bound and atomic failure after a successful batch',
       () async {
+    await const CompactionOptions(batch: 32, retries: 5).save();
     final chat = ConversationCompaction('one', provider, turns(40));
     final sizes = <int>[];
     expect(
@@ -341,10 +343,14 @@ void main() {
     expect(
         await chat.compact(
             current: () => true,
-            request: (_) async => jsonEncode({
+            request: (prompt) async => jsonEncode({
                   'notes': [
-                    for (var i = 1; i <= 9; i++)
-                      {'turn': i, 'kind': 'source', 'text': '文' * 110},
+                    for (final row in batch(prompt))
+                      {
+                        'turn': row['turn'],
+                        'kind': 'source',
+                        'text': '文' * 110
+                      },
                   ],
                 })),
         isTrue);
@@ -359,8 +365,9 @@ void main() {
         await chat.compact(
             current: () => true,
             rebuild: true,
-            request: (_) async => answer(1)),
+            request: (prompt) async => answer(batch(prompt).first['turn'])),
         isTrue);
-    expect(chat.saved!.notes.single.text, 'note');
+    expect(chat.saved!.notes, hasLength(2));
+    expect(chat.saved!.notes.last.text, 'note');
   });
 }

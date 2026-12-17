@@ -1992,5 +1992,15 @@
   "aiToolCleanupRuleDesc": "查看本书专用规则，或让 AI 起草新规则和修改建议。预览文字仅在本机显示，确认保存后才会更改规则。",
   "cleanupDraftTitle": "AI 草稿 · 仅本书",
   "cleanupDraftHint": "预览后可保存，预览文字不会发给 AI。",
-  "cleanupCurrentRule": "当前规则"
+  "cleanupCurrentRule": "当前规则",
+  "chatFollowGlobalTools": "恢复跟随全局工具设置",
+  "comicJumpToPage": "跳转到页码",
+  "comicJump": "跳转",
+  "comicPageRange": "请输入 1 至 {total} 之间的整数",
+  "aiSceneThought": "写想法 @AI",
+  "aiSceneOff": "此场景已关闭，可在「按场景指定模型」中开启。",
+  "aiFollowInline": "随主回复一并生成",
+  "aiFollowSeparateHint": "指定独立模型后，每次文字回复完成会向该模型发送本轮问题和回答的节选，可能额外计费。",
+  "aiSceneSwitchHint": "关闭场景后停止该项请求，保留模型选择。开关只在本机生效。",
+  "aiSceneConfigureModel": "尚未配置模型 · 前往配置"
 }

@@ -252,7 +252,14 @@ void main() {
     expect(getScenarioEffort(AiScenario.notesDigest), AiReasoningEffort.auto);
     expect(getScenarioEffort(AiScenario.inline), AiReasoningEffort.medium);
     expect(Prefs().prefs.containsKey('aiEffort_embedding'), isFalse);
+    // A title following the current chat has no explicit per-scene choice.
+    // Even when the selected provider used low, unassigned effort is Auto.
     expect(getScenarioEffort(AiScenario.title), isNull);
+    expect(
+        resolveAiProvider(providers, AiScenario.title, override: route)
+            ?.reasoningEffort,
+        AiReasoningEffort.auto);
+    await setScenarioEffort(AiScenario.title, AiReasoningEffort.low);
     expect(
         resolveAiProvider(providers, AiScenario.title, override: route)
             ?.reasoningEffort,

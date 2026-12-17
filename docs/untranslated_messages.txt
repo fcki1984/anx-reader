@@ -1024,7 +1024,17 @@
     "aiToolCleanupRuleDesc",
     "cleanupDraftTitle",
     "cleanupDraftHint",
-    "cleanupCurrentRule"
+    "cleanupCurrentRule",
+    "chatFollowGlobalTools",
+    "comicJumpToPage",
+    "comicJump",
+    "comicPageRange",
+    "aiSceneThought",
+    "aiSceneOff",
+    "aiFollowInline",
+    "aiFollowSeparateHint",
+    "aiSceneSwitchHint",
+    "aiSceneConfigureModel"
   ],
 
   "de": [
@@ -2052,7 +2062,17 @@
     "aiToolCleanupRuleDesc",
     "cleanupDraftTitle",
     "cleanupDraftHint",
-    "cleanupCurrentRule"
+    "cleanupCurrentRule",
+    "chatFollowGlobalTools",
+    "comicJumpToPage",
+    "comicJump",
+    "comicPageRange",
+    "aiSceneThought",
+    "aiSceneOff",
+    "aiFollowInline",
+    "aiFollowSeparateHint",
+    "aiSceneSwitchHint",
+    "aiSceneConfigureModel"
   ],
 
   "es": [
@@ -3080,7 +3100,17 @@
     "aiToolCleanupRuleDesc",
     "cleanupDraftTitle",
     "cleanupDraftHint",
-    "cleanupCurrentRule"
+    "cleanupCurrentRule",
+    "chatFollowGlobalTools",
+    "comicJumpToPage",
+    "comicJump",
+    "comicPageRange",
+    "aiSceneThought",
+    "aiSceneOff",
+    "aiFollowInline",
+    "aiFollowSeparateHint",
+    "aiSceneSwitchHint",
+    "aiSceneConfigureModel"
   ],
 
   "fr": [
@@ -4108,7 +4138,17 @@
     "aiToolCleanupRuleDesc",
     "cleanupDraftTitle",
     "cleanupDraftHint",
-    "cleanupCurrentRule"
+    "cleanupCurrentRule",
+    "chatFollowGlobalTools",
+    "comicJumpToPage",
+    "comicJump",
+    "comicPageRange",
+    "aiSceneThought",
+    "aiSceneOff",
+    "aiFollowInline",
+    "aiFollowSeparateHint",
+    "aiSceneSwitchHint",
+    "aiSceneConfigureModel"
   ],
 
   "it": [
@@ -5136,7 +5176,17 @@
     "aiToolCleanupRuleDesc",
     "cleanupDraftTitle",
     "cleanupDraftHint",
-    "cleanupCurrentRule"
+    "cleanupCurrentRule",
+    "chatFollowGlobalTools",
+    "comicJumpToPage",
+    "comicJump",
+    "comicPageRange",
+    "aiSceneThought",
+    "aiSceneOff",
+    "aiFollowInline",
+    "aiFollowSeparateHint",
+    "aiSceneSwitchHint",
+    "aiSceneConfigureModel"
   ],
 
   "ja": [
@@ -6164,7 +6214,17 @@
     "aiToolCleanupRuleDesc",
     "cleanupDraftTitle",
     "cleanupDraftHint",
-    "cleanupCurrentRule"
+    "cleanupCurrentRule",
+    "chatFollowGlobalTools",
+    "comicJumpToPage",
+    "comicJump",
+    "comicPageRange",
+    "aiSceneThought",
+    "aiSceneOff",
+    "aiFollowInline",
+    "aiFollowSeparateHint",
+    "aiSceneSwitchHint",
+    "aiSceneConfigureModel"
   ],
 
   "ko": [
@@ -7192,7 +7252,17 @@
     "aiToolCleanupRuleDesc",
     "cleanupDraftTitle",
     "cleanupDraftHint",
-    "cleanupCurrentRule"
+    "cleanupCurrentRule",
+    "chatFollowGlobalTools",
+    "comicJumpToPage",
+    "comicJump",
+    "comicPageRange",
+    "aiSceneThought",
+    "aiSceneOff",
+    "aiFollowInline",
+    "aiFollowSeparateHint",
+    "aiSceneSwitchHint",
+    "aiSceneConfigureModel"
   ],
 
   "pt": [
@@ -8220,7 +8290,17 @@
     "aiToolCleanupRuleDesc",
     "cleanupDraftTitle",
     "cleanupDraftHint",
-    "cleanupCurrentRule"
+    "cleanupCurrentRule",
+    "chatFollowGlobalTools",
+    "comicJumpToPage",
+    "comicJump",
+    "comicPageRange",
+    "aiSceneThought",
+    "aiSceneOff",
+    "aiFollowInline",
+    "aiFollowSeparateHint",
+    "aiSceneSwitchHint",
+    "aiSceneConfigureModel"
   ],
 
   "ro": [
@@ -9248,7 +9328,17 @@
     "aiToolCleanupRuleDesc",
     "cleanupDraftTitle",
     "cleanupDraftHint",
-    "cleanupCurrentRule"
+    "cleanupCurrentRule",
+    "chatFollowGlobalTools",
+    "comicJumpToPage",
+    "comicJump",
+    "comicPageRange",
+    "aiSceneThought",
+    "aiSceneOff",
+    "aiFollowInline",
+    "aiFollowSeparateHint",
+    "aiSceneSwitchHint",
+    "aiSceneConfigureModel"
   ],
 
   "ru": [
@@ -10276,7 +10366,17 @@
     "aiToolCleanupRuleDesc",
     "cleanupDraftTitle",
     "cleanupDraftHint",
-    "cleanupCurrentRule"
+    "cleanupCurrentRule",
+    "chatFollowGlobalTools",
+    "comicJumpToPage",
+    "comicJump",
+    "comicPageRange",
+    "aiSceneThought",
+    "aiSceneOff",
+    "aiFollowInline",
+    "aiFollowSeparateHint",
+    "aiSceneSwitchHint",
+    "aiSceneConfigureModel"
   ],
 
   "tr": [
@@ -11304,6 +11404,16 @@
     "aiToolCleanupRuleDesc",
     "cleanupDraftTitle",
     "cleanupDraftHint",
-    "cleanupCurrentRule"
+    "cleanupCurrentRule",
+    "chatFollowGlobalTools",
+    "comicJumpToPage",
+    "comicJump",
+    "comicPageRange",
+    "aiSceneThought",
+    "aiSceneOff",
+    "aiFollowInline",
+    "aiFollowSeparateHint",
+    "aiSceneSwitchHint",
+    "aiSceneConfigureModel"
   ]
 }

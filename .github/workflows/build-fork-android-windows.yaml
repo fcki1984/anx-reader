@@ -274,6 +274,11 @@ jobs:
             --output stable201.apk
           echo '1bfd7bdccbb47c66f89a6675a38def31dba247da839b3a4ed5a89b1520bf14d5  stable201.apk' | sha256sum --check
 
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.2-b9cf45a/Anx-Reader-android-2.0.2-x86_64.apk \
+            --output stable202.apk
+          echo '280dc25c2ee4d5072de7840223cd278f649f45aa9d21ab6fd1840e23a86677e8  stable202.apk' | sha256sum --check
+
       - name: Enable KVM group permissions
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

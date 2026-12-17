@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:anx_reader/models/chapter_split_presets.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -30,6 +31,8 @@ void _registerFixture(String name, String fixture,
     addTearDown(server.stop);
     final html = utf8
         .decode(base64Decode(fixture))
+        .replaceFirst('/* mixedChapterRule */ null',
+            getDefaultChapterSplitRule().toJson())
         .replaceAll('../assets/foliate-js/', './');
     InAppWebViewController? webView;
     await tester.pumpWidget(MaterialApp(

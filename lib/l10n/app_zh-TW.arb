@@ -1881,5 +1881,15 @@
   "aiToolCleanupRuleDesc": "查看本書專用規則，或請 AI 草擬新規則和修改建議。預覽文字僅在本機顯示，確認儲存後才會變更規則。",
   "cleanupDraftTitle": "AI 草稿 · 僅本書",
   "cleanupDraftHint": "預覽後可儲存，預覽文字不會傳給 AI。",
-  "cleanupCurrentRule": "目前規則"
+  "cleanupCurrentRule": "目前規則",
+  "chatFollowGlobalTools": "恢復跟隨全域工具設定",
+  "comicJumpToPage": "跳至頁碼",
+  "comicJump": "跳轉",
+  "comicPageRange": "請輸入 1 至 {total} 之間的整數",
+  "aiSceneThought": "寫想法 @AI",
+  "aiSceneOff": "此情境已關閉，可在「依情境指定模型」中開啟。",
+  "aiFollowInline": "隨主回覆一併產生",
+  "aiFollowSeparateHint": "指定獨立模型後，每次文字回覆完成會向該模型傳送本輪問題和回答的節選，可能額外計費。",
+  "aiSceneSwitchHint": "關閉情境後停止該項請求，保留模型選擇。開關只在本機生效。",
+  "aiSceneConfigureModel": "尚未設定模型 · 前往設定"
 }

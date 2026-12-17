@@ -1,3 +1,6 @@
+import 'package:anx_reader/page/settings_page/ai.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/page/settings_page/translation_template.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -10,6 +13,30 @@ import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/widgets/settings/settings_title.dart';
 import 'package:flutter/material.dart';
+
+String _translationModel(L10n l) {
+  if (!isAiScenarioEnabled(AiScenario.translate)) return l.aiSceneOff;
+  final provider = resolveAiProvider(loadAiProviders(), AiScenario.translate);
+  if (provider == null ||
+      !provider.hasValidKey ||
+      provider.url.trim().isEmpty) {
+    return l.aiSceneConfigureModel;
+  }
+  return '${provider.title} · ${provider.model}';
+}
+
+Widget _translationModelTile() => StatefulBuilder(builder: (context, update) {
+      final l = L10n.of(context);
+      return ListTile(
+        title: Text(l.aiSceneTranslateProvider),
+        subtitle: Text(_translationModel(l)),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () async {
+          await showAiScenarioSettings(context, AiScenario.translate);
+          if (context.mounted) update(() {});
+        },
+      );
+    });
 
 class TranslateSetting extends StatelessWidget {
   const TranslateSetting({super.key});
@@ -128,6 +155,9 @@ class _TranslationPreferences extends StatelessWidget {
                 for (final s in services)
                   ListTile(
                       title: Text(s.getLabel(ctx)),
+                      subtitle: s == TranslateService.ai
+                          ? Text(_translationModel(l))
+                          : null,
                       trailing: s == current ? const Icon(Icons.check) : null,
                       onTap: () => Navigator.pop(ctx, s)),
                 if (options.isNotEmpty)
@@ -172,6 +202,7 @@ class _TranslationPreferences extends StatelessWidget {
           title: Text(current.getLabel(context)),
           trailing: const Icon(Icons.expand_more),
           onTap: pickService),
+      if (current == TranslateService.ai) _translationModelTile(),
       Row(children: [
         lang(true),
         const Icon(Icons.arrow_forward, size: 18),
@@ -243,7 +274,9 @@ Future<bool?> _editService(BuildContext context, TranslateService service,
                       Text(service.getLabel(ctx),
                           style: Theme.of(ctx).textTheme.titleLarge),
                       const SizedBox(height: 12),
-                      if (fields.isNotEmpty)
+                      if (service == TranslateService.ai)
+                        _translationModelTile()
+                      else if (fields.isNotEmpty)
                         ServiceConfigForm(
                             configItems: fields,
                             initialConfig: initial,

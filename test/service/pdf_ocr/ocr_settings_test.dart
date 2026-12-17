@@ -61,12 +61,26 @@ void main() {
     await waitFor(find.text(l.commonSaved));
     Future<OcrConfig?> saved() => tester.runAsync(
         () => OcrStore.readConfig(supportDirectory: () async => root));
-    expect(await saved(),
-        (remote: true, url: 'https://custom.test', token: 'another-key'));
+    expect(await saved(), (
+      engine: OcrEngine.mineru,
+      url: 'https://custom.test',
+      token: 'another-key'
+    ));
+    await tester.tap(find.text(l.pdfOcrAi));
+    await waitFor(find.text(l.pdfOcrAiMissing));
+    expect(await saved(), (
+      engine: OcrEngine.vision,
+      url: 'https://custom.test',
+      token: 'another-key'
+    ));
+    expect(find.byType(TextField), findsNothing);
     await tester.tap(find.text(l.pdfOcrLocal));
     await waitFor(find.text(l.ocrSettingsNotInstalled));
-    expect(await saved(),
-        (remote: false, url: 'https://custom.test', token: 'another-key'));
+    expect(await saved(), (
+      engine: OcrEngine.local,
+      url: 'https://custom.test',
+      token: 'another-key'
+    ));
 
     await tester.pumpWidget(const MaterialApp(
       localizationsDelegates: L10n.localizationsDelegates,
@@ -79,7 +93,10 @@ void main() {
     await tester.enterText(find.byType(TextField).last, 'one-off-setup');
     await tester.tap(find.text(l.commonSave));
     await waitFor(find.text(l.commonSaved));
-    expect(await saved(),
-        (remote: false, url: 'https://custom.test', token: 'one-off-setup'));
+    expect(await saved(), (
+      engine: OcrEngine.local,
+      url: 'https://custom.test',
+      token: 'one-off-setup'
+    ));
   });
 }

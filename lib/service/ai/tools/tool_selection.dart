@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:langchain_core/tools.dart';
 
 import 'ai_tool_registry.dart';
@@ -45,6 +49,52 @@ String toolIntent(String input) {
       .trim();
 }
 
+/// Ask about permissions without making any tool callable for that turn.
+final _toolQuestion = RegExp(
+  r'(?:有[没沒]有|你(?:[现現]在)?有|有哪[些几幾]|哪些|多少|什么|什麼|[发發][现現]|看[到見见]|找到|[识識][别別]|[检檢][测測]到|列出|列一[下列]|可用的?|能用的?|能[调調]用的?).{0,30}(?:工具|cleanup_rule)|'
+  r'(?:工具|cleanup_rule).{0,16}(?:列表|清[单單]|[状狀][态態]|有哪|可用|能用|能[调調]用|[开開][启啟]|[启啟]用|[发發][现現]|看[到見见]|找到|[识識][别別])|'
+  r'\b(?:what|which|list|available|(?:can you|do you|did you) (?:see|have|find|detect|access)).{0,48}\btools?\b|'
+  r'\btools?\b.{0,30}\b(?:available|enabled|disabled|list|access|visible)\b',
+  caseSensitive: false,
+);
+final _taskRequest = RegExp(
+  r'(?:帮我|幫我|请|請|再|并|並|然后|然後|顺便|順便|直接|用它|用这个工具|用這個工具).{0,8}(?:写|寫|创建|建立|新建|修改|[编編][辑輯]|生成|查[询詢]|搜索|整理|分析|[总總][结結]|[删刪]除|[计計]算)|'
+  r'(?:查看|列出|列一下|查询|查詢).{0,16}[规規][则則](?!工具)|'
+  r'\b(?:please|and|then|also|use it to) (?:create|edit|update|delete|write|search|summarize|calculate)\b',
+  caseSensitive: false,
+);
+
+String? toolAvailabilityForTurn(
+    String query, List<Tool> granted, String? sessionId) {
+  final intent = toolIntent(query);
+  if (!_toolQuestion.hasMatch(intent) || _taskRequest.hasMatch(intent)) {
+    return null;
+  }
+
+  final settings = SessionTools(sessionId);
+  final global = Prefs().enabledAiToolIds.toSet();
+  final enabled = settings.enabled.toSet();
+  final available = granted.map((tool) => tool.name).toSet();
+  final state = {
+    'available': available.toList(),
+    'enabledButContextMissing': enabled.difference(available).toList(),
+    'disabledInChat': global.difference(enabled).toList(),
+    'disabledGlobally': [
+      for (final def in AiToolRegistry.definitions)
+        if (!global.contains(def.id)) def.id
+    ],
+    'webSearch': available.contains('web_search'),
+    'toolsAndSkillsOff': settings.allOff,
+  };
+  return 'Authoritative tool access for this chat now. Supersedes earlier replies. '
+      'Answer the availability question only. Tools are intentionally not callable '
+      'on this status check. Use history to resolve “this tool”; if unclear ask which. '
+      'cleanup_rule = EPUB 替换净化规则 (text replacement rules); needs this chat’s EPUB open. '
+      'It lists rules or drafts edits on an explicit request; local preview and save required. '
+      'Web search requires separate opt-in. For disabledInChat, use the chat tools menu '
+      'to re-enable the tool or follow global settings. ${jsonEncode(state)}';
+}
+
 /// Returns a request-local, growable list. The runner reads it again after
 /// discovery, so the model only sees schemas for the tools it needs.
 Future<List<Tool>> selectTurnTools(List<Tool> granted, String query,
@@ -68,11 +118,16 @@ Future<List<Tool>> selectTurnTools(List<Tool> granted, String query,
     // mid-conversation. Discovery can still request these read-only tools.
     if (hasBook && RegExp(r'[\u3400-\u9fff]').hasMatch(intent)) {
       final hint = switch (id) {
-        'chapter_content_by_href' => r'章|[节節]|第.{1,6}回|chapter|href',
+        'current_time' =>
+          r'[几幾][点點号號]|[时時][间間刻]|[钟鐘]|[日星]期|周[几幾]|[礼禮]拜|date|time|clock',
+        'chapter_content_by_href' =>
+          r'章|第.{1,6}[节節回]|[上下本这這]一?[节節]|chapter|href',
+        'create_book_note' =>
+          r'[笔筆][记記]|[记記]下|[记記]一[记記]|摘[录錄]|批注|note|highlight',
         'reading_history' =>
           r'阅读|閱讀|看[书書]|[时時][长長]|多久|[統统][計计]|[历歷]史|reading|minutes?|hours?',
         'current_reading_metadata' =>
-          r'作者|[书書]名|[进進]度|[读讀]到哪|出版|元[数數][据據]|author|title|progress',
+          r'作者(?![为為]什[么麼]|[为為]何|怎[么麼]|怎[样樣]|如何)|[书書]名|[进進]度|[读讀]到哪|出版|元[数數][据據]|author|title|progress',
         _ => null,
       };
       if (hint != null &&

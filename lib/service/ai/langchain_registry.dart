@@ -1,3 +1,4 @@
+import 'ai_routing.dart';
 import 'package:crypto/crypto.dart';
 import 'package:uuid/uuid.dart';
 import 'session_tools.dart';
@@ -220,8 +221,9 @@ class LangchainAiRegistry {
         SessionRole(sessionId).instruction;
     final customInstructions =
         (customPromptOverride ?? Prefs().aiCustomSystemPrompt).trim();
-    final includeFollowUps =
-        showFollowUpsOverride ?? Prefs().aiShowFollowUpSuggestions;
+    final includeFollowUps = showFollowUpsOverride ??
+        (Prefs().aiShowFollowUpSuggestions &&
+            getAiRoute(AiScenario.followUp) == null);
 
     // Map language code to language name
     final languageMap = {

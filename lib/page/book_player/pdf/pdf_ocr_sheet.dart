@@ -13,8 +13,6 @@ import 'package:flutter/material.dart';
 import 'pdf_ocr_area.dart';
 import 'pdf_ocr_session.dart';
 
-enum _Engine { local, mineru, vision }
-
 enum _Scope { current, range, all, area }
 
 class PdfOcrSheet extends StatefulWidget {
@@ -36,9 +34,9 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
   bool _loading = true;
   bool _failed = false;
   bool _installed = false;
-  _Engine _engine = _Engine.local;
-  bool get _remote => _engine == _Engine.mineru;
-  bool get _vision => _engine == _Engine.vision;
+  OcrEngine _engine = OcrEngine.local;
+  bool get _remote => _engine == OcrEngine.mineru;
+  bool get _vision => _engine == OcrEngine.vision;
   bool _starting = false;
   _Scope _scope = _Scope.current;
   OcrPage? _result;
@@ -48,10 +46,10 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
     super.initState();
     if (batch.pending) {
       _engine = batch.vision
-          ? _Engine.vision
+          ? OcrEngine.vision
           : batch.remote
-              ? _Engine.mineru
-              : _Engine.local;
+              ? OcrEngine.mineru
+              : OcrEngine.local;
     }
     batch.addListener(_changed);
     _load(config: true);
@@ -70,7 +68,7 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
         _url = saved.url;
         _token = saved.token;
         if (!keepEngine && !batch.pending) {
-          _engine = saved.remote ? _Engine.mineru : _Engine.local;
+          _engine = saved.engine;
         }
       }
       _result = await session.store.read(widget.page);
@@ -116,7 +114,7 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
         await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            content: Text(vision ? l.pdfOcrAiMissing : l.pdfOcrConfigError),
+            content: vision ? const OcrModelTile() : Text(l.pdfOcrConfigError),
             actions: [
               TextButton(
                   onPressed: () => Navigator.pop(ctx), child: Text(l.commonOk))
@@ -317,12 +315,12 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
                     ],
                     if (!batch.pending) ...[
                       Wrap(spacing: 8, children: [
-                        for (final engine in _Engine.values)
+                        for (final engine in OcrEngine.values)
                           ChoiceChip(
                             label: Text(switch (engine) {
-                              _Engine.local => l.pdfOcrLocal,
-                              _Engine.mineru => l.pdfOcrRemote,
-                              _Engine.vision => l.pdfOcrAi,
+                              OcrEngine.local => l.pdfOcrLocal,
+                              OcrEngine.mineru => l.pdfOcrRemote,
+                              OcrEngine.vision => l.pdfOcrAi,
                             }),
                             selected: engine == _engine,
                             onSelected: _starting
@@ -362,6 +360,7 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
                           : _remote
                               ? l.pdfOcrRemote
                               : l.pdfOcrLocal),
+                    if (_vision) const OcrModelTile(),
                     if (_remote)
                       ListTile(
                         contentPadding: EdgeInsets.zero,
@@ -485,8 +484,16 @@ class _CorrectionPageState extends State<_CorrectionPage> {
     final l = L10n.of(context);
     final provider = VisionOcr.configured();
     if (provider == null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(l.pdfOcrAiMissing)));
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          content: const OcrModelTile(),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx), child: Text(l.commonOk))
+          ],
+        ),
+      );
       return;
     }
     final current = _lines[index].text;

@@ -27,6 +27,17 @@ class AiMessageUsage {
   final int? outputTokens;
   final int? cacheReadTokens;
 
+  String? get cacheHitPercent {
+    final input = inputTokens;
+    final cached = cacheReadTokens;
+    if (input == null ||
+        input <= 0 ||
+        cached == null ||
+        cached < 0 ||
+        cached > input) return null;
+    return (cached * 100 / input).toStringAsFixed(2);
+  }
+
   bool get isEmpty =>
       inputTokens == null && outputTokens == null && cacheReadTokens == null;
 
