@@ -68,7 +68,10 @@ class OcrSelection {
       {required bool leading, required Offset point, required Size pageSize}) {
     double distance = double.infinity;
     for (var i = 0; i < _glyphs.length; i++) {
-      final diff = _glyphs[i].box.center - point;
+      final box = _glyphs[i].box;
+      // A point inside a wide glyph can be closer to a narrow neighbor's
+      // center. Prefer the actual ink box before comparing distances.
+      final diff = box.contains(point) ? Offset.zero : box.center - point;
       final d = diff.scale(pageSize.width, pageSize.height).distanceSquared;
       if (d >= distance) continue;
       distance = d;

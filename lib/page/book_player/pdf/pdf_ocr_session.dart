@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/pdf_ocr/vision_ocr.dart';
+import 'package:anx_reader/service/pdf_ocr/line_geometry.dart';
 import 'package:anx_reader/service/pdf_ocr/mineru.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_batch.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
@@ -108,11 +109,15 @@ class PdfOcrSession {
           }
           final png = await render(page, area: area);
           if (batch.closed) return;
-          final lines = vision != null
+          final recognized = vision != null
               ? await _vision!.recognize(png)
               : remote
                   ? await _remote!.recognize(png)
                   : await local.recognize(png);
+          if (batch.closed) return;
+          final lines = remote || vision != null
+              ? await compute(locateOcrCharacters, (png, recognized))
+              : recognized;
           if (batch.closed) return;
           if (area != null) {
             await store.saveArea(page, area, lines);
