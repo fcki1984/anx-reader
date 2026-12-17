@@ -1,6 +1,14 @@
 # Anx Reader 2.0 发布与验收
 
-当前正式版为 [2.0.2](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.2-b9cf45a)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+当前正式版为 [2.0.3](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.3-4026918)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+
+## 2.0.3 正式版验收
+
+[构建与 Android 模拟器](https://github.com/fcki1984/anx-reader/actions/runs/50024012559) · 应用提交 `40269181`，版本码 6822。四个 APK 通过 v2 签名校验，证书与 2.0.2 一致。Windows 安装包和便携主程序未签名。公开后从六个下载链接重新校验 SHA-256。
+
+- 本地 Flutter 全量测试 677 项通过。静态分析无错误，分析插件和随附 WebDAV 客户端各有一条既有警告。
+- Windows 37 项检查通过。Android 14 模拟器通过 14 项集成测试，并跑通从 2.0.2、2.0.1、2.0.0、1.19.5 的直接升级及分阶段升级，另覆盖 EPUB 阅读与 PDF 集成测试。未测试实体手机、Windows 安装向导或私人 WebDAV 服务。
+- [本轮 21 项反馈](reading-2.0.3-feedback.md) · [每轮缓存表现](reading-2.0.3-cache.md) · [检索对照](reading-2.0.3-search.md)。普通会话在使用工具后的部分轮次仍低于 95%。三套新排序均有回退，保留原检索排序。
 
 ## 2.0.2 正式版验收
 
