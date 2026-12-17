@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 
-/// Report this page only. Two searches may overlap or use different filters.
+/// Only the tool can combine overlapping pages with identical filters.
+/// Older receipts remain page-only.
 String? notesCoverage(ParsedToolStep step, L10n l) {
   if (step.name != 'notes_search') return null;
   if (step.status == 'failed') return l.notesCoverageFailed;
@@ -38,6 +39,8 @@ String? notesCoverage(ParsedToolStep step, L10n l) {
     // Older clients lack page counts. Declined threads have no visible rows.
     return denied ? l.notesCoverageDenied : null;
   }
+  final covered = data['covered'], resume = data['resumeOffset'];
+  final shortened = data['shortened'], uncited = data['uncited'];
   final end = offset + count;
   final range = count == 1 ? '$end' : '${offset + 1}–$end';
   return [
@@ -48,12 +51,23 @@ String? notesCoverage(ParsedToolStep step, L10n l) {
       l.notesCoverageEnd
     else
       l.notesCoverageRange(range, total),
-    if (end < total && data['nextOffset'] == end && count > 0)
+    if (covered is int && covered >= count && covered <= total && total > 0)
+      l.notesTurnCoverage(covered, total),
+    if (resume is int && resume >= 0 && resume < total && resume != end)
+      l.notesTurnGap(resume + 1),
+    if ((covered == null || resume == end) &&
+        end < total &&
+        data['nextOffset'] == end &&
+        count > 0)
       if (data['reason'] == 'response_budget')
         l.notesCoverageBudget(end + 1)
       else if (data['reason'] == 'page_limit')
         l.notesCoveragePage(end + 1),
-    if (rows.any((row) => row is Map && row['clipped'] == true))
+    if (uncited is int && uncited > 0 && uncited <= count)
+      l.notesTurnUncited(uncited),
+    if (shortened is int && shortened > 0 && shortened <= total)
+      l.notesTurnShort(shortened)
+    else if (rows.any((row) => row is Map && row['clipped'] == true))
       l.notesCoverageClipped,
   ].join(' ');
 }

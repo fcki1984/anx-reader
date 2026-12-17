@@ -2,8 +2,6 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/service/ai/interactive_reply.dart';
-import 'package:anx_reader/service/ai/langchain_registry.dart'
-    show wantsInteractiveReply;
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/ai/interactive_reply.dart';
@@ -14,6 +12,33 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// The reply itself remains usable Markdown for copy, history and older clients.
+const String interactiveReplyPrompt = r'''
+Use ordinary Markdown by default. When useful, mix prose with any of these fenced lists. Use the reader's language, an optional # title and one plain-text item per line. Only cite actual source numbers supplied for this answer, e.g. [1]. No HTML, scripts or JSON.
+For selecting items to put in the next question:
+```pick
+# Choose topics
+- Topic A
+- Topic B
+```
+For comparing evidence (each line needs a citation):
+```compare
+- Passage: claim [1]
+- My note: interpretation [2]
+```
+For an expandable mind map (two spaces per child level):
+```mindmap
+# Central idea
+- Branch
+  - Detail [1]
+```
+For flashcards or a quiz (question => answer):
+```cards
+- Question? => Answer [1]
+```
+These are local display formats. Do not call a tool to render them or claim that a selection was sent or saved.
+''';
 
 Widget _app(Widget child) => MaterialApp(
       navigatorKey: navigatorKey,
@@ -37,38 +62,6 @@ void main() {
     await L10n.delegate.load(const Locale('en'));
   });
 
-  test('the format guide is reserved for explicit interactive requests', () {
-    for (final question in [
-      null,
-      '请对比开头和结尾两次写到草的细节，关注它们各自的作用。',
-      '仔细看这组时间对照。',
-      '请给方伯那句话加一个停顿，比较语气变化。',
-      '我们之前的推断里，哪个最容易被新证据推翻？',
-      '整理他们的分歧，哪个选项更合适？',
-      'Compare these accounts, organize the contrasts and pick one.',
-    ]) {
-      expect(wantsInteractiveReply(question), isFalse, reason: question);
-    }
-    for (final question in [
-      '做成对比表',
-      '做成可勾选的清单',
-      '画出两种解释',
-      '把两种解释画出来',
-      '请画一张图',
-      '請整理成心智圖',
-      '做几张闪卡',
-      '出两道题',
-      '考考我',
-      'Make a comparison table.',
-      'Make a checklist.',
-      'Make a mind map.',
-      'Give me a quiz.',
-      'Use flashcards.',
-    ]) {
-      expect(wantsInteractiveReply(question), isTrue, reason: question);
-    }
-  });
-
   testWidgets('remote images stay disabled in ordinary and mixed replies',
       (tester) async {
     const image = '![pixel](https://example.invalid/track)';
@@ -80,7 +73,7 @@ void main() {
     }
   });
 
-  test('the prompt examples parse in order with mixed Markdown', () {
+  test('legacy examples parse in order with mixed Markdown', () {
     final parts = parseInteractiveReply(interactiveReplyPrompt);
     expect(
         parts

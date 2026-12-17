@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:anx_reader/service/ai/tools/input/book_records_input.dart';
@@ -21,8 +22,8 @@ class NotesSearchTool extends RepositoryTool<NotesSearchInput, JsonMap> {
               'Find saved annotations, notes or private thoughts. Default to the attached book. '
               'Clarify ambiguous titles; never guess IDs. Use thoughts for the reader’s own posts, '
               'all for annotations plus their posts, discussion only to review replies explicitly. '
-              'Only cite actual citation numbers returned with results. AI replies are not reader opinions. For whole-book requests follow nextOffset with the same filters; '
-              'report actual coverage and any clipping, denial or remaining offset. Never retry denied access.',
+              'Cite only returned citation numbers. AI replies are not reader opinions. For a requested full review, use limit 50 and continue at resumeOffset with unchanged filters as needed. '
+              'State covered/total, skipped or shortened material and the first unread position. Never claim a full review when complete is false or the requested scope differs. Never retry denied access.',
           inputJsonSchema: const {
             'type': 'object',
             'additionalProperties': false,
@@ -61,6 +62,7 @@ class NotesSearchTool extends RepositoryTool<NotesSearchInput, JsonMap> {
   // Each tool belongs to one turn. Never persist or sync the decision.
   final _consent = <int?, Future<bool>>{};
   bool _declined = false;
+  final _pages = <Record, _NotePages>{};
 
   @override
   NotesSearchInput parseInput(JsonMap json) => NotesSearchInput.fromJson(json);
@@ -136,6 +138,8 @@ class NotesSearchTool extends RepositoryTool<NotesSearchInput, JsonMap> {
     final page = await _repository.searchPage(input, book, kind);
     check();
     final results = <JsonMap>[];
+    final sources = <int, CitationBook?>{};
+    var uncited = 0;
     var remaining = 22000;
     for (final item in page.rows) {
       if ((book != null && item.book.id != book.id) ||
@@ -152,12 +156,44 @@ class NotesSearchTool extends RepositoryTool<NotesSearchInput, JsonMap> {
       final data = item.toMap();
       remaining -= jsonEncode(data).length;
       if (remaining < 0 && results.isNotEmpty) break;
-      final citation = context?.sources?.addNote(item.note);
-      if (citation != null) data['citation'] = citation;
+      if (!sources.containsKey(item.book.id)) {
+        sources[item.book.id] = await noteSourceBook(item.book);
+        check();
+      }
+      final citation = context?.sources
+          ?.addNote(item.note, item.book, sources[item.book.id]);
+      if (citation != null) {
+        data['citation'] = citation;
+      } else {
+        uncited++;
+      }
       results.add(data);
     }
     final next = input.offset + results.length;
+    final key = (
+      book?.id,
+      kind,
+      input.threadNoteId,
+      input.keyword ?? '',
+      input.chapter ?? '',
+      input.from,
+      input.to,
+      denied
+    );
+    final pages = _pages.putIfAbsent(key, _NotePages.new);
+    pages.add(input.offset, results, page.total);
+    final resume = pages.firstUnread;
+    final shortened = pages.shortened;
+    final complete = !denied && resume == page.total && shortened == 0;
     return {
+      'covered': pages.length,
+      'complete': complete,
+      if (resume < page.total) 'resumeOffset': resume,
+      if (shortened > 0) 'shortened': shortened,
+      if (uncited > 0) 'uncited': uncited,
+      if (!complete)
+        'coverageNotice':
+            'Partial coverage. Do not claim to have read everything. Report covered/total and remaining gaps or excerpts.',
       'bookId': book?.id,
       'kind': kind.name,
       if (denied) 'thoughtsDenied': true,
@@ -169,6 +205,46 @@ class NotesSearchTool extends RepositoryTool<NotesSearchInput, JsonMap> {
         'reason': remaining < 0 ? 'response_budget' : 'page_limit',
       'results': results,
     };
+  }
+}
+
+/// Keep only positions and identities within one invocation of the assistant.
+/// Overlapping pages never double-count a row. If the order has changed, do
+/// not combine older positions with a different snapshot.
+class _NotePages {
+  final _rows = <int, ({int id, String updated, bool clipped})>{};
+  int? _total;
+  int get length => _rows.length;
+  int get shortened => _rows.values.where((row) => row.clipped).length;
+  int get firstUnread {
+    var position = 0;
+    while (_rows.containsKey(position)) {
+      position++;
+    }
+    return position;
+  }
+
+  void add(int offset, List<JsonMap> rows, int total) {
+    final incoming = {
+      for (final (i, row) in rows.indexed)
+        offset + i: (
+          id: row['noteId'] as int,
+          updated: row['updatedAt'] as String,
+          clipped: row['clipped'] == true
+        ),
+    };
+    final oldPositions = {
+      for (final entry in _rows.entries) entry.value.id: entry.key
+    };
+    if (_total != total ||
+        incoming.entries.any((e) =>
+            (_rows.containsKey(e.key) && _rows[e.key] != e.value) ||
+            (oldPositions.containsKey(e.value.id) &&
+                oldPositions[e.value.id] != e.key))) {
+      _rows.clear();
+    }
+    _total = total;
+    _rows.addAll(incoming);
   }
 }
 

@@ -2092,5 +2092,58 @@
   "notesCoverageDenied": "Private thoughts were excluded.",
   "enterSendsMessage": "Send with Enter",
   "enterSendsMessageOn": "In chats and thoughts, Enter sends and Shift + Enter starts a new line.",
-  "enterSendsMessageOff": "In chats and thoughts, Enter starts a new line. Use Shift + Enter or the send button to send."
+  "enterSendsMessageOff": "In chats and thoughts, Enter starts a new line. Use Shift + Enter or the send button to send.",
+  "notesTurnCoverage": "This search returned {seen} of {total} matches this turn.",
+  "@notesTurnCoverage": {
+    "placeholders": {
+      "seen": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "notesTurnGap": "The first unread match is {next}.",
+  "@notesTurnGap": {
+    "placeholders": {
+      "next": {
+        "type": "int"
+      }
+    }
+  },
+  "notesTurnShort": "{count} entries were shortened. Only excerpts were read.",
+  "@notesTurnShort": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "notesTurnUncited": "{count} entries on this page have no verified citation.",
+  "@notesTurnUncited": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "notesShowSources": "View all sources ({count})",
+  "@notesShowSources": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "aiReplyCitedSources": "Sources cited in the answer",
+  "notesSourceHeading": "Sources consulted",
+  "aiVisualizationName": "Interactive visualizations",
+  "aiVisualizationDescription": "Let the assistant design interactive diagrams and examples. They run offline only when opened. You confirm each follow-up.",
+  "aiVisualizationOpen": "Open visualization",
+  "aiVisualizationDisabled": "This tool is off. You can still read the reply.",
+  "aiVisualizationFallback": "The interactive view is unavailable. You can still read the reply.",
+  "aiVisualizationDraft": "Add to your draft?",
+  "aiVisualizationAdd": "Add to draft",
+  "aiVisualizationLocal": "Runs offline · AI-generated"
 }

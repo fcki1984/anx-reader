@@ -13,7 +13,7 @@ class BookContentSearchTool
       : super(
           name: 'book_content_search',
           description:
-              'Search this book locally. For follow-ups, restate the subject and action from the conversation. Start with auto. For aliases, pronouns or causes, try the exact name in the book’s language alone with keyword and includeContext. Check conflicting evidence and negation. Cite each supporting source as [1], [2]. If evidence is missing, say so.',
+              'Search this book locally. For follow-ups, restate the subject and action from the conversation. Start with auto using the whole question. Verify similar names, titles, pronouns and negation against the text. If a translated name is missing, try the original spelling if known. Use keyword with the name alone and includeContext. Cite the returned source numbers for both identity and event. State what is unknown.',
           inputJsonSchema: const {
             'type': 'object',
             'properties': {

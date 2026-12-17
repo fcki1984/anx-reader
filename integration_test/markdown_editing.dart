@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -11,7 +12,9 @@ import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/chat_citation.dart';
+import 'package:anx_reader/service/ai/tools/visualization_tool.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
+import 'package:anx_reader/widgets/ai/tool_tiles/visualization_step_tile.dart';
 import 'package:anx_reader/widgets/ai/interactive_reply.dart';
 import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/widgets/markdown/markdown_input.dart';
@@ -283,5 +286,78 @@ void registerMarkdownTest(Book Function() testBook) {
     await tester.pumpWidget(const SizedBox.shrink());
     debugPrint(
         'Android interactive reply: PASS local selection, flip and mastery');
+  });
+
+  testWidgets('Android visualization confirms a draft without sending',
+      (tester) async {
+    final prefs = Prefs();
+    final prior = prefs.prefs.getStringList('enabledAiTools');
+    addTearDown(() async {
+      if (prior == null) {
+        await prefs.prefs.remove('enabledAiTools');
+      } else {
+        await prefs.prefs.setStringList('enabledAiTools', prior);
+      }
+    });
+    prefs.enabledAiToolIds = [VisualizationTool.id];
+    final chat = _LocalChat();
+    await tester.pumpWidget(_app(const AiChatStream(), chat: chat));
+    await tester.pumpAndSettle();
+    chat.selectSessionRoute(AiRoute(providerId: 'fixture', model: 'fixture'));
+    const input = {
+      'title': 'Interest rates',
+      'html':
+          '''<button id="ask" style="position:fixed;left:20%;top:20%;width:60%;height:60%">What if rates rise?</button>
+      <script>document.getElementById('ask').addEventListener('click', () =>
+        openwebui.sendMessage('What if rates rise?'));</script>'''
+    };
+    final tool = VisualizationTool(chat.currentSessionId);
+    final receipt = tool.serializeSuccess(tool.run(input));
+    String encode(String text) =>
+        Uri.encodeComponent(base64Encode(utf8.encode(text)));
+    chat.restore([
+      ChatMessage.humanText('What happens to bonds?'),
+      ChatMessage.ai(
+          "<tool-step name='${tool.name}' status='success' input_b64='${encode(jsonEncode(input))}' output_b64='${encode(jsonEncode(receipt))}'/>"
+          "<reply text_b64='${encode('Try a different interest rate.')}'/>"),
+    ]);
+    await tester.pumpAndSettle();
+    final card = find.byType(VisualizationStepTile);
+    final l = L10n.of(tester.element(card));
+    final editor = tester.widget<TextField>(find.byType(TextField)).controller!;
+    editor.text = 'My draft';
+    final open = find.text(l.aiVisualizationOpen);
+    await tester.ensureVisible(open);
+    await tester.pumpAndSettle();
+    await tester.tap(open);
+    final surface = find.byKey(const ValueKey('visualization-surface'));
+    await _waitFor(
+        tester,
+        () =>
+            surface.evaluate().isNotEmpty &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty,
+        'the embedded offline visualization');
+    await _capture(tester, 'visualization');
+
+    // Use Android input to exercise a real, trusted click inside the WebView.
+    for (final accept in [false, true]) {
+      final center = tester.getCenter(surface) * tester.view.devicePixelRatio;
+      debugPrint('ANX_VIEW_TAP ${center.dx.round()} ${center.dy.round()}');
+      await _waitFor(
+          tester,
+          () => find.text(l.aiVisualizationDraft).evaluate().isNotEmpty,
+          'native confirmation');
+      await tester.pumpAndSettle();
+      expect(find.text('What if rates rise?'), findsOneWidget);
+      expect(editor.text, 'My draft');
+      await tester
+          .tap(find.text(accept ? l.aiVisualizationAdd : l.commonCancel));
+      await tester.pumpAndSettle();
+      expect(chat.sent, isEmpty);
+      expect(
+          editor.text, accept ? 'My draft\nWhat if rates rise?' : 'My draft');
+    }
+    expect(card, findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

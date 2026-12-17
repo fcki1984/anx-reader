@@ -11,7 +11,15 @@ import 'package:flutter/material.dart';
 
 class BookEvidenceView extends StatelessWidget {
   const BookEvidenceView(
-      {super.key, required this.evidence, required this.book, this.onOpen});
+      {super.key,
+      required this.evidence,
+      required this.book,
+      this.onOpen,
+      this.citedNumbers = const {}});
+
+  /// Listed separately from other passages the tools consulted. A source
+  /// number here indicates a reference, not verification of the claim.
+  final Set<int> citedNumbers;
   final BookEvidence evidence;
   final Future<Book?> Function() book;
   final ValueChanged<BookPassage>? onOpen;
@@ -25,13 +33,16 @@ class BookEvidenceView extends StatelessWidget {
   }) async {
     final l = L10n.of(context);
     if (citation.isNote) {
-      final match = await book();
-      final notes = match == null
+      final match = citation.source == null
+          ? await book()
+          : await resolveNoteSource(citation.source!);
+      final notes = match == null || match.isDeleted
           ? null
           : await bookNoteDao.selectBookNotesByBookId(match.id,
               includeThoughts: true);
       if (!context.mounted) return;
-      final note = notes?.where(citation.matchesNote).firstOrNull;
+      final matches = notes?.where(citation.matchesNote).toList();
+      final note = matches?.length == 1 ? matches!.single : null;
       await showModalBottomSheet<void>(
         context: context,
         useSafeArea: true,
@@ -44,10 +55,18 @@ class BookEvidenceView extends StatelessWidget {
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text(note.chapter,
+                      Text(
+                          '[${citation.number}] ${match!.title} · ${note.chapter}',
                           style: Theme.of(ctx).textTheme.titleMedium),
                       if (note.hasThought) ...[
                         const SizedBox(height: 12),
+                        Text(
+                            note.isAiThought
+                                ? l.thoughtAI
+                                : note.isThought
+                                    ? l.topicNotes
+                                    : l.notes,
+                            style: Theme.of(ctx).textTheme.labelMedium),
                         StyledMarkdown(
                             data: note.readerNote!, allowRemoteImages: false),
                         const Divider(height: 28),
@@ -152,30 +171,61 @@ class BookEvidenceView extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = L10n.of(context);
 
+    final citations = evidence.citations;
+    final hasNotes = citations.any((c) => c.isNote);
+    final cited = citations.where((c) => citedNumbers.contains(c.number));
+    final compact = cited.isEmpty ? citations : cited;
+    final visible = hasNotes ? 4 : 8;
+    Widget button(BuildContext ctx, BookCitation c) {
+      if (!c.isNote && c.source != null) {
+        return TopicCitationButton(citation: c);
+      }
+      final label = [
+        if (c.isNote) l.aiSeeNote,
+        if (c.source case final source?) source.title,
+        c.chapter,
+      ].join(' · ');
+      return TextButton.icon(
+          style: TextButton.styleFrom(
+              alignment: Alignment.centerLeft, padding: EdgeInsets.zero),
+          icon: Icon(
+              c.isNote
+                  ? Icons.sticky_note_2_outlined
+                  : Icons.format_quote_outlined,
+              size: 16),
+          onPressed: () => preview(ctx, c, book: book, onOpen: onOpen),
+          label: Text('[${c.number}] $label',
+              maxLines: 2, overflow: TextOverflow.ellipsis));
+    }
+
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const Divider(),
       Text(
-          evidence.citations.first.source != null
-              ? l.topicSource
-              : l.readerSourceList,
+          cited.isNotEmpty
+              ? l.aiReplyCitedSources
+              : hasNotes
+                  ? l.notesSourceHeading
+                  : citations.first.source != null
+                      ? l.topicSource
+                      : l.readerSourceList,
           style: Theme.of(context).textTheme.labelMedium),
-      for (final c in evidence.citations)
-        if (c.source != null)
-          TopicCitationButton(citation: c)
-        else
-          TextButton.icon(
-              style: TextButton.styleFrom(
-                  alignment: Alignment.centerLeft, padding: EdgeInsets.zero),
-              icon: Icon(
-                  c.isNote
-                      ? Icons.sticky_note_2_outlined
-                      : Icons.format_quote_outlined,
-                  size: 16),
-              onPressed: () => preview(context, c, book: book, onOpen: onOpen),
-              label: Text(
-                  '[${c.number}] ${c.isNote ? '${l.aiSeeNote} · ' : ''}${c.chapter}',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis)),
+      for (final c in compact.take(visible)) button(context, c),
+      if (citations.length > visible || compact.length < citations.length)
+        TextButton.icon(
+            icon: const Icon(Icons.list_alt_outlined, size: 16),
+            label: Text(l.notesShowSources(citations.length)),
+            onPressed: () => showModalBottomSheet<void>(
+                  context: context,
+                  useSafeArea: true,
+                  showDragHandle: true,
+                  builder: (ctx) => SafeArea(
+                      child: ListView.builder(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    itemCount: citations.length,
+                    itemBuilder: (ctx, i) => button(ctx, citations[i]),
+                  )),
+                )),
     ]);
   }
 }

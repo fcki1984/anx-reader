@@ -9,6 +9,7 @@ bool collapsibleTool(ParsedToolStep step) => !const {
       'bookshelf_organize',
       'apply_book_tags',
       'study_cards',
+      'render_visualization',
       'mindmap_draw'
     }.contains(step.name);
 

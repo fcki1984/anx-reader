@@ -1925,5 +1925,20 @@
   "notesCoverageDenied": "未授權檢索私人想法。",
   "enterSendsMessage": "按 Enter 傳送",
   "enterSendsMessageOn": "AI 對話與寫想法時，Enter 傳送，Shift + Enter 換行。",
-  "enterSendsMessageOff": "AI 對話與寫想法時，Enter 換行，按 Shift + Enter 或點傳送按鈕傳送。"
+  "enterSendsMessageOff": "AI 對話與寫想法時，Enter 換行，按 Shift + Enter 或點傳送按鈕傳送。",
+  "notesTurnCoverage": "本輪相同條件下已傳回 {seen} / {total} 條。",
+  "notesTurnGap": "首條未讀是第 {next} 條。",
+  "notesTurnShort": "其中 {count} 條內容截短，僅閱讀了摘錄。",
+  "notesTurnUncited": "本頁有 {count} 條無可核驗的出處編號。",
+  "notesShowSources": "查看全部 {count} 處來源",
+  "aiReplyCitedSources": "回答中引用的來源",
+  "notesSourceHeading": "本次查閱的來源",
+  "aiVisualizationName": "互動展示",
+  "aiVisualizationDescription": "允許模型視需要製作圖表和示範。點開後在本機離線執行，追問由你確認。",
+  "aiVisualizationOpen": "開啟示範",
+  "aiVisualizationDisabled": "互動展示已關閉，仍可閱讀文字回覆。",
+  "aiVisualizationFallback": "互動內容無法載入，仍可閱讀文字回覆。",
+  "aiVisualizationDraft": "加入輸入框？",
+  "aiVisualizationAdd": "加入草稿",
+  "aiVisualizationLocal": "本機離線執行 · AI 產生"
 }

@@ -249,7 +249,21 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
       case AIChatMessage():
         final turn = _toolTurns[message.toolCalls.firstOrNull?.id];
         if (turn != null) {
-          yield* turn;
+          // Responses also replays reasoning and provider-specific IDs. Honor
+          // compacted call arguments without losing the other output items.
+          for (final item in turn) {
+            if (item['type'] == 'function_call' &&
+                item['name'] == 'render_visualization') {
+              final call = message.toolCalls
+                  .where((c) => c.id == item['call_id'])
+                  .firstOrNull;
+              if (call != null) {
+                yield {...item, 'arguments': call.argumentsRaw};
+                continue;
+              }
+            }
+            yield item;
+          }
           return;
         }
         if (message.content.isNotEmpty) {

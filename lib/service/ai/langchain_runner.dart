@@ -7,6 +7,8 @@ import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:langchain/langchain.dart';
 
+import 'tools/visualization_tool.dart';
+
 class CancelableLangchainRunner {
   static const String thinkTag = '<think/>';
   void Function()? _cancelStream;
@@ -187,7 +189,7 @@ class CancelableLangchainRunner {
           for (final logMessage in step.action.messageLog) {
             final key = identityHashCode(logMessage);
             if (seenLogs.add(key)) {
-              scratchpad.add(logMessage);
+              scratchpad.add(_withoutViewCode(logMessage));
             }
           }
 
@@ -528,6 +530,33 @@ class CancelableLangchainRunner {
   }
 }
 
+// Preserve call IDs and all sibling calls for the tool protocol. The view
+// stays in the saved message, not in each subsequent request of this turn.
+ChatMessage _withoutViewCode(ChatMessage message) {
+  if (message is! AIChatMessage ||
+      !message.toolCalls.any((c) => c.name == VisualizationTool.id)) {
+    return message;
+  }
+  AIChatMessageToolCall compact(AIChatMessageToolCall call) {
+    if (call.name != VisualizationTool.id) return call;
+    final title = call.arguments['title'];
+    final args = <String, dynamic>{
+      'title': title is String && title.length <= 160 ? title : '',
+      'html': '[local visualization omitted]',
+    };
+    return AIChatMessageToolCall(
+        id: call.id,
+        name: call.name,
+        arguments: args,
+        argumentsRaw: jsonEncode(args));
+  }
+
+  return AIChatMessage(
+      content: message.content,
+      reasoningContent: message.reasoningContent,
+      toolCalls: message.toolCalls.map(compact).toList());
+}
+
 /// Preserve pagination and truncation notices, never private note bodies,
 /// IDs or anchors. A malformed response must also fail closed.
 String? toolReceipt(String name, String observation) {
@@ -542,8 +571,18 @@ String? toolReceipt(String name, String observation) {
         'status': 'ok',
         'name': name,
         'data': {
-          for (final key in ['offset', 'returned', 'total', 'nextOffset'])
+          for (final key in [
+            'offset',
+            'returned',
+            'total',
+            'nextOffset',
+            'covered',
+            'resumeOffset',
+            'shortened',
+            'uncited'
+          ])
             if (data[key] is int) key: data[key],
+          if (data['complete'] is bool) 'complete': data['complete'],
           if (data['thoughtsDenied'] == true) 'thoughtsDenied': true,
           if (const {'page_limit', 'response_budget'}.contains(data['reason']))
             'reason': data['reason'],
@@ -590,7 +629,9 @@ class _ToolStep {
       '<tool-step name=\'${_escapeAttr(action.tool)}\' '
       "status='${status.name}'",
     );
-    final inputEncoded = action.tool == 'notes_search'
+    final inputEncoded = action.tool == 'notes_search' ||
+            (action.tool == VisualizationTool.id &&
+                status != ToolStepStatus.success)
         ? null
         : encode(jsonEncode(action.toolInput));
     if (inputEncoded != null) {

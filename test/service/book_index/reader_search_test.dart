@@ -6,6 +6,7 @@ import 'package:anx_reader/service/ai/tools/repository/book_content_search_repos
 import 'package:anx_reader/service/ai/tools/repository/books_repository.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/book_index/local_index.dart';
+import 'package:anx_reader/service/book_index/local_encoder.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:anx_reader/service/book_index/reader_search.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
@@ -280,50 +281,133 @@ void main() {
     expect(hits.passages.map((p) => p.id), [batch[3].id, batch[2].id]);
   });
 
-  final root = Platform.environment['ANX_TEST_MODELS'];
-  test('automatic search recovers adjacent evidence with both local models',
+  test('same-chapter references must not override direct or ambiguous evidence',
       () async {
-    final rows = _writeAdjacentBook(book.fileFullPath);
-    final installer = ModelInstall(supportDirectory: () async => dir);
-    for (final model in LocalModel.values) {
-      final path = '$root/${model.name}';
-      await installer.importFiles(
-          model, [File('$path/model.onnx'), File('$path/tokenizer.json')]);
-      final job = LocalIndex(installer: installer);
-      addTearDown(job.dispose);
-      expect(await job.start(book, model), isTrue);
-      expect(job.done, rows.length * 3);
-      for (final field in [0, 1]) {
-        int primary = 0, expanded = 0;
-        for (final row in rows) {
-          final result = await ReaderMatches.forChat(book, row[field],
-              limit: 5, model: () async => model, encode: job.encodeQuery);
-          expect(result.mode, 'hybrid');
-          final snippets = result.matches.passages.map((p) => p.text).toList();
-          bool complete() =>
-              snippets.any((s) => s.contains(row[2])) &&
-              snippets.any((s) => s.contains(row[3]));
-          if (complete()) primary++;
-          final context = await result.matches.context();
-          snippets.addAll(context.map((c) => c.passage.text));
-          if (complete()) expanded++;
-        }
-        stdout.writeln(
-            '${model.name} ${field == 0 ? "name" : "question"} $primary -> $expanded');
-        if (field == 0) {
-          expect(expanded, rows.length);
-        } else {
-          expect(
-              primary, greaterThanOrEqualTo(model == LocalModel.bge ? 10 : 11));
-          expect(expanded, greaterThanOrEqualTo(primary));
+    const model = LocalModel.bge;
+    Future<List<String>> search(List<String> lines,
+        {bool split = false, String question = '沈乔为什么退票？'}) async {
+      final chapter = StringBuffer(), toc = StringBuffer();
+      for (final (i, text) in lines.indexed) {
+        chapter.write('<h1 id="h$i">记录</h1><p>$text</p>');
+        if (split || i <= 1) toc.write('<a href="part.xhtml#h$i">记录</a>');
+      }
+      _writeEpub(book.fileFullPath, chapter.toString(), toc: toc.toString());
+      final index = BookIndex.instance;
+      final key = await index.rebuild(book);
+      final batch = await index.pending(key, model.key, limit: 10);
+      expect(batch, hasLength(lines.length));
+      // Reproduce a high-scoring competing name without a model download.
+      await index.cacheVectors(key, model.key, batch, [
+        for (var i = 0; i < lines.length; i++) [1, i.toDouble()],
+      ]);
+      final result = await ReaderMatches.forChat(book, question,
+          limit: 5, model: () async => model, encode: (m, q) async => [1, 0]);
+      expect(result.mode, 'hybrid');
+      return result.matches.passages
+          .map((p) => p.text.split('\n').last)
+          .toList();
+    }
+
+    const other = '沈桥退票是因为买错了日期。';
+    const intro = '沈乔是列车上的售票员。';
+    const event = '售票员发现票价多算了，立即把钱退了。';
+    const pronoun = '她没有退钱，窗口早已关闭。';
+    expect(await search([other, intro, event]), [event, intro, other]);
+    expect(await search([other, pronoun, intro]), [pronoun, intro, other]);
+    expect((await search([other, intro, event], split: true)).first, other);
+    const rival = 'Nora left for the coast this morning.';
+    const clerk = 'Noel was the clerk at the entrance.';
+    const signed = 'The clerk signed the register at noon.';
+    const who = 'Why did Noel leave?';
+    expect(await search([rival, clerk, signed], question: who),
+        [signed, clerk, rival]);
+    expect(
+        (await search([rival, 'Noelle was the clerk.', signed], question: who))
+            .first,
+        rival);
+    const opening = '有时候，不需要证明。';
+    expect(
+        (await search([opening, '很少有人觉得需要证明。', '他用一个比喻讲清了理由。'],
+                question: '为什么有人觉得不需要证明的道理像变魔术？'))
+            .first,
+        opening);
+    for (final lines in [
+      [other, intro, '大风刮倒了站牌。'],
+      [other, intro, '沈乔把行李放在窗口。', event],
+      [other, '沈乔退票是因为生病。', pronoun],
+      [other, pronoun, intro, event],
+      ['旅客买错车票，打算退票。', intro, event],
+      [intro, pronoun, other],
+    ]) {
+      expect((await search(lines)).first, lines.first);
+    }
+  });
+
+  final root = Platform.environment['ANX_TEST_MODELS'];
+  for (final (fixture, minimum, maxWrong, topFive) in [
+    ('adjacent', 11, 0, 11),
+    ('adjacent_unseen', 12, 0, 12),
+    ('adjacent_confirmation', 9, 1, 10),
+    ('adjacent_blind', 8, 1, 10),
+    ('adjacent_audit', 6, 3, 9),
+  ]) {
+    test(
+        'automatic search links identity and event with both models ($fixture)',
+        () async {
+      final rows = _writeAdjacentBook(book.fileFullPath, fixture: fixture);
+      final installer = ModelInstall(supportDirectory: () async => dir);
+      for (final model in LocalModel.values) {
+        final path = '$root/${model.name}';
+        await installer.importFiles(
+            model, [File('$path/model.onnx'), File('$path/tokenizer.json')]);
+        final job = LocalIndex(installer: installer);
+        addTearDown(job.dispose);
+        expect(await job.start(book, model), isTrue);
+        expect(job.done, rows.length * 3);
+        final encoder = LocalEncoder(model, await installer.directory(model));
+        addTearDown(encoder.close);
+        for (final field in [0, 1]) {
+          int primary = 0, expanded = 0, paired = 0, wrong = 0;
+          for (final row in rows) {
+            final result = await ReaderMatches.forChat(book, row[field],
+                limit: 5,
+                model: () async => model,
+                encode: (m, q) async =>
+                    (await encoder.encode([q], query: true)).single);
+            expect(result.mode, 'hybrid');
+            final snippets =
+                result.matches.passages.map((p) => p.text).toList();
+            bool complete() =>
+                snippets.any((s) => s.contains(row[2])) &&
+                snippets.any((s) => s.contains(row[3]));
+            if (snippets.first.contains(row[3]) &&
+                snippets[1].contains(row[2])) {
+              paired++;
+            }
+            if (snippets.first.contains(row[4])) wrong++;
+            if (complete()) primary++;
+            final context = await result.matches.context();
+            snippets.addAll(context.map((c) => c.passage.text));
+            if (complete()) expanded++;
+          }
+          stdout.writeln(
+              '${model.name} ${field == 0 ? "name" : "question"} $primary -> $expanded, pairs first $paired, near-name first $wrong');
+          if (field == 0) {
+            expect(expanded, rows.length);
+          } else {
+            expect(primary, greaterThanOrEqualTo(topFive));
+            expect(expanded, greaterThanOrEqualTo(primary));
+            expect(paired, greaterThanOrEqualTo(minimum));
+            expect(wrong, lessThanOrEqualTo(maxWrong));
+          }
         }
       }
-    }
-  },
-      timeout: const Timeout(Duration(minutes: 3)),
-      skip: root == null
-          ? 'Set ANX_TEST_MODELS to a local model directory'
-          : false);
+    },
+        timeout: const Timeout(Duration(minutes: 3)),
+        skip: root == null
+            ? 'Set ANX_TEST_MODELS to a local model directory'
+            : false);
+  }
   test('E5 finds the ending ahead of a misleading early mention', () async {
     final installer = ModelInstall(supportDirectory: () async => dir);
     const model = LocalModel.e5;
@@ -364,8 +448,9 @@ void _writeEpub(String path, String content, {String toc = ''}) {
   File(path).writeAsBytesSync(ZipEncoder().encode(archive));
 }
 
-List<List<String>> _writeAdjacentBook(String path) {
-  final rows = File('test/fixtures/embedding_bench/adjacent.tsv')
+List<List<String>> _writeAdjacentBook(String path,
+    {String fixture = 'adjacent'}) {
+  final rows = File('test/fixtures/embedding_bench/$fixture.tsv')
       .readAsLinesSync()
       .skip(1)
       .map((s) => s.split('\t'))

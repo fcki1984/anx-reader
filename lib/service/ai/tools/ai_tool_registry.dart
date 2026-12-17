@@ -14,6 +14,7 @@ import 'package:anx_reader/service/ai/tools/current_chapter_content_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_reading_metadata_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_time_tool.dart';
 import 'chapter_rule_tool.dart';
+import 'visualization_tool.dart';
 import 'cleanup_rule_tool.dart';
 import 'manage_chats_tool.dart';
 import 'companion_catalog_tool.dart';
@@ -57,7 +58,7 @@ class AiToolContext {
   late final TagRepository tagRepository = TagRepository();
 
   bool get isReading {
-    if (sources == null) return false;
+    if (sources?.bookId == null) return false;
     final reading = ref.read(currentReadingProvider);
     return reading.isReading && sources!.bookId == reading.book?.id;
   }
@@ -130,6 +131,7 @@ class AiToolRegistry {
       _defaultAgentDescriptions[id] ?? 'Assist with $id operations.';
 
   static final List<AiToolDefinition> _definitions = [
+    visualizationToolDefinition,
     calculatorToolDefinition,
     currentTimeToolDefinition,
     createBookNoteToolDefinition,
@@ -162,8 +164,10 @@ class AiToolRegistry {
 
   static AiToolDefinition? byId(String id) => _definitionMap[id];
 
-  static List<String> defaultEnabledToolIds() =>
-      _definitions.map((def) => def.id).toList(growable: false);
+  static List<String> defaultEnabledToolIds() => _definitions
+      .where((def) => def.id != VisualizationTool.id)
+      .map((def) => def.id)
+      .toList(growable: false);
 
   static List<String> sanitizeIds(List<String> ids) {
     final seen = <String>{};
@@ -185,6 +189,7 @@ class AiToolRegistry {
     final selected = _definitions
         .where((def) => enabled.contains(def.id))
         .where((def) => switch (def.id) {
+              VisualizationTool.id => !context.discussion,
               'manage_chats' =>
                 !context.discussion && context.sessionId != null,
               'cleanup_rule' => context.isReading &&

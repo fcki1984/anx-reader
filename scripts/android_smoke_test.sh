@@ -311,6 +311,8 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
         adb shell input text C </dev/null
       elif [[ "$line" == *ANX_MARKDOWN_NEWLINE* ]]; then
         adb shell input keyevent KEYCODE_ENTER </dev/null
+      elif [[ "$line" =~ ANX_VIEW_TAP[[:space:]]+([0-9]+)[[:space:]]+([0-9]+) ]]; then
+        adb shell input tap "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" </dev/null
       elif [[ "$line" =~ ANX_MARKDOWN_SNAPSHOT[[:space:]]+([a-z-]+) ]]; then
         adb exec-out screencap -p </dev/null > "android-markdown-${BASH_REMATCH[1]}.png"
       elif [[ "$line" == *ANX_FOCUS_VISIBLE* ]]; then
@@ -321,7 +323,7 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
         adb exec-out screencap -p </dev/null > android-reading-settings.png
       fi
     done
-  for screenshot in {chat,thought}-{formatted,source,formatted-sent,source-sent,edited-sent} interactive; do
+  for screenshot in {chat,thought}-{formatted,source,formatted-sent,source-sent,edited-sent} interactive visualization; do
     test -s "android-markdown-$screenshot.png"
   done
   test -s android-statistics-populated.png

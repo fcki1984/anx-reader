@@ -132,7 +132,8 @@ Stream<String> aiGenerateStream(
   if (status != null) {
     tools = const [];
   } else if (agent && tools.isNotEmpty) {
-    tools = await selectTurnTools(tools, query, bookAttached: sources != null);
+    tools = await selectTurnTools(tools, query,
+        bookAttached: sources?.bookId != null);
   }
   final pipeline = LangchainPipeline(
     model: available.model,

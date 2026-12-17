@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
-
-import 'package:anx_reader/service/book_index/book_passage.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:crypto/crypto.dart';
 
 /// A thematic discussion has no single parent book. Keep the identity of
@@ -33,12 +35,18 @@ class BookCitation {
   bool get isNote => locator.startsWith('anx-note:');
   static String _digest(List<String?> parts) =>
       sha256.convert(utf8.encode(jsonEncode(parts))).toString();
-  static String noteLocator(BookNote note) =>
-      'anx-note:${_digest([note.type, note.cfi])}';
+  static String noteLocator(BookNote note, [CitationBook? book]) =>
+      'anx-note:${_digest([
+            if (book != null) ...[book.fingerprint, book.title],
+            note.type,
+            note.cfi
+          ])}';
   static String noteDigest(BookNote note) =>
       _digest([note.chapter, note.content, note.readerNote]);
   bool matchesNote(BookNote note) =>
-      isNote && locator == noteLocator(note) && digest == noteDigest(note);
+      isNote &&
+      locator == noteLocator(note, source) &&
+      digest == noteDigest(note);
 
   static String hash(BookPassage p) =>
       sha256.convert(utf8.encode(p.text)).toString();
@@ -97,7 +105,7 @@ class BookCitation {
           'end': int b
         }) {
       if (n >= 1 &&
-          n <= 8 &&
+          n <= BookEvidence.maxCitations &&
           l.isNotEmpty &&
           l.length <= 8192 &&
           RegExp(r'^[a-f0-9]{64}$').hasMatch(d) &&
@@ -118,6 +126,8 @@ class BookCitation {
 }
 
 class BookEvidence {
+  // A turn may contain several full note pages. Bound imported metadata too.
+  static const maxCitations = 160;
   const BookEvidence({required this.scope, required this.citations});
   final String scope;
   final List<BookCitation> citations;
@@ -129,7 +139,9 @@ class BookEvidence {
     if (map case {'scope': String scope, 'citations': List citations}) {
       if (const {'whole', 'chapter', 'read'}.contains(scope) &&
           citations.isNotEmpty &&
-          citations.length <= 8 &&
+          citations.length <= maxCitations &&
+          citations.whereType<Map>().map((c) => c['number']).toSet().length ==
+              citations.length &&
           citations.every((c) => c is Map<String, dynamic>)) {
         return BookEvidence(scope: scope, citations: [
           for (final c in citations)
@@ -146,23 +158,32 @@ class BookEvidence {
 class ChatBookSources {
   ChatBookSources(this.bookId, {this.skillBook});
   final Book? skillBook;
-  final int bookId;
+  final int? bookId;
   final _items = <BookCitation>[];
 
-  int? addNote(BookNote note) {
-    if (note.bookId != bookId || note.cfi.isEmpty) return null;
-    final locator = BookCitation.noteLocator(note);
+  int? addNote(BookNote note, Book book, CitationBook? source) {
+    if (source == null ||
+        note.bookId != book.id ||
+        book.isDeleted ||
+        source.title != book.title ||
+        note.cfi.isEmpty) {
+      return null;
+    }
+    final locator = BookCitation.noteLocator(note, source);
     for (final item in _items) {
       if (item.locator == locator && item.matchesNote(note)) return item.number;
     }
-    // Leave room for passages when notes are requested first.
-    if (_items.length >= 8 || _items.where((c) => c.isNote).length >= 4)
+    // Reserve room for passages even when notes are requested first.
+    if (_items.length >= BookEvidence.maxCitations ||
+        _items.where((c) => c.isNote).length >= BookEvidence.maxCitations - 8) {
       return null;
+    }
     final size = note.content.length + (note.readerNote?.length ?? 0);
     if (size == 0) return null;
     final number = _items.length + 1;
     _items.add(BookCitation(
         number: number,
+        source: source,
         locator: locator,
         digest: BookCitation.noteDigest(note),
         chapter: note.chapter,
@@ -183,9 +204,11 @@ class ChatBookSources {
       if (item.locator == passage.locator &&
           item.digest == hash &&
           item.start == start &&
-          item.end == end) return item.number;
+          item.end == end) {
+        return item.number;
+      }
     }
-    if (_items.length >= 8) return null;
+    if (_items.length >= BookEvidence.maxCitations) return null;
     final number = _items.length + 1;
     _items.add(BookCitation(
         number: number,
@@ -200,4 +223,35 @@ class ChatBookSources {
   BookEvidence? get evidence => _items.isEmpty
       ? null
       : BookEvidence(scope: 'whole', citations: List.unmodifiable(_items));
+}
+
+/// Check the actual local file. Stale metadata must never attach a note to
+/// a different book. fileKey reuses unchanged fingerprints without indexing.
+Future<CitationBook?> noteSourceBook(Book book) async {
+  if (book.isDeleted || book.title.isEmpty || !BookIndex.supports(book)) {
+    return null;
+  }
+  final stored = book.md5?.trim().toLowerCase();
+  final known = stored != null && RegExp(r'^[a-f0-9]{32}$').hasMatch(stored);
+  try {
+    final actual = (await BookIndex.instance.fileKey(book)).split(':').last;
+    if (known && stored != actual) return null;
+    return (fingerprint: actual, title: book.title);
+  } on FileSystemException {
+    return null;
+  }
+}
+
+/// Note previews must not fall back to the chat's current book on failure.
+/// Even a same-title duplicate needs an unambiguous file match.
+Future<Book?> resolveNoteSource(CitationBook source) async {
+  final candidates =
+      await bookDao.searchBooks(source.title, field: BookSearchField.title);
+  Book? match;
+  for (final book in candidates.where((b) => b.title == source.title)) {
+    if (await noteSourceBook(book) != source) continue;
+    if (match != null) return null;
+    match = book;
+  }
+  return match;
 }

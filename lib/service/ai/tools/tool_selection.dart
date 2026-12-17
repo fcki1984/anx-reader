@@ -7,6 +7,7 @@ import 'package:langchain_core/tools.dart';
 import 'ai_tool_registry.dart';
 import 'base_tool.dart';
 import 'tool_search.dart';
+import 'visualization_tool.dart';
 
 /// Only these read-only operations may be added by a model-generated query.
 /// New tools, edits and network access require selection by the reader's turn.
@@ -101,6 +102,8 @@ Future<List<Tool>> selectTurnTools(List<Tool> granted, String query,
       available.containsKey('load_reading_skill') ||
       available.containsKey('current_book_toc');
   final active = <Tool>[
+    // The model can choose to illustrate an implicit question, without keywords.
+    if (available.remove(VisualizationTool.id) case final view?) view,
     if (available.remove('load_reading_skill') case final skill?) skill,
     if (hasBook)
       if (available.remove('book_content_search') case final search?) search,

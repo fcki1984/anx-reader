@@ -13,6 +13,9 @@ import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/providers/ai_chat.dart';
+import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
@@ -54,7 +57,7 @@ void main() {
           ref: _Ref(),
           sessionId: sessionId,
           readerQuery: query,
-          sources: id == null ? null : ChatBookSources(id),
+          sources: ChatBookSources(id),
           discussion: discussion);
   NotesSearchTool notes(AiToolContext ctx,
           {Future<bool> Function(Book?)? confirm}) =>
@@ -86,6 +89,7 @@ void main() {
     await initBasePath();
     await DBHelper().initDB();
     Future<int> seed(String n) async {
+      await File('${root.path}/$n.epub').writeAsString('File $n');
       final id = await bookDao.save(Book.mock()
           .copyWith(id: -1, title: '同名', author: '同作者', filePath: '$n.epub'));
       await bookNoteDao.save(BookNote(
@@ -404,11 +408,47 @@ void main() {
         'limit': 500
       }));
       expect(data['total'], 127);
+      expect(data['covered'], offset == 100 ? 127 : offset + 50);
+      expect(data['complete'], offset == 100);
+      expect(data['resumeOffset'], offset == 100 ? null : offset + 50);
       expect(data['returned'], offset == 100 ? 27 : 50);
       expect(data['nextOffset'], offset == 100 ? null : offset + 50);
       ids.addAll(data['results'].map<int>((r) => r['noteId'] as int));
     }
     expect(ids.length, 127);
+    final persisted = BookEvidence.fromJson(
+        jsonDecode(jsonEncode(n.context!.sources!.evidence!.toJson())));
+    expect(persisted.citations.length, 127);
+    expect(persisted.citations.last.number, 127);
+    expect(
+        persisted.citations.singleWhere((c) => c.number == 110).source?.title,
+        '同名');
+    expect(
+        () => BookEvidence.fromJson({
+              'scope': 'whole',
+              'citations': [
+                persisted.citations.first.toJson(),
+                persisted.citations.first.toJson()
+              ]
+            }),
+        throwsFormatException);
+    final gap = notes(context(a, query: '整理本书笔记'));
+    Future<Map<String, dynamic>> fetch(int offset) => gap
+        .run(gap.parseInput({'keyword': '分页', 'offset': offset, 'limit': 50}));
+    final last = await fetch(100);
+    expect(last['covered'], 27);
+    expect(last['resumeOffset'], 0);
+    expect(last['complete'], false);
+    expect(last['coverageNotice'], contains('Do not claim'));
+    expect((await fetch(100))['covered'], 27);
+    expect((await fetch(0))['covered'], 77);
+    expect((await fetch(40))['covered'], 117);
+    final all = await fetch(50);
+    expect(all['complete'], true);
+    expect(all['covered'], 127);
+    expect(all['resumeOffset'], isNull);
+    final other = await gap.run(gap.parseInput({'chapter': '第九章', 'limit': 3}));
+    expect(other['covered'], 3);
     expect(
         (await n.run(
             n.parseInput({'chapter': '第九章', 'from': '2026-02-02'})))['total'],
@@ -422,6 +462,300 @@ void main() {
     expect(page['reason'], 'response_budget');
     expect(page['nextOffset'], page['returned']);
     expect(page['results'].first['clipped'], true);
+    expect(page['shortened'], page['returned']);
+    expect(page['complete'], false);
+    final lastPage = await thoughts.run(thoughts.parseInput({
+      'kind': 'thoughts',
+      'keyword': '长文',
+      'limit': 50,
+      'offset': page['nextOffset']
+    }));
+    expect(lastPage['covered'], 15);
+    expect(lastPage['shortened'], 15);
+    expect(lastPage['resumeOffset'], isNull);
+    expect(lastPage['complete'], false);
+  });
+
+  test(
+      'bookless and cross-book searches bind even identical notes to the actual file',
+      () async {
+    Future<void> annotation(int id) async {
+      await bookNoteDao.save(BookNote(
+          bookId: id,
+          content: '同一句相同原文',
+          readerNote: '同一则笔记',
+          cfi: 'equal',
+          chapter: '相同章',
+          type: 'underline',
+          color: 'green',
+          updateTime: time));
+    }
+
+    await annotation(a);
+    await annotation(b);
+    for (final parent in [null, a]) {
+      final n = notes(context(parent, query: '跨书查找所有书'));
+      final page =
+          await n.run(n.parseInput({'scope': 'library', 'keyword': '同一句相同原文'}));
+      expect(page['results'].map((r) => r['citation']), [1, 2]);
+      final receipt = jsonEncode(n.context!.sources!.evidence!.toJson());
+      for (final secret in [
+        '同一句相同原文',
+        '同一则笔记',
+        'equal',
+        'bookId',
+        'noteId',
+        '.epub'
+      ]) {
+        expect(receipt, isNot(contains(secret)));
+      }
+      final refs = BookEvidence.fromJson(jsonDecode(receipt)).citations;
+      expect(refs.first.source, isNot(refs.last.source));
+      expect(refs.first.locator, isNot(refs.last.locator));
+      for (final c in refs) {
+        expect((await resolveNoteSource(c.source!))!.id,
+            page['results'][c.number - 1]['bookId']);
+      }
+    }
+    final outside = notes(context(null));
+    final result = await outside
+        .run(outside.parseInput({'book_id': b, 'keyword': '同一句相同原文'}));
+    expect(result['results'].single['citation'], 1);
+    final citation = outside.context!.sources!.evidence!.citations.single;
+    final path = File('${root.path}/b.epub');
+    final original = await path.readAsString();
+    addTearDown(() => path.writeAsString(original));
+    await path.writeAsString('replacement file');
+    expect(await resolveNoteSource(citation.source!), isNull);
+    await path.writeAsString(original);
+    final book = await bookDao.selectBookById(b);
+    addTearDown(() => bookDao.updateBook(book.copyWith(isDeleted: false)));
+    await bookDao.updateBook(book.copyWith(isDeleted: true));
+    expect(await resolveNoteSource(citation.source!), isNull);
+  });
+
+  test(
+      'remapped local IDs still resolve, duplicate copies fail closed, and no-body receipts survive',
+      () async {
+    final path = File('${root.path}/portable.epub');
+    await path.writeAsString('unique portable file');
+    Future<int> copy() => bookDao.save(Book.mock()
+        .copyWith(id: -1, title: '可移植的书', filePath: 'portable.epub'));
+    final original = await copy();
+    final own = await post(original, '设备间不应附带正文');
+    final n = notes(context(null), confirm: (_) async => true);
+    final raw =
+        await n.run(n.parseInput({'book_id': original, 'kind': 'thoughts'}));
+    expect(raw['results'].single['citation'], 1);
+    final saved = jsonEncode(n.context!.sources!.evidence!.toJson());
+    expect(saved, isNot(contains('设备间不应附带正文')));
+    final c = BookEvidence.fromJson(jsonDecode(saved)).citations.single;
+    final originalBook = await bookDao.selectBookById(original);
+    final duplicate = await copy();
+    expect(await resolveNoteSource(c.source!), isNull);
+    await bookDao.updateBook(originalBook.copyWith(isDeleted: true));
+    final onDevice =
+        BookNote.fromDb({...own.toMap(), 'id': null, 'book_id': duplicate});
+    await bookNoteDao.save(onDevice);
+    expect((await resolveNoteSource(c.source!))!.id, duplicate);
+    expect(c.matchesNote(onDevice), true);
+    await path.delete();
+    expect(await resolveNoteSource(c.source!), isNull);
+    final missing = notes(context(null), confirm: (_) async => true);
+    final unnumbered = await missing
+        .run(missing.parseInput({'kind': 'thoughts', 'book_id': duplicate}));
+    expect(unnumbered['uncited'], 1);
+    expect(unnumbered['results'].single.containsKey('citation'), false);
+    expect(missing.context!.sources!.evidence, isNull);
+  });
+
+  test(
+      'bookless assistant saves cross-book evidence without a parent or private tool payload',
+      () async {
+    final priorOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final ref = _LocalRef();
+    final requests = <Map<String, dynamic>>[];
+    final prefs = Prefs();
+    final initial = prefs.enabledAiToolIds;
+    final initialTitle = prefs.autoChatTitles;
+    final previousProviders = prefs.getAiProviders();
+    final previousService = prefs.selectedAiService;
+    const hint = HintKey.aiDataSharingConsent;
+    final initialHint = prefs.shouldShowHint(hint);
+    addTearDown(() async {
+      ref.container.dispose();
+      await server.close(force: true);
+      HttpOverrides.global = priorOverrides;
+      prefs.enabledAiToolIds = initial;
+      prefs.autoChatTitles = initialTitle;
+      prefs.setShowHint(hint, initialHint);
+      prefs.saveAiProviders(previousProviders);
+      prefs.selectedAiService = previousService;
+    });
+    server.listen((request) async {
+      requests.add(jsonDecode(await utf8.decoder.bind(request).join()));
+      final output = requests.length == 1
+          ? {
+              'type': 'function_call',
+              'id': 'fc_n',
+              'call_id': 'call_n',
+              'name': 'notes_search',
+              'arguments':
+                  jsonEncode({'scope': 'library', 'keyword': '同词', 'limit': 1})
+            }
+          : {
+              'type': 'message',
+              'role': 'assistant',
+              'content': [
+                {'type': 'output_text', 'text': '只返回一条 [1]。'}
+              ]
+            };
+      request.response.write(jsonEncode({
+        'status': 'completed',
+        'output': [output]
+      }));
+      await request.response.close();
+    });
+    final provider = AiProvider(
+        id: 'bookless',
+        title: 'local',
+        url: 'http://127.0.0.1:${server.port}/v1/responses',
+        protocol: AiProtocol.responses,
+        model: 'text',
+        apiKeys: const [AiApiKey(id: 'local', key: 'test')]);
+    prefs.saveAiProviders([provider]);
+    prefs.selectedAiService = provider.id;
+    prefs.enabledAiToolIds = ['notes_search'];
+    prefs.setShowHint(hint, false);
+    prefs.autoChatTitles = false;
+    await ref.read(aiChatProvider.future);
+    final chat = ref.read(aiChatProvider.notifier);
+    await chat
+        .sendMessageStream('跨书查找所有书中含同词的笔记', ref, false,
+            scenario: AiScenario.chat,
+            route: AiRoute(providerId: provider.id, model: provider.model))
+        .drain<void>();
+    expect(requests, hasLength(2));
+    expect(requests.first['instructions'], isNot(contains('Attached bookId')));
+    final input = requests.last['input'] as List;
+    final result = jsonDecode(input.singleWhere(
+        (r) => r['type'] == 'function_call_output')['output'])['data'];
+    expect(result['covered'], 1);
+    expect(result['total'], 2);
+    expect(result['complete'], false);
+    expect(result['resumeOffset'], 1);
+    expect(result['results'].single['citation'], 1);
+    final entry = (await AiHistoryStore.readHistory()).single;
+    expect(entry.bookId, isNull);
+    expect(entry.completed, isTrue);
+    final c = entry.evidence[1]!.citations.single;
+    expect(c.source!.title, '同名');
+    expect((await resolveNoteSource(c.source!))!.id,
+        result['results'].single['bookId']);
+    final transcript = jsonEncode(entry.toJson());
+    expect(transcript, isNot(contains('同词 b')));
+    expect(transcript, isNot(contains(cfi)));
+    final restored =
+        parseReasoningContent(chatMessageDisplayContent(entry.messages[1]))
+            .toolSteps
+            .single;
+    expect(restored.input, isNull);
+    final receipt = jsonDecode(restored.output!)['data'];
+    expect(receipt['covered'], 1);
+    expect(receipt['complete'], false);
+    expect(receipt['results'], [{}]);
+  });
+
+  testWidgets(
+      'a cross-book citation previews its source, never the active book, after reopening',
+      (tester) async {
+    final verified = await tester.runAsync(() async {
+      final current = await post(a, '本书私密发言');
+      final other = await post(b, '另一册私密发言');
+      final request =
+          notes(context(a, query: '跨书查找所有书中的私密发言'), confirm: (book) async {
+        expect(book, isNull);
+        return true;
+      });
+      final page = await request.run(request.parseInput(
+          {'kind': 'thoughts', 'scope': 'library', 'keyword': '私密发言'}));
+      final row = page['results'].singleWhere((r) => r['bookId'] == b);
+      final raw = jsonEncode(request.context!.sources!.evidence!.toJson());
+      expect(raw, isNot(contains('私密发言')));
+      final evidence = BookEvidence.fromJson(jsonDecode(raw));
+      expect(
+          evidence.citations
+              .singleWhere((c) => c.number == row['citation'])
+              .matchesNote(other),
+          isTrue);
+      expect(evidence.citations.any((c) => c.matchesNote(current)), isTrue);
+      return (evidence: evidence, number: row['citation'] as int);
+    });
+    final result = verified!;
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: navigatorKey,
+        locale: const Locale('zh', 'CN'),
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        home: Scaffold(
+            body: BookEvidenceView(
+                evidence: result.evidence,
+                book: () async =>
+                    fail('No current book fallback for a sourced note')))));
+    await tester.pumpAndSettle();
+    final link = find.textContaining('[${result.number}]');
+    expect(link, findsOneWidget);
+    expect(tester.widget<Text>(link).data, contains('同名 · 第三章'));
+    await tester.runAsync(() async {
+      await tester.tap(link);
+    });
+    for (int i = 0;
+        i < 100 && find.byType(BottomSheet).evaluate().isEmpty;
+        i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('另一册私密发言', findRichText: true), findsOneWidget);
+    expect(find.text('本书私密发言', findRichText: true), findsNothing);
+    expect(find.text('[${result.number}] 同名 · 第三章'), findsOneWidget);
+  });
+
+  testWidgets('source list is short until the reader opens the full list',
+      (tester) async {
+    final result = await tester.runAsync(() async {
+      for (var i = 0; i < 12; i++) {
+        await bookNoteDao.save(BookNote(
+            bookId: a,
+            content: '来源列表样例 $i',
+            cfi: 'button-$i',
+            chapter: '第九章',
+            type: 'highlight',
+            color: 'green',
+            updateTime: time));
+      }
+      final n = notes(context(a));
+      final page =
+          await n.run(n.parseInput({'keyword': '来源列表样例', 'limit': 12}));
+      expect(page['returned'], 12);
+      return n.context!.sources!.evidence!;
+    });
+    await tester.pumpWidget(MaterialApp(
+        locale: const Locale('zh', 'CN'),
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        home: Scaffold(
+            body:
+                BookEvidenceView(evidence: result!, book: () async => null))));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('[4]'), findsOneWidget);
+    expect(find.textContaining('[5]'), findsNothing);
+    await tester.tap(find.text('查看全部 12 处来源'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('[5]'), findsOneWidget);
   });
 
   testWidgets(

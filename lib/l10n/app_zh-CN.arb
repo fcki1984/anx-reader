@@ -2036,5 +2036,20 @@
   "notesCoverageDenied": "未授权检索私人想法。",
   "enterSendsMessage": "回车发送",
   "enterSendsMessageOn": "AI 会话和写想法中，回车发送，Shift + 回车换行。",
-  "enterSendsMessageOff": "AI 会话和写想法中，回车换行，按 Shift + 回车或点发送按钮发送。"
+  "enterSendsMessageOff": "AI 会话和写想法中，回车换行，按 Shift + 回车或点发送按钮发送。",
+  "notesTurnCoverage": "本轮同一条件下已返回 {seen} / {total} 条。",
+  "notesTurnGap": "首条未读是第 {next} 条。",
+  "notesTurnShort": "其中 {count} 条内容截短，仅阅读了摘录。",
+  "notesTurnUncited": "本页有 {count} 条无可核验的出处编号。",
+  "notesShowSources": "查看全部 {count} 处来源",
+  "aiReplyCitedSources": "回答中引用的来源",
+  "notesSourceHeading": "本次查阅的来源",
+  "aiVisualizationName": "交互展示",
+  "aiVisualizationDescription": "允许模型按需制作图表和演示。点开后在本机离线运行，追问由你确认。",
+  "aiVisualizationOpen": "打开演示",
+  "aiVisualizationDisabled": "交互展示已关闭，仍可阅读文字回复。",
+  "aiVisualizationFallback": "交互内容无法加载，仍可阅读文字回复。",
+  "aiVisualizationDraft": "加入输入框？",
+  "aiVisualizationAdd": "加入草稿",
+  "aiVisualizationLocal": "本机离线运行 · AI 生成"
 }

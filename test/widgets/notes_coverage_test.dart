@@ -57,6 +57,32 @@ Future<void> _show(WidgetTester tester, List<ParsedToolStep> steps) async {
 
 void main() {
   testWidgets(
+      'the receipt retains real coverage, missed ranges and shortened entries without IDs',
+      (tester) async {
+    final original = _page(100, 27, 127);
+    final raw = jsonDecode(original.output!);
+    raw['data'].addAll({
+      'covered': 77,
+      'resumeOffset': 50,
+      'complete': false,
+      'shortened': 2,
+      'uncited': 1,
+      'keyword': 'private query',
+      'bookId': 12
+    });
+    final saved = toolReceipt(original.name, jsonEncode(raw))!;
+    for (final secret in ['private body', 'private query', 'bookId']) {
+      expect(saved, isNot(contains(secret)));
+    }
+    await _show(tester, [
+      ParsedToolStep(name: original.name, status: 'success', output: saved)
+    ]);
+    expect(find.textContaining('已返回 77 / 127 条'), findsOneWidget);
+    expect(find.textContaining('首条未读是第 51 条'), findsOneWidget);
+    expect(find.textContaining('其中 2 条内容截短'), findsOneWidget);
+    expect(find.textContaining('本页有 1 条无可核验的出处编号'), findsOneWidget);
+  });
+  testWidgets(
       'a saved receipt displays coverage without saving source material',
       (tester) async {
     final page = _page(0, 3, 10, clipped: true);

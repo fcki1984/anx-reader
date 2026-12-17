@@ -1,6 +1,10 @@
+import 'package:anx_reader/service/ai/tools/visualization_tool.dart';
+import 'package:anx_reader/widgets/ai/tool_tiles/visualization_step_tile.dart';
 import 'package:anx_reader/widgets/markdown/message_input.dart';
 import 'package:anx_reader/service/ai/chat_image_target.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/service/ai/interactive_reply.dart'
+    show replyCitationNumbers;
 import 'package:anx_reader/widgets/ai/interactive_reply.dart';
 import 'package:anx_reader/service/ai/chat_citation.dart';
 import 'package:anx_reader/widgets/ai/chat_citation_picker.dart';
@@ -1721,6 +1725,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                       if (evidence != null)
                         BookEvidenceView(
                             evidence: evidence,
+                            citedNumbers: {
+                              for (final entry in parsed.answerTimeline)
+                                if (entry.text case final text?)
+                                  ...replyCitationNumbers(text),
+                            },
                             book: resolveBook,
                             onOpen: widget.onOpenPassage),
                       if (!isStreaming) ...[
@@ -1858,6 +1867,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }
 
     final copyText = buffer.toString().trimRight();
+    if (copyText.isEmpty &&
+        parsed.toolSteps.any((s) => s.name == VisualizationTool.id)) {
+      return reasoningContentToPlainText(fallback);
+    }
     if (copyText.isEmpty) {
       return extractFollowUpSuggestions(fallback).cleanedContent;
     }
@@ -1883,27 +1896,48 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       parsed.reasoningTimeline,
       fontSize: (_fontSize - 1).clamp(11.0, _fontSize).toDouble(),
     );
+    final sources = {
+      for (final c in evidence?.citations ?? const <BookCitation>[])
+        if (c.source == null || c.isNote) c.number: c,
+    };
+    void preview(int number) {
+      final source = sources[number];
+      if (source != null) {
+        BookEvidenceView.preview(context, source,
+            book: resolveBook, onOpen: widget.onOpenPassage);
+      }
+    }
+
+    final id = ref.read(aiChatProvider.notifier).currentSessionId;
     final answerWidgets = _buildTimelineWidgets(
       parsed.answerTimeline,
       fontSize: _fontSize,
+      visualization: (step) => VisualizationStepTile(
+        step: step,
+        sessionId: id,
+        citationNumbers: sources.keys.toSet(),
+        onCite: preview,
+        onDraft: (draft) {
+          if (!mounted ||
+              id != ref.read(aiChatProvider.notifier).currentSessionId ||
+              !SessionTools(id).enabled.contains(VisualizationTool.id)) {
+            return;
+          }
+          final existing = inputController.text;
+          final text = existing.isEmpty ? draft : '$existing\n$draft';
+          inputController.sourceValue = TextEditingValue(
+              text: text,
+              selection: TextSelection.collapsed(offset: text.length));
+          inputController.onMarkdownChanged?.call(text);
+        },
+      ),
       answer: (text) => InteractiveReply(
         data: text,
         fontSize: _fontSize,
         isStreaming: isStreaming,
         onPick: _quoteSelection,
-        citationNumbers: {
-          for (final c in evidence?.citations ?? const <BookCitation>[])
-            if (c.source == null) c.number
-        },
-        onCite: (number) {
-          final source = evidence?.citations
-              .where((c) => c.source == null && c.number == number)
-              .firstOrNull;
-          if (source != null) {
-            BookEvidenceView.preview(context, source,
-                book: resolveBook, onOpen: widget.onOpenPassage);
-          }
-        },
+        citationNumbers: sources.keys.toSet(),
+        onCite: preview,
       ),
     );
     final widgets = <Widget>[];
@@ -1930,6 +1964,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     List<ParsedReasoningEntry> timeline, {
     required double fontSize,
     Widget Function(String)? answer,
+    Widget Function(ParsedToolStep)? visualization,
   }) {
     final widgets = <Widget>[];
     for (var i = 0; i < timeline.length; i++) {
@@ -1949,6 +1984,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           break;
         case ParsedReasoningEntryType.tool:
           if (entry.toolStep case final step?) {
+            if (step.name == VisualizationTool.id) {
+              if (visualization != null) widgets.add(visualization(step));
+              break;
+            }
             final group = [step];
             if (collapsibleTool(step)) {
               while (i + 1 < timeline.length) {

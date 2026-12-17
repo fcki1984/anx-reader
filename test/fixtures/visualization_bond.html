@@ -1,0 +1,33 @@
+<style>
+body{padding:21px 23px;color:#213b33;background:#f9faf7;font-family:system-ui}
+h2{font-size:21px;margin:0 0 5px}p{font-size:14px;margin:0;color:#586d64}
+section{margin:18px 0;padding:16px;background:#e1efe8;border-radius:18px}
+label,.row{display:flex;justify-content:space-between;align-items:center;font-size:15px}
+input{width:100%;margin:16px 0 8px;accent-color:#136954}
+b,output{color:#10634e;font-weight:600}output{font-size:20px}
+.track{height:9px;border-radius:8px;background:#d8e3dc;margin:7px 0 14px}
+#bar{height:100%;background:#16715b;border-radius:8px}
+button{color:white;background:#12634e;border-radius:24px;padding:11px 22px;display:block;margin:20px 0 0;border:none}
+</style>
+<h2>利率与债券价格</h2><p>面值 1,000 元 · 票息 3% · 剩余 5 年</p>
+<section><label for="rate">市场年利率 <output id="pct">3%</output></label>
+<input id="rate" type="range" min="1" max="7" value="3" step=".5">
+<div class="row"><small>1%</small><small>7%</small></div></section>
+<div class="row">债券现价 <output id="price"></output></div>
+<div class="track"><div id="bar"></div></div>
+<p id="diff"></p>
+<button id="ask">为什么价格会这样变化？</button>
+<script>
+const get=id=>document.getElementById(id);
+const rate=get('rate');
+function update(){
+ const y=Number(rate.value)/100;
+ const p=30*(1-(1+y)**-5)/y+1000*(1+y)**-5;
+ get('pct').textContent=rate.value+'%';
+ get('price').textContent=p.toFixed(2)+' 元';
+ get('diff').textContent=Math.abs(p-1000)<0.01?'现价与面值相同。':'比面值'+(p<1000?'低 ':'高 ')+Math.abs(p-1000).toFixed(2)+' 元。';
+ get('bar').style.width=(p/1120*100)+'%';
+}
+update(); rate.addEventListener('input',update);
+get('ask').addEventListener('click',()=>openwebui.sendMessage('利率是 '+rate.value+'% 时，为什么债券值 '+get('price').textContent+'？'));
+</script>

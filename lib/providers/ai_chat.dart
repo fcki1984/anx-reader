@@ -333,15 +333,14 @@ class AiChat extends _$AiChat {
 
       // IDs in synced history may belong to a different device. Only use
       // the local ID resolved by the reader or conversation catalogue.
-      final sources = bookId == null
-          ? null
-          : ChatBookSources(bookId,
-              skillBook: scenario == AiScenario.chat && memoryBook?.id == bookId
-                  ? memoryBook
-                  : null);
+      // Even a chat without a parent book may find notes across the library.
+      final sources = ChatBookSources(bookId,
+          skillBook: scenario == AiScenario.chat && memoryBook?.id == bookId
+              ? memoryBook
+              : null);
       Map<int, BookEvidence> evidence() => {
             ...draftEntry.evidence,
-            if (sources?.evidence case final refs?)
+            if (sources.evidence case final refs?)
               updatedMessages.length - 1: refs,
           };
       var dirty = false;

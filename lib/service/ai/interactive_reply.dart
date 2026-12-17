@@ -1,30 +1,3 @@
-/// The reply itself remains usable Markdown for copy, history and older clients.
-const String interactiveReplyPrompt = r'''
-Use ordinary Markdown by default. When useful, mix prose with any of these fenced lists. Use the reader's language, an optional # title and one plain-text item per line. Only cite actual source numbers supplied for this answer, e.g. [1]. No HTML, scripts or JSON.
-For selecting items to put in the next question:
-```pick
-# Choose topics
-- Topic A
-- Topic B
-```
-For comparing evidence (each line needs a citation):
-```compare
-- Passage: claim [1]
-- My note: interpretation [2]
-```
-For an expandable mind map (two spaces per child level):
-```mindmap
-# Central idea
-- Branch
-  - Detail [1]
-```
-For flashcards or a quiz (question => answer):
-```cards
-- Question? => Answer [1]
-```
-These are local display formats. Do not call a tool to render them or claim that a selection was sent or saved.
-''';
-
 enum ReplyBlockKind { markdown, text, pick, compare, mindmap, cards }
 
 class ReplyItem {

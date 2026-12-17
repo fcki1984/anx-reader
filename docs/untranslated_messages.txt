@@ -1071,7 +1071,22 @@
     "notesCoverageDenied",
     "enterSendsMessage",
     "enterSendsMessageOn",
-    "enterSendsMessageOff"
+    "enterSendsMessageOff",
+    "notesTurnCoverage",
+    "notesTurnGap",
+    "notesTurnShort",
+    "notesTurnUncited",
+    "notesShowSources",
+    "aiReplyCitedSources",
+    "notesSourceHeading",
+    "aiVisualizationName",
+    "aiVisualizationDescription",
+    "aiVisualizationOpen",
+    "aiVisualizationDisabled",
+    "aiVisualizationFallback",
+    "aiVisualizationDraft",
+    "aiVisualizationAdd",
+    "aiVisualizationLocal"
   ],
 
   "de": [
@@ -2146,7 +2161,22 @@
     "notesCoverageDenied",
     "enterSendsMessage",
     "enterSendsMessageOn",
-    "enterSendsMessageOff"
+    "enterSendsMessageOff",
+    "notesTurnCoverage",
+    "notesTurnGap",
+    "notesTurnShort",
+    "notesTurnUncited",
+    "notesShowSources",
+    "aiReplyCitedSources",
+    "notesSourceHeading",
+    "aiVisualizationName",
+    "aiVisualizationDescription",
+    "aiVisualizationOpen",
+    "aiVisualizationDisabled",
+    "aiVisualizationFallback",
+    "aiVisualizationDraft",
+    "aiVisualizationAdd",
+    "aiVisualizationLocal"
   ],
 
   "es": [
@@ -3221,7 +3251,22 @@
     "notesCoverageDenied",
     "enterSendsMessage",
     "enterSendsMessageOn",
-    "enterSendsMessageOff"
+    "enterSendsMessageOff",
+    "notesTurnCoverage",
+    "notesTurnGap",
+    "notesTurnShort",
+    "notesTurnUncited",
+    "notesShowSources",
+    "aiReplyCitedSources",
+    "notesSourceHeading",
+    "aiVisualizationName",
+    "aiVisualizationDescription",
+    "aiVisualizationOpen",
+    "aiVisualizationDisabled",
+    "aiVisualizationFallback",
+    "aiVisualizationDraft",
+    "aiVisualizationAdd",
+    "aiVisualizationLocal"
   ],
 
   "fr": [
@@ -4296,7 +4341,22 @@
     "notesCoverageDenied",
     "enterSendsMessage",
     "enterSendsMessageOn",
-    "enterSendsMessageOff"
+    "enterSendsMessageOff",
+    "notesTurnCoverage",
+    "notesTurnGap",
+    "notesTurnShort",
+    "notesTurnUncited",
+    "notesShowSources",
+    "aiReplyCitedSources",
+    "notesSourceHeading",
+    "aiVisualizationName",
+    "aiVisualizationDescription",
+    "aiVisualizationOpen",
+    "aiVisualizationDisabled",
+    "aiVisualizationFallback",
+    "aiVisualizationDraft",
+    "aiVisualizationAdd",
+    "aiVisualizationLocal"
   ],
 
   "it": [
@@ -5371,7 +5431,22 @@
     "notesCoverageDenied",
     "enterSendsMessage",
     "enterSendsMessageOn",
-    "enterSendsMessageOff"
+    "enterSendsMessageOff",
+    "notesTurnCoverage",
+    "notesTurnGap",
+    "notesTurnShort",
+    "notesTurnUncited",
+    "notesShowSources",
+    "aiReplyCitedSources",
+    "notesSourceHeading",
+    "aiVisualizationName",
+    "aiVisualizationDescription",
+    "aiVisualizationOpen",
+    "aiVisualizationDisabled",
+    "aiVisualizationFallback",
+    "aiVisualizationDraft",
+    "aiVisualizationAdd",
+    "aiVisualizationLocal"
   ],
 
   "ja": [
@@ -6446,7 +6521,22 @@
     "notesCoverageDenied",
     "enterSendsMessage",
     "enterSendsMessageOn",
-    "enterSendsMessageOff"
+    "enterSendsMessageOff",
+    "notesTurnCoverage",
+    "notesTurnGap",
+    "notesTurnShort",
+    "notesTurnUncited",
+    "notesShowSources",
+    "aiReplyCitedSources",
+    "notesSourceHeading",
+    "aiVisualizationName",
+    "aiVisualizationDescription",
+    "aiVisualizationOpen",
+    "aiVisualizationDisabled",
+    "aiVisualizationFallback",
+    "aiVisualizationDraft",
+    "aiVisualizationAdd",
+    "aiVisualizationLocal"
   ],
 
   "ko": [
@@ -7521,7 +7611,22 @@
     "notesCoverageDenied",
     "enterSendsMessage",
     "enterSendsMessageOn",
-    "enterSendsMessageOff"
+    "enterSendsMessageOff",
+    "notesTurnCoverage",
+    "notesTurnGap",
+    "notesTurnShort",
+    "notesTurnUncited",
+    "notesShowSources",
+    "aiReplyCitedSources",
+    "notesSourceHeading",
+    "aiVisualizationName",
+    "aiVisualizationDescription",
+    "aiVisualizationOpen",
+    "aiVisualizationDisabled",
+    "aiVisualizationFallback",
+    "aiVisualizationDraft",
+    "aiVisualizationAdd",
+    "aiVisualizationLocal"
   ],
 
   "pt": [
@@ -8596,7 +8701,22 @@
     "notesCoverageDenied",
     "enterSendsMessage",
     "enterSendsMessageOn",
-    "enterSendsMessageOff"
+    "enterSendsMessageOff",
+    "notesTurnCoverage",
+    "notesTurnGap",
+    "notesTurnShort",
+    "notesTurnUncited",
+    "notesShowSources",
+    "aiReplyCitedSources",
+    "notesSourceHeading",
+    "aiVisualizationName",
+    "aiVisualizationDescription",
+    "aiVisualizationOpen",
+    "aiVisualizationDisabled",
+    "aiVisualizationFallback",
+    "aiVisualizationDraft",
+    "aiVisualizationAdd",
+    "aiVisualizationLocal"
   ],
 
   "ro": [
@@ -9671,7 +9791,22 @@
     "notesCoverageDenied",
     "enterSendsMessage",
     "enterSendsMessageOn",
-    "enterSendsMessageOff"
+    "enterSendsMessageOff",
+    "notesTurnCoverage",
+    "notesTurnGap",
+    "notesTurnShort",
+    "notesTurnUncited",
+    "notesShowSources",
+    "aiReplyCitedSources",
+    "notesSourceHeading",
+    "aiVisualizationName",
+    "aiVisualizationDescription",
+    "aiVisualizationOpen",
+    "aiVisualizationDisabled",
+    "aiVisualizationFallback",
+    "aiVisualizationDraft",
+    "aiVisualizationAdd",
+    "aiVisualizationLocal"
   ],
 
   "ru": [
@@ -10746,7 +10881,22 @@
     "notesCoverageDenied",
     "enterSendsMessage",
     "enterSendsMessageOn",
-    "enterSendsMessageOff"
+    "enterSendsMessageOff",
+    "notesTurnCoverage",
+    "notesTurnGap",
+    "notesTurnShort",
+    "notesTurnUncited",
+    "notesShowSources",
+    "aiReplyCitedSources",
+    "notesSourceHeading",
+    "aiVisualizationName",
+    "aiVisualizationDescription",
+    "aiVisualizationOpen",
+    "aiVisualizationDisabled",
+    "aiVisualizationFallback",
+    "aiVisualizationDraft",
+    "aiVisualizationAdd",
+    "aiVisualizationLocal"
   ],
 
   "tr": [
@@ -11821,6 +11971,21 @@
     "notesCoverageDenied",
     "enterSendsMessage",
     "enterSendsMessageOn",
-    "enterSendsMessageOff"
+    "enterSendsMessageOff",
+    "notesTurnCoverage",
+    "notesTurnGap",
+    "notesTurnShort",
+    "notesTurnUncited",
+    "notesShowSources",
+    "aiReplyCitedSources",
+    "notesSourceHeading",
+    "aiVisualizationName",
+    "aiVisualizationDescription",
+    "aiVisualizationOpen",
+    "aiVisualizationDisabled",
+    "aiVisualizationFallback",
+    "aiVisualizationDraft",
+    "aiVisualizationAdd",
+    "aiVisualizationLocal"
   ]
 }

@@ -324,14 +324,24 @@ String? _decodeAttrValue(Map<String, String> attrs, String key) {
   }
   final encoded = attrs['${key}_b64'];
   if (encoded != null) {
-    final decoded = utf8.decode(base64Decode(_unescapeAttr(encoded)));
-    return decoded;
+    try {
+      return utf8.decode(base64Decode(_unescapeAttr(encoded)));
+    } on FormatException {
+      // A broken tool receipt in a restored chat must not hide the rest.
+      return null;
+    }
   }
   return null;
 }
 
 String _unescapeAttr(String value) {
-  return Uri.decodeComponent(value);
+  try {
+    return Uri.decodeComponent(value);
+  } on ArgumentError {
+    return '';
+  } on FormatException {
+    return '';
+  }
 }
 
 void _parseTimeline(
@@ -437,6 +447,11 @@ String reasoningContentToPlainText(String content) {
         final step = entry.toolStep;
         if (step != null) {
           final toolName = AiToolRegistry.displayNameForId(step.name);
+          if (step.name == 'render_visualization') {
+            final title = visualizationTitle(step);
+            sections.add(title ?? '[Tool $toolName ${step.status}]');
+            break;
+          }
           final lines = <String>['[Tool $toolName ${step.status}]'];
           final output = step.output?.trim();
           if (output != null && output.isNotEmpty) {
@@ -461,4 +476,15 @@ String reasoningContentToPlainText(String content) {
 
   final result = sections.join('\n\n').trim();
   return result.isEmpty ? content : result;
+}
+
+String? visualizationTitle(ParsedToolStep step) {
+  try {
+    if (jsonDecode(step.input ?? '') case {'title': String title}) {
+      if (title.length <= 160) return title;
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
 }

@@ -58,7 +58,7 @@ enum ReadingSkill {
     sources:
         'Compare the reader’s exact formulation with the relevant text, especially its qualifiers, exceptions and examples.',
     steps:
-        'Identify what the reader got right. Isolate the smallest difference that changes the meaning. Demonstrate a corrected paraphrase or a fresh example. For a requested recall exercise, ask one focused question and let the reader try before revealing the answer.',
+        'For self-testing, ask one focused question and wait. Do not reveal the answer, a corrected paraphrase or a leading example. If the reader asks to retry or wants only a hint, keep the answer hidden. For direct feedback, identify what is right and the smallest difference that changes the meaning. Show a correction only when requested.',
     check:
         'Accept equivalent wording. Check that the revision preserves scope, causality and uncertainty. If a necessary paraphrase or passage is missing, ask for it without grading a guess.',
   ),
@@ -113,6 +113,7 @@ enum ReadingSkill {
         'Evidence: $sources',
         'Method: $steps',
         'Self-check: $check',
+        'On follow-ups, apply the latest correction and scope. Recheck disputed claims against the evidence. Drop this method if the task changes.',
         'Use only available, authorized material. If evidence is missing, state the limit. Cite only actual sources. Answer the reader’s question without reciting this method.',
       ].join('\n');
 
