@@ -4,6 +4,7 @@
 
 | 阶段 | 重点 | 怎么验收 |
 | --- | --- | --- |
+| 2.0.4 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.4-32d8d8d) · 漫画与会话流畅度、模型场景核查、跨书引用、Markdown 编辑和会话管理 | [体验核对](reading-2.0.4-review.md) · [验收记录](reading-2.0-release.md) |
 | 2.0.3 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.3-4026918) · AI 场景、旧会话工具、漫画跳页与多语言分章 | [21 项反馈及后续安排](reading-2.0.3-feedback.md) · [逐轮缓存](reading-2.0.3-cache.md) · [检索对照](reading-2.0.3-search.md) |
 | 2.0.2 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.2-b9cf45a) | [六条反馈与旧计划核对](reading-2.0.2-audit.md)。重点跟进真机跨页和锁屏朗读、跨设备续聊、检索与多轮输入缓存 |
 | 2.0.1 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.1-356244d) | [验收记录](reading-2.0-release.md)包含三条升级路径、PDF 识别和漫画检查。继续跟进真机反馈 |
