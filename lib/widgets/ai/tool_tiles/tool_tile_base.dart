@@ -6,12 +6,14 @@ class ToolTileBase extends StatefulWidget {
     super.key,
     required this.title,
     required this.leadingIcon,
+    this.subtitle,
     required this.statusColor,
     this.initiallyExpanded = false,
     this.contentBuilder,
   });
 
   final String title;
+  final String? subtitle;
   final IconData leadingIcon;
   final Color statusColor;
   final bool initiallyExpanded;
@@ -84,6 +86,11 @@ class _ToolTileBaseState extends State<ToolTileBase> {
                 ),
               ],
             ),
+            if (widget.subtitle case final subtitle?)
+              Padding(
+                padding: const EdgeInsets.only(left: 20, top: 2),
+                child: Text(subtitle, style: theme.textTheme.bodySmall),
+              ),
             if (widget.expandable && _expanded) ...[
               const SizedBox(height: 8),
               widget.contentBuilder!(context),

@@ -13,10 +13,7 @@ import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/ai_key_rotator.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
-import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:anx_reader/service/ai/responses_chat_model.dart';
-import 'package:anx_reader/service/ai/session_tools.dart';
-import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langchain/langchain.dart';
@@ -88,117 +85,28 @@ void main() {
     Prefs().selectedAiService = _provider.id;
   });
 
-  test('organizing notes keeps its existing model and reasoning effort',
+  test('retired overrides never redirect chat or change OCR after upgrade',
       () async {
-    await store.setString(
-        'aiRoute_summary', jsonEncode(_route('fast').toJson()));
-    await store.setString('aiEffort_summary', 'low');
-    final provider = resolveAiProvider([_provider], AiScenario.notesDigest);
-    expect(provider?.model, 'fast');
-    expect(provider?.reasoningEffort, AiReasoningEffort.low);
+    for (final name in ['summary', 'vision', 'mindmap', 'cards']) {
+      await store.setString(
+          'aiRoute_$name', jsonEncode(_route('image').toJson()));
+      await store.setString('aiEffort_$name', 'low');
+      await store.setBool('localChatScene.$name', false);
+    }
+    for (final scene in AiScenario.values) {
+      final provider = resolveAiProvider([_provider], scene);
+      expect(provider?.model, 'default');
+      expect(provider?.reasoningEffort, AiReasoningEffort.auto);
+      expect(isAiScenarioEnabled(scene), isTrue);
+    }
+    expect(store.getBool('localChatScene.vision'), isFalse);
+    expect(store.getString('aiRoute_vision'),
+        jsonEncode(_route('image').toJson()));
   });
-
-  for (final (scenario, model, tool) in [
-    (AiScenario.mindmap, 'fast', 'mindmap_draw'),
-    (AiScenario.cards, 'image', 'study_cards'),
-  ]) {
-    test('${scenario.name} sends only its permitted notes renderer', () async {
-      final previous = HttpOverrides.current;
-      HttpOverrides.global = null;
-      addTearDown(() => HttpOverrides.global = previous);
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => server.close(force: true));
-      final requests = <Map<String, dynamic>>[];
-      server.listen((request) async {
-        requests.add(jsonDecode(await utf8.decoder.bind(request).join()));
-        request.response.headers.contentType = ContentType.json;
-        final arguments = scenario == AiScenario.mindmap
-            ? {'title': 'Ferry', 'hierarchicalList': '- River\n  - Bell'}
-            : {
-                'title': 'Ferry',
-                'cards': [
-                  {'question': 'Where?', 'answer': 'River'},
-                  {'question': 'What sound?', 'answer': 'Bell'},
-                ],
-              };
-        request.response.write(jsonEncode({
-          'status': 'completed',
-          if (requests.length == 1)
-            'output': [
-              {
-                'type': 'function_call',
-                'id': 'fc_1',
-                'call_id': 'call_1',
-                'name': tool,
-                'arguments': jsonEncode(arguments),
-              }
-            ]
-          else
-            'output_text': '- Bell',
-        }));
-        await request.response.close();
-      });
-      Prefs().saveAiProviders([
-        _provider.copyWith(
-          url: 'http://127.0.0.1:${server.port}/v1/responses',
-          protocol: AiProtocol.responses,
-        ),
-      ]);
-      Prefs().aiCustomSystemPrompt = 'unrelated-chat-preference';
-      await setAiRoute(scenario, _route(model));
-      final prompt = (scenario == AiScenario.mindmap
-              ? generatePromptMindmap()
-              : generatePromptStudyCards())
-          .buildString();
-      expect(prompt, contains(tool));
-      expect(prompt, contains('Markdown'));
-      expect(prompt, isNot(contains('current_chapter_content')));
-      expect(prompt, isNot(contains('notes_search')));
-      Future<String> render(String sessionId) => aiGenerateStream(
-            [ChatMessage.humanText('$prompt\nRiver ferry bell')],
-            sessionId: sessionId,
-            scenario: scenario,
-          ).last;
-
-      final step =
-          parseReasoningContent(await render('enabled')).toolSteps.single;
-      expect(step.name, tool);
-      expect(step.status, 'success');
-      final result = jsonDecode(step.output!);
-      expect(result['status'], 'ok');
-      final data = result['data'];
-      if (scenario == AiScenario.mindmap) {
-        expect(data['root']['children'].single['children'].single['label'],
-            'Bell');
-      } else {
-        expect(data['cards'].last['answer'], 'Bell');
-      }
-      expect(requests, hasLength(2));
-      for (final body in requests) {
-        expect((body['tools'] as List).single['name'], tool);
-      }
-      expect(
-          requests.last['input'].toString(), contains('function_call_output'));
-
-      await SessionTools('quiet').setEnabled(tool, false);
-      expect(await render('quiet'), '- Bell');
-      Prefs().enabledAiToolIds =
-          Prefs().enabledAiToolIds.where((id) => id != tool).toList();
-      expect(await render('enabled'), '- Bell');
-      expect(requests, hasLength(4));
-      for (final body in requests.skip(2)) {
-        expect(body['tools'], isNull);
-      }
-      for (final body in requests) {
-        expect(body['model'], model);
-        expect(jsonEncode(body), isNot(contains('unrelated-chat-preference')));
-      }
-    });
-  }
 
   for (final protocol in [AiProtocol.responses, AiProtocol.openai]) {
     test(
-        'same model uses low for translation and high for note digests via ${protocol.name}',
+        'same model uses low for translation and high for comments via ${protocol.name}',
         () async {
       final previous = HttpOverrides.current;
       HttpOverrides.global = null;
@@ -229,7 +137,7 @@ void main() {
       await store.setString('aiPrompt_translate', 'Translate {text}');
       await store.setString('aiPrompt_fullTextTranslate', 'Translate {text}');
       await setScenarioEffort(AiScenario.translate, AiReasoningEffort.low);
-      await setScenarioEffort(AiScenario.notesDigest, AiReasoningEffort.high);
+      await setScenarioEffort(AiScenario.inline, AiReasoningEffort.high);
       for (final full in [false, true]) {
         final response = await AiTranslateProvider()
             .translateStream(
@@ -238,8 +146,7 @@ void main() {
             .last;
         expect(response, 'ok');
       }
-      await aiGenerateStream(input, scenario: AiScenario.notesDigest)
-          .drain<void>();
+      await aiGenerateStream(input, scenario: AiScenario.inline).drain<void>();
       await setScenarioEffort(AiScenario.translate, AiReasoningEffort.auto);
       await aiGenerateStream(input,
               scenario: AiScenario.translate, route: _route('default'))
@@ -389,13 +296,12 @@ void main() {
     ]);
     Prefs().aiCustomSystemPrompt = 'reader-preference';
     await setAiRoute(AiScenario.ocr, _route('image'));
-    await setAiRoute(AiScenario.notesDigest, _route('image'));
+    await setAiRoute(AiScenario.inline, _route('image'));
     expect(
         await AiOcrService.recognizeImageStream(Uint8List.fromList([1, 2, 3]))
             .last,
         'ok');
-    await aiGenerateStream(input, scenario: AiScenario.notesDigest)
-        .drain<void>();
+    await aiGenerateStream(input, scenario: AiScenario.inline).drain<void>();
     expect(requests.first['model'], 'image');
     expect(requests.first['store'], isFalse);
     expect(jsonEncode(requests.first), contains('input_image'));

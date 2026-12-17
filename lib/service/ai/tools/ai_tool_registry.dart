@@ -13,16 +13,13 @@ import 'package:anx_reader/service/ai/tools/current_book_toc_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_chapter_content_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_reading_metadata_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_time_tool.dart';
-import 'package:anx_reader/service/ai/tools/current_notes_digest_tool.dart';
 import 'chapter_rule_tool.dart';
 import 'cleanup_rule_tool.dart';
 import 'manage_chats_tool.dart';
 import 'companion_catalog_tool.dart';
 import 'personal_memory_tool.dart';
-import 'package:anx_reader/service/ai/tools/mindmap_tool.dart';
 import 'package:anx_reader/service/ai/tools/notes_search_tool.dart';
 import 'package:anx_reader/service/ai/tools/reading_history_tool.dart';
-import 'package:anx_reader/service/ai/tools/study_cards_tool.dart';
 import 'package:anx_reader/service/ai/tools/tags_list_tool.dart';
 import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 import 'package:anx_reader/service/ai/tools/repository/book_content_search_repository.dart';
@@ -39,9 +36,11 @@ class AiToolContext {
   AiToolContext(
       {required this.ref,
       this.sources,
+      this.readerQuery,
       this.discussion = false,
       this.sessionId});
   final String? sessionId;
+  final String? readerQuery;
   final bool discussion;
   final ChatBookSources? sources;
 
@@ -102,10 +101,6 @@ class AiToolRegistry {
   static const Map<String, String> _defaultAgentDescriptions = {
     'calculator': 'Evaluate arithmetic expressions accurately.',
     'current_time': 'Get the current local date and time.',
-    'mindmap_draw':
-        'Render an interactive mind map from a title and indented markdown bullet hierarchicalList.',
-    'study_cards':
-        'Render interactive active-recall flashcards and multiple-choice self-test quizzes.',
     'create_book_note':
         'Draft a reading note card for user confirmation before saving to SQLite book notes.',
     'book_content_search':
@@ -115,7 +110,7 @@ class AiToolRegistry {
     'bookshelf_organize':
         'Propose a bookshelf grouping plan for user confirmation.',
     'notes_search':
-        'Search the user\'s saved highlights and handwritten notes by keyword, book_id, or date range.',
+        'Find and organize highlights, notes and authorized discussions by book, chapter, keyword, type or date.',
     'reading_history': 'Query reading time statistics and recent sessions.',
     'current_reading_metadata':
         'Get the currently open book\'s title, author, bookId, chapter, and progress.',
@@ -137,14 +132,11 @@ class AiToolRegistry {
   static final List<AiToolDefinition> _definitions = [
     calculatorToolDefinition,
     currentTimeToolDefinition,
-    mindmapToolDefinition,
-    studyCardsToolDefinition,
     createBookNoteToolDefinition,
     bookContentSearchToolDefinition,
     bookshelfLookupToolDefinition,
     bookshelfOrganizeToolDefinition,
     notesSearchToolDefinition,
-    currentNotesDigestToolDefinition,
     chapterRuleToolDefinition,
     cleanupRuleToolDefinition,
     manageChatsToolDefinition,
@@ -209,8 +201,6 @@ class AiToolRegistry {
               'current_chapter_content' ||
               'chapter_content_by_href' =>
                 context.isReading,
-              'current_notes_digest' =>
-                context.isReading && enabled.contains('notes_search'),
               _ => true,
             })
         .map((def) => def.build(context));

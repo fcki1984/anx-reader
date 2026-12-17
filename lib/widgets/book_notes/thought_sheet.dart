@@ -157,6 +157,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   @override
   void initState() {
     super.initState();
+    input.onMarkdownChanged = draft;
     changes = bookNoteDao.changesFor(widget.book.id).listen((_) => load());
     restoreDraft();
     load(reveal: widget.edit?.id ?? widget.revealPost);
@@ -474,7 +475,8 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   void insertMention() {
     if (!mention.hasMatch(input.text)) {
       input.text = '@AI ${input.text}';
-      input.selection = TextSelection.collapsed(offset: input.text.length);
+      input.selection =
+          TextSelection.collapsed(offset: input.value.text.length);
       draft(input.text);
     }
     focus.requestFocus();
@@ -827,7 +829,6 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                 maxLines: maxLines,
                 keyboardType: TextInputType.multiline,
                 textInputAction: TextInputAction.newline,
-                onChanged: draft,
                 decoration: InputDecoration(
                   isDense: true,
                   filled: true,
@@ -853,7 +854,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
             ValueListenableBuilder(
               valueListenable: input,
               builder: (_, value, child) {
-                final invite = canMention && mention.hasMatch(value.text);
+                final invite = canMention && mention.hasMatch(input.text);
                 return Tooltip(
                   message: invite ? l.thoughtMentionHint : l.commonSave,
                   child: FilledButton(
@@ -862,7 +863,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                         padding: EdgeInsets.zero,
                         shape: const CircleBorder()),
                     onPressed:
-                        busy || value.text.trim().isEmpty ? null : () => save(),
+                        busy || input.text.trim().isEmpty ? null : () => save(),
                     child: Icon(
                         invite
                             ? Icons.auto_awesome_outlined
@@ -878,7 +879,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
           if (canMention && !compact)
             ValueListenableBuilder(
               valueListenable: input,
-              builder: (_, value, child) => !mention.hasMatch(value.text)
+              builder: (_, value, child) => !mention.hasMatch(input.text)
                   ? const SizedBox.shrink()
                   : Padding(
                       padding: const EdgeInsets.only(top: 5),

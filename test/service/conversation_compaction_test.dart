@@ -9,6 +9,7 @@ import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/compaction_options.dart';
 import 'package:anx_reader/service/ai/conversation_compaction.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
+import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -141,6 +142,40 @@ void main() {
     expect(longer.context, longer.messages);
   });
 
+  test('compressing a picture thread sends only text and turn references',
+      () async {
+    final original = turns(8)
+      ..[0] = ChatMessage.human(ChatMessageContent.multiModal([
+        ChatMessageContent.text('Where is the ferry?'),
+        ChatMessageContent.image(data: 'private-inline-image'),
+      ]))
+      ..[2] = ChatMessage.human(
+          ChatMessageContent.image(data: 'https://private.example/old'))
+      ..[12] = ChatMessage.human(
+          ChatMessageContent.image(data: 'anx-img-cache://private'));
+    final chat = ConversationCompaction('images', provider, original);
+    expect(chat.canCompact, isTrue);
+    expect(
+        await chat.compact(
+            current: () => true,
+            request: (prompt) async {
+              final rows = batch(prompt);
+              expect(rows[0]['reader'], contains('Where is the ferry?'));
+              expect(rows[0]['reader'], contains('turn 1'));
+              expect(rows[1]['reader'], contains('turn 2'));
+              expect(rows.toString(), isNot(contains('private')));
+              return answer(1);
+            }),
+        isTrue);
+    expect(chat.saved?.count, 4);
+    expect(chat.context.any(hasChatMessageImages), isFalse);
+    expect(
+        chat.context.map(chatMessageDisplayContent).join(), contains('turn 7'));
+    expect(chat.context.map(chatMessageDisplayContent).join(),
+        isNot(contains('anx-img-cache')));
+    expect(original.where(hasChatMessageImages), hasLength(3));
+  });
+
   test(
       'edited inputs, images, other sessions, service changes and stale requests never reuse a summary',
       () async {
@@ -168,7 +203,7 @@ void main() {
     expect(ConversationCompaction('two', provider, original).saved, isNull);
     final image = [...original]..[2] = ChatMessage.human(
         ChatMessageContent.image(data: 'test', mimeType: 'image/png'));
-    expect(ConversationCompaction('one', provider, image).canCompact, isFalse);
+    expect(ConversationCompaction('one', provider, image).saved, isNull);
     expect(
         ConversationCompaction('one', provider, turns(6)).canCompact, isFalse);
     for (final invalid in [

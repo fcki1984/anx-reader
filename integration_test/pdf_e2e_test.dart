@@ -43,6 +43,7 @@ import 'package:provider/provider.dart' as provider;
 
 import 'book_sources.dart';
 import 'epub_page_curl.dart';
+import 'markdown_editing.dart';
 import 'selection_panes.dart';
 import 'provider_settings.dart';
 import 'statistics_settings.dart';
@@ -517,6 +518,9 @@ void main() {
   registerProviderSettingsTest();
   registerStatisticsSettingsTest(() => testBook.id);
   registerComicSmoke();
+  if (const bool.fromEnvironment('TEST_MARKDOWN_ADB')) {
+    registerMarkdownTest(() => testBook);
+  }
   if (const bool.fromEnvironment('TEST_TTS_BACKGROUND')) {
     registerTtsPlaybackTest();
   }

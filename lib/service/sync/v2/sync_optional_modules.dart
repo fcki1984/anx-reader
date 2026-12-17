@@ -834,6 +834,24 @@ class SyncOptionalModules {
     required bool syncApiKeys,
     required bool syncAppearance,
   }) {
+    // Ignore retired workflows on both upload and download. In particular,
+    // a legacy device must not overwrite this device's old image destination
+    // before its reader confirms where to send a new attachment.
+    if (const {
+      'aiRoute_summary',
+      'aiRoute_vision',
+      'aiRoute_mindmap',
+      'aiRoute_cards',
+      'aiEffort_summary',
+      'aiEffort_vision',
+      'aiEffort_mindmap',
+      'aiEffort_cards',
+      'aiPrompt_notesDigest',
+      'aiPrompt_mindmap',
+      'aiPrompt_studyCards',
+    }.contains(key)) {
+      return false;
+    }
     final isSecret = key == 'aiProviders' ||
         secretKeyPrefixes.any((prefix) => key.startsWith(prefix));
     if (isSecret) {
@@ -859,8 +877,7 @@ class SyncOptionalModules {
       return entry['type'] == 'string' &&
           // Older clients still use the per-book question effort setting.
           (key == 'aiEffort_book' ||
-              AiScenario.values
-                  .any((s) => key == 'aiEffort_${s.preferenceName}')) &&
+              AiScenario.values.any((s) => key == 'aiEffort_${s.name}')) &&
           (value == '' || AiReasoningEffort.values.any((e) => e.code == value));
     }
     if (key.startsWith('aiRoute_')) {

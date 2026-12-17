@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'package:anx_reader/service/ai/chat_image_target.dart';
+import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
@@ -11,15 +14,10 @@ import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/ai_provider.dart';
-import 'package:anx_reader/models/book_note.dart';
-import 'package:anx_reader/models/book_notes_state.dart';
-import 'package:anx_reader/page/book_notes_page.dart';
-import 'package:anx_reader/providers/book_notes.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
-import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,43 +42,11 @@ const _second = AiProvider(
   models: ['text', 'other'],
 );
 
-class _Notes extends BookNotesController {
-  @override
-  Future<BookNotesState> build(Book book) async {
-    const sort =
-        NotesSortMode(field: NotesSortField.cfi, direction: SortDirection.asc);
-    final notes = [
-      for (final id in [1, 2])
-        BookNote(
-          id: id,
-          bookId: book.id,
-          chapter: 'The ferry',
-          content: 'The bell rang.',
-          cfi: 'epubcfi(/6/4!/4/2:$id)',
-          type: id == 1 ? 'highlight' : 'thought:v1:user:root',
-          color: '408675',
-          readerNote:
-              id == 1 ? 'A bell signals departure' : 'Private discussion',
-          updateTime: DateTime(2026, 2, id),
-        ),
-    ];
-    return BookNotesState(
-      book: book,
-      allNotes: notes,
-      visibleNotes: notes,
-      viewSortMode: sort,
-      exportSortMode: sort,
-      showBookmarks: true,
-      enabledTypeColors: NoteFilterDefaults.initialTypeColorSelection(),
-      selectedNoteIds: {},
-    );
-  }
-}
-
 class _RecordingChat extends AiChat {
   final requests = <({AiScenario scenario, AiRoute route})>[];
   final finish = Completer<void>();
   final messages = <String>[];
+  bool rejectImage = false;
 
   @override
   Stream<List<ChatMessage>> sendMessageStream(
@@ -89,7 +55,6 @@ class _RecordingChat extends AiChat {
     bool isRegenerate, {
     required AiScenario scenario,
     required AiRoute route,
-    bool organizeCurrentNotes = false,
     bool allowCompaction = false,
     Book? memoryBook,
     Set<String> selectedMemories = const {},
@@ -99,7 +64,8 @@ class _RecordingChat extends AiChat {
   }) async* {
     requests.add((scenario: scenario, route: route));
     messages.add(message);
-    yield [ChatMessage.humanText(message)];
+    if (rejectImage && imageBytes != null) throw StateError('image rejected');
+    yield [ChatMessage.humanText(message), ChatMessage.ai('## AI answer')];
     await finish.future;
   }
 }
@@ -107,6 +73,7 @@ class _RecordingChat extends AiChat {
 Future<ProviderContainer> _showChat(
   WidgetTester tester, {
   _RecordingChat? chat,
+  Uint8List? image,
 }) async {
   await tester.pumpWidget(ProviderScope(
     overrides: [if (chat != null) aiChatProvider.overrideWith(() => chat)],
@@ -116,7 +83,7 @@ Future<ProviderContainer> _showChat(
       supportedLocales: L10n.supportedLocales,
       locale: const Locale('en'),
       home: Builder(
-        builder: (context) => AiChatStream(),
+        builder: (context) => AiChatStream(initialImageBytes: image),
       ),
     ),
   ));
@@ -137,50 +104,6 @@ void main() {
       _first.copyWith(id: 'inactive', title: 'Inactive', enabled: false),
     ]);
   });
-
-  for (final (scenario, label) in [
-    (AiScenario.notesDigest, 'Organize book notes'),
-    (AiScenario.mindmap, 'Notes Mindmap'),
-    (AiScenario.cards, 'Review Flashcards'),
-  ]) {
-    testWidgets('book notes open $label with the assigned model',
-        (tester) async {
-      final book = Book.mock().copyWith(title: 'Harbor');
-      final chat = _RecordingChat();
-      const route = AiRoute(providerId: 'beta', model: 'other');
-      await setAiRoute(scenario, route);
-      await tester.pumpWidget(ProviderScope(
-        overrides: [
-          aiChatProvider.overrideWith(() => chat),
-          bookNotesControllerProvider(book).overrideWith(_Notes.new),
-          conversationBooksProvider
-              .overrideWith((ref) async => ConversationBooks([book])),
-        ],
-        child: MaterialApp(
-          navigatorKey: navigatorKey,
-          localizationsDelegates: L10n.localizationsDelegates,
-          supportedLocales: L10n.supportedLocales,
-          locale: const Locale('en'),
-          home: BookNotesPage(book: book, numberOfNotes: 2, isMobile: true),
-        ),
-      ));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.more_horiz));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('AI Digest'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(label));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      chat.finish.complete();
-      await tester.pumpAndSettle();
-      expect(chat.requests, [(scenario: scenario, route: route)]);
-      final prompt = chat.messages.single;
-      expect(prompt, contains('A bell signals departure'));
-      expect(prompt, isNot(contains('Private discussion')));
-      expect(Prefs().selectedAiService, _first.id);
-    });
-  }
 
   testWidgets('a temporary model never changes service defaults',
       (tester) async {
@@ -232,6 +155,87 @@ void main() {
     expect(chat.messages, [message]);
   });
 
+  for (final source in [false, true]) {
+    testWidgets('user and assistant always render headings, source=$source',
+        (tester) async {
+      final chat = _RecordingChat();
+      await _showChat(tester, chat: chat);
+      final input =
+          tester.widget<TextField>(find.byType(TextField)).controller!;
+      await tester.enterText(find.byType(TextField), '# A');
+      await tester.pump();
+      expect(input.value.text, 'A');
+      if (source) {
+        await tester.tap(find.byTooltip('Show Markdown source'));
+        await tester.pump();
+        expect(input.value.text, '# A');
+      }
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pump();
+      chat.finish.complete();
+      await tester.pumpAndSettle();
+      expect(chat.messages, ['# A']);
+      final visible = tester
+          .widgetList<RichText>(find.descendant(
+              of: find.byType(StyledMarkdown), matching: find.byType(RichText)))
+          .map((r) => r.text.toPlainText(includePlaceholders: false).trim());
+      expect(visible, containsAll(['A', 'AI answer']));
+      expect(visible, isNot(contains('# A')));
+    });
+  }
+
+  test(
+      'image destination consent stays on the device and follows the exact model and endpoint',
+      () async {
+    expect(const ChatImageTarget(_first).needsConsent, isFalse);
+    await Prefs().prefs.setString(
+        'aiRoute_vision', jsonEncode({'providerId': 'beta', 'model': 'other'}));
+    expect(const ChatImageTarget(_first).needsConsent, isTrue);
+    final target = ChatImageTarget(_second.copyWith(model: 'other'));
+    expect(target.needsConsent, isFalse);
+    await Prefs().prefs.setBool('localChatScene.vision', false);
+    expect(target.needsConsent, isTrue);
+    await target.allow();
+    expect(target.needsConsent, isFalse);
+    expect(const ChatImageTarget(_second).needsConsent, isTrue);
+    expect(
+        ChatImageTarget(
+                _second.copyWith(model: 'other', url: 'https://second.invalid'))
+            .needsConsent,
+        isTrue);
+    expect((await Prefs().buildPrefsBackupMap()).toString(),
+        isNot(contains('imageConsent')));
+    expect(ChatImageTarget(_first.copyWith(model: 'gpt-3.5-turbo')).textOnly,
+        isTrue);
+    expect(ChatImageTarget(_first.copyWith(model: 'gpt-4o')).textOnly, isFalse);
+  });
+
+  testWidgets(
+      'cancel and rejection keep both the attachment and the Markdown draft',
+      (tester) async {
+    await Prefs().prefs.setBool('localChatScene.vision', false);
+    final chat = _RecordingChat()..rejectImage = true;
+    final image = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    await _showChat(tester, chat: chat, image: image);
+    await tester.enterText(find.byType(TextField), '# Photo');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.text('Send this image to the chat model?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(chat.messages, isEmpty);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm'));
+    await tester.pumpAndSettle();
+    expect(chat.messages, ['# Photo']);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '# Photo');
+    expect(find.byType(Image), findsWidgets);
+    expect(find.textContaining('Image request failed'), findsOneWidget);
+  });
+
   testWidgets('a missing model blocks sending and leaves the draft intact',
       (tester) async {
     final chat = _RecordingChat();
@@ -251,7 +255,7 @@ void main() {
   });
 
   testWidgets(
-      'preview preserves markdown source, role changes stay in this topic',
+      'the single Markdown switch preserves source, role stays in this topic',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(360, 720));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -269,11 +273,15 @@ void main() {
     const draft = '**Two claims**';
     await tester.enterText(find.byType(TextField), draft);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Preview Markdown'));
-    await tester.pumpAndSettle();
-    expect(find.text('Two claims', findRichText: true), findsOneWidget);
-    Navigator.pop(tester.element(find.byType(AlertDialog)));
-    await tester.pumpAndSettle();
+    expect(find.byTooltip('Preview Markdown'), findsNothing);
+    final input = tester.widget<TextField>(find.byType(TextField)).controller!;
+    expect(input.value.text, 'Two claims');
+    await tester.tap(find.byTooltip('Show Markdown source'));
+    await tester.pump();
+    expect(input.value.text, draft);
+    await tester.tap(find.byTooltip('Show Markdown formatting'));
+    await tester.pump();
+    expect(input.value.text, 'Two claims');
     expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
         draft);
     await tester.tap(find.byIcon(Icons.edit_document));
@@ -335,12 +343,7 @@ void main() {
     chat.selectSessionRoute(AiRoute(providerId: 'beta', model: 'other'));
     chat.restore([ChatMessage.human(ChatMessageContent.image(data: 'AA=='))]);
     expect(chat.sessionRoute?.model, 'other');
-    expect(
-        chat.scenarioFor(AiScenario.chat, hasImage: false), AiScenario.vision);
     chat.restore([], sessionId: 'second');
     expect(chat.sessionRoute, isNull);
-    expect(
-        chat.scenarioFor(AiScenario.chat, hasImage: true), AiScenario.vision);
-    expect(chat.scenarioFor(AiScenario.chat, hasImage: false), AiScenario.chat);
   });
 }

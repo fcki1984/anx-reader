@@ -1,86 +1,72 @@
-import 'dart:async';
-
-import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
+import 'package:anx_reader/service/ai/tools/input/book_records_input.dart';
 import 'package:anx_reader/service/ai/tools/input/reading_history_input.dart';
 import 'package:anx_reader/service/ai/tools/repository/reading_history_repository.dart';
-import 'package:anx_reader/utils/date/convert_seconds.dart';
-
 import 'base_tool.dart';
 
-class ReadingHistoryTool
-    extends RepositoryTool<ReadingHistoryInput, Map<String, dynamic>> {
-  ReadingHistoryTool(this._repository)
+class ReadingHistoryTool extends RepositoryTool<ReadingHistoryInput, JsonMap> {
+  ReadingHistoryTool(this._repository, {this.context})
       : super(
           name: 'reading_history',
           description:
-              'Retrieve historical reading sessions recorded by the app. Use this to analyse habits or reference when the user last read a book. Supports optional filters for book, date range, and record count. Returns the filtered entries plus totals for duration and count.',
+              'Reading time by book and calendar day. Defaults to attached book. Clarify missing or ambiguous books. Totals cover all matching days, records are paginated.',
           inputJsonSchema: const {
             'type': 'object',
-            'properties': {
-              'book_id': {
-                'type': 'integer',
-                'description':
-                    'Optional. Only include history for the specified book ID.',
-              },
-              'from': {
-                'type': 'string',
-                'description':
-                    'Optional. ISO-8601 date or timestamp marking the earliest entry to include.',
-              },
-              'to': {
-                'type': 'string',
-                'description':
-                    'Optional. ISO-8601 date or timestamp marking the latest entry to include.',
-              },
-              'limit': {
-                'type': 'integer',
-                'description':
-                    'Optional. Upper bound on the number of records to return (range 1-100).',
-              },
-            },
+            'additionalProperties': false,
+            'properties': bookRecordFields
           },
           timeout: const Duration(seconds: 4),
         );
-
   final ReadingHistoryRepository _repository;
+  final AiToolContext? context;
 
   @override
-  ReadingHistoryInput parseInput(Map<String, dynamic> json) {
-    return ReadingHistoryInput.fromJson(json);
-  }
+  ReadingHistoryInput parseInput(JsonMap json) =>
+      ReadingHistoryInput.fromJson(json);
 
   @override
-  Future<Map<String, dynamic>> run(ReadingHistoryInput input) async {
-    final records = await _repository.fetchHistory(
-      bookId: input.bookId,
-      from: input.from,
-      to: input.to,
-      limit: input.resolvedLimit(),
-    );
+  Future<JsonMap> run(ReadingHistoryInput input) async {
+    void check() {
+      if (context != null &&
+          !SessionTools(context?.sessionId).enabled.contains(name)) {
+        throw StateError('Reading history disabled.');
+      }
+    }
 
-    final totalSeconds =
-        records.fold<int>(0, (sum, item) => sum + item.entry.readingTime);
-
+    check();
+    final book = await input.resolve(
+        attached: context?.sources?.bookId,
+        discussion: context?.discussion ?? false,
+        readerQuery: context?.readerQuery);
+    final page = await _repository.fetchPage(
+        bookId: book?.id,
+        from: input.from,
+        to: input.to,
+        limit: input.resolvedLimit(),
+        offset: input.offset);
+    check();
+    final next = input.offset + page.records.length;
     return {
-      'bookId': input.bookId,
+      'bookId': book?.id,
       'from': input.from?.toIso8601String(),
       'to': input.to?.toIso8601String(),
-      'totalEntries': records.length,
-      'totalReadingDuration': convertSeconds(totalSeconds),
-      'records': records.map((record) => record.toMap()).toList(),
+      'totalEntries': page.total,
+      'totalReadingDuration': '${page.seconds}s',
+      'totalSeconds': page.seconds,
+      'offset': input.offset,
+      'returned': page.records.length,
+      if (next < page.total) 'nextOffset': next,
+      'records': page.records,
     };
-  }
-
-  @override
-  bool shouldLogError(Object error) {
-    return error is! TimeoutException;
   }
 }
 
 final AiToolDefinition readingHistoryToolDefinition = AiToolDefinition(
   id: 'reading_history',
-  displayNameBuilder: (L10n l10n) => l10n.aiToolReadingHistoryName,
-  descriptionBuilder: (L10n l10n) => l10n.aiToolReadingHistoryDescription,
-  build: (context) => ReadingHistoryTool(context.readingHistoryRepository).tool,
+  displayNameBuilder: (l) => l.aiToolReadingHistoryName,
+  descriptionBuilder: (l) => l.aiToolReadingHistoryDescription,
+  build: (context) =>
+      ReadingHistoryTool(context.readingHistoryRepository, context: context)
+          .tool,
 );

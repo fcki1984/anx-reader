@@ -9,6 +9,7 @@ abstract class BookContentSearchInput with _$BookContentSearchInput {
     required int bookId,
     required String keyword,
     @Default('keyword') String mode,
+    @Default(false) bool includeContext,
     int? maxResults,
     int? maxSnippets,
     int? maxCharacters,

@@ -52,7 +52,23 @@ typedef CompactSnapshot = ({int count, List<CompactNote> notes});
 /// Local derived data only. Keep the original transcript authoritative even
 /// while a new version of its notes is being built over multiple requests.
 class ConversationCompaction {
-  ConversationCompaction(this.session, this.provider, this.messages);
+  ConversationCompaction(this.session, this.provider, List<ChatMessage> history)
+      : messages = textHistory(history);
+
+  // History may contain inline bytes, URLs or local cache references. Keep the
+  // question and its turn number, never the attachment, in model context.
+  static List<ChatMessage> textHistory(List<ChatMessage> history) {
+    if (!history.any(hasChatMessageImages)) return history;
+    return [
+      for (final (index, message) in history.indexed)
+        if (hasChatMessageImages(message))
+          ChatMessage.humanText(
+              '${chatMessageDisplayContent(message)}\n[Image from turn ${index ~/ 2 + 1} omitted]'
+                  .trim())
+        else
+          message,
+    ];
+  }
 
   final String session;
   final AiProvider provider;
@@ -104,7 +120,7 @@ class ConversationCompaction {
   static int _size(Iterable<ChatMessage> items) =>
       items.fold(0, (sum, m) => sum + estimate(_text(m)) + 8);
 
-  // Do not drop images, tool messages, interrupted exchanges or branch roots.
+  // Do not drop tool messages, interrupted exchanges or branch roots.
   bool get supported =>
       messages.length.isEven &&
       messages.indexed.every((item) {
@@ -112,7 +128,6 @@ class ConversationCompaction {
         return (i.isEven
                 ? m is HumanChatMessage
                 : m is AIChatMessage && m.toolCalls.isEmpty) &&
-            !hasChatMessageImages(m) &&
             _text(m).trim().isNotEmpty;
       });
   int get end => messages.length - 2 * options.recent;

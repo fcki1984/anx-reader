@@ -1,5 +1,6 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
+import 'package:anx_reader/widgets/ai/tool_tiles/notes_coverage.dart';
 import 'package:flutter/material.dart';
 
 /// Interactive results and proposals stay visible in the conversation.
@@ -22,6 +23,11 @@ class ToolCallGroup extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final failed = steps.any((s) => s.status == 'failed');
     final pending = steps.any((s) => s.status == 'pending');
+    final latestNotes = steps.reversed
+        .where(
+            (step) => step.name == 'notes_search' && step.status != 'pending')
+        .firstOrNull;
+    final coverage = latestNotes == null ? null : notesCoverage(latestNotes, l);
     final shape =
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
     return ExpansionTile(
@@ -41,9 +47,19 @@ class ToolCallGroup extends StatelessWidget {
             size: 19),
         title: Text(l.aiCallsGrouped(steps.length),
             style: Theme.of(context).textTheme.labelLarge),
-        subtitle: failed
-            ? Text(l.aiCallsFailed, style: TextStyle(color: colors.error))
-            : null,
+        subtitle: coverage == null && !failed
+            ? null
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (coverage != null)
+                    Text('${l.aiToolNotesSearchName} · $coverage',
+                        style: Theme.of(context).textTheme.bodySmall),
+                  if (failed && latestNotes?.status != 'failed')
+                    Text(l.aiCallsFailed,
+                        style: TextStyle(color: colors.error)),
+                ],
+              ),
         children: [
           for (final step in steps)
             Padding(

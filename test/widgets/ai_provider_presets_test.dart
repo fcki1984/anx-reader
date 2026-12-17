@@ -221,7 +221,7 @@ void main() {
     final migrated = loadAiProviders().single;
     expect(migrated.currentApiKey, 'old');
     expect(migrated.model, 'custom');
-    expect(getScenarioEffort(AiScenario.notesDigest), AiReasoningEffort.medium);
+    expect(getScenarioEffort(AiScenario.ocr), AiReasoningEffort.medium);
     Prefs().saveAiProviders([]);
     expect(loadAiProviders(), isEmpty);
   });
@@ -244,12 +244,12 @@ void main() {
     Prefs().selectedAiService = 'one';
     const route = AiRoute(providerId: 'two', model: 'alias');
     await setAiRoute(AiScenario.translate, route);
-    await setScenarioEffort(AiScenario.notesDigest, AiReasoningEffort.auto);
+    await setScenarioEffort(AiScenario.ocr, AiReasoningEffort.auto);
     await setScenarioEffort(AiScenario.inline, AiReasoningEffort.medium);
     final providers = loadAiProviders();
     expect(getScenarioEffort(AiScenario.chat), AiReasoningEffort.high);
     expect(getScenarioEffort(AiScenario.translate), AiReasoningEffort.low);
-    expect(getScenarioEffort(AiScenario.notesDigest), AiReasoningEffort.auto);
+    expect(getScenarioEffort(AiScenario.ocr), AiReasoningEffort.auto);
     expect(getScenarioEffort(AiScenario.inline), AiReasoningEffort.medium);
     expect(Prefs().prefs.containsKey('aiEffort_embedding'), isFalse);
     // A title following the current chat has no explicit per-scene choice.

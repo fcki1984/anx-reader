@@ -13,12 +13,9 @@ import 'tool_search.dart';
 const _discoverable = {
   'calculator',
   'current_time',
-  'mindmap_draw',
-  'study_cards',
   'book_content_search',
   'bookshelf_lookup',
   'notes_search',
-  'current_notes_digest',
   'reading_history',
   'current_reading_metadata',
   'current_book_toc',
@@ -150,7 +147,7 @@ class _DiscoverTools extends RepositoryTool<JsonMap, JsonMap> {
           name: 'discover_tools',
           description:
               'Find a missing read-only tool by task, e.g. book lookup, highlights, '
-              'reading history, chapters, or study aids. New tools become available '
+              'reading history, chapters, or tags. New tools become available '
               'on the next step. This does not execute them or change permissions.',
           inputJsonSchema: const {
             'type': 'object',

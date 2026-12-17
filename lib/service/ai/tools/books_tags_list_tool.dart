@@ -42,11 +42,16 @@ class BooksTagsListTool
 
   @override
   Future<List<Map<String, dynamic>>> run(Map<String, dynamic> input) async {
-    final ids = (input['bookIds'] as List?)
-            ?.map((e) => (e as num?)?.toInt() ?? 0)
-            .where((e) => e > 0)
-            .toList() ??
-        const [];
+    final raw = input['bookIds'];
+    if (input.isNotEmpty &&
+        (input.length != 1 ||
+            raw is! List ||
+            raw.isEmpty ||
+            raw.any((id) => id is! int || id <= 0))) {
+      throw const FormatException(
+          'Expected a non-empty list of positive bookIds.');
+    }
+    final ids = raw == null ? const <int>[] : List<int>.from(raw);
     final tagMap = await _tagRepository.fetchTagsForBooks(ids);
     final books = ids.isEmpty
         ? await bookDao.selectNotDeleteBooks()

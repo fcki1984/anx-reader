@@ -403,12 +403,8 @@ class _AiScenarioSettingsPageState
         AiScenario.title => l10n.aiTitleScene,
         AiScenario.inline => l10n.aiSceneThought,
         AiScenario.followUp => l10n.aiFollowUpSuggestionsToggle,
-        AiScenario.notesDigest => l10n.aiNotesDigestSummary,
         AiScenario.translate => l10n.aiSceneTranslation,
         AiScenario.ocr => l10n.aiSceneOcr,
-        AiScenario.vision => l10n.aiSceneVision,
-        AiScenario.mindmap => l10n.aiNotesDigestMindmap,
-        AiScenario.cards => l10n.aiNotesDigestFlashcards,
       };
 
   String _default(L10n l10n, AiScenario scenario) => switch (scenario) {
@@ -455,9 +451,32 @@ class _AiScenarioSettingsPageState
                     MaterialPageRoute(
                         builder: (_) => const AiProviderListPage())),
               ),
-            for (final scenario in AiScenario.values)
-              if (widget.focus == null || widget.focus == scenario)
-                _tile(l10n, providers, scenario),
+            if (widget.focus case final scenario?)
+              _tile(l10n, providers, scenario)
+            else
+              for (final (label, scenarios) in [
+                (l10n.aiSceneGroupChat, const [AiScenario.chat]),
+                (
+                  l10n.aiSceneGroupReading,
+                  const [
+                    AiScenario.inline,
+                    AiScenario.translate,
+                    AiScenario.ocr,
+                  ]
+                ),
+                (
+                  l10n.aiSceneGroupAssistant,
+                  const [AiScenario.title, AiScenario.followUp]
+                ),
+              ]) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+                  child: Text(label,
+                      style: Theme.of(context).textTheme.titleSmall),
+                ),
+                for (final scenario in scenarios)
+                  _tile(l10n, providers, scenario),
+              ],
           ],
         ),
       ),

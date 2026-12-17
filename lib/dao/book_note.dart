@@ -464,6 +464,73 @@ class BookNoteDao extends BaseDao {
     );
   }
 
+  /// Page and count use the same snapshot. Skip orphaned rows and deleted
+  /// books before applying the limit, including on an all-books search.
+  Future<({List<BookNote> rows, int total})> searchNotePage({
+    required int? bookId,
+    required String kind,
+    required int offset,
+    required int limit,
+    String? keyword,
+    String? chapter,
+    DateTime? from,
+    DateTime? to,
+  }) async {
+    const thoughts = "type GLOB 'thought:v1:user:*'";
+    const discussion = "($thoughts OR type GLOB 'thought:v1:ai:*')";
+    final where = [
+      'book_id IN (SELECT id FROM tb_books WHERE is_deleted=0)',
+      switch (kind) {
+        'annotations' => _typeFilter,
+        'highlights' => "type IN ('highlight','underline')",
+        'notes' =>
+          "type IN ('highlight','underline') AND trim(reader_note) != ''",
+        'thoughts' => thoughts,
+        'discussion' => discussion,
+        'all' => "($_typeFilter OR $thoughts)",
+        _ => throw const FormatException('Unknown note kind.'),
+      },
+    ];
+    final args = <Object?>[];
+    if (bookId != null) {
+      where.add('book_id = ?');
+      args.add(bookId);
+    }
+    if (keyword != null && keyword.isNotEmpty) {
+      where.add(
+          '(instr(lower(content),lower(?)) > 0 OR instr(lower(reader_note),lower(?)) > 0 OR instr(lower(chapter),lower(?)) > 0)');
+      args.addAll([keyword, keyword, keyword]);
+    }
+    if (chapter != null && chapter.isNotEmpty) {
+      where.add('instr(lower(chapter),lower(?)) > 0');
+      args.add(chapter);
+    }
+    if (from != null) {
+      where.add('update_time >= ?');
+      args.add(from.toIso8601String());
+    }
+    if (to != null) {
+      where.add('update_time <= ?');
+      args.add(to.toIso8601String());
+    }
+    final filter = where.join(' AND ');
+    final db = await database;
+    return db.transaction((txn) async {
+      final count = await txn.rawQuery(
+          'SELECT COUNT(*) AS n FROM $table WHERE $filter', args);
+      final rows = await txn.query(table,
+          where: filter,
+          whereArgs: args,
+          orderBy: 'update_time DESC, id DESC',
+          limit: limit,
+          offset: offset);
+      return (
+        rows: rows.map(BookNote.fromDb).toList(),
+        total: count.single['n'] as int
+      );
+    });
+  }
+
   Future<BookNote?> selectRandomNote() async {
     return rawQuerySingle(
       'SELECT * FROM $table WHERE $_typeFilter ORDER BY RANDOM() LIMIT 1',

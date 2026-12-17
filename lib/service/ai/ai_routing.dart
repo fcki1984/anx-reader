@@ -4,21 +4,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 
-enum AiScenario {
-  chat,
-  inline,
-  notesDigest,
-  translate,
-  ocr,
-  vision,
-  mindmap,
-  cards,
-  title,
-  followUp;
-
-  // Keep the model and effort previously selected for organizing book notes.
-  String get preferenceName => this == notesDigest ? 'summary' : name;
-}
+enum AiScenario { chat, inline, translate, ocr, title, followUp }
 
 class AiRoute {
   const AiRoute({required this.providerId, required this.model});
@@ -42,7 +28,7 @@ class AiRoute {
 // Selecting that destination is a per-device decision.
 String _key(AiScenario scenario) => scenario == AiScenario.followUp
     ? 'localChatScene.followUpRoute'
-    : 'aiRoute_${scenario.preferenceName}';
+    : 'aiRoute_${scenario.name}';
 
 String _enabledKey(AiScenario scenario) => scenario == AiScenario.followUp
     ? 'aiShowFollowUpSuggestions'
@@ -56,7 +42,7 @@ Future<bool> setAiScenarioEnabled(AiScenario scenario, bool enabled) =>
 
 // Store independently of the model so a scene can inherit the default model
 // and still request a different effort. Empty resets are synced to other devices.
-String _effortKey(AiScenario scenario) => 'aiEffort_${scenario.preferenceName}';
+String _effortKey(AiScenario scenario) => 'aiEffort_${scenario.name}';
 
 AiReasoningEffort? getScenarioEffort(AiScenario scenario) {
   final raw = Prefs().prefs.get(_effortKey(scenario));

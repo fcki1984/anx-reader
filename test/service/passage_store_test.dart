@@ -49,6 +49,26 @@ void main() {
     expect(store.literal(key, '长江').first!.text, left.text);
   });
 
+  test('context excludes overlaps, duplicate neighbors and other PDF pages',
+      () {
+    store.replace(key, [
+      for (var i = 0; i < 4; i++)
+        _passage(
+            'page 1 fragment $i', 'pdf-sel:v1:p=1&s=${i * 5}&e=${i * 5 + 5}'),
+      _passage('other page', 'pdf-sel:v1:p=2&s=0&e=10'),
+    ]);
+    final hits = store.missingVectors(key, model);
+    final context = store.adjacent(key, [hits[1], hits[3], hits[0]], {});
+    expect(context.single.passage.id, hits[2].id);
+    expect(context.single.before, isFalse);
+    expect(context.single.result, 1);
+    final joined = store.adjacent(key, [hits[1]], {hits[1].id!});
+    expect(joined.map((c) => c.passage.id), [hits[0].id, hits[3].id]);
+    expect(joined.map((c) => c.before), [true, false]);
+    expect(store.adjacent(key, [hits[4]], {}), isEmpty);
+    expect(store.adjacent('other:edition', [hits[1]], {}), isEmpty);
+  });
+
   test('shelf lookup preserves literal phrases, quotes, case and book scope',
       () {
     store.replace(key, [

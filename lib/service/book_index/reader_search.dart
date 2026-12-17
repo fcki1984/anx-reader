@@ -22,6 +22,9 @@ class ReaderMatches {
   final Set<int> _joined;
   bool get hasMore => _remaining.isNotEmpty;
 
+  Future<List<PassageContext>> context() =>
+      BookIndex.instance.adjacent(key, passages, _joined);
+
   // Checking the switch must not extract text, build an index or run a model.
   static Future<bool> semanticReady(Book book,
       {Future<LocalModel?> Function() model = selectedLocalModel}) async {
@@ -86,8 +89,8 @@ class ReaderMatches {
           final hit = literal[p.id] ?? p;
           merged[hit.locator] = hit;
         }
-        final page =
-            ReaderMatches._(exact.key, merged.values.take(limit).toList(), []);
+        final page = ReaderMatches._(
+            exact.key, merged.values.take(limit).toList(), [], exact._joined);
         return (matches: page, mode: 'hybrid');
       }
     } catch (_) {

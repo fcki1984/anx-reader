@@ -16,6 +16,7 @@ class CurrentChapterContentTool
               'Pull the plain-text content of whichever chapter the user is actively reading. Use this when you need to quote the current section or summarise it without specifying a href. Returns a single content string.',
           inputJsonSchema: const {
             'type': 'object',
+            'additionalProperties': false,
             'properties': <String, dynamic>{},
           },
           timeout: const Duration(seconds: 4),
@@ -32,6 +33,7 @@ class CurrentChapterContentTool
 
   @override
   Future<Map<String, dynamic>> run(JsonMap input) async {
+    if (input.isNotEmpty) throw const FormatException('Expected no arguments.');
     checkBook?.call();
     final content = await _repository.fetchCurrent(_ref);
     return {

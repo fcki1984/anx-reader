@@ -4,6 +4,7 @@ import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/web_search_step_tile.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/tool_tile_base.dart';
+import 'package:anx_reader/widgets/ai/tool_tiles/notes_coverage.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -35,6 +36,7 @@ class _ToolStepTileState extends State<ToolStepTile> {
 
     return ToolTileBase(
       title: toolName,
+      subtitle: notesCoverage(widget.step, L10n.of(context)),
       leadingIcon: Icons.build,
       statusColor: statusColor,
       contentBuilder: (context) => Column(

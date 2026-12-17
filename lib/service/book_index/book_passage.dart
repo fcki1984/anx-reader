@@ -28,3 +28,4 @@ class BookPassage {
 
 typedef LiteralMatches = ({List<int> ids, BookPassage? first, Set<int> joined});
 typedef SimilarPassage = ({BookPassage passage, double score});
+typedef PassageContext = ({BookPassage passage, int result, bool before});

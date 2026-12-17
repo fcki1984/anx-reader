@@ -53,9 +53,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(getScenarioEffort(AiScenario.translate), choice.$2);
       expect(getAiRoute(AiScenario.translate), isNull);
-      expect(
-          resolveAiProvider([provider], AiScenario.notesDigest)
-              ?.reasoningEffort,
+      expect(resolveAiProvider([provider], AiScenario.chat)?.reasoningEffort,
           AiReasoningEffort.high);
       expect(
           resolveAiProvider([provider], AiScenario.translate)?.reasoningEffort,

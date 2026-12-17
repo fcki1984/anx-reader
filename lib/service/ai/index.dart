@@ -13,9 +13,6 @@ import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/service/ai/langchain_ai_config.dart';
 import 'package:anx_reader/service/ai/langchain_registry.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
-import 'package:anx_reader/service/ai/session_tools.dart';
-import 'package:anx_reader/service/ai/tools/mindmap_tool.dart';
-import 'package:anx_reader/service/ai/tools/study_cards_tool.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -86,8 +83,6 @@ Stream<String> aiGenerateStream(
   checkEnabled();
   // The reader can be paused or closed while waiting for the rate limit.
   if (isCurrent?.call() == false) return;
-  final registry = LangchainAiRegistry(ref,
-      sources: sources, sessionId: sessionId, discussion: discussion);
   final provider = explicitProvider ??
       resolveAiProvider(
         loadAiProviders(),
@@ -120,30 +115,21 @@ Stream<String> aiGenerateStream(
     url: provider.url,
     reasoningEffort: provider.reasoningEffort,
   ).copyWith(maxTokens: output, maxOutputTokens: output);
-  final agent = useAgent &&
-      (discussion ||
-          scenario == AiScenario.chat ||
-          scenario == AiScenario.vision);
-  final available =
-      registry.resolveByProtocol(provider.protocol, config, useAgent: agent);
   final query =
       toolQuery ?? _latestHumanMessage(messages)?.contentAsString ?? '';
+  final agent = useAgent && (discussion || scenario == AiScenario.chat);
+  final registry = LangchainAiRegistry(ref,
+      sources: sources,
+      sessionId: sessionId,
+      discussion: discussion,
+      readerQuery: toolIntent(query));
+  final available =
+      registry.resolveByProtocol(provider.protocol, config, useAgent: agent);
   final status = agent && !discussion
       ? toolAvailabilityForTurn(query, available.tools, sessionId)
       : null;
-  // The notes page already supplies the material. Offer only the requested
-  // renderer, without adding regular chat tools or its system prompt.
-  final renderer = switch (scenario) {
-    AiScenario.mindmap => MindmapTool().tool,
-    AiScenario.cards => StudyCardsTool().tool,
-    _ => null,
-  };
   var tools = available.tools;
-  if (renderer != null) {
-    tools = [
-      if (SessionTools(sessionId).enabled.contains(renderer.name)) renderer,
-    ];
-  } else if (status != null) {
+  if (status != null) {
     tools = const [];
   } else if (agent && tools.isNotEmpty) {
     tools = await selectTurnTools(tools, query, bookAttached: sources != null);
@@ -195,7 +181,7 @@ Stream<String> aiGenerateStream(
     model: pipeline.model,
     pipeline: pipeline,
     sanitizedMessages: _sanitizeMessagesForPrompt(input),
-    useAgent: agent || renderer != null,
+    useAgent: agent,
   );
 }
 

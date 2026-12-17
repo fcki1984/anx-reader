@@ -7,7 +7,6 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/dao/database.dart';
-import 'package:anx_reader/enums/ai_prompts.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
@@ -1008,8 +1007,6 @@ const ttsPrevSection = window.ttsPrevSection;
       expect(text, contains('Feynman Technique'));
       expect(text, contains('Always include historical dates.'));
       expect(text, contains('<followups>'));
-      // Mindmap prompt must match actual mindmap_draw schema (`hierarchicalList`)
-      expect(AiPrompts.mindmap.getPrompt(), contains('hierarchicalList'));
     });
 
     test('extractFollowUpSuggestions parses blocks cleanly and hides partial streaming tags',

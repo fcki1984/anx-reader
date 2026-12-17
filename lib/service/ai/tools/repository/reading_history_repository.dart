@@ -1,62 +1,54 @@
-import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/reading_time.dart';
-import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/models/reading_time.dart';
-import 'package:anx_reader/utils/date/convert_seconds.dart';
-
-class ReadingHistoryRecord {
-  ReadingHistoryRecord({
-    required this.book,
-    required this.entry,
-  });
-
-  final Book book;
-  final ReadingTime entry;
-
-  Map<String, dynamic> toMap() {
-    return {
-      'bookId': book.id,
-      'bookTitle': book.title,
-      'author': book.author,
-      'date': entry.date,
-      'readingDuration': convertSeconds(entry.readingTime),
-      'groupId': book.groupId,
-    };
-  }
-}
 
 class ReadingHistoryRepository {
   const ReadingHistoryRepository();
 
-  Future<List<ReadingHistoryRecord>> fetchHistory({
+  Future<({int total, int seconds, List<Map<String, dynamic>> records})>
+      fetchPage({
     int? bookId,
     DateTime? from,
     DateTime? to,
-    int limit = 20,
+    required int limit,
+    required int offset,
   }) async {
-    final entries = await readingTimeDao.queryReadingHistory(
-      bookId: bookId,
-      from: from,
-      to: to,
-      limit: limit,
-    );
-
-    if (entries.isEmpty) {
-      return const [];
-    }
-
-    final bookIds = entries.map((entry) => entry.bookId).toSet().toList();
-    final books = await bookDao.selectBooksByIds(bookIds);
-    final bookMap = {for (final book in books) book.id: book};
-
-    final records = <ReadingHistoryRecord>[];
-    for (final entry in entries) {
-      final book = bookMap[entry.bookId];
-      if (book == null) {
-        continue;
-      }
-      records.add(ReadingHistoryRecord(book: book, entry: entry));
-    }
-    return records;
+    final where = [
+      'b.is_deleted=0',
+      if (bookId != null) 'r.book_id = ?',
+      if (from != null) 'date(r.date) >= date(?)',
+      if (to != null) 'date(r.date) <= date(?)',
+    ];
+    final args = <Object?>[
+      if (bookId != null) bookId,
+      if (from != null) from.toIso8601String().substring(0, 10),
+      if (to != null) to.toIso8601String().substring(0, 10)
+    ];
+    final source =
+        'FROM tb_reading_time r JOIN tb_books b ON r.book_id=b.id WHERE ${where.join(" AND ")}';
+    final db = await readingTimeDao.database;
+    return db.transaction((txn) async {
+      final totals = (await txn.rawQuery(
+              'SELECT COUNT(*) AS n, SUM(r.reading_time) AS seconds $source',
+              args))
+          .single;
+      final rows = await txn.rawQuery(
+          'SELECT r.book_id, r.date, r.reading_time, b.title,b.author,b.group_id $source '
+          'ORDER BY datetime(r.date) DESC, r.id DESC LIMIT ? OFFSET ?',
+          [...args, limit, offset]);
+      return (
+        total: totals['n'] as int,
+        seconds: totals['seconds'] as int? ?? 0,
+        records: [
+          for (final row in rows)
+            <String, dynamic>{
+              'bookId': row['book_id'],
+              'bookTitle': row['title'],
+              'author': row['author'],
+              'date': row['date'],
+              'readingDuration': '${row['reading_time']}s',
+              'groupId': row['group_id'],
+            }
+        ]
+      );
+    });
   }
 }

@@ -182,6 +182,10 @@ class BookIndex {
           {Set<int> joined = const {}}) =>
       _withStore((store) => store.byIds(key, ids, joined: joined));
 
+  Future<List<PassageContext>> adjacent(
+          String key, List<BookPassage> hits, Set<int> joined) =>
+      _withStore((store) => store.adjacent(key, hits, joined));
+
   Future<List<SimilarPassage>> related(
           String key, String model, List<double> vector, List<int> exact) =>
       _withStore((store) => store.related(key, model, vector, exact));

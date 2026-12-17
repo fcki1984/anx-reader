@@ -1133,9 +1133,18 @@ class Prefs extends ChangeNotifier {
   }
 
   set enabledAiToolIds(List<String> ids) {
+    final old = prefs.getStringList(_enabledAiToolsKey);
     prefs.setStringList(
       _enabledAiToolsKey,
-      AiToolRegistry.sanitizeIds(ids),
+      [
+        ...AiToolRegistry.sanitizeIds(ids),
+        // Preserve the legacy scope when editing unrelated tool switches.
+        if (ids.contains('notes_search') &&
+            (old == null ||
+                !old.contains('notes_search') ||
+                old.contains('current_notes_digest')))
+          'current_notes_digest',
+      ],
     );
     notifyListeners();
   }

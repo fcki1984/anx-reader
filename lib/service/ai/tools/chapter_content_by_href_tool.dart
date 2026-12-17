@@ -51,6 +51,10 @@ class ChapterContentByHrefTool
       href: input.href,
       maxCharacters: input.maxCharacters,
     );
+    checkBook?.call();
+    if (content.trim().isEmpty) {
+      throw StateError('No readable chapter found for this href.');
+    }
     return {
       'content': content,
     };

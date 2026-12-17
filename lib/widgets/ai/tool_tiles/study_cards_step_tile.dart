@@ -21,12 +21,6 @@ class StudyCardsStepTile extends StatefulWidget {
 class _StudyCardsStepTileState extends State<StudyCardsStepTile> {
   AiStudyDeck? _deck;
   String? _error;
-  int _currentIndex = 0;
-  final Set<int> _revealed = <int>{};
-  final Set<int> _showHint = <int>{};
-  final Map<int, int> _selectedOptions = <int, int>{};
-  final Set<int> _mastered = <int>{};
-
   @override
   void initState() {
     super.initState();
@@ -66,7 +60,6 @@ class _StudyCardsStepTileState extends State<StudyCardsStepTile> {
       setState(() {
         _deck = deck;
         _error = null;
-        _currentIndex = _currentIndex.clamp(0, deck.cards.length - 1);
       });
     } catch (e) {
       setState(() {
@@ -93,7 +86,6 @@ class _StudyCardsStepTileState extends State<StudyCardsStepTile> {
 
   Widget _buildContent(BuildContext context) {
     final theme = Theme.of(context);
-    final l10n = L10n.of(context);
 
     if (_error != null) {
       return Text(_error!, style: theme.textTheme.bodySmall);
@@ -103,6 +95,39 @@ class _StudyCardsStepTileState extends State<StudyCardsStepTile> {
       return const LinearProgressIndicator();
     }
 
+    return StudyCardDeck(key: ObjectKey(deck), deck: deck);
+  }
+}
+
+/// Shared controls for saved tool output and inline question lists.
+class StudyCardDeck extends StatefulWidget {
+  const StudyCardDeck({
+    super.key,
+    required this.deck,
+    this.sources,
+    this.fontSize,
+  });
+
+  final AiStudyDeck deck;
+  final Widget Function(String)? sources;
+  final double? fontSize;
+
+  @override
+  State<StudyCardDeck> createState() => _StudyCardDeckState();
+}
+
+class _StudyCardDeckState extends State<StudyCardDeck> {
+  int _currentIndex = 0;
+  final Set<int> _revealed = <int>{};
+  final Set<int> _showHint = <int>{};
+  final Map<int, int> _selectedOptions = <int, int>{};
+  final Set<int> _mastered = <int>{};
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final l10n = L10n.of(context);
+    final deck = widget.deck;
     final total = deck.cards.length;
     final card = deck.cards[_currentIndex];
     final isRevealed = _revealed.contains(_currentIndex);
@@ -131,10 +156,11 @@ class _StudyCardsStepTileState extends State<StudyCardsStepTile> {
               ),
             ),
             const SizedBox(width: 8),
-            Text(
+            Flexible(
+                child: Text(
               '${_mastered.length}/$total ${l10n.aiStudyCardsMastered}',
               style: theme.textTheme.labelSmall,
-            ),
+            )),
           ],
         ),
         const SizedBox(height: 10),
@@ -161,9 +187,11 @@ class _StudyCardsStepTileState extends State<StudyCardsStepTile> {
               Text(
                 card.question,
                 style: theme.textTheme.titleSmall?.copyWith(
+                  fontSize: widget.fontSize,
                   fontWeight: FontWeight.w600,
                 ),
               ),
+              if (widget.sources != null) widget.sources!(card.question),
               if (card.isMultipleChoice) ...[
                 const SizedBox(height: 10),
                 for (var i = 0; i < card.options.length; i++)
@@ -200,8 +228,10 @@ class _StudyCardsStepTileState extends State<StudyCardsStepTile> {
                 const Divider(height: 20),
                 Text(
                   card.answer,
-                  style: theme.textTheme.bodyMedium,
+                  style: theme.textTheme.bodyMedium
+                      ?.copyWith(fontSize: widget.fontSize),
                 ),
+                if (widget.sources != null) widget.sources!(card.answer),
               ],
               const SizedBox(height: 10),
               Wrap(
@@ -256,7 +286,9 @@ class _StudyCardsStepTileState extends State<StudyCardsStepTile> {
           ),
         ),
         const SizedBox(height: 8),
-        Row(
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             IconButton(
               icon: const Icon(Icons.chevron_left),
@@ -270,7 +302,6 @@ class _StudyCardsStepTileState extends State<StudyCardsStepTile> {
                   ? () => setState(() => _currentIndex++)
                   : null,
             ),
-            const Spacer(),
             TextButton.icon(
               onPressed: () {
                 Clipboard.setData(ClipboardData(text: deck.toMarkdown()));

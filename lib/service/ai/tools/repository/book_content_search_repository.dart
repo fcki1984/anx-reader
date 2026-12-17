@@ -43,12 +43,22 @@ class BookContentSearchRepository {
   final Map<int, _HeadlessSearchSession> _sessions = {};
 
   Map<String, dynamic> _indexedMatch(
-      Book book, BookPassage hit, String keyword, bool semantic, int? budget) {
+      Book book, BookPassage hit, String keyword, bool semantic, int? budget,
+      {bool fromEnd = false}) {
     final length = (budget ?? hit.text.length).clamp(1, hit.text.length);
     final offset =
         semantic ? 0 : hit.text.toLowerCase().indexOf(keyword.toLowerCase());
-    final start = (offset - length ~/ 3).clamp(0, hit.text.length - length);
-    final end = start + length;
+    var start = fromEnd
+        ? hit.text.length - length
+        : (offset - length ~/ 3).clamp(0, hit.text.length - length);
+    var end = start + length;
+    // Keep citation offsets in UTF-16, but never cut a surrogate pair.
+    bool splitsPair(int at) =>
+        at > 0 &&
+        at < hit.text.length &&
+        (hit.text.codeUnitAt(at) & 0xfc00) == 0xdc00;
+    if (splitsPair(start)) start++;
+    if (splitsPair(end)) end--;
     final number = sources?.add(book.id, hit, start, end);
     return {
       if (number != null) 'source': number,
@@ -95,6 +105,14 @@ class BookContentSearchRepository {
                 mode: semantic ? 'semantic' : 'keyword'
               );
         final found = result.matches;
+        List<PassageContext>? context;
+        if (input.includeContext && found.passages.isNotEmpty) {
+          try {
+            context = await found.context().timeout(const Duration(seconds: 2));
+          } catch (_) {
+            // A stale or busy index must not discard the primary results.
+          }
+        }
         if (cancelToken?.isCancelled == true) throw StateError('Cancelled');
         final limited = found.hasMore ||
             (result.mode != 'keyword' && found.passages.length == limit);
@@ -111,6 +129,21 @@ class BookContentSearchRepository {
               _indexedMatch(
                   book, hit, keyword, semantic, input.resolvedMaxCharacters()),
           ],
+          if (input.includeContext &&
+              found.passages.isNotEmpty &&
+              context == null)
+            'contextUnavailable': true,
+          if (input.includeContext)
+            'context': [
+              for (final entry in context ?? const <PassageContext>[])
+                {
+                  'resultNumber': entry.result,
+                  'position': entry.before ? 'before' : 'after',
+                  ..._indexedMatch(book, entry.passage, '', true,
+                      input.resolvedMaxCharacters(max: 300) ?? 300,
+                      fromEnd: entry.before),
+                }
+            ],
         };
       } catch (e) {
         if (cancelToken?.isCancelled == true) rethrow;
@@ -129,6 +162,16 @@ class BookContentSearchRepository {
       }
     }
 
+    final fallback = await _readerSearch(book, keyword, input, cancelToken);
+    return {
+      ...fallback,
+      'mode': 'keyword',
+      if (input.includeContext) 'contextUnavailable': true,
+    };
+  }
+
+  Future<Map<String, dynamic>> _readerSearch(Book book, String keyword,
+      BookContentSearchInput input, PdfSearchCancelToken? cancelToken) async {
     if (book.isPdf) {
       return PdfBackgroundSearchService.search(
         book: book,

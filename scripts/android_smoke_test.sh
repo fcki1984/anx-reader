@@ -283,6 +283,7 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
   echo "Running integration_test/pdf_e2e_test.dart on device: ${DEVICE_ID:-emulator-5554}"
   flutter test integration_test/pdf_e2e_test.dart -r expanded -d "${DEVICE_ID:-emulator-5554}" \
     --dart-define="TEST_MODEL_DOWNLOAD=${TEST_MODEL_DOWNLOAD:-false}" \
+    --dart-define="TEST_MARKDOWN_ADB=true" \
     --dart-define="TEST_TTS_BACKGROUND=true" \
     --dart-define="EPUB_CURL_TEST=$(base64 < test/epub_page_curl_test.html | tr -d '\r\n')" \
     --dart-define="EPUB_PASSAGE_TEST=$(base64 < test/epub_passage_test.html | tr -d '\r\n')" \
@@ -302,6 +303,10 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
         adb shell wm dismiss-keyguard </dev/null
         adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
           -n com.anxcye.anx_reader/.MainActivity </dev/null
+      elif [[ "$line" == *ANX_MARKDOWN_TYPE* ]]; then
+        adb shell "input text '#'; input keyevent KEYCODE_SPACE; input text A" </dev/null
+      elif [[ "$line" =~ ANX_MARKDOWN_SNAPSHOT[[:space:]]+([a-z-]+) ]]; then
+        adb exec-out screencap -p </dev/null > "android-markdown-${BASH_REMATCH[1]}.png"
       elif [[ "$line" == *ANX_FOCUS_VISIBLE* ]]; then
         adb exec-out screencap -p </dev/null > android-focus-screenshot.png
       elif [[ "$line" == *ANX_STATISTICS_VISIBLE* ]]; then
@@ -310,6 +315,9 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
         adb exec-out screencap -p </dev/null > android-reading-settings.png
       fi
     done
+  for screenshot in {chat,thought}-{formatted,source,formatted-sent,source-sent,edited-sent} interactive; do
+    test -s "android-markdown-$screenshot.png"
+  done
   test -s android-statistics-populated.png
   test -s android-reading-settings.png
   test -s android-focus-screenshot.png

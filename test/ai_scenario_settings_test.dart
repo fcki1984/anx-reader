@@ -54,52 +54,81 @@ void main() {
 
   Finder tile(AiScenario scenario) => find.byKey(ValueKey(scenario));
 
-  testWidgets('note model labels match the actions on the book notes page',
+  testWidgets('six active scenes stay in their three groups after upgrade',
       (tester) async {
+    await tester.binding.setSurfaceSize(const Size(520, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    for (final name in ['summary', 'vision', 'mindmap', 'cards']) {
+      await Prefs()
+          .prefs
+          .setString('aiRoute_$name', jsonEncode(route.toJson()));
+      await Prefs().prefs.setString('aiEffort_$name', 'high');
+    }
     await open(tester);
     final l10n = L10n.of(tester.element(find.byType(AiScenarioSettingsPage)));
-    for (final (scenario, label) in [
-      (AiScenario.mindmap, l10n.aiNotesDigestMindmap),
-      (AiScenario.cards, l10n.aiNotesDigestFlashcards),
-    ]) {
-      await tester.scrollUntilVisible(tile(scenario), 200);
-      expect(find.descendant(of: tile(scenario), matching: find.text(label)),
-          findsOneWidget);
+    expect(AiScenario.values.map((s) => s.name),
+        ['chat', 'inline', 'translate', 'ocr', 'title', 'followUp']);
+    final order = [
+      find.text(l10n.aiSceneGroupChat),
+      tile(AiScenario.chat),
+      find.text(l10n.aiSceneGroupReading),
+      tile(AiScenario.inline),
+      tile(AiScenario.translate),
+      tile(AiScenario.ocr),
+      find.text(l10n.aiSceneGroupAssistant),
+      tile(AiScenario.title),
+      tile(AiScenario.followUp),
+    ];
+    var previous = 0.0;
+    for (final item in order) {
+      final top = tester.getTopLeft(item).dy;
+      expect(top, greaterThan(previous));
+      previous = top;
+    }
+    expect(find.textContaining('First · other'), findsNothing);
+    for (final scene in AiScenario.values) {
+      expect(getAiRoute(scene), isNull);
+      expect(getScenarioEffort(scene), isNull);
+      expect(find.byKey(ValueKey('scene-${scene.name}')), findsOneWidget);
     }
   });
 
   testWidgets('filter, choose, dismiss and clear a single model assignment',
       (tester) async {
     await open(tester);
-    await tap(tester, tile(AiScenario.notesDigest));
+    await tap(tester, tile(AiScenario.inline));
     await tester.enterText(find.byType(TextField), 'OTHER');
     await tester.pumpAndSettle();
     expect(find.text('First · main'), findsNothing);
     expect(find.text('Off · other'), findsNothing);
-    await tap(tester, find.text('First · other'));
-    expect(getAiRoute(AiScenario.notesDigest), route);
+    await tap(
+        tester,
+        find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('First · other')));
+    expect(getAiRoute(AiScenario.inline), route);
     expect(getAiRoute(AiScenario.chat), isNull);
-    await tap(tester, tile(AiScenario.notesDigest));
+    await tap(tester, tile(AiScenario.inline));
     await tap(tester, find.text('Cancel'));
-    expect(getAiRoute(AiScenario.notesDigest), route);
-    await tap(tester, tile(AiScenario.notesDigest));
+    expect(getAiRoute(AiScenario.inline), route);
+    await tap(tester, tile(AiScenario.inline));
     await tap(tester, find.text('Use global model'));
-    expect(getAiRoute(AiScenario.notesDigest), isNull);
+    expect(getAiRoute(AiScenario.inline), isNull);
   });
 
   testWidgets('disabled and missing selections stay visible until changed',
       (tester) async {
     await setAiRoute(
         AiScenario.chat, const AiRoute(providerId: 'two', model: 'main'));
-    await setAiRoute(AiScenario.notesDigest,
-        const AiRoute(providerId: 'one', model: 'gone'));
+    await setAiRoute(
+        AiScenario.inline, const AiRoute(providerId: 'one', model: 'gone'));
     await open(tester);
     expect(find.text('Off · main'), findsOneWidget);
     expect(find.text('Provider disabled'), findsOneWidget);
     expect(find.text('First · gone'), findsOneWidget);
     expect(
         find.textContaining('Provider or model unavailable'), findsOneWidget);
-    expect(getAiRoute(AiScenario.notesDigest)?.model, 'gone');
+    expect(getAiRoute(AiScenario.inline)?.model, 'gone');
   });
 
   testWidgets('legacy provider can be cleared even when global is disabled',
@@ -132,7 +161,7 @@ void main() {
     expect(AiScenario.values.map((s) => s.name), isNot(contains('embedding')));
     expect(find.textContaining('Only used after you enable remote search'),
         findsNothing);
-    expect(getAiRoute(AiScenario.notesDigest), isNull);
+    expect(getAiRoute(AiScenario.inline), isNull);
     expect(Prefs().selectedAiService, provider.id);
   });
 
@@ -151,7 +180,11 @@ void main() {
     await tester.scrollUntilVisible(tile(AiScenario.followUp), 260,
         scrollable: find.byType(Scrollable).first);
     await tap(tester, tile(AiScenario.followUp));
-    await tap(tester, find.text('First · other'));
+    await tap(
+        tester,
+        find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('First · other')));
     expect(getAiRoute(AiScenario.followUp), route);
     await tap(tester, find.byKey(const ValueKey('scene-followUp')));
     expect(Prefs().aiShowFollowUpSuggestions, isFalse);

@@ -1,22 +1,69 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:flutter/material.dart';
 
-/// Style the original characters in place. Flutter keeps its normal UTF-16
-/// offsets, editing history, selection handles and platform input connection.
+part 'markdown_document.dart';
+
+/// [text] and [sourceValue] read and write the Markdown draft. The platform
+/// edits [value] and [selection] in the coordinates of the current view.
 class MarkdownInputController extends TextEditingController {
   bool _source = false;
   bool get source => _source;
+  _Document _doc = _Document('');
 
-  void toggleSource() {
-    _source = !_source;
-    notifyListeners();
+  @override
+  String get text => _doc.raw;
+
+  @override
+  set text(String markdown) => sourceValue = TextEditingValue(text: markdown);
+
+  TextEditingValue _draft = TextEditingValue.empty;
+  TextEditingValue get sourceValue => _draft;
+
+  set sourceValue(TextEditingValue draft) {
+    _draft = draft;
+    _doc = _Document(draft.text, source: source, composing: draft.composing);
+    super.value = _Snapshot(_doc.toView(draft), text, source);
   }
 
-  static final _prefix =
-      RegExp(r'^ {0,3}(#{1,6}(?=\s|$)|>+|(?:[-+*]|\d{1,9}[.)])(?=\s))');
-  static final _inline =
-      RegExp(r'\\[\\*_~`]|`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|'
-          r'\*(?!\s)[^*]+\*|(?<!\w)_(?!\s)[^_]+_(?!\w)');
+  /// Like TextField.onChanged, but also fires for edits that change markup
+  /// while leaving the visible text unchanged. Set [text] or [sourceValue]
+  /// to load a draft without saving it as a new user edit.
+  ValueChanged<String>? onMarkdownChanged;
+
+  @override
+  void clear() {
+    sourceValue =
+        const TextEditingValue(selection: TextSelection.collapsed(offset: 0));
+  }
+
+  @override
+  set value(TextEditingValue edit) {
+    if (edit == value) return;
+    final previous = text;
+    if (edit is _Snapshot && (edit.markdown != text || edit.source != source)) {
+      // Flutter's UndoHistory restores an earlier view and its exact draft.
+      _source = edit.source;
+      _doc = _Document(edit.markdown, source: source);
+      _draft = _doc.fromView(edit);
+      super.value = edit;
+    } else if (edit.text == value.text && edit.composing == value.composing) {
+      _draft = _doc.fromView(edit);
+      super.value = _Snapshot(edit, text, source);
+    } else if (source) {
+      sourceValue = edit;
+    } else if (edit.text == value.text) {
+      sourceValue = _doc.fromView(edit);
+    } else {
+      sourceValue = _doc.edit(value, edit, _draft.selection);
+    }
+    if (previous != text) onMarkdownChanged?.call(text);
+  }
+
+  void toggleSource() {
+    final draft = sourceValue;
+    _source = !_source;
+    sourceValue = draft;
+  }
 
   @override
   TextSpan buildTextSpan({
@@ -24,13 +71,11 @@ class MarkdownInputController extends TextEditingController {
     TextStyle? style,
     required bool withComposing,
   }) {
-    if (_source || text.isEmpty) {
+    if (source || text.isEmpty) {
       return super.buildTextSpan(
           context: context, style: style, withComposing: withComposing);
     }
     final colors = Theme.of(context).colorScheme;
-    final marker =
-        TextStyle(color: colors.primary, fontWeight: FontWeight.bold);
     final code = TextStyle(
         fontFamily: 'monospace',
         backgroundColor: colors.surfaceContainerHighest);
@@ -38,15 +83,34 @@ class MarkdownInputController extends TextEditingController {
         ? value.composing
         : TextRange.empty;
     final spans = <TextSpan>[];
-    var offset = 0;
-    void append(String part, [TextStyle? format]) {
-      if (part.isEmpty) return;
-      final start = (composing.start - offset).clamp(0, part.length);
-      final end = (composing.end - offset).clamp(0, part.length);
-      offset += part.length;
+    for (final run in _doc.runs) {
+      final s = run.style;
+      final block = s.heading > 0
+          ? TextStyle(
+              fontSize: (style?.fontSize ?? 16) *
+                  const [1.0, 1.65, 1.4, 1.25, 1.15, 1.1, 1.05][s.heading],
+              fontWeight: FontWeight.bold)
+          : s.quote
+              ? TextStyle(
+                  color: colors.onSurfaceVariant, fontStyle: FontStyle.italic)
+              : null;
+      final inline = switch (s.inline) {
+        _Inline.normal => null,
+        _Inline.marker =>
+          TextStyle(color: colors.primary, fontWeight: FontWeight.bold),
+        _Inline.bold => const TextStyle(fontWeight: FontWeight.bold),
+        _Inline.italic => const TextStyle(fontStyle: FontStyle.italic),
+        _Inline.strike =>
+          const TextStyle(decoration: TextDecoration.lineThrough),
+        _Inline.code => code,
+      };
+      final format = block?.merge(inline) ?? inline;
+      final part = run.text;
+      final start = (composing.start - run.offset).clamp(0, part.length);
+      final end = (composing.end - run.offset).clamp(0, part.length);
       if (start == end) {
         spans.add(TextSpan(text: part, style: format));
-        return;
+        continue;
       }
       spans.add(TextSpan(style: format, children: [
         if (start > 0) TextSpan(text: part.substring(0, start)),
@@ -56,52 +120,38 @@ class MarkdownInputController extends TextEditingController {
         if (end < part.length) TextSpan(text: part.substring(end)),
       ]));
     }
-
-    var fenced = false;
-    final lines = text.split('\n');
-    for (var i = 0; i < lines.length; i++) {
-      if (i > 0) append('\n');
-      final line = lines[i];
-      final fence = line.trimLeft().startsWith('```');
-      if (fence || fenced) {
-        if (fence) fenced = !fenced;
-        append(line, code);
-        continue;
-      }
-      var cursor = 0;
-      TextStyle? block;
-      final prefix = _prefix.firstMatch(line);
-      if (prefix != null) {
-        final symbol = prefix[1]!;
-        if (symbol.startsWith('#')) {
-          block = TextStyle(
-              fontSize:
-                  (style?.fontSize ?? 16) * (symbol.length <= 2 ? 1.15 : 1.05),
-              fontWeight: FontWeight.bold);
-        } else if (symbol.startsWith('>')) {
-          block = TextStyle(
-              color: colors.onSurfaceVariant, fontStyle: FontStyle.italic);
-        }
-        cursor = prefix.end;
-        append(line.substring(0, cursor), marker);
-      }
-      for (final match in _inline.allMatches(line, cursor)) {
-        append(line.substring(cursor, match.start), block);
-        final token = match[0]!;
-        final format = switch (token[0]) {
-          '\\' => null,
-          '`' => code,
-          '~' => const TextStyle(decoration: TextDecoration.lineThrough),
-          _ when token.startsWith('**') || token.startsWith('__') =>
-            const TextStyle(fontWeight: FontWeight.bold),
-          _ => const TextStyle(fontStyle: FontStyle.italic),
-        };
-        append(token, block?.merge(format) ?? format);
-        cursor = match.end;
-      }
-      append(line.substring(cursor), block);
-    }
     return TextSpan(style: style, children: spans);
+  }
+}
+
+/// Flutter's undo stack stores TextEditingValues and clears composing on
+/// Android via copyWith. Keep the corresponding Markdown with each snapshot.
+class _Snapshot extends TextEditingValue {
+  _Snapshot(TextEditingValue view, this.markdown, this.source)
+      : super(
+            text: view.text,
+            selection: view.selection,
+            composing: view.composing);
+  final String markdown;
+  final bool source;
+
+  @override
+  bool operator ==(Object other) =>
+      super == other &&
+      (other is! _Snapshot ||
+          other.markdown == markdown && other.source == source);
+
+  // Platform TextEditingValues also compare equal to their visible snapshot.
+  @override
+  // ignore: unnecessary_overrides
+  int get hashCode => super.hashCode;
+
+  @override
+  TextEditingValue copyWith(
+      {String? text, TextSelection? selection, TextRange? composing}) {
+    final next =
+        super.copyWith(text: text, selection: selection, composing: composing);
+    return next.text == this.text ? _Snapshot(next, markdown, source) : next;
   }
 }
 

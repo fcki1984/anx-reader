@@ -13,14 +13,14 @@ class BookContentSearchTool
       : super(
           name: 'book_content_search',
           description:
-              'Search this book locally. Start with auto: keep distinctive names and the action or relationship in a short question. Use keyword for an exact quote. If evidence is weak, retry with a distinctive phrase in the book’s language or use semantic for a paraphrase. Check conflicting passages before answering. Cite returned source numbers as [1], [2].',
+              'Search this book locally. For follow-ups, restate the subject and action from the conversation. Start with auto. For aliases, pronouns or causes, try the exact name in the book’s language alone with keyword and includeContext. Check conflicting evidence and negation. Cite each supporting source as [1], [2]. If evidence is missing, say so.',
           inputJsonSchema: const {
             'type': 'object',
             'properties': {
               'bookId': {
                 'type': 'integer',
                 'description':
-                    'Required. ID of the book to search, typically obtained from bookshelf tools.',
+                    'Local book ID. Omit for the attached book. Clarify an unknown book instead of guessing its ID.',
               },
               'keyword': {
                 'type': 'string',
@@ -32,6 +32,11 @@ class BookContentSearchTool
                 'enum': ['auto', 'keyword', 'semantic'],
                 'description':
                     'Auto combines local keyword and semantic evidence when indexed. Keyword and semantic request only that method.',
+              },
+              'includeContext': {
+                'type': 'boolean',
+                'description':
+                    'Optional. Add up to two adjacent excerpts from the same chapter or PDF page, each with its own source when available. Adjacency alone does not establish identity.',
               },
               'maxResults': {
                 'type': 'integer',
@@ -49,7 +54,7 @@ class BookContentSearchTool
                     'Optional. Truncates each snippet to the specified character budget (100-2000) for concise responses.',
               },
             },
-            'required': ['bookId', 'keyword'],
+            'required': ['keyword'],
           },
           timeout: const Duration(seconds: 20),
         );
@@ -59,7 +64,19 @@ class BookContentSearchTool
 
   @override
   BookContentSearchInput parseInput(Map<String, dynamic> json) {
-    return BookContentSearchInput.fromJson({'mode': 'auto', ...json});
+    final id = json['bookId'] ??
+        json['book_id'] ??
+        onlyBookId ??
+        _repository.sources?.bookId;
+    if (id is! int ||
+        id <= 0 ||
+        (json.containsKey('bookId') && json['bookId'] != id) ||
+        (json.containsKey('book_id') && json['book_id'] != id)) {
+      throw const FormatException(
+          'Missing or conflicting book ID. Clarify the book.');
+    }
+    return BookContentSearchInput.fromJson(
+        {'mode': 'auto', ...json, 'bookId': id});
   }
 
   @override

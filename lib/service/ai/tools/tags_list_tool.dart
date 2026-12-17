@@ -22,6 +22,7 @@ class TagsListTool
           description: 'List all tags with id, name, rgb.',
           inputJsonSchema: const {
             'type': 'object',
+            'additionalProperties': false,
             'properties': {},
           },
           timeout: const Duration(seconds: 5),
@@ -34,6 +35,7 @@ class TagsListTool
 
   @override
   Future<List<Map<String, dynamic>>> run(Map<String, dynamic> input) async {
+    if (input.isNotEmpty) throw const FormatException('Expected no arguments.');
     final tags = await _tagRepository.fetchAllTags();
     return tags
         .map((t) => {

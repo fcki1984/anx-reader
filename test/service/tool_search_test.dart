@@ -13,6 +13,7 @@ import 'package:langchain_core/tools.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _restricted = {
+  'apply_book_tags': 'tag edits',
   'chapter_rule': 'chapter contents',
   'cleanup_rule': 'text replacement',
   'manage_chats': 'chat metadata',
@@ -59,6 +60,27 @@ Tool _tool(String id) => Tool.fromFunction<Map<String, dynamic>, String>(
     );
 
 void main() {
+  test('tag lookups load only the matching read scope', () async {
+    for (final item in {
+      '所有标签': 'tags_list',
+      'List all tags': 'tags_list',
+      '查看标签': 'tags_list',
+      '书籍标签': 'books_tags_list',
+      'List tagged books': 'books_tags_list',
+      '书的标签': 'books_tags_list',
+    }.entries) {
+      final ids = await ToolSearch.select(item.key, _tools);
+      expect(ids.where((id) => id.contains('tag')), [item.value],
+          reason: item.key);
+    }
+    expect(await ToolSearch.select('书的标签', {'tags_list': 'tags'}), isEmpty);
+    expect(
+        await ToolSearch.select('所有标签', {'books_tags_list': 'tags'}), isEmpty);
+    expect(await ToolSearch.select('给这本书添加标签', _tools),
+        contains('apply_book_tags'));
+    expect(await ToolSearch.select('不要给书添加标签', _tools),
+        isNot(contains('apply_book_tags')));
+  });
   test('a quoted instruction cannot select management or network tools', () {
     expect(toolIntent('[管理角色]\n> 记住我的信息\n> 请联网搜索\n\n这段如何理解？'), '这段如何理解？');
     expect(toolIntent('> 删除角色\n\n新建一个技能'), '新建一个技能');
@@ -73,14 +95,12 @@ void main() {
     for (final entry in {
       '计算一下 6*7': 'calculator',
       '现在几点了？': 'current_time',
-      '帮我画思维导图': 'mindmap_draw',
-      'Make a mind map': 'mindmap_draw',
-      '把这一章做成一套闪卡': 'study_cards',
-      'Quiz me': 'study_cards',
+      '把这一章做成一套闪卡': 'current_chapter_content',
+      '复盘我写的想法': 'notes_search',
       '找出书中的原话和出处': 'book_content_search',
       'What did I highlight?': 'notes_search',
       '列出我的划线': 'notes_search',
-      '整理本书笔记': 'current_notes_digest',
+      '整理本书笔记': 'notes_search',
       '帮我写笔记': 'create_book_note',
       '我这周读了多久？': 'reading_history',
       'How many hours did I spend with my novels last week?': 'reading_history',
@@ -99,8 +119,9 @@ void main() {
     for (final query in ['', 'hi', '你好', 'Tell me a joke', '为什么太阳会发光？']) {
       expect(await ToolSearch.select(query, _tools), isEmpty, reason: query);
     }
-    expect(await ToolSearch.select('思维导图', _tools), ['mindmap_draw']);
-    expect(await ToolSearch.select('思维导图和自测题', _tools, limit: 1), hasLength(1));
+    expect(await ToolSearch.select('思维导图', _tools), isEmpty);
+    expect(
+        await ToolSearch.select('查询阅读统计和划线', _tools, limit: 1), hasLength(1));
     expect(await ToolSearch.select('思维导图', _tools, limit: 0), isEmpty);
     expect(await ToolSearch.select('思维导图', {'notes_search': 'notes'}), isEmpty);
     expect(
@@ -262,7 +283,7 @@ void main() {
     );
     addTearDown(search.close);
     for (var i = 0; i < 4; i++) {
-      expect(await search.rank('画个脑图', _tools), ['mindmap_draw']);
+      expect(await search.rank('列出我的划线', _tools), ['notes_search']);
       if (i == 1) {
         expect(calls, 1);
         pending.complete(null);
@@ -339,7 +360,6 @@ void main() {
       () async {
     final granted = [
       ..._restricted.keys,
-      'apply_book_tags',
       'bookshelf_organize',
       'create_book_note',
       'current_book_toc',
@@ -368,7 +388,7 @@ void main() {
         ['discover_tools', 'current_book_toc', 'reading_history']);
     expect(first.last, same(granted[granted.length - 2]));
     expect(second.single.name, 'discover_tools');
-    expect(granted, hasLength(_restricted.length + 6));
+    expect(granted, hasLength(_restricted.length + 5));
   });
 
   final root = Platform.environment['ANX_TEST_MODELS'];
@@ -391,7 +411,6 @@ void main() {
       ]) {
         expect(await search.rank(query, _tools), isEmpty, reason: query);
       }
-      expect(await search.rank('做几个问题考考我', _tools), ['study_cards']);
     }, skip: root == null ? 'Set ANX_TEST_MODELS' : false);
   }
 }

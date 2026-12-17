@@ -1,3 +1,6 @@
+import 'package:anx_reader/service/ai/chat_image_target.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/widgets/ai/interactive_reply.dart';
 import 'package:anx_reader/service/ai/chat_citation.dart';
 import 'package:anx_reader/widgets/ai/chat_citation_picker.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
@@ -67,7 +70,6 @@ class AiChatStream extends ConsumerStatefulWidget {
     this.bookId,
     this.bookTitle,
     this.initialMessage,
-    this.initialTask,
     this.initialImageBytes,
     this.initialQuoteContext,
     this.sendImmediate = false,
@@ -81,7 +83,6 @@ class AiChatStream extends ConsumerStatefulWidget {
   final int? bookId;
   final String? bookTitle;
   final String? initialMessage;
-  final AiScenario? initialTask;
   final Uint8List? initialImageBytes;
   final AiReadingQuoteContext? initialQuoteContext;
   final bool sendImmediate;
@@ -109,7 +110,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     AiReadingQuoteContext? quote,
     Set<String> memories,
     ChatSelection references,
-    AiScenario? scenario,
   })>{};
   final _showScrollToBottom = ValueNotifier(false);
 
@@ -205,7 +205,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             ])));
   }
 
-  AiScenario? _templateScenario;
   AiChatHistoryEntry? get _activeHistory {
     final id = ref.read(aiChatProvider.notifier).currentSessionId;
     return id == null
@@ -300,10 +299,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final chat = ref.read(aiChatProvider.notifier);
     final revision = chat.revision;
     try {
-      if (widget.initialTask != null) {
-        _templateScenario = widget.initialTask;
-        chat.clear();
-      } else if (_quoteContext?.inlineTurns.isNotEmpty == true) {
+      if (_quoteContext?.inlineTurns.isNotEmpty == true) {
         await _resumeInlineConversation();
       } else if (id != null) {
         // Read the full library, independent of the current shelf filters.
@@ -449,12 +445,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     if (current != null && history.findById(current) != null) {
       _drafts[current] = (
         offset: _scrollController.hasClients ? _scrollController.offset : 0,
-        input: inputController.value,
+        input: inputController.sourceValue,
         image: _pendingImageBytes,
         quote: _quoteContext,
         memories: _memories,
         references: _references,
-        scenario: _templateScenario,
       );
     }
     chat.loadHistoryEntry(target);
@@ -463,12 +458,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     setState(() {
       _resetComposer();
       if (draft != null) {
-        inputController.value = draft.input;
+        inputController.sourceValue = draft.input;
         _pendingImageBytes = draft.image;
         _quoteContext = draft.quote;
         _memories = draft.memories;
         _references = draft.references;
-        _templateScenario = draft.scenario;
       }
     });
     if (draft != null && draft.offset > 0) {
@@ -508,23 +502,18 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   // ==================== Sending & Contextual Actions ====================
 
-  void _sendMessage({
+  Future<void> _sendMessage({
     List<ChatMessage>? regenerateHistory,
-    bool organizeCurrentNotes = false,
     String? overrideMessage,
     bool applyQuoteEnvelope = true,
-    AiScenario scenario = AiScenario.chat,
-  }) {
+  }) async {
     if (_isStreaming || _opening) return;
     final isRegenerate = regenerateHistory != null;
-    final digest = isRegenerate
-        ? ref.read(aiChatProvider.notifier).lastDigestBookId != null
-        : organizeCurrentNotes;
     final rawInput = (overrideMessage ?? inputController.text).trim();
-    final activeQuote = digest ? null : _quoteContext;
-    final references = isRegenerate || digest ? _emptyReferences : _references;
+    final activeQuote = _quoteContext;
+    final references = isRegenerate ? _emptyReferences : _references;
     final pendingImage =
-        digest ? null : (_pendingImageBytes ?? activeQuote?.imageBytes);
+        _pendingImageBytes ?? (isRegenerate ? null : activeQuote?.imageBytes);
 
     if (rawInput.isEmpty &&
         references.items.isEmpty &&
@@ -534,10 +523,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }
 
     final chat = ref.read(aiChatProvider.notifier);
-    final effectiveScenario = chat.scenarioFor(
-      isRegenerate ? chat.lastScenario : (_templateScenario ?? scenario),
-      hasImage: pendingImage?.isNotEmpty == true,
-    );
+    const effectiveScenario = AiScenario.chat;
     if (!isAiScenarioEnabled(effectiveScenario)) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(L10n.of(context).aiSceneOff)));
@@ -559,6 +545,55 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     // Keep the displayed model, history and request in sync even if settings
     // change while the initial history entry is being saved.
     final route = AiRoute(providerId: provider.id, model: provider.model);
+    final draft = inputController.sourceValue;
+    if (pendingImage != null && pendingImage.isNotEmpty) {
+      final target = ChatImageTarget(provider);
+      final l = L10n.of(context);
+      if (target.textOnly) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(l.aiImageUnsupported)));
+        return;
+      }
+      if (target.needsConsent) {
+        final revision = chat.revision;
+        final host = Uri.tryParse(provider.url)?.host ?? '';
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            scrollable: true,
+            title: Text(l.aiConfirmImageTarget),
+            content: Text(
+                '${provider.title} · ${provider.model}\n$host\n\n${l.aiImageInChat}'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: Text(l.commonCancel)),
+              FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: Text(l.commonConfirm)),
+            ],
+          ),
+        );
+        if (!mounted ||
+            confirmed != true ||
+            _isStreaming ||
+            _opening ||
+            chat.revision != revision ||
+            inputController.text != draft.text ||
+            _quoteContext != activeQuote ||
+            !identical(
+                pendingImage, _pendingImageBytes ?? _quoteContext?.imageBytes))
+          return;
+        final current = resolveAiProvider(
+            ref.read(aiProvidersProvider), effectiveScenario,
+            override: chat.sessionRoute);
+        if (current?.id != provider.id ||
+            current?.model != provider.model ||
+            current?.url != provider.url ||
+            !isAiScenarioEnabled(effectiveScenario)) return;
+        unawaited(target.allow());
+      }
+    }
     if (isRegenerate) chat.restore(regenerateHistory);
 
     String message;
@@ -585,7 +620,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }
 
     if (overrideMessage == null) {
-      _templateScenario = null;
       inputController.clear();
     }
 
@@ -607,10 +641,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       appRef,
       isRegenerate,
       scenario: effectiveScenario,
-      organizeCurrentNotes: digest,
       allowCompaction: true,
       memoryBook: widget.readerBook ?? linkedBook,
-      selectedMemories: digest || isRegenerate ? const {} : _memories,
+      selectedMemories: isRegenerate ? const {} : _memories,
       route: route,
       imageBytes: pendingImage,
       bookId: effectiveBookId,
@@ -618,7 +651,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     );
 
     setState(() {
-      if (!isRegenerate && !digest) {
+      if (!isRegenerate) {
         _memories = {};
         _references = _emptyReferences;
       }
@@ -634,18 +667,33 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
     final done = chat.startReply(stream, route);
     final id = chat.currentSessionId;
-    if (id != null && !digest && _templateScenario == null) _rememberTopic(id);
+    if (id != null) _rememberTopic(id);
     unawaited(done.then((_) {
       if (mounted && chat.currentSessionId == id) _resumeInlineConversation();
     }, onError: (Object error, StackTrace stack) {
       if (!mounted || chat.currentSessionId != id) return;
+      if (pendingImage != null &&
+          inputController.text.isEmpty &&
+          _pendingImageBytes == null &&
+          _quoteContext == null &&
+          _references.items.isEmpty &&
+          _memories.isEmpty) {
+        setState(() {
+          inputController.sourceValue = draft;
+          _pendingImageBytes = pendingImage;
+          _quoteContext = activeQuote;
+          _references = references;
+        });
+      }
       final l = L10n.of(context);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(error is AiContextTooLong
             ? l.aiContextTooLong
-            : error is StateError
-                ? l.aiSessionChooseModel
-                : l.commonFailed),
+            : pendingImage != null
+                ? l.aiChatImageFailed
+                : error is StateError
+                    ? l.aiSessionChooseModel
+                    : l.commonFailed),
       ));
     }));
   }
@@ -692,7 +740,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     inputController.clear();
     _showScrollToBottom.value = false;
     _memories = {};
-    _templateScenario = null;
     _pendingImageBytes = null;
     _quoteContext = null;
   }
@@ -703,16 +750,24 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     setState(_resetComposer);
   }
 
+  bool _missingImage(HumanChatMessage message, List<Uint8List> images) {
+    if (images.isNotEmpty || !hasChatMessageImages(message)) return false;
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(L10n.of(context).aiChatImageMissing)));
+    return true;
+  }
+
   void _editAndResendUserMessage(int index, List<ChatMessage> messages) {
     if (_isStreaming || index < 0 || index >= messages.length) return;
     final message = messages[index];
     if (message is! HumanChatMessage) return;
 
     final images = extractChatMessageImageBytes(message);
+    if (_missingImage(message, images)) return;
     setState(() {
       inputController.text = chatMessageDisplayContent(message);
       inputController.selection = TextSelection.collapsed(
-        offset: inputController.text.length,
+        offset: inputController.value.text.length,
       );
       _pendingImageBytes = images.isNotEmpty ? images.first : null;
     });
@@ -732,6 +787,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       if (message is HumanChatMessage) {
         final history = messages.take(i).toList(growable: false);
         final images = extractChatMessageImageBytes(message);
+        if (_missingImage(message, images)) return;
         setState(() {
           inputController.text = chatMessageDisplayContent(message);
           _pendingImageBytes = images.isNotEmpty ? images.first : null;
@@ -1069,11 +1125,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final sessionRoute = chat.sessionRoute;
     final sending = chat.sendingRoute;
     final turnTools = SessionTools(chat.currentSessionId);
-    final scenario = chat.scenarioFor(
-      _templateScenario ?? AiScenario.chat,
-      hasImage:
-          (_pendingImageBytes ?? _quoteContext?.imageBytes)?.isNotEmpty == true,
-    );
+    const scenario = AiScenario.chat;
     final provider = sending == null
         ? resolveAiProvider(allProviders, scenario, override: sessionRoute)
         : _providerById(allProviders, sending.providerId);
@@ -1198,49 +1250,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             ],
             TextField(
               controller: inputController,
-              onChanged: (value) {
-                if (value.isEmpty) _templateScenario = null;
-              },
               decoration: InputDecoration(
                 isDense: true,
                 hintText: l10n.aiHintInputPlaceholder,
                 border: InputBorder.none,
                 suffixIconConstraints:
                     const BoxConstraints(minWidth: 0, minHeight: 0),
-                suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: inputController,
-                  builder: (ctx, value, _) => value.text.trim().isEmpty
-                      ? const SizedBox.shrink()
-                      : Row(mainAxisSize: MainAxisSize.min, children: [
-                          MarkdownSourceButton(inputController),
-                          IconButton(
-                            tooltip: l10n.aiPreviewMarkdown,
-                            visualDensity: VisualDensity.compact,
-                            icon: const Icon(Icons.preview_outlined, size: 20),
-                            onPressed: () => showDialog<void>(
-                              context: ctx,
-                              builder: (dialog) => AlertDialog(
-                                scrollable: true,
-                                title: Text(l10n.aiPreviewMarkdown),
-                                content: SizedBox(
-                                  width: 480,
-                                  child: StyledMarkdown(
-                                      data: value.text,
-                                      fontSize: _fontSize,
-                                      allowRemoteImages: false),
-                                ),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () => Navigator.pop(dialog),
-                                    child: Text(MaterialLocalizations.of(dialog)
-                                        .closeButtonLabel),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ]),
-                ),
+                suffixIcon: MarkdownSourceButton(inputController),
               ),
               maxLines: 5,
               minLines: 1,
@@ -1653,7 +1669,21 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             );
           }));
     }
-    final evidence = saved?.evidence[index];
+    final evidence = !isStreaming &&
+            saved != null &&
+            index < saved.messages.length &&
+            chatMessageDisplayContent(saved.messages[index]) == content
+        ? saved.evidence[index]
+        : null;
+    Future<Book?> resolveBook() async {
+      if (saved == null) return null;
+      final book = widget.readerBook;
+      final catalog = book == null
+          ? await ref.read(conversationBooksProvider.future)
+          : ConversationBooks([book]);
+      return catalog.resolve(saved);
+    }
+
     final usedMemoryIds = ref.read(aiChatProvider.notifier).usedMemories;
     final parsed = _parsedReplies[message] ??= parseReasoningContent(content);
     final suggestions = !isLastAssistant || isStreaming
@@ -1691,24 +1721,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _buildAssistantTimeline(parsed, isStreaming),
-                      if (evidence != null &&
-                          saved != null &&
-                          index < saved.messages.length &&
-                          chatMessageDisplayContent(saved.messages[index]) ==
-                              content) ...[
+                      _buildAssistantTimeline(
+                          parsed, isStreaming, evidence, resolveBook),
+                      if (evidence != null)
                         BookEvidenceView(
                             evidence: evidence,
-                            book: () async {
-                              final book = widget.readerBook;
-                              final catalog = book == null
-                                  ? await ref
-                                      .read(conversationBooksProvider.future)
-                                  : ConversationBooks([book]);
-                              return catalog.resolve(saved);
-                            },
+                            book: resolveBook,
                             onOpen: widget.onOpenPassage),
-                      ],
                       if (!isStreaming) ...[
                         if (isLastAssistant && usedMemoryIds.isNotEmpty)
                           TextButton(
@@ -1850,7 +1869,15 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     return copyText;
   }
 
-  Widget _buildAssistantTimeline(ParsedReasoning parsed, bool isStreaming) {
+  void _quoteSelection(String text) {
+    final item = ChatCitation(L10n.of(context).chatCiteChats, text);
+    if (_references.items.any((entry) => entry.id == item.id)) return;
+    setState(() => _references =
+        (items: [..._references.items, item], pinned: _references.pinned));
+  }
+
+  Widget _buildAssistantTimeline(ParsedReasoning parsed, bool isStreaming,
+      BookEvidence? evidence, Future<Book?> Function() resolveBook) {
     if (parsed.timeline.isEmpty) {
       return isStreaming
           ? Skeletonizer.zone(child: Bone.multiText())
@@ -1864,6 +1891,25 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final answerWidgets = _buildTimelineWidgets(
       parsed.answerTimeline,
       fontSize: _fontSize,
+      answer: (text) => InteractiveReply(
+        data: text,
+        fontSize: _fontSize,
+        isStreaming: isStreaming,
+        onPick: _quoteSelection,
+        citationNumbers: {
+          for (final c in evidence?.citations ?? const <BookCitation>[])
+            if (c.source == null) c.number
+        },
+        onCite: (number) {
+          final source = evidence?.citations
+              .where((c) => c.source == null && c.number == number)
+              .firstOrNull;
+          if (source != null) {
+            BookEvidenceView.preview(context, source,
+                book: resolveBook, onOpen: widget.onOpenPassage);
+          }
+        },
+      ),
     );
     final widgets = <Widget>[];
 
@@ -1888,6 +1934,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   List<Widget> _buildTimelineWidgets(
     List<ParsedReasoningEntry> timeline, {
     required double fontSize,
+    Widget Function(String)? answer,
   }) {
     final widgets = <Widget>[];
     for (var i = 0; i < timeline.length; i++) {
@@ -1896,11 +1943,12 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         case ParsedReasoningEntryType.reply:
           if (entry.text != null && entry.text!.trim().isNotEmpty) {
             widgets.add(
-              StyledMarkdown(
-                data: entry.text!,
-                selectable: true,
-                fontSize: fontSize,
-              ),
+              answer?.call(entry.text!) ??
+                  StyledMarkdown(
+                    data: entry.text!,
+                    allowRemoteImages: false,
+                    fontSize: fontSize,
+                  ),
             );
           }
           break;
@@ -2021,11 +2069,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   Widget _buildCollapsibleText(String text, bool isLongMessage) {
     if (!isLongMessage) {
-      return SelectableText(
-        text,
-        style: TextStyle(fontSize: _fontSize),
-        selectionControls: MaterialTextSelectionControls(),
-      );
+      return StyledMarkdown(
+          data: text, fontSize: _fontSize, allowRemoteImages: false);
     }
 
     return _CollapsibleText(text: text, fontSize: _fontSize);
@@ -2045,47 +2090,22 @@ class _CollapsibleText extends StatefulWidget {
 class _CollapsibleTextState extends State<_CollapsibleText> {
   bool _isExpanded = false;
 
+  Widget _content() => StyledMarkdown(
+      data: widget.text, fontSize: widget.fontSize, allowRemoteImages: false);
+
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (_isExpanded)
-          SelectableText(
-            widget.text,
-            style: TextStyle(fontSize: widget.fontSize),
-            selectionControls: MaterialTextSelectionControls(),
-          )
+          _content()
         else
-          Stack(
-            children: [
-              SelectableText(
-                widget.text.substring(0, 300),
-                style: TextStyle(fontSize: widget.fontSize),
-                selectionControls: MaterialTextSelectionControls(),
-              ),
-              Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                child: Container(
-                  height: 40,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Theme.of(context)
-                            .colorScheme
-                            .surfaceContainer
-                            .withValues(alpha: 0),
-                        Theme.of(context).colorScheme.surfaceContainer,
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: widget.fontSize * 10),
+            child: SingleChildScrollView(
+                physics: const NeverScrollableScrollPhysics(),
+                child: _content()),
           ),
         TextButton(
           onPressed: () {

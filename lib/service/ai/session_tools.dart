@@ -12,6 +12,16 @@ class SessionTools {
       : (Prefs().prefs.getStringList(_key) ?? const <String>[]).toSet();
   bool get web => _flags.contains('+web') && TavilySettings.load().available;
   bool get allOff => _flags.contains('-all');
+  // Older chats could allow individual searches but refuse a full digest.
+  bool get allowNotesDigest =>
+      enabled.contains('notes_search') &&
+      !_flags.contains('current_notes_digest') &&
+      (Prefs()
+              .prefs
+              .getStringList('enabledAiTools')
+              ?.contains('current_notes_digest') ??
+          true);
+
   List<String> get enabled {
     final flags = _flags;
     if (flags.contains('-all')) return [];
@@ -25,6 +35,7 @@ class SessionTools {
       flags.add(name);
     } else {
       flags.remove(name);
+      if (name == 'notes_search') flags.remove('current_notes_digest');
     }
     if (flags.isEmpty) {
       await clear();
@@ -37,8 +48,9 @@ class SessionTools {
       _flag('+web', on && TavilySettings.load().available);
   Future<void> setAllOff(bool off) => _flag('-all', off);
   Future<void> setEnabled(String tool, bool on) {
-    if (!Prefs().enabledAiToolIds.contains(tool))
+    if (!Prefs().enabledAiToolIds.contains(tool)) {
       throw ArgumentError.value(tool);
+    }
     return _flag(tool, !on);
   }
 

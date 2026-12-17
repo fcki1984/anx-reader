@@ -687,6 +687,36 @@ class PassageStore {
     }).toList();
   }
 
+  /// Context is supplementary. Keep every search hit in its original rank,
+  /// never return either half of a joined quote or cross chapter/page IDs.
+  List<PassageContext> adjacent(
+      String key, List<BookPassage> hits, Set<int> joined) {
+    final seen = <int>{};
+    for (final hit in hits) {
+      if (hit.id case final id?) {
+        seen.add(id);
+        if (joined.contains(id)) seen.add(id + 1);
+      }
+    }
+    final result = <PassageContext>[];
+    for (final (i, hit) in hits.take(2).indexed) {
+      final id = hit.id;
+      if (id == null || hit.chapterId == null) continue;
+      final end = joined.contains(id) ? id + 1 : id;
+      final rows = _db.select('''
+        SELECT * FROM passages WHERE book_key=? AND section=?
+          AND chapter_id=? AND id IN (?, ?) ORDER BY id
+      ''', [key, _section(hit.locator), hit.chapterId, id - 1, end + 1]);
+      for (final row in rows) {
+        final passage = _passage(row);
+        if (!seen.add(passage.id!)) continue;
+        result.add((passage: passage, result: i + 1, before: passage.id! < id));
+        if (result.length == 2) return result;
+      }
+    }
+    return result;
+  }
+
   // Keep the similarity order. byIds returns passages in reading order.
   List<BookPassage> semantic(
       String key, String model, List<double> vector, int limit) {

@@ -11,6 +11,35 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
   });
+  test('legacy restrictions survive retirement of dedicated generation tools',
+      () async {
+    final session = SessionTools('one');
+    for (final id in ['current_notes_digest', 'mindmap_draw', 'study_cards']) {
+      expect(AiToolRegistry.byId(id), isNull);
+      expect(AiToolRegistry.sanitizeIds([id]), isEmpty);
+    }
+    expect(session.allowNotesDigest, isTrue);
+    await Prefs()
+        .prefs
+        .setStringList('localChatTools.one', ['current_notes_digest']);
+    expect(session.allowNotesDigest, isFalse);
+    expect(session.enabled, contains('notes_search'));
+    await session.setEnabled('notes_search', false);
+    await session.setEnabled('notes_search', true);
+    expect(session.allowNotesDigest, isTrue);
+    await Prefs().prefs.setStringList('enabledAiTools', ['notes_search']);
+    expect(session.allowNotesDigest, isFalse);
+    Prefs().enabledAiToolIds = ['notes_search', 'calculator'];
+    expect(session.allowNotesDigest, isFalse);
+    Prefs().enabledAiToolIds = ['calculator'];
+    Prefs().enabledAiToolIds = ['calculator', 'notes_search'];
+    expect(session.allowNotesDigest, isTrue);
+    await Prefs()
+        .prefs
+        .setStringList('enabledAiTools', ['current_notes_digest']);
+    expect(session.enabled, isEmpty);
+    expect(session.allowNotesDigest, isFalse);
+  });
   test(
       'conversation overrides cannot grant disabled permissions or change global settings',
       () async {

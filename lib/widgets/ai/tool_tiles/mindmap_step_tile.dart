@@ -107,85 +107,6 @@ class _MindmapStepTileState extends State<MindmapStepTile> {
     }
   }
 
-  String _exportMarkdownOutline() {
-    final payload = _payload;
-    if (payload == null) return '';
-    if (payload.outline.trim().isNotEmpty) {
-      return '# ${payload.title}\n\n${payload.outline.trim()}';
-    }
-    final buf = StringBuffer('# ${payload.title}\n\n');
-    void writeNode(MindmapNodeData node, int depth) {
-      buf.writeln('${'  ' * depth}- ${node.label}');
-      for (final child in node.children) {
-        writeNode(child, depth + 1);
-      }
-    }
-
-    writeNode(payload.root, 0);
-    return buf.toString().trimRight();
-  }
-
-  void _openFullscreen(BuildContext context, MindmapGraphBundle bundle) {
-    final theme = Theme.of(context);
-    final controller = TransformationController();
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => Dialog.fullscreen(
-        child: Scaffold(
-          appBar: AppBar(
-            title: Text(_payload?.title ?? L10n.of(ctx).mindmapDefaultTitle),
-            actions: [
-              IconButton(
-                tooltip: L10n.of(ctx).aiMindmapCopyOutline,
-                icon: const Icon(Icons.copy_outlined),
-                onPressed: () {
-                  final md = _exportMarkdownOutline();
-                  if (md.isNotEmpty) {
-                    Clipboard.setData(ClipboardData(text: md));
-                    AnxToast.show(L10n.of(ctx).notesPageCopied);
-                  }
-                },
-              ),
-              IconButton(
-                icon: const Icon(Icons.center_focus_strong_outlined),
-                onPressed: () => controller.value = Matrix4.identity(),
-              ),
-            ],
-          ),
-          body: InteractiveViewer(
-            transformationController: controller,
-            minScale: 0.25,
-            maxScale: 4.5,
-            boundaryMargin: const EdgeInsets.all(240),
-            constrained: false,
-            child: Padding(
-              padding: const EdgeInsets.all(32),
-              child: GraphView.builder(
-                graph: bundle.graph,
-                algorithm: bundle.algorithm,
-                paint: Paint()
-                  ..color = theme.colorScheme.onSurface
-                  ..strokeWidth = 2
-                  ..style = PaintingStyle.stroke,
-                builder: (node) {
-                  final id = node.key?.value?.toString() ?? '';
-                  final data = bundle.lookup[id];
-                  final level = bundle.levels[id] ?? 0;
-                  final style = _resolveLevelStyle(theme, level);
-                  return _MindmapNodeCard(
-                    label: data?.label ?? id,
-                    backgroundColor: style.background,
-                    foregroundColor: style.foreground,
-                  );
-                },
-              ),
-            ),
-          ),
-        ),
-      ),
-    ).whenComplete(controller.dispose);
-  }
-
   @override
   Widget build(BuildContext context) {
     final statusColor =
@@ -271,41 +192,7 @@ class _MindmapStepTileState extends State<MindmapStepTile> {
             },
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.only(top: 8.0),
-          child: Row(
-            children: [
-              if (bundle.stats != null)
-                Expanded(
-                  child: Text(
-                    L10n.of(context).mindmapStats(
-                      bundle.stats!.depth,
-                      bundle.stats!.nodeCount,
-                    ),
-                    style: theme.textTheme.bodySmall,
-                  ),
-                )
-              else
-                const Spacer(),
-              TextButton.icon(
-                onPressed: () {
-                  final md = _exportMarkdownOutline();
-                  if (md.isNotEmpty) {
-                    Clipboard.setData(ClipboardData(text: md));
-                    AnxToast.show(L10n.of(context).notesPageCopied);
-                  }
-                },
-                icon: const Icon(Icons.copy_outlined, size: 16),
-                label: Text(L10n.of(context).aiMindmapCopyOutline),
-              ),
-              TextButton.icon(
-                onPressed: () => _openFullscreen(context, bundle),
-                icon: const Icon(Icons.fullscreen, size: 18),
-                label: Text(L10n.of(context).aiMindmapFullscreen),
-              ),
-            ],
-          ),
-        ),
+        MindmapActions(payload: _payload!),
       ],
     );
   }
@@ -342,6 +229,120 @@ class _MindmapStepTileState extends State<MindmapStepTile> {
       ..translate(-focalPoint.dx, -focalPoint.dy);
 
     _transformController.value = nextMatrix;
+  }
+}
+
+/// The graph is constructed on demand for inline outlines.
+class MindmapActions extends StatelessWidget {
+  const MindmapActions({super.key, required this.payload});
+
+  final MindmapPayload payload;
+
+  String _exportMarkdownOutline() {
+    if (payload.outline.trim().isNotEmpty) {
+      return '# ${payload.title}\n\n${payload.outline.trim()}';
+    }
+    final buf = StringBuffer('# ${payload.title}\n\n');
+    void writeNode(MindmapNodeData node, int depth) {
+      buf.writeln('${'  ' * depth}- ${node.label}');
+      for (final child in node.children) {
+        writeNode(child, depth + 1);
+      }
+    }
+
+    writeNode(payload.root, 0);
+    return buf.toString().trimRight();
+  }
+
+  void _openFullscreen(BuildContext context, MindmapGraphBundle bundle) {
+    final theme = Theme.of(context);
+    final controller = GraphViewController();
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog.fullscreen(
+        child: Scaffold(
+          appBar: AppBar(
+            title: Text(payload.title),
+            actions: [
+              IconButton(
+                tooltip: L10n.of(ctx).aiMindmapCopyOutline,
+                icon: const Icon(Icons.copy_outlined),
+                onPressed: () {
+                  final md = _exportMarkdownOutline();
+                  if (md.isNotEmpty) {
+                    Clipboard.setData(ClipboardData(text: md));
+                    AnxToast.show(L10n.of(ctx).notesPageCopied);
+                  }
+                },
+              ),
+              IconButton(
+                icon: const Icon(Icons.center_focus_strong_outlined),
+                onPressed: controller.zoomToFit,
+              ),
+            ],
+          ),
+          body: Padding(
+            padding: const EdgeInsets.all(16),
+            child: GraphView.builder(
+              controller: controller,
+              autoZoomToFit: true,
+              graph: bundle.graph,
+              algorithm: bundle.algorithm,
+              paint: Paint()
+                ..color = theme.colorScheme.onSurface
+                ..strokeWidth = 2
+                ..style = PaintingStyle.stroke,
+              builder: (node) {
+                final id = node.key?.value?.toString() ?? '';
+                final data = bundle.lookup[id];
+                final level = bundle.levels[id] ?? 0;
+                final style = _resolveLevelStyle(theme, level);
+                return _MindmapNodeCard(
+                  label: data?.label ?? id,
+                  backgroundColor: style.background,
+                  foregroundColor: style.foreground,
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8.0),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (payload.stats case final stats?)
+            Text(
+              L10n.of(context).mindmapStats(stats.depth, stats.nodeCount),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          TextButton.icon(
+            onPressed: () {
+              final md = _exportMarkdownOutline();
+              if (md.isNotEmpty) {
+                Clipboard.setData(ClipboardData(text: md));
+                AnxToast.show(L10n.of(context).notesPageCopied);
+              }
+            },
+            icon: const Icon(Icons.copy_outlined, size: 16),
+            label: Text(L10n.of(context).aiMindmapCopyOutline),
+          ),
+          TextButton.icon(
+            onPressed: () => _openFullscreen(
+                context, MindmapGraphBundle.fromPayload(payload)),
+            icon: const Icon(Icons.fullscreen, size: 18),
+            label: Text(L10n.of(context).aiMindmapFullscreen),
+          ),
+        ],
+      ),
+    );
   }
 }
 

@@ -34,42 +34,84 @@ void main() {
       .state<EditableTextState>(find.byType(EditableText))
       .buildTextSpan();
 
-  testWidgets(
-      'styles headings, lists, quotes, emphasis and code without editing source',
+  TextStyle? format(WidgetTester tester, String part) => rendered(tester)
+      .children!
+      .cast<TextSpan>()
+      .singleWhere((span) => span.text == part)
+      .style;
+
+  Future<void> type(WidgetTester tester, String text) async {
+    for (final char in text.characters) {
+      final current = controller.value;
+      final range = current.selection;
+      tester.testTextInput.updateEditingValue(TextEditingValue(
+        text: current.text.replaceRange(range.start, range.end, char),
+        selection: TextSelection.collapsed(offset: range.start + char.length),
+      ));
+      await tester.pump();
+      expect(rendered(tester).toPlainText(), controller.value.text);
+    }
+  }
+
+  testWidgets('a heading is editable immediately, both modes share one draft',
       (tester) async {
     await open(tester);
-    const draft =
-        '\n# 标题\n\n- **粗体** *斜体*\n1. `a_b`\n> 引用 🐳\n```\n**literal**\n```\n';
-    await tester.enterText(find.byType(TextField), draft);
-    await tester.pump();
-    final rich = rendered(tester);
-    expect(rich.toPlainText(), draft);
-    TextStyle? format(String text) => rich.children!
-        .cast<TextSpan>()
-        .singleWhere((s) => s.text == text)
-        .style;
-    expect(format(' 标题')?.fontWeight, FontWeight.bold);
-    expect(format('-')?.color, isNotNull);
-    expect(format('1.')?.color, isNotNull);
-    expect(format('**粗体**')?.fontWeight, FontWeight.bold);
-    expect(format('*斜体*')?.fontStyle, FontStyle.italic);
-    expect(format(' 引用 🐳')?.fontStyle, FontStyle.italic);
-    expect(format('`a_b`')?.fontFamily, 'monospace');
-    expect(format('**literal**')?.fontFamily, 'monospace');
-    controller.selection = const TextSelection(baseOffset: 4, extentOffset: 2);
-    final before = controller.value;
+    await tester.showKeyboard(find.byType(TextField));
+    await type(tester, '# A');
+    expect(rendered(tester).toPlainText(), 'A');
+    expect(controller.selection.extentOffset, 1);
+    expect(controller.text, '# A');
+    final h1 = format(tester, 'A')!;
+    expect(h1.fontWeight, FontWeight.bold);
     await tester.tap(find.byTooltip('Show Markdown source'));
     await tester.pump();
-    expect(rendered(tester).text, draft);
-    expect(controller.value, before);
+    expect(rendered(tester).toPlainText(), '# A');
+    expect(controller.selection.extentOffset, 3);
+    await tester.enterText(find.byType(TextField), '## B');
     await tester.tap(find.byTooltip('Show Markdown formatting'));
     await tester.pump();
-    expect(rendered(tester).toPlainText(), draft);
-    expect(controller.value, before);
+    expect(rendered(tester).toPlainText(), 'B');
+    final h2 = format(tester, 'B')!;
+    expect(h2.fontSize, lessThan(h1.fontSize!));
+    expect(h2.fontWeight, FontWeight.bold);
+    controller.selection = const TextSelection(baseOffset: 1, extentOffset: 0);
+    await type(tester, 'C');
+    expect(controller.value.text, 'C');
+    expect(controller.text, '## C');
+    expect(format(tester, 'C')?.fontSize, h2.fontSize);
+    await type(tester, '\n- **粗体** *斜体*\n> 引用 🐳\n1. 条目');
+    expect(controller.text, '## C\n- **粗体** *斜体*\n> 引用 🐳\n1. 条目');
+    expect(controller.value.text, 'C\n• 粗体 斜体\n│ 引用 🐳\n1. 条目');
+    expect(format(tester, '•')?.color, isNotNull);
+    expect(format(tester, '1.')?.color, isNotNull);
+    expect(format(tester, '粗体')?.fontWeight, FontWeight.bold);
+    expect(format(tester, '斜体')?.fontStyle, FontStyle.italic);
+    expect(format(tester, ' 引用 🐳')?.fontStyle, FontStyle.italic);
   });
 
-  testWidgets(
-      'Chinese composition, selection and the input connection survive toggling',
+  testWidgets('code and escapes protect literal Markdown in both modes',
+      (tester) async {
+    await open(tester);
+    const draft = '`# A`\n```md\n# A\n**literal**\n```\n'
+        r'\# A \*plain\*'
+        '\n## B';
+    await tester.enterText(find.byType(TextField), draft);
+    await tester.pump();
+    expect(controller.text, draft);
+    expect(rendered(tester).toPlainText(),
+        '# A\n# A\n**literal**\n# A *plain*\nB');
+    expect(format(tester, '# A')?.fontFamily, 'monospace');
+    expect(format(tester, '# A\n**literal**')?.fontFamily, 'monospace');
+    controller.toggleSource();
+    await tester.pump();
+    expect(rendered(tester).toPlainText(), draft);
+    controller.toggleSource();
+    await tester.pump();
+    expect(controller.text, draft);
+    expect(format(tester, 'B')?.fontWeight, FontWeight.bold);
+  });
+
+  testWidgets('Chinese composition, selection and keyboard survive toggling',
       (tester) async {
     await open(tester);
     await tester.showKeyboard(find.byType(TextField));
@@ -80,7 +122,7 @@ void main() {
     );
     tester.testTextInput.updateEditingValue(input);
     await tester.pump();
-    expect(rendered(tester).toPlainText(), input.text);
+    expect(rendered(tester).toPlainText(), '🐳 中文');
     final bold = rendered(tester).children!.cast<TextSpan>().last;
     expect(bold.style?.fontWeight, FontWeight.bold);
     expect(
@@ -100,11 +142,21 @@ void main() {
         selection: const TextSelection.collapsed(offset: 9)));
     await tester.pump();
     expect(controller.text, '🐳 **中文输入**');
-    expect(controller.selection.extentOffset, 9);
+    controller.toggleSource();
+    await tester.pump();
+    expect(controller.selection.extentOffset, 7);
+    controller.selection = const TextSelection(baseOffset: 7, extentOffset: 3);
+    final draft = controller.sourceValue;
+    expect(draft.selection.textInside(draft.text), '中文输入');
+    controller.clear();
+    controller.sourceValue = draft;
+    await tester.pump();
+    expect(controller.selection,
+        const TextSelection(baseOffset: 7, extentOffset: 3));
+    expect(rendered(tester).toPlainText(), '🐳 中文输入');
   });
 
-  testWidgets(
-      'copy and paste retain markers and undo still works after a toggle',
+  testWidgets('copy follows the view, paste and undo preserve markup',
       (tester) async {
     await open(tester);
     String? clipboard;
@@ -123,23 +175,104 @@ void main() {
     await tester.enterText(find.byType(TextField), text);
     await tester.pump(const Duration(seconds: 1));
     final editable = tester.state<EditableTextState>(find.byType(EditableText));
-    controller.selection =
-        TextSelection(baseOffset: 2, extentOffset: text.length);
+    controller.selection = const TextSelection(baseOffset: 2, extentOffset: 4);
     editable.copySelection(SelectionChangedCause.keyboard);
     await tester.pump();
-    expect(clipboard, '**原文**');
-    controller.selection = TextSelection.collapsed(offset: text.length);
+    expect(clipboard, '原文');
+    clipboard = '\n# 标题';
+    controller.selection = const TextSelection.collapsed(offset: 4);
     await editable.pasteText(SelectionChangedCause.keyboard);
     await tester.pump(const Duration(seconds: 1));
-    expect(controller.text, '$text**原文**');
-    expect(controller.selection.extentOffset, controller.text.length);
-    await tester.tap(find.byTooltip('Show Markdown source'));
-    await tester.pump();
+    expect(controller.text, '$text\n# 标题');
+    expect(controller.value.text, '读 原文\n标题');
+    expect(controller.selection.extentOffset, controller.value.text.length);
     undo.undo();
     await tester.pump();
     expect(controller.text, text);
+    expect(controller.value.text, '读 原文');
     undo.redo();
     await tester.pump();
-    expect(controller.text, '$text**原文**');
+    expect(controller.text, '$text\n# 标题');
+    controller.toggleSource();
+    await tester.pump();
+    controller.selection = const TextSelection(baseOffset: 2, extentOffset: 8);
+    editable.copySelection(SelectionChangedCause.keyboard);
+    await tester.pump();
+    expect(clipboard, '**原文**');
+  });
+
+  testWidgets(
+      'draft callback includes formatting-only pastes but not programmatic changes',
+      (tester) async {
+    await open(tester);
+    final drafts = <String>[];
+    controller.onMarkdownChanged = drafts.add;
+    controller.text = '## A';
+    await tester.showKeyboard(find.byType(TextField));
+    controller.selection = const TextSelection(baseOffset: 0, extentOffset: 1);
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+      text: '# A',
+      selection: TextSelection.collapsed(offset: 3),
+    ));
+    await tester.pump();
+    expect(controller.value.text, 'A');
+    expect(controller.text, '# A');
+    expect(drafts, ['# A']);
+    final draft = controller.sourceValue;
+    controller.toggleSource();
+    controller.toggleSource();
+    controller.clear();
+    controller.sourceValue = draft;
+    controller.text = 'another draft';
+    await tester.pump();
+    expect(drafts, ['# A']);
+  });
+
+  testWidgets('undo and redo restore the draft across view changes',
+      (tester) async {
+    await open(tester);
+    await tester.enterText(find.byType(TextField), '# A');
+    await tester.pump(const Duration(seconds: 1));
+    controller.toggleSource();
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), '## B');
+    await tester.pump(const Duration(seconds: 1));
+    undo.undo();
+    await tester.pump();
+    expect(controller.text, '# A');
+    expect(rendered(tester).toPlainText(), 'A');
+    undo.redo();
+    await tester.pump();
+    expect(controller.text, '## B');
+    expect(rendered(tester).toPlainText(), '## B');
+  });
+
+  testWidgets('edits retain surrounding text and keep delimiters balanced',
+      (tester) async {
+    await open(tester);
+    await tester.showKeyboard(find.byType(TextField));
+    controller.text = '前 **甲乙** 后';
+    controller.selection = const TextSelection(baseOffset: 2, extentOffset: 4);
+    await type(tester, '新');
+    expect(controller.text, '前 **新** 后');
+    controller.selection = const TextSelection(baseOffset: 2, extentOffset: 3);
+    await tester.enterText(find.byType(TextField), '前  后');
+    expect(controller.text, '前  后');
+    controller.text = '甲\n## 乙';
+    controller.selection = const TextSelection.collapsed(offset: 2);
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+      text: '甲乙',
+      selection: TextSelection.collapsed(offset: 1),
+    ));
+    await tester.pump();
+    expect(controller.text, '甲乙');
+    controller.text = 'A**A**A';
+    controller.selection = const TextSelection.collapsed(offset: 2);
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+      text: 'AA',
+      selection: TextSelection.collapsed(offset: 1),
+    ));
+    await tester.pump();
+    expect(controller.text, 'AA');
   });
 }

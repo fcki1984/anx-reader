@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/book_note.dart';
 
 import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:crypto/crypto.dart';
@@ -26,6 +27,18 @@ class BookCitation {
   final String chapter;
   final int start;
   final int end;
+
+  // A local note has no stable SQLite id across devices. Its sync key
+  // identifies the post, and the digest invalidates edited quotations.
+  bool get isNote => locator.startsWith('anx-note:');
+  static String _digest(List<String?> parts) =>
+      sha256.convert(utf8.encode(jsonEncode(parts))).toString();
+  static String noteLocator(BookNote note) =>
+      'anx-note:${_digest([note.type, note.cfi])}';
+  static String noteDigest(BookNote note) =>
+      _digest([note.chapter, note.content, note.readerNote]);
+  bool matchesNote(BookNote note) =>
+      isNote && locator == noteLocator(note) && digest == noteDigest(note);
 
   static String hash(BookPassage p) =>
       sha256.convert(utf8.encode(p.text)).toString();
@@ -135,6 +148,28 @@ class ChatBookSources {
   final Book? skillBook;
   final int bookId;
   final _items = <BookCitation>[];
+
+  int? addNote(BookNote note) {
+    if (note.bookId != bookId || note.cfi.isEmpty) return null;
+    final locator = BookCitation.noteLocator(note);
+    for (final item in _items) {
+      if (item.locator == locator && item.matchesNote(note)) return item.number;
+    }
+    // Leave room for passages when notes are requested first.
+    if (_items.length >= 8 || _items.where((c) => c.isNote).length >= 4)
+      return null;
+    final size = note.content.length + (note.readerNote?.length ?? 0);
+    if (size == 0) return null;
+    final number = _items.length + 1;
+    _items.add(BookCitation(
+        number: number,
+        locator: locator,
+        digest: BookCitation.noteDigest(note),
+        chapter: note.chapter,
+        start: 0,
+        end: size));
+    return number;
+  }
 
   int? add(int id, BookPassage passage, int start, int end) {
     if (bookId != id ||

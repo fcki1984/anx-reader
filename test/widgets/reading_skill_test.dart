@@ -407,20 +407,32 @@ void main() {
     final sent = requests.last;
     final names = (sent['tools'] as List).map((e) => e['name']);
     expect(
-        names, unorderedEquals(['book_content_search', LoadReadingSkill.id]));
+        names,
+        unorderedEquals(
+            ['book_content_search', 'notes_search', LoadReadingSkill.id]));
     expect(sent.toString(), isNot(contains(customRole.body)));
     expect(sent.toString(), isNot(contains(Prefs().aiCustomSystemPrompt)));
     expect(sent.toString(), contains('bookId ${book.id}'));
+    // Private discussions only offer the notes tool for an explicit lookup.
+    await aiGenerateStream([ChatMessage.humanText('为什么他拒绝了邀请？')],
+            explicitProvider: provider,
+            ref: ref,
+            useAgent: true,
+            scenario: AiScenario.inline,
+            discussion: true,
+            sources: sources,
+            sessionId: 'network')
+        .drain<void>();
+    expect((requests.last['tools'] as List).map((e) => e['name']),
+        unorderedEquals(['book_content_search', LoadReadingSkill.id]));
     Prefs().enabledAiToolIds = [];
     await ask(null);
-    expect(
-        requests.last.toString(), isNot(contains(customSkill.name)));
+    expect(requests.last.toString(), isNot(contains(customSkill.name)));
     expect(requests.last['tools'].toString(),
         isNot(contains(LoadReadingSkill.id)));
     Prefs().useReadingSkills = false;
     await ask(sources);
-    expect(
-        requests.last.toString(), isNot(contains(customSkill.name)));
+    expect(requests.last.toString(), isNot(contains(customSkill.name)));
     expect(requests.last['tools'].toString(),
         isNot(contains(LoadReadingSkill.id)));
   });

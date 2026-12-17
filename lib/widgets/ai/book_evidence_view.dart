@@ -1,3 +1,5 @@
+import 'package:anx_reader/dao/book_note.dart';
+import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:anx_reader/service/ai/topic_record.dart';
 import 'package:anx_reader/service/book.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,6 +24,42 @@ class BookEvidenceView extends StatelessWidget {
     ValueChanged<BookPassage>? onQuote,
   }) async {
     final l = L10n.of(context);
+    if (citation.isNote) {
+      final match = await book();
+      final notes = match == null
+          ? null
+          : await bookNoteDao.selectBookNotesByBookId(match.id,
+              includeThoughts: true);
+      if (!context.mounted) return;
+      final note = notes?.where(citation.matchesNote).firstOrNull;
+      await showModalBottomSheet<void>(
+        context: context,
+        useSafeArea: true,
+        showDragHandle: true,
+        builder: (ctx) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: note == null
+                ? Text(l.aiNoteExpired)
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(note.chapter,
+                          style: Theme.of(ctx).textTheme.titleMedium),
+                      if (note.hasThought) ...[
+                        const SizedBox(height: 12),
+                        StyledMarkdown(
+                            data: note.readerNote!, allowRemoteImages: false),
+                        const Divider(height: 28),
+                      ],
+                      SelectableText(note.content),
+                    ],
+                  ),
+          ),
+        ),
+      );
+      return;
+    }
     Future<BookPassage?> lookup() async {
       final match = await book();
       if (match == null) return null;
@@ -128,10 +166,16 @@ class BookEvidenceView extends StatelessWidget {
           TextButton.icon(
               style: TextButton.styleFrom(
                   alignment: Alignment.centerLeft, padding: EdgeInsets.zero),
-              icon: const Icon(Icons.format_quote_outlined, size: 16),
+              icon: Icon(
+                  c.isNote
+                      ? Icons.sticky_note_2_outlined
+                      : Icons.format_quote_outlined,
+                  size: 16),
               onPressed: () => preview(context, c, book: book, onOpen: onOpen),
-              label: Text('[${c.number}] ${c.chapter}',
-                  maxLines: 2, overflow: TextOverflow.ellipsis)),
+              label: Text(
+                  '[${c.number}] ${c.isNote ? '${l.aiSeeNote} · ' : ''}${c.chapter}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis)),
     ]);
   }
 }

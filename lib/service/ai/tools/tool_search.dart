@@ -43,17 +43,13 @@ class ToolSearch {
   static const _aliases = {
     'calculator': '计算 算术 算一下 加减乘除 calculate arithmetic',
     'current_time': '现在几点 今天几号 当前时间 今天星期 日期 current date clock',
-    'mindmap_draw': '思维导图 脑图 概念图 心智圖 思維導圖 mind map mindmap diagram',
-    'study_cards':
-        '闪卡 閃卡 复习卡 自测 测验 出题 选择题 考考 quiz quizzes flashcards flash cards',
     'create_book_note': '记笔记 写笔记 新建笔记 保存笔记 记下来 記筆記 take a note save a note',
     'book_content_search':
         '书中 原文 原话 书内 出处 引文 全文 检索 书里 原句 引用 書中 passage quote excerpts',
     'bookshelf_lookup': '书架 藏书 书库 找书 書架 bookshelf library shelf',
     'bookshelf_organize': '整理书架 分组 分类 归类 整理書架 organize group rearrange',
     'notes_search':
-        '笔记 划线 画线 标注 摘录 批注 筆記 劃線 notes highlight highlighted highlights annotations underline underlined',
-    'current_notes_digest': '本书笔记 整理笔记 汇总笔记 总结笔记 digest summarize notes',
+        '笔记 划线 画线 标注 摘录 批注 想法 讨论 筆記 劃線 討論 整理笔记 本书笔记 notes highlight highlighted highlights annotations underline underlined',
     'reading_history':
         '阅读时长 阅读统计 阅读记录 阅读历史 读了多久 阅读时间 读了多长 看了多久 閱讀紀錄 reading history statistics sessions',
     'current_reading_metadata': '书名 作者 阅读进度 读到哪 進度 author title progress',
@@ -62,11 +58,14 @@ class ToolSearch {
     'chapter_content_by_href': '指定章节 其他章节 上一章 下一章 specific chapter href',
     'tags_list': '标签 標籤 tags',
     'books_tags_list': '书籍标签 书的标签 tagged books',
-    'apply_book_tags': '打标签 加标签 添加标签 修改标签 删除标签 贴标签 tag edits',
   };
 
   // No semantic score or incidental word in a description can enable these.
   static final _explicit = {
+    'apply_book_tags': RegExp(
+      r'(?:打|加|新增|添加|改|修改|移除|删除|刪除|貼|贴|设置|設定).{0,8}[标標][签籤]|'
+      r'\b(?:tag|untag) (?:these |this |the |my )?books?\b|\b(?:apply|add|edit|remove|delete|change)\b.{0,30}\btags?\b',
+    ),
     'manage_chats': RegExp(
       r'(?:查找|搜索|搜[寻尋]|搜一下|[检檢]索|找出|找一下|找找|列出|查看|整理|管理|重命名|重新命名|改名|[归歸][档檔]|封存|恢[复復]|[标標][签籤]).{0,26}(?:[会會][话話]|[对對][话話]|聊天(?:[记記][录錄])?|[话話][题題])|'
       r'(?:[会會][话話]|[对對][话話]|聊天(?:[记記][录錄])?|[话話][题題]).{0,24}(?:改名|改[为為]|改成|重命名|[归歸][档檔]|封存|[标標][签籤]|有哪[些几幾])|'
@@ -114,7 +113,6 @@ class ToolSearch {
   );
   static final _direct = {
     'calculator': RegExp(r'\d\s*[+*/×÷^−-]\s*\d'),
-    'study_cards': RegExp(r'闪卡|閃卡|自测|出题|考考|\b(?:quiz|flash ?cards?)\b'),
     'current_time': RegExp(r'当前时间|现在时间|\b(?:date|time) (?:is it|today|now)\b'),
     'current_chapter_content':
         RegExp(r'这一章|這一章|\b(?:the current|this) chapter\b'),
@@ -187,7 +185,7 @@ class ToolSearch {
         // Quoted examples cannot grant web or conversation access.
         final web = id == 'web_search';
         final management = id == 'manage_chats';
-        final request = web || management
+        final request = web || management || id == 'apply_book_tags'
             ? query.replaceAll(_quotes, web ? '\n' : ' ')
             : query;
         final match = explicit.firstMatch(request);
@@ -217,6 +215,15 @@ class ToolSearch {
           .timeout(timeout, onTimeout: () => <String, double>{});
       for (final entry in semantic.entries) {
         scores[entry.key] = (scores[entry.key] ?? 0) + entry.value;
+      }
+    }
+    // Keep the independent permissions. A catalog lookup does not need
+    // book assignments, and a book lookup doesn't need the whole catalog.
+    if (RegExp(r'[标標][签籤]|\btags?\b|\btagged\b').hasMatch(query)) {
+      final books = RegExp(r'[书書]|\bbooks?\b|\btagged\b').hasMatch(query);
+      if (!books ||
+          !RegExp(r'(?:所有|全部)[标標][签籤]|\ball tags\b').hasMatch(query)) {
+        scores.remove(books ? 'tags_list' : 'books_tags_list');
       }
     }
     final ids = scores.keys.toList()

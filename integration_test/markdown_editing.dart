@@ -1,0 +1,268 @@
+import 'dart:typed_data';
+
+import 'package:anx_reader/dao/book_note.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/main.dart';
+import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/providers/ai_chat.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/chat_citation.dart';
+import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
+import 'package:anx_reader/widgets/ai/interactive_reply.dart';
+import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
+import 'package:anx_reader/widgets/markdown/markdown_input.dart';
+import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:langchain_core/chat_models.dart';
+
+// Keep the normal chat composer, message stream and bubbles. No network or
+// conversation history is needed for these input and rendering assertions.
+class _LocalProviders extends AiProviders {
+  @override
+  List<AiProvider> build() => const [
+        AiProvider(
+            id: 'fixture',
+            title: 'Local',
+            url: 'https://reader.invalid',
+            protocol: AiProtocol.openai,
+            apiKeys: [AiApiKey(id: 'test', key: 'test-only')],
+            model: 'fixture')
+      ];
+}
+
+class _LocalChat extends AiChat {
+  final sent = <String>[];
+
+  @override
+  Stream<List<ChatMessage>> sendMessageStream(
+    String message,
+    WidgetRef widgetRef,
+    bool isRegenerate, {
+    required AiScenario scenario,
+    required AiRoute route,
+    bool allowCompaction = false,
+    Book? memoryBook,
+    Set<String> selectedMemories = const {},
+    Uint8List? imageBytes,
+    int? bookId,
+    String? bookTitle,
+  }) async* {
+    sent.add(message);
+    yield [ChatMessage.humanText(message), ChatMessage.ai('**Confirmed**')];
+  }
+}
+
+Widget _app(Widget body, {_LocalChat? chat}) => ProviderScope(
+      overrides: [
+        if (chat != null) aiChatProvider.overrideWith(() => chat),
+        aiProvidersProvider.overrideWith(_LocalProviders.new),
+      ],
+      child: MaterialApp(
+        navigatorKey: navigatorKey,
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: body,
+      ),
+    );
+
+Future<void> _waitFor(
+    WidgetTester tester, bool Function() ready, String description) async {
+  for (var i = 0; i < 100; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+    if (ready()) return;
+  }
+  fail('Timed out waiting for $description');
+}
+
+Future<void> _capture(WidgetTester tester, String name) async {
+  await tester.pumpAndSettle();
+  debugPrint('ANX_MARKDOWN_SNAPSHOT $name');
+  await tester.pump(const Duration(seconds: 1));
+}
+
+double _headingSize(WidgetTester tester, String label) {
+  final span = tester
+      .state<EditableTextState>(find.byType(EditableText))
+      .buildTextSpan();
+  expect(span.toPlainText(), label);
+  final style = span.children!.cast<TextSpan>().single.style!;
+  expect(style.fontWeight, FontWeight.bold);
+  return style.fontSize!;
+}
+
+void registerMarkdownTest(Book Function() testBook) {
+  for (final chatMode in [true, false]) {
+    final entry = chatMode ? 'chat' : 'thought';
+    testWidgets('Android Markdown in $entry', (tester) async {
+      final book = testBook();
+      final field = find.byType(TextField);
+      for (final mode in ['formatted', 'source', 'edited']) {
+        final chat = _LocalChat();
+        final anchor = 'markdown-test-$mode';
+        final quote = AiReadingQuoteContext(
+            bookId: book.id,
+            bookTitle: book.title,
+            chapterTitle: 'Page 1',
+            selectedText: 'Sample paragraph',
+            cfi: anchor);
+        await tester.pumpWidget(_app(
+            chatMode
+                ? const AiChatStream()
+                : Scaffold(body: ThoughtSheet(book: book, quote: quote)),
+            chat: chatMode ? chat : null));
+        await _waitFor(
+            tester, () => field.evaluate().isNotEmpty, '$entry input');
+        await _waitFor(
+            tester,
+            () => find.byType(CircularProgressIndicator).evaluate().isEmpty,
+            'loaded $entry');
+        if (chatMode) {
+          chat.selectSessionRoute(
+              AiRoute(providerId: 'fixture', model: 'fixture'));
+          await tester.pump();
+        }
+        await tester.tap(field);
+        await tester.pumpAndSettle();
+        final input = tester.widget<TextField>(field).controller!
+            as MarkdownInputController;
+        final editable = tester.widget<EditableText>(find.byType(EditableText));
+        expect(editable.focusNode.hasFocus, isTrue);
+        // android_smoke_test.sh sends three separate Android key events.
+        debugPrint('ANX_MARKDOWN_TYPE');
+        await _waitFor(tester, () => input.text == '# A', 'Android keys # A');
+        final h1 = _headingSize(tester, 'A');
+        expect(find.byType(MarkdownSourceButton), findsOneWidget);
+        expect(find.byIcon(Icons.preview_outlined), findsNothing);
+        if (mode != 'formatted') {
+          await tester.tap(find.byType(MarkdownSourceButton));
+          await tester.pump();
+          expect(input.value.text, '# A');
+          expect(editable.focusNode.hasFocus, isTrue);
+        }
+        if (mode == 'edited') {
+          await tester.enterText(field, '## B');
+          await tester.pump();
+          await tester.tap(find.byType(MarkdownSourceButton));
+          await tester.pump();
+          expect(_headingSize(tester, 'B'), lessThan(h1));
+          expect(editable.focusNode.hasFocus, isTrue);
+          await tester.enterText(field, 'C');
+          await tester.pump();
+        }
+        final raw = mode == 'edited' ? '## C' : '# A';
+        final shown = mode == 'edited' ? 'C' : 'A';
+        expect(input.text, raw);
+        expect(input.value.text, mode == 'source' ? raw : shown);
+        if (mode != 'edited') await _capture(tester, '$entry-$mode');
+        expect(editable.focusNode.hasFocus, isTrue);
+        if (chatMode && mode == 'source') {
+          expect(editable.textInputAction, TextInputAction.send);
+          await tester.testTextInput.receiveAction(TextInputAction.send);
+        } else {
+          await tester.tap(
+              chatMode ? find.byIcon(Icons.send) : find.byType(FilledButton));
+        }
+        final published =
+            find.byWidgetPredicate((w) => w is StyledMarkdown && w.data == raw);
+        await _waitFor(tester, () => published.evaluate().isNotEmpty,
+            '$entry $mode submission');
+        await tester.pumpAndSettle();
+        final rendered = tester
+            .widgetList<RichText>(
+              find.descendant(of: published, matching: find.byType(RichText)),
+            )
+            .map((rich) =>
+                rich.text.toPlainText(includePlaceholders: false).trim())
+            .toList();
+        expect(rendered, contains(shown));
+        expect(input.text, isEmpty);
+        if (chatMode) {
+          expect(chat.sent, [raw]);
+          expect(find.text('Confirmed', findRichText: true), findsWidgets);
+        }
+        await _capture(tester, '$entry-$mode-sent');
+        await tester.pumpWidget(const SizedBox.shrink());
+        if (!chatMode) {
+          final saved = (await bookNoteDao.selectBookNotesByBookId(book.id,
+                  includeThoughts: true, anchors: {anchor}))
+              .single;
+          expect(saved.readerNote, raw);
+          if (mode != 'edited') {
+            // Replay a saved @AI response locally, without sending the passage.
+            final reply = await bookNoteDao.addThought(
+                bookId: book.id,
+                cfi: anchor,
+                content: quote.selectedText!,
+                chapter: quote.chapterTitle!,
+                text: '**Confirmed**',
+                ai: true,
+                replyTo: saved.thoughtId,
+                expectedParent: saved);
+            await tester.pumpWidget(
+                _app(Scaffold(body: ThoughtSheet(book: book, quote: quote))));
+            final response = find.text('Confirmed', findRichText: true);
+            await _waitFor(tester, () => response.evaluate().isNotEmpty,
+                'reopened AI reply');
+            final branch =
+                find.byKey(ValueKey('thought-branch-${saved.thoughtId}'));
+            await tester.tap(branch);
+            await tester.pumpAndSettle();
+            expect(response, findsNothing);
+            await tester.tap(branch);
+            await tester.pumpAndSettle();
+            expect(response, findsOneWidget);
+            await tester.pumpWidget(const SizedBox.shrink());
+            await bookNoteDao.changeThought(reply, null);
+          }
+          await bookNoteDao.changeThought(saved, null);
+        }
+      }
+      debugPrint(
+          'Android Markdown: PASS $entry formatted, source and edited headings');
+    });
+  }
+
+  testWidgets('Android interactive reply selection and flashcard',
+      (tester) async {
+    final chat = _LocalChat();
+    await tester.pumpWidget(_app(const AiChatStream(), chat: chat));
+    await tester.pumpAndSettle();
+    chat.selectSessionRoute(AiRoute(providerId: 'fixture', model: 'fixture'));
+    chat.restore([
+      ChatMessage.humanText('Compare and quiz me'),
+      ChatMessage.ai(
+          '```pick\n- First\n- Second\n```\n```cards\n- Question => Answer\n- Next => Another\n```'),
+    ]);
+    await tester.pumpAndSettle();
+    final l = L10n.of(tester.element(find.byType(InteractiveReply).first));
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.byType(Checkbox).first);
+    expect(find.byType(InputChip), findsNothing);
+    await tap(find.text(l.aiReplyPick));
+    expect(find.byType(InputChip), findsOneWidget);
+    expect(find.text('Answer'), findsNothing);
+    await tap(find.text(l.aiStudyCardsShowAnswer));
+    expect(find.text('Answer'), findsOneWidget);
+    await _capture(tester, 'interactive');
+    await tap(find.text(l.aiStudyCardsMastered));
+    expect(find.text('Next'), findsOneWidget);
+    expect(chat.sent, isEmpty);
+    await tap(find.byIcon(Icons.send));
+    expect(ChatCitation.parse(chat.sent.single).single.text, 'First');
+    await tester.pumpWidget(const SizedBox.shrink());
+    debugPrint(
+        'Android interactive reply: PASS local selection, flip and mastery');
+  });
+}

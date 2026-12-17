@@ -102,7 +102,8 @@ void main() {
     await sync('b');
     expect(b.getString('aiRoute_translate'), route);
     expect(b.getString('aiEffort_translate'), 'low');
-    expect(b.getString('aiEffort_summary'), 'medium');
+    expect(b.containsKey('aiEffort_summary'), isFalse);
+    expect(a.getString('aiEffort_summary'), 'medium');
     expect(b.getString('aiEffort_book'), 'high');
     expect(b.containsKey('aiEffort_embedding'), isFalse);
     expect(b.getString('readStyle'), '{"fontSize":18}');
@@ -125,6 +126,50 @@ void main() {
     expect(a.getString('aiRoute_translate'), '');
     expect(a.getString('aiEffort_translate'), '');
     expect(a.getString('aiEffort_book'), 'high');
+  });
+
+  test('an old device cannot revive retired tasks or redirect image consent',
+      () async {
+    const remoteRoute = '{"providerId":"old","model":"old-image"}';
+    const localRoute = '{"providerId":"local","model":"local-image"}';
+    final a = devices['a']!;
+    final b = devices['b']!;
+    await a.setString('aiRoute_ocr', remoteRoute);
+    await a.setString('aiEffort_ocr', 'high');
+    await a.setString('aiPrompt_ocr', 'Original OCR override');
+    await b.setString('aiRoute_vision', localRoute);
+    await b.setBool('localChatScene.vision', false);
+    await sync('a');
+    final snapshot = jsonDecode(server.payload('a'));
+    final entries = snapshot['entries'] as Map;
+    final retired = {
+      for (final name in ['summary', 'vision', 'mindmap', 'cards']) ...{
+        'aiRoute_$name': remoteRoute,
+        'aiEffort_$name': 'medium',
+      },
+      'aiPrompt_notesDigest': 'old',
+      'aiPrompt_mindmap': 'old',
+      'aiPrompt_studyCards': 'old',
+    };
+    for (final e in retired.entries) {
+      entries[e.key] = {
+        'hlc': entries['aiRoute_ocr']['hlc'],
+        'entry': {'type': 'string', 'value': e.value},
+      };
+    }
+    await server.writeBytesAtomic('anx/sync_v2/devices/a/settings.json',
+        utf8.encode(jsonEncode(snapshot)));
+    await sync('b');
+    expect(b.getString('aiRoute_vision'), localRoute);
+    expect(b.getBool('localChatScene.vision'), isFalse);
+    expect(b.getString('aiRoute_ocr'), remoteRoute);
+    expect(b.getString('aiEffort_ocr'), 'high');
+    expect(b.getString('aiPrompt_ocr'), 'Original OCR override');
+    final synced = jsonDecode(server.payload('b'))['entries'] as Map;
+    for (final key in retired.keys) {
+      if (key != 'aiRoute_vision') expect(b.containsKey(key), isFalse);
+      expect(synced.containsKey(key), isFalse);
+    }
   });
 
   test('credentials bootstrap only with both flags and stay deleted locally',

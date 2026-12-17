@@ -119,6 +119,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.more_horiz));
     await tester.pumpAndSettle();
+    expect(find.text('AI Digest'), findsNothing);
+    expect(find.byIcon(Icons.auto_awesome_outlined), findsNothing);
     await tester.tap(find.text('Export'));
     await tester.pumpAndSettle();
     for (final label in ['Copy', 'Markdown', 'TXT', 'CSV', 'JSON']) {
