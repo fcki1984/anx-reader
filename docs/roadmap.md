@@ -4,11 +4,14 @@
 
 | 阶段 | 重点 | 怎么验收 |
 | --- | --- | --- |
+| 2.0.1 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.1-356244d) | [验收记录](reading-2.0-release.md)包含三条升级路径、PDF 识别和漫画检查。继续跟进真机反馈 |
 | 2.0.0 正式版 | [已发布 Android 和 Windows 安装包](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.0-3ae0af1) | [验收记录](reading-2.0-release.md)包含两条覆盖升级路径和 WebDAV 并发上传修复。继续跟进实体设备上的跨端续读 |
 | 2.0.x | 在 Android 和 Windows 上修复书籍与漫画的缺陷，优化体验，完善阅读功能 | 同一本书或漫画能在两端稳定打开、阅读、退出和续读。断网重试后不丢进度和想法 |
 | 2.1.x | 增加并持续完善 Web 阅读端，保留 Android 和 Windows 两端 | 浏览器能独立阅读，刷新或重新打开能续读，并能与原有两端接续阅读 |
 
 ### 2.0.x · 书籍与漫画
+
+每轮从真机反馈开始，提出建议并开发。使用 GitHub Actions 构建 Android 与 Windows，运行 Android 模拟器验收。通过后复核提交、版本、签名与六个安装文件，直接发布正式补丁版，再收集真机反馈。验收失败时先修复再测，附件不全时只保留草稿。
 
 功能冻结只针对 2.0.0 候选阶段。后续 2.0.x 可以完善阅读功能。优先处理数据丢失、无法打开、进度错位和同步异常，再按实际试读反馈安排体验改进。
 
