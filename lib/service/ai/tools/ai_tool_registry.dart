@@ -15,6 +15,7 @@ import 'package:anx_reader/service/ai/tools/current_reading_metadata_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_time_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_notes_digest_tool.dart';
 import 'chapter_rule_tool.dart';
+import 'cleanup_rule_tool.dart';
 import 'companion_catalog_tool.dart';
 import 'personal_memory_tool.dart';
 import 'package:anx_reader/service/ai/tools/mindmap_tool.dart';
@@ -139,6 +140,7 @@ class AiToolRegistry {
     notesSearchToolDefinition,
     currentNotesDigestToolDefinition,
     chapterRuleToolDefinition,
+    cleanupRuleToolDefinition,
     companionCatalogToolDefinition,
     personalMemoryToolDefinition,
     readingHistoryToolDefinition,
@@ -184,6 +186,13 @@ class AiToolRegistry {
     final selected = _definitions
         .where((def) => enabled.contains(def.id))
         .where((def) => switch (def.id) {
+              'cleanup_rule' => context.isReading &&
+                  context.ref
+                      .read(currentReadingProvider)
+                      .book!
+                      .filePath
+                      .toLowerCase()
+                      .endsWith('.epub'),
               'chapter_rule' ||
               'create_book_note' ||
               'current_reading_metadata' ||

@@ -97,7 +97,8 @@ Stream<String> aiGenerateStream(
     providerId: provider.id,
     model: provider.model,
     apiKey: explicitProvider == null
-        ? AiKeyRotator.getNextKey(provider)!
+        ? AiKeyRotator.getNextKey(provider,
+            sessionId: useAgent ? sessionId : null)!
         : provider.currentApiKey!,
     url: provider.url,
     reasoningEffort: provider.reasoningEffort,

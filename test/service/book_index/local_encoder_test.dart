@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:anx_reader/service/book_index/local_model_settings.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/book_index/local_index.dart';
@@ -15,6 +17,8 @@ double dot(List<double> a, List<double> b) =>
 void main() {
   final root = Platform.environment['ANX_TEST_MODELS'];
   test('EPUB hybrid indexing resumes and reuses local vectors', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
     final dir = Directory.systemTemp.createTempSync('anx-offline-');
     final old = documentPath;
     documentPath = dir.path;
@@ -36,7 +40,7 @@ void main() {
       'package.opf':
           '<package><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>',
       'a.xhtml':
-          '<html><head><title>测试章节</title></head><body><p>${"植物通过光合作用吸收二氧化碳。" * 200}</p><p>${"气温下降时，液态水会凝固成冰。" * 24}</p></body></html>',
+          '<html><head><title>测试章节</title></head><body><p>${"植物通过光合作用吸收二氧化碳。" * 480}</p><p>${"气温下降时，液态水会凝固成冰。" * 24}</p></body></html>',
     }.entries) {
       archive.addFile(ArchiveFile.string(entry.key, entry.value));
     }
@@ -53,7 +57,17 @@ void main() {
     job.removeListener(pauseAfterBatch);
     final initial = await index.stats(key, model.key);
     expect(initial.done, 4);
-    expect(initial.total, greaterThan(initial.done));
+    await prefs.setInt(localBatchKey, 8);
+    void pauseAfterEight() {
+      if (job.done > initial.done && !job.paused) job.pause();
+    }
+
+    job.addListener(pauseAfterEight);
+    expect(await job.start(book, model), isFalse);
+    job.removeListener(pauseAfterEight);
+    expect(job.done, 12);
+    expect((await index.stats(key, model.key)).done, job.done);
+    expect(initial.total, greaterThan(job.done));
     expect(await job.start(book, model), isTrue);
     expect((await index.stats(key, model.key)).done, initial.total);
     expect((await job.search(book, model, '为什么冬天河面会冻住？')).first.text,

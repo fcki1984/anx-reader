@@ -308,6 +308,24 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
             onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
                 builder: (_) => const CloudIndexesPage())),
           ),
+          if (_hybrid) ...[
+            Text(l10n.embeddingBatchSize, style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            SegmentedButton<int>(
+              segments: [
+                for (final size in localBatchSizes)
+                  ButtonSegment(value: size, label: Text('$size')),
+              ],
+              selected: {localBatchSize(_prefs!)},
+              onSelectionChanged: (value) async {
+                await _prefs!.setInt(localBatchKey, value.single);
+                if (mounted) setState(() {});
+              },
+            ),
+            const SizedBox(height: 8),
+            Text(l10n.embeddingBatchHint, style: theme.textTheme.bodyMedium),
+            const SizedBox(height: 24),
+          ],
           Text(l10n.embeddingModels, style: theme.textTheme.titleMedium),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,

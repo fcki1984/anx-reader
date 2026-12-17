@@ -15,7 +15,6 @@ import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
-import 'package:anx_reader/service/book_index/book_memory.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
@@ -982,8 +981,19 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       final id = await _insertBookRow(dbA,
           title: 'Private title', filePath: 'file/private-path.epub',
           position: 'private-cfi', percentage: .21);
-      expect((await syncA()).success, isTrue);
+      final first = await syncA();
+      expect(first.success, isTrue);
+      // Old peers may still advertise chapter summaries alongside the library.
+      final root = 'anx/sync_v2/devices/${first.deviceId}';
+      final manifest = jsonDecode(utf8.decode(server.files['$root/manifest.json']!));
+      const key = '1234567890abcdef1234567890abcdef';
+      manifest['bookMemoryHashes'] = {key: 'legacy'};
+      server.files['$root/manifest.json'] = Uint8List.fromList(utf8.encode(jsonEncode(manifest)));
+      final oldFile = '$root/book_memory/$key.json';
+      final oldBytes = Uint8List.fromList(utf8.encode('{"saved":"text"}'));
+      server.files[oldFile] = oldBytes;
       final initial = await syncB();
+      expect(initial.success, isTrue);
       expect(initial.report.changes.single.update, SyncBookUpdate.added);
       expect((await syncA()).success, isTrue);
       expect((await syncB()).report.changes, isEmpty);
@@ -1019,6 +1029,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       expect(raw.toLowerCase(), isNot(contains('private')));
       expect(raw, isNot(contains('.epub')));
       expect((await syncB()).report.changes, isEmpty);
+      expect(server.files[oldFile], oldBytes);
+      expect(server.files.keys.where((path) => path.contains('/book_memory/')), [oldFile]);
       await dbA.delete('tb_notes');
       expect((await syncA()).success, isTrue);
       final deleted = await syncB();
@@ -1112,22 +1124,18 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       expect(await dbA.query('tb_books'), hasLength(1));
     });
 
-    test('Book memory and settings failures retry without reuploading state',
+    test('Settings failures retry without reuploading state',
         () async {
       final db = await _openTempAnxDb(p.join(tempRoot.path, 'app.db'));
       final meta = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'meta.db'));
-      final memory = BookMemory(dbPathOverride: p.join(tempRoot.path, 'mem.db'));
       addTearDown(db.close);
       addTearDown(meta.close);
-      addTearDown(memory.close);
       const key = '1234567890abcdef1234567890abcdef';
       await _insertBookRow(db,
           title: 'Book', filePath: 'file/book.epub', md5: key);
-      await memory.write(key, 'summary:1', 'Original');
       var persona = 'original';
       final engine = SyncV2Engine(
         metaStore: meta,
-        bookMemory: memory,
         readLocalPrefsBackup: () async => {
           'aiReadingPersona': {'type': 'string', 'value': persona},
         },
@@ -1138,7 +1146,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
             options: const SyncV2Options(
               enableCalibreBridge: false,
               computeMissingMd5: false,
-              syncBookMemory: true,
               syncGeneralSettings: true,
             ),
           );
@@ -1146,17 +1153,15 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       expect(first.success, isTrue);
       final root = 'anx/sync_v2/devices/${first.deviceId}';
       final initial = Map.of(server.etags);
-      await memory.write(key, 'summary:1', 'Changed');
       persona = 'changed';
-      server.failWrites.addAll({'/$key.json', '/settings.json'});
+      server.failWrites.add('/settings.json');
       final failed = await sync();
-      expect(failed.report.failedModules,
-          {SyncV2Module.bookMemory, SyncV2Module.settings});
+      expect(failed.report.failedModules, {SyncV2Module.settings});
       expect(server.etags, initial);
       server.failWrites.clear();
       expect((await sync()).success, isTrue);
       expect(server.etags['$root/state.json'], initial['$root/state.json']);
-      for (final name in ['manifest.json', 'settings.json', 'book_memory/$key.json']) {
+      for (final name in ['manifest.json', 'settings.json']) {
         expect(server.etags['$root/$name'], isNot(initial['$root/$name']));
       }
     });
@@ -1209,7 +1214,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       expect(partial.uploaded, isNot(contains(SyncV2Module.aiHistory)));
       expect(partial.failedModules, {SyncV2Module.aiHistory});
       expect(partial.modules[SyncV2Module.settings], SyncV2Status.completed);
-      expect(partial.modules[SyncV2Module.bookMemory], SyncV2Status.disabled);
       expect(partial.modules[SyncV2Module.files], SyncV2Status.skipped);
       expect(tracker.isAiHistoryDirty, isTrue);
       expect(tracker.isSettingsDirty, isFalse);

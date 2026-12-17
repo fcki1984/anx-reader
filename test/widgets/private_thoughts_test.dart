@@ -165,12 +165,22 @@ void main() {
           lessThanOrEqualTo(budget));
       expect(jsonDecode(messages.last.contentAsString), {'target': '1-2'});
       return messages
-          .skip(1)
-          .take(messages.length - 2)
+          .take(messages.length - 1)
           .map((m) => jsonDecode(m.contentAsString))
           .toList();
     }
 
+    final latest = thoughtDiscussion(
+        title: 'Mock Book',
+        target: target,
+        posts: [first, second, ai, target],
+        inputTokens: 8000);
+    final earlier = thoughtDiscussion(
+        title: 'Mock Book', target: first, posts: [first], inputTokens: 8000);
+    expect(latest.take(earlier.length).map((m) => m.contentAsString),
+        earlier.map((m) => m.contentAsString));
+    expect(jsonDecode(latest.last.contentAsString)['text'], '@AI Check this');
+    expect(jsonDecode(latest.last.contentAsString)['replyTo'], '1-1');
     final full = prompt(8000);
     expect(full.first,
         {'book': 'Mock Book', 'chapter': 'A', 'selection': 'An idea'});

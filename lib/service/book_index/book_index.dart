@@ -200,8 +200,9 @@ class BookIndex {
           scope: scope,
           locator: locator));
 
-  Future<List<BookPassage>> pending(String key, String model) =>
-      _withStore((store) => store.missingVectors(key, model, limit: 4));
+  Future<List<BookPassage>> pending(String key, String model,
+          {int limit = 4}) =>
+      _withStore((store) => store.missingVectors(key, model, limit: limit));
 
   Future<void> cacheVectors(String key, String model, List<BookPassage> batch,
           List<List<double>> vectors) =>

@@ -46,6 +46,7 @@ import 'epub_page_curl.dart';
 import 'selection_panes.dart';
 import 'provider_settings.dart';
 import 'statistics_settings.dart';
+import 'tts_playback.dart';
 
 /// Builds a valid 3-page PDF 1.4 binary with exact xref offsets:
 /// - Page 1: text layer with wide horizontal margins (tests search & auto-crop)
@@ -516,4 +517,7 @@ void main() {
   registerProviderSettingsTest();
   registerStatisticsSettingsTest(() => testBook.id);
   registerComicSmoke();
+  if (const bool.fromEnvironment('TEST_TTS_BACKGROUND')) {
+    registerTtsPlaybackTest();
+  }
 }

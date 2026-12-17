@@ -15,6 +15,36 @@ import 'package:flutter/material.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
 import 'package:pdfrx/pdfrx.dart';
 
+Future<String?> requestPdfPassword(BuildContext context) {
+  var input = '';
+  return showDialog<String>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => AlertDialog(
+      title: Text(L10n.of(ctx).pdfEnterPasswordTitle),
+      content: TextField(
+        onChanged: (value) => input = value,
+        autofocus: true,
+        obscureText: true,
+        decoration: InputDecoration(
+          hintText: L10n.of(ctx).pdfPasswordHint,
+        ),
+        onSubmitted: (v) => Navigator.pop(ctx, v),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, null),
+          child: Text(L10n.of(ctx).commonCancel),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, input),
+          child: Text(L10n.of(ctx).commonOk),
+        ),
+      ],
+    ),
+  );
+}
+
 /// Subtle bottom reading status strip shown when the main chrome is hidden.
 class PdfBottomPageIndicator extends StatelessWidget {
   const PdfBottomPageIndicator({

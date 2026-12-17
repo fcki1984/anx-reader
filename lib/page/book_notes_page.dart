@@ -41,6 +41,8 @@ class BookNotesPage extends ConsumerStatefulWidget {
 class _BookNotesPageState extends ConsumerState<BookNotesPage> {
   Future<void> handleExportNotes(BuildContext context, Book book,
       {List<BookNote>? notes}) async {
+    final posts = notes?.where((n) => n.isThought).toList() ?? [];
+    final omitted = <BookNote>{};
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -54,6 +56,9 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                 final asyncState = ref.watch(bookNotesControllerProvider(book));
                 return asyncState.when(
                   data: (state) {
+                    final l = L10n.of(context);
+                    final included =
+                        notes?.where((n) => !omitted.contains(n)).toList();
                     final bool allowMerge =
                         state.exportSortMode.field == NotesSortField.cfi;
                     return SingleChildScrollView(
@@ -73,6 +78,40 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                               Prefs().notesExportMergeChapters = value;
                             },
                           ),
+                          if (posts.length > 1)
+                            ExpansionTile(
+                              tilePadding: EdgeInsets.zero,
+                              title: Text(
+                                  '${l.notesExportPosts}  ${posts.length - omitted.length} / ${posts.length}'),
+                              children: [
+                                for (final post in posts)
+                                  CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    value: !omitted.contains(post),
+                                    title:
+                                        Text(post.readerNote ?? post.content),
+                                    subtitle: Text([
+                                      if (post.chapter.isNotEmpty) post.chapter,
+                                      post.isAiThought
+                                          ? l.thoughtAI
+                                          : l.notesExportReader,
+                                      if (!post.isAiThought &&
+                                          post.replyTo != null)
+                                        l.thoughtReply,
+                                    ].join(' · ')),
+                                    onChanged: included?.length == 1 &&
+                                            !omitted.contains(post)
+                                        ? null
+                                        : (checked) => setModalState(() {
+                                              if (checked == true) {
+                                                omitted.remove(post);
+                                              } else {
+                                                omitted.add(post);
+                                              }
+                                            }),
+                                  ),
+                              ],
+                            ),
                           const SizedBox(height: 20),
                           Wrap(
                             alignment: WrapAlignment.spaceEvenly,
@@ -82,7 +121,7 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                                 context,
                                 ref,
                                 book,
-                                notes,
+                                included,
                                 ExportType.copy,
                                 mergeChapters: allowMerge && mergeChapters,
                                 icon: const Icon(Icons.copy),
@@ -92,7 +131,7 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                                 context,
                                 ref,
                                 book,
-                                notes,
+                                included,
                                 ExportType.md,
                                 mergeChapters: allowMerge && mergeChapters,
                                 icon: const Icon(IonIcons.logo_markdown),
@@ -102,7 +141,7 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                                 context,
                                 ref,
                                 book,
-                                notes,
+                                included,
                                 ExportType.txt,
                                 mergeChapters: allowMerge && mergeChapters,
                                 icon: const Icon(Icons.text_snippet),
@@ -112,7 +151,7 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                                 context,
                                 ref,
                                 book,
-                                notes,
+                                included,
                                 ExportType.csv,
                                 mergeChapters: false,
                                 icon: const Icon(Icons.table_chart),
@@ -122,7 +161,7 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                                 context,
                                 ref,
                                 book,
-                                notes,
+                                included,
                                 ExportType.json,
                                 mergeChapters: false,
                                 icon: const Icon(Icons.data_object),
@@ -372,7 +411,7 @@ class _BookNotesPageState extends ConsumerState<BookNotesPage> {
                 onTap: () {
                   final prompt =
                       '${generatePromptNotesDigest().buildString()}\n\n$block';
-                  launchDigestChat(prompt, AiScenario.summary);
+                  launchDigestChat(prompt, AiScenario.notesDigest);
                 },
               ),
               ListTile(

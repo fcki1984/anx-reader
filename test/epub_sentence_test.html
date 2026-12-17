@@ -454,6 +454,33 @@ async function parallel(view, doc, mixed, original, second, resolve) {
   await until(() => marker()?.textContent === '2', 'last selection stays on its page')
   check(!view.thoughtAnchors(last).includes(cfi), 'separate selections across pages')
   view.setThoughtCounts({}, '想法')
+  // One utterance crosses several spreads and inline nodes. Prefetching must
+  // not turn a page, and the next utterance must begin exactly at the break.
+  long.innerHTML = '开头' + '<em>' + '随声翻页😀'.repeat(240) + '</em>' +
+    '<sup><a href="#n">1</a></sup>' + '后半段'.repeat(120) + '。下一句。'
+  await wait(300)
+  await view.renderer.scrollToAnchor(long)
+  view.initTTS()
+  const tts = view.tts
+  const utterances = tts.collectDetails(60, { includeCurrent: true })
+  const expected = long.textContent.replace('1', '').slice(0, -4)
+  const following = utterances.findIndex(s => s.text === '下一句。')
+  check(following >= 2, 'cross-page sentence is split')
+  const parts = utterances.slice(0, following)
+  check(parts.map(s => s.text).join('') === expected, 'no dropped or repeated text across pages')
+  const firstPage = view.renderer.page
+  for (const [i, part] of parts.entries()) {
+    const range = view.resolveCFI(part.cfi).anchor(longDoc)
+    const pages = Array.from(range.getClientRects()).filter(r => r.width && r.height)
+      .map(r => view.renderer.pageForRect(r))
+    check(pages.every(p => p === pages[0]), 'one spread per utterance')
+    check((i ? tts.next(true) : tts.start()) === part.text, 'play the prefetched text')
+    check(view.renderer.page === firstPage + i, 'turn exactly when the next part starts')
+    check(tts.prepare() === utterances[i + 1].text && view.renderer.page === firstPage + i,
+      'preparing the next part does not move the page')
+    check(tts.from(range) === part.text, 'start on the current page at a shared boundary')
+  }
+  check(tts.next(true) === '下一句。', 'continue after the split sentence')
   await view.goTo(1)
   check(view.setReadingFocus(true) && passage() === '第1行。', 'first paragraph of the next chapter')
   await view.prev()

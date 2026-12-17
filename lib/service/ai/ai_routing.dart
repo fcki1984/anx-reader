@@ -7,13 +7,16 @@ import 'package:anx_reader/models/ai_provider.dart';
 enum AiScenario {
   chat,
   inline,
-  summary,
+  notesDigest,
   translate,
   ocr,
   vision,
   mindmap,
   cards,
-  title
+  title;
+
+  // Keep the model and effort previously selected for organizing book notes.
+  String get preferenceName => this == notesDigest ? 'summary' : name;
 }
 
 class AiRoute {
@@ -34,11 +37,11 @@ class AiRoute {
   int get hashCode => Object.hash(providerId, model);
 }
 
-String _key(AiScenario scenario) => 'aiRoute_${scenario.name}';
+String _key(AiScenario scenario) => 'aiRoute_${scenario.preferenceName}';
 
 // Store independently of the model so a scene can inherit the default model
 // and still request a different effort. Empty resets are synced to other devices.
-String _effortKey(AiScenario scenario) => 'aiEffort_${scenario.name}';
+String _effortKey(AiScenario scenario) => 'aiEffort_${scenario.preferenceName}';
 
 AiReasoningEffort? getScenarioEffort(AiScenario scenario) {
   final raw = Prefs().prefs.get(_effortKey(scenario));

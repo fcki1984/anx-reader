@@ -5,6 +5,14 @@ import 'model_install.dart';
 const localSemanticKey = 'embeddingLocalHybrid';
 const localModelKey = 'embeddingLocalModel';
 
+const localBatchKey = 'embeddingLocalBatchSize';
+const localBatchSizes = [2, 4, 8, 16];
+
+int localBatchSize(SharedPreferences? prefs) {
+  final size = prefs?.get(localBatchKey);
+  return size is int && localBatchSizes.contains(size) ? size : 4;
+}
+
 Iterable<LocalModel> preferredModels(SharedPreferences prefs) {
   final key = prefs.getString(localModelKey);
   return LocalModel.values.where((m) => m.key == key).followedBy(

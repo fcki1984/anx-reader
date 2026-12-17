@@ -12,6 +12,8 @@ import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
+import 'package:anx_reader/service/translate/index.dart'
+    show getTranslateService;
 import 'package:crypto/crypto.dart';
 import 'package:langchain_core/chat_models.dart';
 
@@ -56,7 +58,6 @@ class SyncOptionalModules {
     'ttsRate',
     'ttsPitch',
     'ttsVolume',
-    'maxAiCacheCount',
   };
 
   /// Sensitive AI/translation provider credential prefixes (ONLY included when
@@ -730,6 +731,11 @@ class SyncOptionalModules {
 
     // Merge ONLY keys belonging to the groups THIS device opted into!
     final toApplyLocally = <String, dynamic>{};
+    // A missing config can mean either a new device or a local deletion.
+    // Other devices keep their own credentials and service choices.
+    final removedTranslations = readLocalPrefsBackup == null
+        ? Prefs().removedTranslationServices
+        : const <String>{};
     // Provider settings were reconciled by ID above. Whole-list last-write-
     // wins would discard unrelated providers on the receiving device.
     final hasLocalAi = rawEntries.containsKey('aiProviders') || hasLegacy;
@@ -742,8 +748,11 @@ class SyncOptionalModules {
             (_legacyAiKey(key) && (hasLocalAi || hasModernRemote))) {
           continue;
         }
-        if (key.startsWith('translateServiceConfig_') &&
-            rawEntries.containsKey(key)) {
+        const translationPrefix = 'translateServiceConfig_';
+        if (key.startsWith(translationPrefix) &&
+            (rawEntries.containsKey(key) ||
+                removedTranslations
+                    .contains(key.substring(translationPrefix.length)))) {
           continue;
         }
         if (!_isKeySelectedForSync(
@@ -761,6 +770,13 @@ class SyncOptionalModules {
         clock.observe(incHlc);
         final incVal = valMap['entry'];
         if (!_validSetting(key, incVal)) continue;
+        if ((key == 'translateService' || key == 'fullTextTranslateService') &&
+            incVal is Map &&
+            incVal['value'] is String &&
+            removedTranslations
+                .contains(getTranslateService(incVal['value']).name)) {
+          continue;
+        }
         final cur = merged[key];
         if (cur == null || incHlc > cur.hlc) {
           merged[key] = _SettingHlcEntry(value: incVal, hlc: incHlc);
@@ -843,7 +859,8 @@ class SyncOptionalModules {
       return entry['type'] == 'string' &&
           // Older clients still use the per-book question effort setting.
           (key == 'aiEffort_book' ||
-              AiScenario.values.any((s) => key == 'aiEffort_${s.name}')) &&
+              AiScenario.values
+                  .any((s) => key == 'aiEffort_${s.preferenceName}')) &&
           (value == '' || AiReasoningEffort.values.any((e) => e.code == value));
     }
     if (key.startsWith('aiRoute_')) {

@@ -214,6 +214,33 @@ void main() {
         store.search(key, 'train', vector: [0, 0], model: model), hasLength(2));
   });
 
+  test('chat uses lexical evidence to break close semantic ties only', () {
+    store.replace(key, [
+      _passage('The ferry returned at dawn.'),
+      _passage('The boat crossed the river.'),
+      _passage('A launch arrived at the pier.'),
+      _passage('The ferry to UK ports.'),
+    ]);
+    store.saveVectors(key, model, store.missingVectors(key, model), [
+      [1, 0.12], // Close enough for the single word "ferry" to help.
+      [1, 0], // Closest match, even with no shared words.
+      [1, 0.10],
+      [1, 0.25], // Both "ferry" and "UK", but noticeably less similar.
+    ]);
+    final hits = store.search(key, 'UK ferry',
+        model: model, vector: [1, 0], preferSemantic: true);
+    expect(hits.map((p) => p.text), [
+      'The boat crossed the river.',
+      'The ferry returned at dawn.',
+      'A launch arrived at the pier.',
+      'The ferry to UK ports.',
+    ]);
+    final crossLanguage = store.search(key, '渡船什么时候抵达？',
+        model: model, vector: [1, 0], preferSemantic: true);
+    expect(crossLanguage.map((p) => p.id),
+        store.semantic(key, model, [1, 0], 4).map((p) => p.id));
+  });
+
   test('ignores stale embeddings and rolls back a malformed batch', () {
     store.replace(key, [_passage('one'), _passage('two')]);
     final original = store.missingVectors(key, model);

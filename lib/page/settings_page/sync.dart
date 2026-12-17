@@ -195,16 +195,6 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                   MaterialPageRoute<void>(
                       builder: (_) => const CloudIndexesPage())),
             ),
-            if (Prefs().syncBookMemory)
-              SettingsTile.switchTile(
-                title: Text(L10n.of(context).syncV2BookMemoryTitle),
-                description: Text(L10n.of(context).syncV2BookMemorySubtitle),
-                leading: const Icon(Icons.menu_book_outlined),
-                initialValue: true,
-                onToggle: (value) => setState(() {
-                  Prefs().syncBookMemory = value;
-                }),
-              ),
             SettingsTile.switchTile(
               title: Text(L10n.of(context).syncV2GeneralSettingsTitle),
               description: Text(L10n.of(context).syncV2GeneralSettingsSubtitle),

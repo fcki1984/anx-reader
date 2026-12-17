@@ -1173,6 +1173,12 @@ export class Paginator extends HTMLElement {
         ? ({ top, bottom }) => ({ left: top, right: bottom })
         : f => f
   }
+  // Use the same logical axis and spread width as scrollToAnchor. Two
+  // columns visible together belong to one narration page.
+  pageForRect(rect) {
+    if (this.scrolled || !this.size) return null
+    return Math.floor(this.#getRectMapper()(rect).left / this.size)
+  }
   async #scrollToRect(rect, reason) {
     if (this.scrolled) {
       const offset = this.#getRectMapper()(rect).left - this.#margin

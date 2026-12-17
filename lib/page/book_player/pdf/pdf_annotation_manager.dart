@@ -531,16 +531,19 @@ class PdfAnnotationManager extends ChangeNotifier {
         pageTexts.add(pt);
       }
 
-      if (matchedNote != null) {
+      final expected = expectedContent ?? matchedNote?.content;
+      if (expected != null) {
         final verifiedStatus = verifyCrossPageText(
           pageFullTexts: pageTexts.map((t) => t.fullText).toList(),
           startOffset: anchor.startOffset,
           endOffset: anchor.endOffset,
-          expectedContent: matchedNote.content,
+          expectedContent: expected,
         );
-        _crossPageStatusByCfi[matchedNote.cfi] = verifiedStatus;
-        for (int p = anchor.startPage; p <= anchor.endPage; p++) {
-          _resolvedByPage.remove(p);
+        if (matchedNote != null && expectedContent == null) {
+          _crossPageStatusByCfi[matchedNote.cfi] = verifiedStatus;
+          for (int p = anchor.startPage; p <= anchor.endPage; p++) {
+            _resolvedByPage.remove(p);
+          }
         }
         if (verifiedStatus != PdfAnnotationResolveStatus.exact) {
           return PdfAnnotationResolution(

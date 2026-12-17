@@ -221,7 +221,7 @@ void main() {
     final migrated = loadAiProviders().single;
     expect(migrated.currentApiKey, 'old');
     expect(migrated.model, 'custom');
-    expect(getScenarioEffort(AiScenario.summary), AiReasoningEffort.medium);
+    expect(getScenarioEffort(AiScenario.notesDigest), AiReasoningEffort.medium);
     Prefs().saveAiProviders([]);
     expect(loadAiProviders(), isEmpty);
   });
@@ -244,12 +244,12 @@ void main() {
     Prefs().selectedAiService = 'one';
     const route = AiRoute(providerId: 'two', model: 'alias');
     await setAiRoute(AiScenario.translate, route);
-    await setScenarioEffort(AiScenario.summary, AiReasoningEffort.auto);
+    await setScenarioEffort(AiScenario.notesDigest, AiReasoningEffort.auto);
     await setScenarioEffort(AiScenario.inline, AiReasoningEffort.medium);
     final providers = loadAiProviders();
     expect(getScenarioEffort(AiScenario.chat), AiReasoningEffort.high);
     expect(getScenarioEffort(AiScenario.translate), AiReasoningEffort.low);
-    expect(getScenarioEffort(AiScenario.summary), AiReasoningEffort.auto);
+    expect(getScenarioEffort(AiScenario.notesDigest), AiReasoningEffort.auto);
     expect(getScenarioEffort(AiScenario.inline), AiReasoningEffort.medium);
     expect(Prefs().prefs.containsKey('aiEffort_embedding'), isFalse);
     expect(getScenarioEffort(AiScenario.title), isNull);

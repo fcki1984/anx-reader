@@ -10,6 +10,7 @@ import 'package:anx_reader/service/translate/ai.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_ocr_service.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/ai_key_rotator.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/service/ai/responses_chat_model.dart';
@@ -48,6 +49,27 @@ class _Runner extends CancelableLangchainRunner {
 }
 
 void main() {
+  test(
+      'sessions rotate across enabled keys and never reuse a removed credential',
+      () {
+    const keys = [
+      AiApiKey(id: '1', key: 'first'),
+      AiApiKey(id: '2', key: 'second')
+    ];
+    final provider = _provider.copyWith(id: 'session-key-test', apiKeys: keys);
+    expect(AiKeyRotator.getNextKey(provider, sessionId: 'a'), 'first');
+    expect(AiKeyRotator.getNextKey(provider, sessionId: 'b'), 'second');
+    expect(AiKeyRotator.getNextKey(provider, sessionId: 'b'), 'second');
+    expect(AiKeyRotator.getNextKey(provider, sessionId: 'a'), 'first');
+    expect(
+        AiKeyRotator.getNextKey(provider.copyWith(apiKeys: [keys.last]),
+            sessionId: 'a'),
+        'second');
+    expect(
+        AiKeyRotator.getNextKey(provider.copyWith(apiKeys: []), sessionId: 'a'),
+        isNull);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   late ProviderContainer container;
   late SharedPreferences store;
@@ -61,6 +83,16 @@ void main() {
     addTearDown(container.dispose);
     Prefs().saveAiProviders([_provider]);
     Prefs().selectedAiService = _provider.id;
+  });
+
+  test('organizing notes keeps its existing model and reasoning effort',
+      () async {
+    await store.setString(
+        'aiRoute_summary', jsonEncode(_route('fast').toJson()));
+    await store.setString('aiEffort_summary', 'low');
+    final provider = resolveAiProvider([_provider], AiScenario.notesDigest);
+    expect(provider?.model, 'fast');
+    expect(provider?.reasoningEffort, AiReasoningEffort.low);
   });
 
   for (final protocol in [AiProtocol.responses, AiProtocol.openai]) {
@@ -96,7 +128,7 @@ void main() {
       await store.setString('aiPrompt_translate', 'Translate {text}');
       await store.setString('aiPrompt_fullTextTranslate', 'Translate {text}');
       await setScenarioEffort(AiScenario.translate, AiReasoningEffort.low);
-      await setScenarioEffort(AiScenario.summary, AiReasoningEffort.high);
+      await setScenarioEffort(AiScenario.notesDigest, AiReasoningEffort.high);
       for (final full in [false, true]) {
         final response = await AiTranslateProvider()
             .translateStream(
@@ -105,7 +137,8 @@ void main() {
             .last;
         expect(response, 'ok');
       }
-      await aiGenerateStream(input, scenario: AiScenario.summary).drain<void>();
+      await aiGenerateStream(input, scenario: AiScenario.notesDigest)
+          .drain<void>();
       await setScenarioEffort(AiScenario.translate, AiReasoningEffort.auto);
       await aiGenerateStream(input,
               scenario: AiScenario.translate, route: _route('default'))
@@ -255,12 +288,13 @@ void main() {
     ]);
     Prefs().aiCustomSystemPrompt = 'reader-preference';
     await setAiRoute(AiScenario.ocr, _route('image'));
-    await setAiRoute(AiScenario.summary, _route('image'));
+    await setAiRoute(AiScenario.notesDigest, _route('image'));
     expect(
         await AiOcrService.recognizeImageStream(Uint8List.fromList([1, 2, 3]))
             .last,
         'ok');
-    await aiGenerateStream(input, scenario: AiScenario.summary).drain<void>();
+    await aiGenerateStream(input, scenario: AiScenario.notesDigest)
+        .drain<void>();
     expect(requests.first['model'], 'image');
     expect(requests.first['store'], isFalse);
     expect(jsonEncode(requests.first), contains('input_image'));

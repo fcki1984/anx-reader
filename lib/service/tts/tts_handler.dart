@@ -5,7 +5,7 @@ import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/tts_factory.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   final TtsFactory _ttsFactory = TtsFactory();
@@ -22,6 +22,7 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   BaseTts get tts => _ttsFactory.current;
 
+  bool _wasPlaying = false;
   Function? _getCurrentText;
   Function? _getNextText;
   Function? _getPrevText;
@@ -54,23 +55,25 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           ? AVAudioSessionCategoryOptions.mixWithOthers
           : AVAudioSessionCategoryOptions.none,
       avAudioSessionMode: AVAudioSessionMode.spokenAudio,
+      androidAudioAttributes: const AndroidAudioAttributes(
+        contentType: AndroidAudioContentType.speech,
+        usage: AndroidAudioUsage.media,
+      ),
     ));
     session.interruptionEventStream.listen((event) {
+      // Only resume a session that was active when the interruption began.
+      // Headphone disconnects, manual pauses and stops must stay paused.
       if (event.begin) {
-        // if (tts.isPlaying) {
-        //   pause();
-        // }
-      } else {
-        switch (event.type) {
-          case AudioInterruptionType.pause:
-          case AudioInterruptionType.duck:
-            if (!tts.isPlaying) {
-              play();
-            }
-            break;
-          case AudioInterruptionType.unknown:
-            break;
+        if (tts.isPlaying && event.type != AudioInterruptionType.duck) {
+          _wasPlaying = event.type == AudioInterruptionType.pause;
+          pauseForInterruption();
         }
+      } else {
+        final resume = _wasPlaying &&
+            event.type != AudioInterruptionType.unknown &&
+            ttsStateNotifier.value == TtsStateEnum.paused;
+        _wasPlaying = false;
+        if (resume) play();
       }
     });
     session.becomingNoisyEventStream.listen((_) {
@@ -80,13 +83,11 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   @override
   Future<void> play() async {
+    if (_getCurrentText == null || tts.isPlaying) return;
     final session = await AudioSession.instance;
-    if (await session.setActive(true)) {
-      playbackState.add(playbackState.value.copyWith(
-        controls: [MediaControl.pause, MediaControl.stop],
-        processingState: AudioProcessingState.ready,
-        playing: true,
-      ));
+    if (!await session.setActive(true)) {
+      await pauseForInterruption();
+      return;
     }
 
     final activeReader = ActiveReaderRegistry.current;
@@ -134,6 +135,11 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   @override
   Future<void> pause() async {
+    _wasPlaying = false;
+    await pauseForInterruption();
+  }
+
+  Future<void> pauseForInterruption() async {
     playbackState.add(playbackState.value.copyWith(
       controls: [MediaControl.play, MediaControl.stop],
       queueIndex: queue.value.isNotEmpty ? 0 : null,
@@ -142,11 +148,11 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     ));
 
     await tts.pause();
-    tts.updateTtsState(TtsStateEnum.paused);
   }
 
   @override
   Future<void> stop() async {
+    _wasPlaying = false;
     playbackState.add(playbackState.value.copyWith(
       controls: [],
       queueIndex: null,

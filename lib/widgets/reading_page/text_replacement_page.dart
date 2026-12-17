@@ -185,31 +185,50 @@ class ReplacementEditor extends StatefulWidget {
       required this.title,
       required this.chapter,
       this.initial,
+      this.draft,
       this.selection});
   final String bookKey, title;
   final Future<List<String>> Function() chapter;
   final TextReplacement? initial;
+
+  /// An AI suggestion is restricted to this book and requires local preview.
+  final TextReplacement? draft;
   final String? selection;
   @override
   State<ReplacementEditor> createState() => _ReplacementEditorState();
 }
 
 class _ReplacementEditorState extends State<ReplacementEditor> {
+  late final proposed = widget.draft ?? widget.initial;
   late final find =
-      TextEditingController(text: widget.initial?.find ?? widget.selection);
-  late final value = TextEditingController(text: widget.initial?.replacement);
+      TextEditingController(text: proposed?.find ?? widget.selection);
+  late final value = TextEditingController(text: proposed?.replacement);
   final sample = TextEditingController();
-  late bool regex = widget.initial?.regex ?? false;
-  late bool translation = widget.initial?.translation ?? false;
-  late bool global = widget.initial != null && widget.initial!.book == null;
+  late bool regex = proposed?.regex ?? false;
+  late bool translation = proposed?.translation ?? false;
+  late bool global = widget.draft == null &&
+      widget.initial != null &&
+      widget.initial!.book == null;
   bool busy = false, error = false;
+  TextReplacement? previewed;
   int? hits;
   List<(String, String)> examples = [];
   int revision = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    if (widget.draft != null && !translation) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) check();
+      });
+    }
+  }
+
   void changed([String? _]) => setState(() {
         revision++;
         error = false;
+        previewed = null;
         hits = null;
         examples = [];
       });
@@ -233,11 +252,12 @@ class _ReplacementEditorState extends State<ReplacementEditor> {
         translation: translation);
     try {
       final input = translation ? [sample.text] : await widget.chapter();
+      if (widget.draft != null && input.isEmpty) throw const FormatException();
       final edits = await replaceForDisplay(input, [rule]);
       if (!mounted || revision != rev) return;
+      previewed = widget.initial?.enabled == false ? rule.toggle() : rule;
       if (save) {
-        Navigator.pop(
-            context, widget.initial?.enabled == false ? rule.toggle() : rule);
+        Navigator.pop(context, previewed);
         return;
       }
       hits = edits.values.fold<int>(0, (n, v) => n + v.count);
@@ -297,17 +317,23 @@ class _ReplacementEditorState extends State<ReplacementEditor> {
           },
         );
     final canCheck = !busy && find.text.isNotEmpty;
+    final reviewing = widget.draft != null;
+    final canSave = canCheck && (!reviewing || previewed != null && !error);
     return Scaffold(
         appBar: AppBar(
             title: Text(widget.initial == null ? l.cleanupNew : l.cleanupEdit),
             actions: [
-              if (widget.initial != null)
+              if (!reviewing && widget.initial != null)
                 IconButton(
                     icon: const Icon(Icons.delete_outline),
                     tooltip: l.commonDelete,
                     onPressed: busy ? null : delete),
               TextButton(
-                  onPressed: canCheck ? () => check(save: true) : null,
+                  onPressed: !canSave
+                      ? null
+                      : reviewing
+                          ? () => Navigator.pop(context, previewed)
+                          : () => check(save: true),
                   child: Text(l.commonSave))
             ]),
         body: SafeArea(
@@ -325,8 +351,30 @@ class _ReplacementEditorState extends State<ReplacementEditor> {
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis),
                               const SizedBox(height: 12),
-                              toggle(l.cleanupThis, l.cleanupAll, global,
-                                  (v) => global = v),
+                              if (reviewing) ...[
+                                Text(l.cleanupDraftTitle,
+                                    style: theme.textTheme.titleSmall
+                                        ?.copyWith(color: colors.primary)),
+                                Text(l.cleanupDraftHint),
+                                if (widget.initial case final old?) ...[
+                                  const SizedBox(height: 8),
+                                  Text(
+                                      [
+                                        l.cleanupCurrentRule,
+                                        old.translation
+                                            ? l.cleanupTranslated
+                                            : l.cleanupSource,
+                                        if (old.regex) l.cleanupRegex,
+                                        if (!old.enabled)
+                                          l.settingsAiProviderDisabled,
+                                      ].join(' · '),
+                                      style: theme.textTheme.labelLarge),
+                                  Text(
+                                      '${old.find} → ${old.replacement.isEmpty ? l.cleanupRemoved : old.replacement}'),
+                                ],
+                              ] else
+                                toggle(l.cleanupThis, l.cleanupAll, global,
+                                    (v) => global = v),
                               const SizedBox(height: 8),
                               toggle(l.cleanupSource, l.cleanupTranslated,
                                   translation, (v) => translation = v),

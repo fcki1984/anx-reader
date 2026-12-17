@@ -208,7 +208,6 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
                       if (!mounted) return;
                       setState(() {
                         _readPreferences();
-                        if (!_strip) _fraction = 0;
                         _revision++;
                       });
                     }))));
@@ -250,7 +249,10 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
           if (mounted && _strip) setState(() {});
         });
         _page = widget.initialPage.clamp(1, archive.length);
-        _fraction = _strip ? widget.initialFraction.clamp(0, 1) : 0;
+        // Paged views show the whole page but retain its strip bookmark.
+        _fraction = _page == widget.initialPage
+            ? widget.initialFraction.clamp(0, 1)
+            : 0;
       });
     } catch (_) {
       if (mounted) setState(() => _failed = true);
@@ -281,8 +283,8 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
   void _go(int page) {
     if (page < 1 || page > _images!.length) return;
     setState(() {
+      if (page != _page) _fraction = 0;
       _page = page;
-      _fraction = 0;
       _preview = null;
       _revision++;
     });
@@ -498,7 +500,7 @@ class _ComicViewportState extends State<_ComicViewport> {
   void _ready() {
     if (!widget.strip) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) widget.onProgress(_index + 1, 0);
+        if (mounted) widget.onProgress(_index + 1, widget.initialFraction);
       });
     }
     setState(() {});

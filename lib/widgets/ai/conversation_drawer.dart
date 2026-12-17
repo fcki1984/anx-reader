@@ -9,7 +9,6 @@ import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/topic_record.dart';
-import 'package:anx_reader/service/book_index/book_memory.dart';
 import 'package:anx_reader/widgets/ai/topic_records.dart';
 import 'package:anx_reader/service/ai/conversation_title.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
@@ -113,7 +112,7 @@ class ConversationBooks {
 
 enum _View { recent, tags, byBook, pinned, archived }
 
-enum _GlobalAction { topics, savedSummaries, clear }
+enum _GlobalAction { topics, clear }
 
 enum _Action {
   pin,
@@ -203,56 +202,10 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     }
   }
 
-  late Future<({bool topics, bool summaries})> _legacy = _checkLegacy();
+  late Future<bool> _hasTopics = _checkTopics();
 
-  Future<({bool topics, bool summaries})> _checkLegacy() async => (
-        topics: await TopicRecordStore.hasRecords().catchError((_) => false),
-        summaries: await BookMemory.instance
-            .hasSavedSummaries()
-            .catchError((_) => false),
-      );
-
-  Future<void> _showSavedSummaries(ConversationBooks? catalog) async {
-    final l = L10n.of(context);
-    try {
-      final entries = await BookMemory.instance.savedSummaries();
-      if (!mounted) return;
-      await showModalBottomSheet<void>(
-          context: context,
-          useSafeArea: true,
-          isScrollControlled: true,
-          builder: (ctx) => SafeArea(
-                  child: FractionallySizedBox(
-                heightFactor: .82,
-                child: Column(children: [
-                  ListTile(
-                      title: Text(l.bookFromMemory),
-                      trailing: const CloseButton()),
-                  Expanded(
-                      child: ListView.separated(
-                          padding: const EdgeInsets.all(16),
-                          itemCount: entries.length,
-                          separatorBuilder: (_, __) =>
-                              const Divider(height: 32),
-                          itemBuilder: (_, i) {
-                            final item = entries[i];
-                            final book = catalog?._byKey['md5:${item.bookKey}'];
-                            return Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(book?.title ?? l.aiHistoryUnlinked,
-                                      style:
-                                          Theme.of(ctx).textTheme.titleMedium),
-                                  const SizedBox(height: 6),
-                                  SelectableText(item.text),
-                                ]);
-                          })),
-                ]),
-              )));
-    } catch (_) {
-      if (mounted) AnxToast.show(l.commonFailed);
-    }
-  }
+  Future<bool> _checkTopics() =>
+      TopicRecordStore.hasRecords().catchError((_) => false);
 
   bool _opening = false;
 
@@ -305,18 +258,13 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                 ),
                 if (!scoped)
                   FutureBuilder(
-                    future: _legacy,
-                    builder: (_, legacy) => PopupMenuButton<_GlobalAction>(
+                    future: _hasTopics,
+                    builder: (_, topics) => PopupMenuButton<_GlobalAction>(
                       itemBuilder: (_) => [
-                        if (legacy.data?.topics == true)
+                        if (topics.data == true)
                           PopupMenuItem(
                             value: _GlobalAction.topics,
                             child: Text(l10n.topicRecords),
-                          ),
-                        if (legacy.data?.summaries == true)
-                          PopupMenuItem(
-                            value: _GlobalAction.savedSummaries,
-                            child: Text(l10n.bookFromMemory),
                           ),
                         PopupMenuItem(
                           value: _GlobalAction.clear,
@@ -334,10 +282,8 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                                   history: history.valueOrNull ?? const []),
                             );
                             if (mounted) {
-                              setState(() => _legacy = _checkLegacy());
+                              setState(() => _hasTopics = _checkTopics());
                             }
-                          case _GlobalAction.savedSummaries:
-                            await _showSavedSummaries(books.valueOrNull);
                           case _GlobalAction.clear:
                             if (await _confirm(l10n.aiHistoryDeleteAll,
                                 l10n.aiHistoryDeleteAllPrompt)) {

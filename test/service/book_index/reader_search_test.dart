@@ -82,6 +82,28 @@ void main() {
     expect((await index.literal(key, '长江大桥')).first!.text, contains('长江大桥'));
   });
 
+  test('chat returns a joined quote once even when both halves rank highly',
+      () async {
+    _writeEpub(
+        book.fileFullPath, '<p>${'水' * 598}长江大桥${'岸' * 598}</p><p>渡轮已停运。</p>');
+    final index = BookIndex.instance;
+    final key = await index.ensure(book);
+    const model = LocalModel.bge;
+    final batch = await index.pending(key, model.key);
+    expect(batch, hasLength(3));
+    await index.cacheVectors(key, model.key, batch, [
+      [1, 0],
+      [1, 0.1],
+      [1, 0.2]
+    ]);
+    final result = await ReaderMatches.forChat(book, '长江大桥',
+        limit: 3, model: () async => model, encode: (m, q) async => [1, 0]);
+    expect(result.mode, 'hybrid');
+    expect(result.matches.passages, hasLength(2));
+    expect(result.matches.passages.first.text, contains('长江大桥'));
+    expect(result.matches.passages.last.text, contains('渡轮'));
+  });
+
   test('EPUB joins preserve word spacing and never bridge different paragraphs',
       () async {
     _writeEpub(book.fileFullPath,

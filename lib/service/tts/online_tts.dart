@@ -16,6 +16,7 @@ import 'package:anx_reader/service/tts/models/tts_segment.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
@@ -140,6 +141,17 @@ class OnlineTts extends BaseTts {
     if (_player != null) return _player!;
 
     _player = AudioPlayer();
+    if (AnxPlatform.isAndroid) {
+      // The book's media session owns focus across utterances. A second
+      // request for each clip can be denied while the screen is off, leaving
+      // the player waiting for a completion event that will never arrive.
+      await _player!.setAudioContext(AudioContext(
+        android: const AudioContextAndroid(
+          contentType: AndroidContentType.speech,
+          audioFocus: AndroidAudioFocus.none,
+        ),
+      ));
+    }
     await _player!.setReleaseMode(ReleaseMode.stop);
     await _player!.setPlayerMode(PlayerMode.mediaPlayer);
     await _player!.setVolume(volume);
@@ -410,7 +422,7 @@ class OnlineTts extends BaseTts {
         final segment = _buffer.first;
 
         // Wait for this segment's audio to be ready
-        while (!segment.isReady && !_shouldStop) {
+        while ((!segment.isReady || !isPlaying) && !_shouldStop) {
           await Future.delayed(const Duration(milliseconds: 30));
         }
         if (_shouldStop) break;
@@ -449,6 +461,9 @@ class OnlineTts extends BaseTts {
 
         try {
           final audioPlayer = await _ensurePlayer();
+          while (!isPlaying && !_shouldStop) {
+            await Future.delayed(const Duration(milliseconds: 50));
+          }
           if (_shouldStop) break;
           await audioPlayer.play(source);
           await _playbackCompleter!.future;
@@ -461,11 +476,11 @@ class OnlineTts extends BaseTts {
         } finally {
           _playbackCompleter = null;
         }
-        _currentSegment = null;
-
-        // Advance reader position
+        // Keep the segment active until the reader advances. Otherwise an
+        // empty prefetch buffer can advance the chapter a second time.
         if (!_shouldStop) {
           final nextText = (await getNextTextFunction())?.toString() ?? '';
+          _currentSegment = null;
           if (nextText.trim().isEmpty) {
             _reachedEndOfBook = true;
             if (_buffer.isEmpty) {
@@ -562,13 +577,13 @@ class OnlineTts extends BaseTts {
 
   @override
   Future<void> pause() async {
-    await _player?.pause();
     updateTtsState(TtsStateEnum.paused);
+    await _player?.pause();
   }
 
   @override
   Future<void> resume() async {
-    await _player?.resume();
+    if (_player?.state == PlayerState.paused) await _player?.resume();
     updateTtsState(TtsStateEnum.playing);
   }
 

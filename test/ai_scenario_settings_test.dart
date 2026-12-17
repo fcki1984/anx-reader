@@ -57,35 +57,35 @@ void main() {
   testWidgets('filter, choose, dismiss and clear a single model assignment',
       (tester) async {
     await open(tester);
-    await tap(tester, tile(AiScenario.summary));
+    await tap(tester, tile(AiScenario.notesDigest));
     await tester.enterText(find.byType(TextField), 'OTHER');
     await tester.pumpAndSettle();
     expect(find.text('First · main'), findsNothing);
     expect(find.text('Off · other'), findsNothing);
     await tap(tester, find.text('First · other'));
-    expect(getAiRoute(AiScenario.summary), route);
+    expect(getAiRoute(AiScenario.notesDigest), route);
     expect(getAiRoute(AiScenario.chat), isNull);
-    await tap(tester, tile(AiScenario.summary));
+    await tap(tester, tile(AiScenario.notesDigest));
     await tap(tester, find.text('Cancel'));
-    expect(getAiRoute(AiScenario.summary), route);
-    await tap(tester, tile(AiScenario.summary));
+    expect(getAiRoute(AiScenario.notesDigest), route);
+    await tap(tester, tile(AiScenario.notesDigest));
     await tap(tester, find.text('Use global model'));
-    expect(getAiRoute(AiScenario.summary), isNull);
+    expect(getAiRoute(AiScenario.notesDigest), isNull);
   });
 
   testWidgets('disabled and missing selections stay visible until changed',
       (tester) async {
     await setAiRoute(
         AiScenario.chat, const AiRoute(providerId: 'two', model: 'main'));
-    await setAiRoute(
-        AiScenario.summary, const AiRoute(providerId: 'one', model: 'gone'));
+    await setAiRoute(AiScenario.notesDigest,
+        const AiRoute(providerId: 'one', model: 'gone'));
     await open(tester);
     expect(find.text('Off · main'), findsOneWidget);
     expect(find.text('Provider disabled'), findsOneWidget);
     expect(find.text('First · gone'), findsOneWidget);
     expect(
         find.textContaining('Provider or model unavailable'), findsOneWidget);
-    expect(getAiRoute(AiScenario.summary)?.model, 'gone');
+    expect(getAiRoute(AiScenario.notesDigest)?.model, 'gone');
   });
 
   testWidgets('legacy provider can be cleared even when global is disabled',
@@ -118,7 +118,7 @@ void main() {
     expect(AiScenario.values.map((s) => s.name), isNot(contains('embedding')));
     expect(find.textContaining('Only used after you enable remote search'),
         findsNothing);
-    expect(getAiRoute(AiScenario.summary), isNull);
+    expect(getAiRoute(AiScenario.notesDigest), isNull);
     expect(Prefs().selectedAiService, provider.id);
   });
 }

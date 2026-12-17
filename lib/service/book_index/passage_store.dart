@@ -737,12 +737,16 @@ class PassageStore {
         ? limit * 3
         : (_db.select('SELECT count(*) AS n FROM passages WHERE book_key = ?',
             [key]).single['n'] as int);
-    // Reciprocal rank fusion avoids comparing BM25 values with cosine scores.
+    // Keep BM25 on a reciprocal rank scale. For a paraphrase, a word
+    // found by both FTS and the short-word scan counts only once.
     void addRanks(Iterable<int> ids) {
       var rank = 0;
       for (final id in ids.take(candidateLimit)) {
         if (eligible != null && !eligible.contains(id)) continue;
-        scores[id] = (scores[id] ?? 0) + 1 / (60 + ++rank);
+        final bonus = 1 / (60 + ++rank);
+        final previous = scores[id] ?? 0.0;
+        scores[id] =
+            preferSemantic ? math.max(previous, bonus) : previous + bonus;
       }
     }
 
@@ -787,8 +791,15 @@ class PassageStore {
         final neighbors = _semantic(key, model, probe, eligible: eligible);
         if (preferSemantic && neighbors.isNotEmpty) {
           closest = neighbors.first.$1;
+          // With no exact phrase, preserve the actual similarity gaps.
+          // A lexical match can break a near tie (at most 1/61), without
+          // promoting a distant passage above a strong semantic result.
+          for (final (id, cosine) in neighbors.take(candidateLimit)) {
+            scores[id] = cosine + (scores[id] ?? 0);
+          }
+        } else {
+          addRanks(neighbors.map((m) => m.$1));
         }
-        addRanks(neighbors.map((m) => m.$1));
       }
     }
     final ranked = scores.keys.toList()

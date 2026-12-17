@@ -8,7 +8,6 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/topic_record.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/page/settings_page/subpage/ai_chat_page.dart';
-import 'package:anx_reader/service/book_index/book_memory.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
@@ -17,6 +16,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -58,7 +58,6 @@ void main() {
     for (final book in [a, b]) {
       await BookIndex.instance.remove(book.id);
     }
-    await BookMemory.instance.close();
     await DBHelper.close();
     testDocumentsPathOverride = null;
     testCacheDirOverride = null;
@@ -150,19 +149,24 @@ void main() {
     await openMenu();
     expect(find.text('Saved readings'), findsNothing);
     expect(find.text('Saved summary'), findsNothing);
-    await t.runAsync(() async {
+    final oldCache = File('${root.path}/databases/book_memory.db');
+    final original = await t.runAsync(() async {
       final record = await legacyRecord();
-      await BookMemory.instance.write(
-          record.a.book.fingerprint, 'summary:v1:aaa', 'Cached chapter.');
+      final db = await databaseFactoryFfi.openDatabase(oldCache.path);
+      await db.execute('CREATE TABLE entries (revision INTEGER PRIMARY KEY, '
+          'bookKey TEXT, entryKey TEXT, updatedAt INTEGER, value TEXT)');
+      await db.insert('entries', {
+        'bookKey': record.a.book.fingerprint,
+        'entryKey': 'summary:v1:aaa',
+        'value': 'Cached chapter.',
+        'updatedAt': 1,
+      });
+      await db.close();
+      return oldCache.readAsBytes();
     });
     await openMenu();
-    await t.tap(find.text('Saved summary'));
-    await wait();
-    expect(find.text('Cached chapter.'), findsOneWidget);
-    await t.tap(find.byType(CloseButton).last);
-    await wait();
-    await t.tap(find.byTooltip('Show menu').first);
-    await wait();
+    expect(find.text('Saved summary'), findsNothing);
+    expect(await t.runAsync(oldCache.readAsBytes), original);
     await t.tap(find.text('Saved readings'));
     await wait();
     for (var i = 0; i < 15 && find.text('Why?').evaluate().isEmpty; i++) {

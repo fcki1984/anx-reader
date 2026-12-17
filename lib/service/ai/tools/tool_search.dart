@@ -67,6 +67,12 @@ class ToolSearch {
 
   // No semantic score or incidental word in a description can enable these.
   static final _explicit = {
+    'cleanup_rule': RegExp(
+      r'替[换換][净淨]化|(?:替[换換]|[净淨]化|清理|正[则則]替[换換])(?:文字|文本|正文|[译譯]文)?[规規][则則]|'
+      r'(?:本[书書]|[书書]中|正文|[译譯]文|全[书書]).{0,32}替[换換](?:成|[为為])|'
+      r'(?:清除|去掉|移除|去除|[删刪]除|[过過][滤濾])(?:本[书書]|正文|[译譯]文|每章|章[节節])?.{0,6}(?:[广廣]告|水印)|'
+      r'\b(?:cleanup_rule|(?:clean[ -]?up|(?:text )?replacement|find and replace) rules?|text replacement|remove (?:ads|watermarks))\b',
+    ),
     'chapter_rule': RegExp(
       r'分章(?!节|概括|总结|分析|整理|解读|翻译)|章节规则|拆分章节|识别章[节名]|(?:补全|修复|重建|重做|修正|补齐|恢复|生成|修復).{0,6}目[录錄]|目录.{0,8}(?:不全|缺失|错乱|漏.{0,3}章|补全|修复|重建)|'
       r'\b(?:chapter (?:rules?|splitting|detection)|split (?:into )?chapters|(?:fix|repair|rebuild|restore|generate) (?:the )?(?:toc|table of contents))\b',
@@ -81,11 +87,22 @@ class ToolSearch {
       r"\b(?:(?:remember|forget) (?:my|that i|i |me\b)|(?:save|add|update|delete|remove|merge).{0,20}\bmemor(?:y|ies)\b)",
     ),
     'web_search': RegExp(
+      r'(?:搜索|搜尋|搜寻|查找|检索|檢索)[网網][页頁]|'
       r'(?<![互物])(?:联网|聯網)(?:$|[，,。]|查|搜|找|检索|核实|验证|看|获取|帮我|查詢|搜尋)|上网(?:查|搜|找)|网上(?:查|搜|找)|查(?:一下|找|阅)?资料|外部(?:资料|来源)|书外资料|(?:最新|近期)(?:研究|新闻|报道|消息|数据|论文)|官网|'
       r'\b(?:web search|(?:search|browse|check) (?:the )?(?:web|internet)|(?:search|look up|find|check).{0,24}online|external sources?|latest (?:research|news|reports|data))\b',
     ),
   };
-  static final _localOnly = RegExp(r'(?:书中|书内|本书|本地|离线).{0,6}查(?:一下|找|阅)?资料');
+  static final _localOnly = RegExp(
+    r'(?:书中|书内|本书|本地|离线).{0,6}查(?:一下|找|阅)?资料|'
+    r'(?:只|仅|僅)(?:用|使用|在|查|限于|限於|根据|根據|参考|參考)?(?:本[书書]|[书書][中内內]|[这這]本[书書]|本地)|'
+    r'(?:勿|別|别|不|無需)(?:[联聯][网網]|上[网網]|搜索[网網][页頁]|搜尋網頁)|[离離][线線]|'
+    r'\b(?:only (?:use |search |in )?(?:this|the) book|(?:this|the) book only)\b',
+  );
+  static final _webQuotes = RegExp(
+    r'「[^」]*(?:」|$)|“[^”]*(?:”|$)|"[^"]*(?:"|$)|『[^』]*(?:』|$)|'
+    r"‘[^’]*(?:’|$)|(?<![a-z])'[^']*(?:'|$)|`[^`]*(?:`|$)",
+  );
+
   static final _negative = RegExp(
     r'不要|无需|不必|不用|禁止|别帮|别再|不(?:要|许)?(?:联网|上网|记录|记住)|别(?:联网|上网|记住|修改|删除)|只用本书|'
     r"\b(?:do not|don't|never|without|offline|no web|no internet)\b",
@@ -161,12 +178,17 @@ class ToolSearch {
     for (final MapEntry(key: id, value: description) in descriptions.entries) {
       final explicit = _explicit[id];
       if (explicit != null) {
-        final match = explicit.firstMatch(query);
-        if (match != null &&
-            !_negative.hasMatch(query.substring(0, match.end)) &&
-            !(id == 'web_search' && _localOnly.hasMatch(query))) {
-          direct.add(id);
+        // A trailing restriction still applies beyond the ranking window.
+        // Quoted examples cannot grant network access.
+        final web = id == 'web_search';
+        final match = explicit
+            .firstMatch(web ? query.replaceAll(_webQuotes, '\n') : query);
+        if (match == null) continue;
+        final scope = web ? text.toLowerCase() : query.substring(0, match.end);
+        if (_negative.hasMatch(scope) || (web && _localOnly.hasMatch(scope))) {
+          continue;
         }
+        direct.add(id);
         continue;
       }
       final short =

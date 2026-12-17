@@ -84,6 +84,7 @@ void main() {
     final reopened = ComicSession(restored);
     expect(reopened.initial.page, 2);
     expect(reopened.initial.fraction, .563);
+    reopened.onProgress(2, 3, .563);
     expect(await reopened.finish(), false);
     expect(Prefs().syncComicFiles, false);
   });

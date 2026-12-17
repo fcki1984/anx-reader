@@ -8,6 +8,7 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_reference_preview.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
@@ -211,7 +212,9 @@ Future<void> previewNotePassage(BuildContext context, NoteReference passage) =>
                     passage, await bookDao.selectNotDeleteBooks());
                 final offline =
                     book == null || !await File(book.fileFullPath).exists();
-                if (!ctx.mounted) return;
+                if (!ctx.mounted || ModalRoute.isCurrentOf(ctx) != true) {
+                  return;
+                }
                 if (offline) {
                   await showDialog<void>(
                       context: ctx,
@@ -223,14 +226,20 @@ Future<void> previewNotePassage(BuildContext context, NoteReference passage) =>
                 final reader = ActiveReaderRegistry.current;
                 final epub = readingPageKey.currentState;
                 final navigator = Navigator.of(ctx);
-                if (reader != null && reader.book.id == book.id) {
-                  reader.goToLocation(passage.cfi);
-                } else if (epub != null && !book.isPdf) {
-                  if (epub.widget.book.id == book.id) {
-                    epubPlayerKey.currentState?.goToCfi(passage.cfi);
-                  } else {
-                    epub.openNoteReference(book, passage.cfi);
+                if (epub != null) {
+                  if (book.isPdf) {
+                    await navigator.push(MaterialPageRoute<void>(
+                      fullscreenDialog: true,
+                      builder: (_) =>
+                          PdfReferencePreview(book: book, passage: passage),
+                    ));
+                    return;
                   }
+                  // Even a reference to the primary book is a temporary lookup.
+                  // Only the reference pane's Continue action may move it.
+                  epub.openNoteReference(book, passage.cfi);
+                } else if (reader != null && reader.book.id == book.id) {
+                  reader.goToLocation(passage.cfi);
                 } else {
                   // Open from the library or notes view without changing the saved location.
                   await pushToReadingPage(ref, ctx, book, cfi: passage.cfi);

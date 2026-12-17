@@ -333,6 +333,63 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
     }
   }
 
+  Future<void> _editRules(BuildContext context) async {
+    final l = L10n.of(context);
+    final defaults = l.aiMemoryRulesDefault;
+    var rules = MemoryBackground.customRules ?? defaults;
+    var revision = 0;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          scrollable: true,
+          title: Text(l.aiMemoryRules),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFormField(
+                key: ValueKey(revision),
+                initialValue: rules,
+                minLines: 4,
+                maxLines: 8,
+                maxLength: 1000,
+                decoration: const InputDecoration(border: OutlineInputBorder()),
+                onChanged: (v) => update(() => rules = v),
+              ),
+              Text(l.aiMemoryRulesHint,
+                  style: Theme.of(ctx).textTheme.bodySmall),
+              TextButton(
+                onPressed: rules == defaults
+                    ? null
+                    : () => update(() {
+                          rules = defaults;
+                          revision++;
+                        }),
+                child: Text(l.cssRestoreDefault),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(l.commonCancel)),
+            FilledButton(
+              onPressed: rules.trim().isEmpty
+                  ? null
+                  : () => Navigator.pop(ctx, rules.trim()),
+              child: Text(l.commonSave),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    final custom = result == defaults ? '' : result;
+    if (custom != (MemoryBackground.customRules ?? '')) {
+      await _apply(() => MemoryBackground.setRules(custom));
+    }
+  }
+
   Widget _backgroundSettings(BuildContext context) {
     final l = L10n.of(context);
     final target = MemoryBackground.target;
@@ -382,6 +439,13 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
                   }
                 },
               )),
+        ListTile(
+          title: Text(l.aiMemoryRules),
+          subtitle: Text(MemoryBackground.customRules ?? l.aiMemoryRulesDefault,
+              maxLines: 2, overflow: TextOverflow.ellipsis),
+          trailing: const Icon(Icons.edit_outlined),
+          onTap: () => _editRules(context),
+        ),
         SwitchListTile(
           title: Text(l.aiMemoryAutomatic),
           subtitle: Text(l.aiMemoryAutomaticHint),

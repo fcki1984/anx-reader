@@ -11,7 +11,6 @@ import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/page/settings_page/ai_provider_list_page.dart';
-import 'package:anx_reader/providers/ai_cache_count.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
@@ -215,75 +214,6 @@ class _AISettingsState extends ConsumerState<AISettings> {
           toolsTile,
         ],
       ),
-      SettingsSection(
-        title: Text(L10n.of(context).settingsAiCache),
-        tiles: [
-          CustomSettingsTile(
-              child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                  child: Text(l10n.aiChatStorageHint))),
-          CustomSettingsTile(
-            child: ListTile(
-              title: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(L10n.of(context).settingsAiCacheSize),
-                  Text(
-                    L10n.of(context).settingsAiCacheCurrentSize(ref
-                        .watch(aiCacheCountProvider)
-                        .when(
-                            data: (value) => value,
-                            loading: () => 0,
-                            error: (error, stack) => 0)),
-                  ),
-                ],
-              ),
-              subtitle: Row(
-                children: [
-                  Text(Prefs().maxAiCacheCount.toString()),
-                  Expanded(
-                    child: Slider(
-                      value: Prefs().maxAiCacheCount.toDouble(),
-                      min: 0,
-                      max: 1000,
-                      divisions: 100,
-                      label: Prefs().maxAiCacheCount.toString(),
-                      onChanged: (value) {
-                        Prefs().maxAiCacheCount = value.toInt();
-                        setState(() {});
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          SettingsTile.navigation(
-              title: Text(L10n.of(context).settingsAiCacheClear),
-              onPressed: (context) {
-                SmartDialog.show(
-                  builder: (context) => AlertDialog(
-                    title: Text(L10n.of(context).commonConfirm),
-                    actions: [
-                      TextButton(
-                        onPressed: () {
-                          SmartDialog.dismiss();
-                        },
-                        child: Text(L10n.of(context).commonCancel),
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          ref.read(aiCacheCountProvider.notifier).clearCache();
-                          SmartDialog.dismiss();
-                        },
-                        child: Text(L10n.of(context).commonConfirm),
-                      ),
-                    ],
-                  ),
-                );
-              }),
-        ],
-      ),
     ]);
   }
 
@@ -464,7 +394,7 @@ class _AiScenarioSettingsPageState
         AiScenario.chat => l10n.aiChat,
         AiScenario.title => l10n.aiTitleScene,
         AiScenario.inline => l10n.inlineCompanionAsk,
-        AiScenario.summary => l10n.aiNotesDigestSummary,
+        AiScenario.notesDigest => l10n.aiNotesDigestSummary,
         AiScenario.translate => l10n.aiSceneTranslation,
         AiScenario.ocr => l10n.aiSceneOcr,
         AiScenario.vision => l10n.aiSceneVision,

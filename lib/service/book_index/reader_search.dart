@@ -70,15 +70,21 @@ class ReaderMatches {
             limit: limit < 8 ? 8 : limit + 1,
             preferSemantic: exact.passages.isEmpty);
         final merged = <String, BookPassage>{};
-        final literal = {for (final p in exact.passages) p.locator: p};
-        // Give the first literal passage a guaranteed place, and preserve
-        // joined quotes when a fused result has the same locator.
+        // A joined quote has a different locator from either indexed half.
+        // Substitute the complete quote before deduplicating the results.
+        final literal = <int, BookPassage>{};
+        for (final p in exact.passages) {
+          final id = p.id!;
+          literal[id] = p;
+          if (exact._joined.contains(id)) literal[id + 1] = p;
+        }
         for (final p in [
           ...exact.passages.take(1),
           ...ranked,
           ...exact.passages
         ]) {
-          merged[p.locator] = literal[p.locator] ?? p;
+          final hit = literal[p.id] ?? p;
+          merged[hit.locator] = hit;
         }
         final page =
             ReaderMatches._(exact.key, merged.values.take(limit).toList(), []);

@@ -103,6 +103,7 @@ void main() {
     expect(MemoryBackground.route, isNull);
     expect(MemoryBackground.enabled, isFalse);
     await MemoryBackground.schedule('s', messages);
+    await MemoryBackground.setRules('Focus on learning goals.');
     await MemoryBackground.configure(_route, enabled: false);
     await MemoryBackground.schedule('s', messages);
     expect(requests, isEmpty);
@@ -124,6 +125,9 @@ void main() {
     expect(requests.single['model'], 'background');
     expect(requests.single['reasoning'], {'effort': 'low'});
     expect(requests.single['tools'], isNull);
+    expect(requests.single.toString(), contains('Focus on learning goals.'));
+    expect(requests.single.toString(), contains('sensitive data'));
+    expect(requests.single.toString(), contains('Return only JSON'));
     expect((requests.single['input'] as List).last['content'],
         '["I prefer diagrams."]');
     expect(requests.single.toString(), isNot(contains('old conversation')));
@@ -153,6 +157,36 @@ void main() {
     lateReply.complete();
     await pending;
     expect(PersonalMemory.all(), isEmpty);
+  });
+
+  testWidgets('extraction rules can be edited, cancelled and restored locally',
+      (tester) async {
+    await tester.pumpWidget(_app);
+    await tester.pumpAndSettle();
+    Future<void> tap(String label) async {
+      final item = find.text(label).first;
+      await tester.ensureVisible(item);
+      await tester.pumpAndSettle();
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Automatic memory');
+    await tap('Extraction rules');
+    expect(find.textContaining('lasting reading preferences'), findsWidgets);
+    await tester.enterText(find.byType(TextFormField), 'Only reading goals.');
+    await tap('Save');
+    expect(MemoryBackground.customRules, 'Only reading goals.');
+    expect(MemoryBackground.enabled, isFalse);
+    expect(MemoryBackground.route, isNull);
+    await tap('Extraction rules');
+    await tap('Restore Default');
+    await tap('Cancel');
+    expect(MemoryBackground.customRules, 'Only reading goals.');
+    await tap('Extraction rules');
+    await tap('Restore Default');
+    await tap('Save');
+    expect(MemoryBackground.customRules, isNull);
   });
 
   testWidgets(

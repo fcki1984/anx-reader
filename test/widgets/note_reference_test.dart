@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -8,6 +9,13 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/models/current_reading_state.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_annotation_manager.dart';
+import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/providers/ai_chat.dart';
+import 'package:anx_reader/providers/chapter_content_bridge.dart';
+import 'package:anx_reader/providers/current_reading.dart';
+import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/ai/thought_discussion.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
@@ -16,6 +24,7 @@ import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pdfrx/pdfrx.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -71,6 +80,118 @@ void main() {
             notePassage(other, 'invalid', '', second), [other]),
         isNull);
     expect(NoteReference.fromJson('bad JSON'), isNull);
+  });
+
+  test('a snapshot must match both PDF pages before showing a highlight',
+      () async {
+    final annotations = _ChangedPdf();
+    addTearDown(annotations.dispose);
+    final target = await annotations.resolveLocationForJump(
+      'pdf-sel:v1:p=1&s=0&ep=2&e=3',
+      expectedContent: 'first old',
+    );
+    expect(target.status, PdfAnnotationResolveStatus.notFound);
+    expect(target.rects, isEmpty);
+  });
+
+  testWidgets(
+      'EPUB references, including the primary book, use the reference pane',
+      (tester) async {
+    final opened = <(int, String)>[];
+    for (final target in [mainBook, other]) {
+      final file = File(target.fileFullPath);
+      await tester.runAsync(() => file.create(recursive: true));
+      await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: L10n.supportedLocales,
+          locale: const Locale('zh', 'CN'),
+          home: _EpubHost(
+              mainBook, notePassage(target, secondCfi, '', second), opened),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await _openReference(tester);
+      await tester.pumpAndSettle();
+      expect(opened.last, (target.id, secondCfi));
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(file.delete);
+    }
+    expect(opened, [(mainBook.id, secondCfi), (other.id, secondCfi)]);
+  });
+
+  testWidgets(
+      'PDF references return to the quote without replacing the EPUB session',
+      (tester) async {
+    final pdf = other.copyWith(id: -1, md5: 'pdf', filePath: 'file/source.pdf');
+    await tester.runAsync(() async {
+      pdf.id = await bookDao.save(pdf);
+      await File(pdf.fileFullPath).create(recursive: true);
+    });
+    final engine = PdfrxEntryFunctions.instance;
+    final cache = Pdfrx.cacheDirectoryPath;
+    final delayed = _DelayedPdf();
+    Pdfrx.cacheDirectoryPath = root.path;
+    PdfrxEntryFunctions.instance = delayed;
+    addTearDown(() {
+      PdfrxEntryFunctions.instance = engine;
+      Pdfrx.cacheDirectoryPath = cache;
+    });
+    final passage = notePassage(pdf, 'pdf-sel:v1:p=3&s=1&e=9', '', second);
+    final opened = <(int, String)>[];
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('zh', 'CN'),
+        home: _EpubHost(mainBook, passage, opened),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final scope =
+        ProviderScope.containerOf(tester.element(find.byType(_EpubHost)));
+    scope
+        .read(currentReadingProvider.notifier)
+        .start(CurrentReadingState(book: mainBook, cfi: cfi));
+    final reading = scope.read(currentReadingProvider);
+    scope.read(tocSearchProvider.notifier).start('流水');
+    final bridge = ChapterContentHandlers(
+      fetchCurrentChapter: ({int? maxCharacters}) async => first,
+      fetchChapterByHref: (_, {int? maxCharacters}) async => second,
+    );
+    scope.read(chapterContentBridgeProvider.notifier).state = bridge;
+    await scope.read(aiChatProvider.future);
+    final chat = scope.read(aiChatProvider.notifier);
+    await chat.sendMessage('是同一个意思吗？');
+    final revision = chat.revision;
+    void checkReading() {
+      expect(scope.read(currentReadingProvider), same(reading));
+      expect(scope.read(tocSearchProvider).query, '流水');
+      expect(scope.read(chapterContentBridgeProvider), same(bridge));
+      expect(chat.revision, revision);
+      expect(scope.read(aiChatProvider).requireValue.single.contentAsString,
+          '是同一个意思吗？');
+      expect(opened, isEmpty);
+    }
+
+    await _openReference(tester);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(
+        tester.widget<PdfViewer>(find.byType(PdfViewer)).initialPageNumber, 3);
+    checkReading();
+    await tester.tap(find.descendant(
+        of: find.byType(AppBar), matching: find.byType(CloseButton)));
+    await tester.pumpAndSettle();
+    delayed.ready.complete();
+    await tester.pump();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.byType(PdfViewer), findsNothing);
+    checkReading();
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(NoteReferenceTile), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -185,4 +306,64 @@ void main() {
           (await bookNoteDao.selectBookNoteById(saved.id!)).reference, isNull);
     });
   });
+}
+
+// Exercise the actual dialog and reader key without starting a platform WebView.
+class _EpubHost extends ReadingPage {
+  _EpubHost(Book book, this.passage, this.opened)
+      : super(key: readingPageKey, book: book, initialThemes: const []);
+  final NoteReference passage;
+  final List<(int, String)> opened;
+
+  @override
+  ConsumerState<ReadingPage> createState() => _EpubHostState();
+}
+
+class _EpubHostState extends ConsumerState<ReadingPage>
+    implements ReadingPageState {
+  @override
+  void openNoteReference(Book book, String cfi) =>
+      (widget as _EpubHost).opened.add((book.id, cfi));
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: NoteReferenceTile((widget as _EpubHost).passage),
+      );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ChangedPdf extends PdfAnnotationManager {
+  @override
+  Future<PdfPageText> loadPageStructuredText(int pageNumber) async =>
+      PdfPageText(
+        pageNumber: pageNumber,
+        fullText: pageNumber == 1 ? 'first' : 'new',
+        charRects: const [],
+        fragments: const [],
+      );
+}
+
+class _DelayedPdf extends Fake implements PdfrxEntryFunctions {
+  final ready = Completer<void>();
+  @override
+  Future<void> init() => ready.future;
+}
+
+Future<void> _openReference(WidgetTester tester) async {
+  final l = L10n.of(tester.element(find.byType(NoteReferenceTile)));
+  await tester.tap(find.byType(NoteReferenceTile));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(l.notesOpenSource));
+  for (var i = 0; i < 50; i++) {
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.pump(const Duration(milliseconds: 50));
+    if (find.byType(PdfViewer).evaluate().isNotEmpty ||
+        find.byType(AlertDialog).evaluate().isEmpty) {
+      return;
+    }
+  }
+  fail('Reference did not open');
 }

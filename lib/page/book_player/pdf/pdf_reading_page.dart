@@ -1091,34 +1091,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   Future<String?> _requestPassword() async {
     if (!mounted) return null;
-    final controller = TextEditingController();
-    final password = await showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: Text(L10n.of(ctx).pdfEnterPasswordTitle),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          obscureText: true,
-          decoration: InputDecoration(
-            hintText: L10n.of(ctx).pdfPasswordHint,
-          ),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, null),
-            child: Text(L10n.of(ctx).commonCancel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, controller.text),
-            child: Text(L10n.of(ctx).commonOk),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
+    final password = await requestPdfPassword(context);
     if (password == null) {
       _progressGuard.onPasswordCancelled();
       if (mounted) {

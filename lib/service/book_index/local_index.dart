@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'book_index.dart';
+import 'local_model_settings.dart';
 import 'local_encoder.dart';
 import 'model_install.dart';
 
@@ -63,9 +65,16 @@ class LocalIndex extends ChangeNotifier {
       if (done == total) return true;
       if (!await _installer.installed(model)) throw StateError('Missing model');
       worker = LocalEncoder(model, await _installer.directory(model));
+      SharedPreferences? prefs;
+      try {
+        prefs = await SharedPreferences.getInstance();
+      } catch (_) {
+        // Offline tools can build an index without platform preferences.
+      }
       while (!_paused && done < total) {
-        final batch = await _index.pending(key, model.key);
-        if (batch.isEmpty) break;
+        final batch =
+            await _index.pending(key, model.key, limit: localBatchSize(prefs));
+        if (_paused || batch.isEmpty) break;
         final vectors = await worker.encode([for (final p in batch) p.text]);
         await _index.cacheVectors(key, model.key, batch, vectors);
         done += batch.length;

@@ -41,6 +41,18 @@ final heroineController = HeroineController();
 bool _needsMigration = false;
 MigrationCheckResult? _migrationCheckResult;
 
+Future<void> initAudioService() async {
+  audioHandler = await AudioService.init(
+    builder: () => TtsHandler(),
+    config: const AudioServiceConfig(
+      androidNotificationChannelId: 'com.anx.reader.tts.channel.audio',
+      androidNotificationChannelName: 'ANX Reader TTS',
+      androidNotificationOngoing: true,
+      androidStopForegroundOnPause: true,
+    ),
+  );
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Warm up pdfrx/PDFium asynchronously so system font scanning never blocks
@@ -79,15 +91,7 @@ Future<void> main() async {
 
   Server().start();
 
-  audioHandler = await AudioService.init(
-    builder: () => TtsHandler(),
-    config: const AudioServiceConfig(
-      androidNotificationChannelId: 'com.anx.reader.tts.channel.audio',
-      androidNotificationChannelName: 'ANX Reader TTS',
-      androidNotificationOngoing: true,
-      androidStopForegroundOnPause: true,
-    ),
-  );
+  await initAudioService();
 
   SmartDialog.config.custom = SmartConfigCustom(
     maskColor: Colors.black.withAlpha(35),

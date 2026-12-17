@@ -358,7 +358,7 @@ void main() {
     expect(requests.first['input'].toString(), contains(customRole.body));
     expect(requests.first['input'].toString(),
         contains(Prefs().aiCustomSystemPrompt));
-    expect(requests.first['input'].toString(), contains(customSkill.name));
+    expect(requests.first['tools'].toString(), contains(customSkill.name));
     expect(requests.toString(), isNot(contains(customSkill.body)));
     expect(requests.first['tools'].toString(), contains(LoadReadingSkill.id));
     expect(requests.first.toString(),
@@ -414,13 +414,13 @@ void main() {
     Prefs().enabledAiToolIds = [];
     await ask(null);
     expect(
-        requests.last['input'].toString(), isNot(contains(customSkill.name)));
+        requests.last.toString(), isNot(contains(customSkill.name)));
     expect(requests.last['tools'].toString(),
         isNot(contains(LoadReadingSkill.id)));
     Prefs().useReadingSkills = false;
     await ask(sources);
     expect(
-        requests.last['input'].toString(), isNot(contains(customSkill.name)));
+        requests.last.toString(), isNot(contains(customSkill.name)));
     expect(requests.last['tools'].toString(),
         isNot(contains(LoadReadingSkill.id)));
   });

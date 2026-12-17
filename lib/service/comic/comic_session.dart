@@ -28,6 +28,8 @@ class ComicSession with WidgetsBindingObserver {
   bool _closed = false;
   bool _active = true;
   bool _read = false;
+  bool _hasChanges = false;
+  late String _lastPosition = initial.encode();
 
   void onProgress(int page, int total, double fraction) {
     if (_closed || page < 1 || total < page || !fraction.isFinite) return;
@@ -36,7 +38,12 @@ class ComicSession with WidgetsBindingObserver {
       _watch.start();
       _startedAt ??= DateTime.now();
     }
-    _pending = ComicProgress(page: page, total: total, fraction: fraction);
+    final point = ComicProgress(page: page, total: total, fraction: fraction);
+    final position = point.encode();
+    // Image load and mode changes can report the same synced position.
+    if (position == _lastPosition) return;
+    _lastPosition = position;
+    _pending = point;
     _timer?.cancel();
     _timer = Timer(
         const Duration(milliseconds: 600), () => unawaited(queue.flushAll()));
@@ -53,6 +60,7 @@ class ComicSession with WidgetsBindingObserver {
       _watch.reset();
       _startedAt = _watch.isRunning ? DateTime.now() : null;
     }
+    if (point != null || time != null) _hasChanges = true;
     return PdfActiveSessionSnapshot(
         progress: point == null
             ? null
@@ -89,6 +97,6 @@ class ComicSession with WidgetsBindingObserver {
     queue.captureActiveSessionSnapshot();
     queue.unregisterActiveSession(this);
     final flushed = await queue.flushAll();
-    return _read && flushed.allSucceeded;
+    return _hasChanges && flushed.allSucceeded;
   }
 }

@@ -15,16 +15,15 @@ class AiHistoryNotifier
   Future<void> _load() async {
     try {
       final history = await AiHistoryStore.readHistory();
-      state = AsyncValue.data(history);
+      if (mounted) state = AsyncValue.data(history);
     } catch (error, stack) {
-      state = AsyncValue.error(error, stack);
+      if (mounted) state = AsyncValue.error(error, stack);
     }
   }
 
-  Future<void> refresh() async {
-    state = const AsyncValue.loading();
-    await _load();
-  }
+  // Keep the previous transcript and its per-message metadata together
+  // until the refreshed snapshot can replace both.
+  Future<void> refresh() => _load();
 
   Future<void> upsert(AiChatHistoryEntry entry) async {
     final updated = await AiHistoryStore.upsertEntry(entry);

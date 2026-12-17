@@ -1,3 +1,11 @@
+## 2.0.2
+- EPUB narration follows page breaks. Background playback and resume controls are more reliable.
+- Improve chat and comment prompt reuse, book search, synced chats and comic progress. Retire chapter summaries and the unused answer cache limit.
+- Adjust indexing batches, edit automatic memory rules, preview a replacement from chat and select individual replies for export.
+- EPUB 朗读跟随跨页句翻页，修复后台续读和播放按钮状态异常。
+- 优化会话与想法的输入缓存、书内检索、同步后续聊和漫画页内进度。移除旧章节摘要和闲置的回答缓存上限。
+- 可调整索引批次、编辑自动记忆规则、通过会话预览本书替换规则，以及单选回复导出。
+
 ## 2.0.1
 - Continue the last conversation you opened. Book search in chat can combine exact matches and local semantic results. Conversations and comments can reuse cached input on compatible services.
 - Choose a PDF area for text recognition or check individual lines with your OCR model. Remote uploads require confirmation.

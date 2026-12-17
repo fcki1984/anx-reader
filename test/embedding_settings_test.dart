@@ -119,6 +119,24 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('semantic batch size defaults to four and persists on reopen',
+      (tester) async {
+    installer.ready.add(LocalModel.bge);
+    await tester.binding.setSurfaceSize(const Size(320, 680));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await open(tester);
+    Set<int> selection() => tester
+        .widget<SegmentedButton<int>>(find.byType(SegmentedButton<int>))
+        .selected;
+    expect(selection(), {4});
+    await tap(tester, find.text('16'));
+    await tester.pumpWidget(const SizedBox());
+    await open(tester);
+    expect(selection(), {16});
+    await tap(tester, find.text('Keyword'));
+    expect(find.byType(SegmentedButton<int>), findsNothing);
+  });
+
   testWidgets('selection persists and falls back when a model is removed',
       (tester) async {
     await open(tester);

@@ -146,6 +146,56 @@ function* getBlocks(doc) {
     if (remaining) yield remaining
 }
 
+// Both the system voice and online audio advance at utterance boundaries.
+// Keep a single sentence intact unless its text actually crosses a spread.
+function* narrationRanges(doc, pageForRect) {
+    for (const sentence of getBlocks(doc)) {
+        const rects = pageForRect && Array.from(sentence.getClientRects())
+            .filter(r => r.width && r.height)
+        let page = rects?.length ? pageForRect(rects[0]) : null
+        if (page == null || page === pageForRect(rects.at(-1))) {
+            yield sentence
+            continue
+        }
+
+        const part = sentence.cloneRange()
+        const probe = doc.createRange()
+        const walker = doc.createTreeWalker(sentence.commonAncestorContainer, NodeFilter.SHOW_TEXT)
+        walker.currentNode = sentence.startContainer
+        for (let node = walker.currentNode; node; node = walker.nextNode()) {
+            const last = node === sentence.endContainer
+            let start = node === sentence.startContainer ? sentence.startOffset : 0
+            const end = last ? sentence.endOffset : node.length
+            if (shouldSkipTextNode(node)) continue
+            // Find the first character on the next page. Measure prefixes so
+            // a caret shared by the end and start of two lines is unambiguous.
+            const lastPage = offset => {
+                probe.setStart(node, start)
+                probe.setEnd(node, offset)
+                const rect = Array.from(probe.getClientRects()).reverse()
+                    .find(r => r.width && r.height)
+                return rect ? pageForRect(rect) : page
+            }
+            while (start < end && lastPage(end) !== page) {
+                let lo = start, hi = end
+                while (lo + 1 < hi) {
+                    const mid = Math.floor((lo + hi) / 2)
+                    if (lastPage(mid) === page) lo = mid
+                    else hi = mid
+                }
+                page = lastPage(hi)
+                part.setEnd(node, lo)
+                if (getRangeText(part).trim()) yield part.cloneRange()
+                part.setStart(node, lo)
+                start = lo
+            }
+            if (last) break
+        }
+        part.setEnd(sentence.endContainer, sentence.endOffset)
+        if (getRangeText(part).trim()) yield part
+    }
+}
+
 class ListIterator {
     #arr = []
     #iter
@@ -249,11 +299,11 @@ export class TTS {
     #list
     #lastMark
     #getCfi
-    constructor(doc, textWalker, highlight, getCfi) {
+    constructor(doc, textWalker, highlight, getCfi, pageForRect) {
         this.doc = doc
         this.highlight = highlight
         this.#getCfi = getCfi
-        this.#list = new ListIterator(getBlocks(doc), range => {
+        this.#list = new ListIterator(narrationRanges(doc, pageForRect), range => {
             return [getRangeText(range), range]
         })
     }
@@ -336,7 +386,7 @@ export class TTS {
     from(range) {
         this.#lastMark = null
         const entry = this.#list.find(range_ =>
-            range.compareBoundaryPoints(Range.END_TO_START, range_) <= 0)
+            range.compareBoundaryPoints(Range.END_TO_START, range_) < 0)
         if (entry?.[1]) this.highlight(entry[1].cloneRange())
         return this.#resultFrom(entry)?.text
     }

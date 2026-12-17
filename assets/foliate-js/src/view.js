@@ -683,6 +683,7 @@ export class View extends HTMLElement {
         return value;
       },
       (range) => this.getCFI(this.#index, range),
+      rect => this.renderer.pageForRect?.(rect),
     );
   }
   startMediaOverlay() {

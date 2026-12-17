@@ -121,6 +121,12 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         .toList();
   }
 
+  Future<List<String>> replacementSample() async {
+    final result = await webViewController.callAsyncJavaScript(
+        functionBody: 'return window.cleanupSample()');
+    return (result.value as List).cast<String>().toList();
+  }
+
   Future<void> editReplacements({String? selection}) async {
     if (!mounted || !_pageReady) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(
@@ -128,11 +134,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
             bookKey: cacheBookHash(book),
             title: book.title,
             selection: selection,
-            chapter: () async {
-              final result = await webViewController.callAsyncJavaScript(
-                  functionBody: 'return window.cleanupSample()');
-              return (result.value as List).cast<String>().toList();
-            })));
+            chapter: replacementSample)));
     if (mounted) readingPageKey.currentState?.refreshReplacements();
   }
 
@@ -588,12 +590,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     webViewController.execute("clearSearch()");
   }
 
-  Future<void> initTts({String? fromCfi}) async {
-    if (fromCfi != null && fromCfi.isNotEmpty) {
-      await webViewController.execute("window.ttsFromCfi('$fromCfi')");
-    } else {
-      await webViewController.execute("window.ttsHere()");
-    }
+  Future<String> initTts({String? fromCfi}) async {
+    final here = fromCfi != null && fromCfi.isNotEmpty
+        ? 'ttsFromCfi(${jsonEncode(fromCfi)})'
+        : 'ttsHere()';
+    return _jsString(await webViewController.callAsyncJavaScript(
+      functionBody: 'return await $here',
+    ));
   }
 
   void ttsStop() => webViewController.execute("ttsStop()");
@@ -623,7 +626,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       );
 
   Future<String> ttsPrepare() async =>
-      _jsString(await webViewController.evaluate("ttsPrepare()"));
+      (await webViewController.evaluate("ttsPrepare()"))?.toString() ?? '';
 
   TtsSentence? _parseTtsSentence(dynamic value) {
     if (value is Map<dynamic, dynamic>) {

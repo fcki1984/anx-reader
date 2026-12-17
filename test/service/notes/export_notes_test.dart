@@ -148,6 +148,18 @@ void main() {
     await Directory('${folder.path}/databases').create();
     await initBasePath();
     await DBHelper().initDB();
+    final partial = buildNotesJsonExport(book, [reply]).encodePretty();
+    expect(partial, isNot(contains(root.readerNote!)));
+    expect(partial, isNot(contains(other.content)));
+    final alone = NotesJsonPayload.decode(partial).notes;
+    await applyNotesJsonImport(book.copyWith(id: 7), alone);
+    final imported =
+        (await bookNoteDao.selectBookNotesByBookId(7, includeThoughts: true))
+            .single;
+    expect(imported.replyTo, 'root');
+    expect(imported.thoughtId, 'reply');
+    expect(imported.cfi, first);
+    expect(imported.isAiThought, isTrue);
     final payload = buildNotesJsonExport(book, [reply, root, follow]);
     final decoded = NotesJsonPayload.decode(payload.encodePretty());
     final destination = book.copyWith(id: 7);

@@ -13,7 +13,7 @@ class BookContentSearchTool
       : super(
           name: 'book_content_search',
           description:
-              'Search this book locally. Use auto with distinctive names and key terms extracted from the question. Use keyword for literal quotes or semantic for paraphrases. If evidence is weak, retry with a different term. Check conflicting passages before answering. Cite returned source numbers as [1], [2].',
+              'Search this book locally. Start with auto: keep distinctive names and the action or relationship in a short question. Use keyword for an exact quote. If evidence is weak, retry with a distinctive phrase in the book’s language or use semantic for a paraphrase. Check conflicting passages before answering. Cite returned source numbers as [1], [2].',
           inputJsonSchema: const {
             'type': 'object',
             'properties': {
@@ -25,7 +25,7 @@ class BookContentSearchTool
               'keyword': {
                 'type': 'string',
                 'description':
-                    'Required. Exact words or a natural language query in semantic mode.',
+                    'Required. A short question or phrase for auto or semantic, the exact text for keyword.',
               },
               'mode': {
                 'type': 'string',

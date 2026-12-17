@@ -244,18 +244,15 @@ void main() {
       'old summaries remain in recent chats without reader-only filters',
       (tester) async {
     AiChatHistoryEntry section(String title, int index, String key) =>
-        AiChatHistoryEntry(
-            id: title,
-            updatedAt: index,
-            createdAt: 1,
-            bookKey: key,
-            serviceId: 'x',
-            model: 'y',
-            customTitle: title,
-            messages: _letters.messages,
-            completed: true,
-            summaryNode: 's$index',
-            summaryOrder: index);
+        AiChatHistoryEntry.fromJson({
+          ..._letters.toJson(),
+          'id': title,
+          'updatedAt': index,
+          'bookKey': key,
+          'customTitle': title,
+          'summaryNode': 's$index',
+          'summaryOrder': index,
+        });
     await _show(tester, bookId: 1, items: [
       _letters,
       section('Part Two', 2, 'md5:abc'),
@@ -280,19 +277,15 @@ void main() {
     Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
     testDocumentsPathOverride = '/unused';
     addTearDown(() => testDocumentsPathOverride = null);
-    final entry = AiChatHistoryEntry(
-      id: 'chapter',
-      updatedAt: 1,
-      createdAt: 1,
-      bookKey: 'md5:abc',
-      serviceId: 'offline',
-      model: 'old',
-      customTitle: 'Part One',
-      messages: _letters.messages,
-      completed: true,
-      summaryNode: 'previous',
-      summaryOrder: 1,
-    );
+    final entry = AiChatHistoryEntry.fromJson({
+      ..._letters.toJson(),
+      'id': 'chapter',
+      'customTitle': 'Part One',
+      'summaryNode': 'previous',
+      'summaryOrder': 1,
+    });
+    expect(entry.toJson(), isNot(contains('summaryNode')));
+    expect(entry.toJson(), isNot(contains('summaryOrder')));
     await tester.pumpWidget(ProviderScope(
         overrides: [
           aiHistoryProvider.overrideWith((ref) => _History([entry])),
@@ -312,7 +305,7 @@ void main() {
     expect(scope.read(aiChatProvider).requireValue.last.contentAsString,
         'Inside the drawer');
     expect(scope.read(aiChatProvider.notifier).isReplying, isFalse);
-    expect(find.byTooltip('Regenerate'), findsNothing);
+    expect(find.byTooltip('Regenerate'), findsOneWidget);
     expect(find.byType(TextField), findsOneWidget);
   });
 
@@ -564,6 +557,26 @@ void main() {
     expect(container.read(aiChatProvider).requireValue.last.contentAsString,
         'Inside the drawer');
     expect(container.read(aiHistoryProvider).requireValue, entries);
+
+    await tester.enterText(find.byType(TextField), 'Unsent question');
+    final history = container.read(aiHistoryProvider.notifier) as _History;
+    history._edit(
+        _letters.id,
+        (entry) => entry.copyWith(
+              messages: [
+                ...entry.messages,
+                ChatMessage.humanText('Where was it sent?'),
+                ChatMessage.ai('London'),
+              ],
+              sentAt: {
+                ...entry.sentAt,
+                2: DateTime(2026, 1, 1, 19, 12).millisecondsSinceEpoch,
+              },
+            ));
+    await tester.pumpAndSettle();
+    expect(find.text('Where was it sent?'), findsOneWidget);
+    expect(find.text('19:12'), findsOneWidget);
+    expect(find.text('Unsent question'), findsOneWidget);
   });
 
   testWidgets(

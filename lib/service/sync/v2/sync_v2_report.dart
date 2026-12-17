@@ -12,7 +12,6 @@ import 'package:dio/dio.dart';
 enum SyncV2Module {
   library,
   aiHistory,
-  bookMemory,
   vectors,
   settings,
   calibre,

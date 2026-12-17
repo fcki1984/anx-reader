@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
@@ -13,6 +14,7 @@ import 'package:anx_reader/service/sync/v2/sync_optional_modules.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -324,6 +326,40 @@ void main() {
     expect(await AiHistoryStore.readPendingReviews(), isEmpty);
     expect(await localIds(), isEmpty);
     expect(server.ids('a'), isEmpty);
+  });
+
+  test('an open chat keeps its local image when a peer continues offline',
+      () async {
+    final image = base64Encode([4, 5, 6]);
+    final shared = _entry('photo', 1).copyWith(messages: [
+      ChatMessage.human(ChatMessageContent.multiModal([
+        ChatMessageContent.text('What is this?'),
+        ChatMessageContent.image(data: image, mimeType: 'image/png'),
+      ])),
+      ChatMessage.ai('A flower'),
+    ]);
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    await container.read(aiChatProvider.future);
+    final chat = container.read(aiChatProvider.notifier);
+    final history = container.read(aiHistoryProvider.notifier);
+    await history.upsert(shared);
+    chat.loadHistoryEntry(shared);
+    await sync('a');
+    await sync('b');
+    final remote = (await AiHistoryStore.readHistory()).single;
+    await AiHistoryStore.upsertEntry(remote.copyWith(updatedAt: 2, messages: [
+      ...remote.messages,
+      ChatMessage.humanText('What colour?'),
+      ChatMessage.ai('Pink'),
+    ]));
+    await sync('b');
+    await sync('a');
+    await history.refresh();
+    final messages = container.read(aiChatProvider).requireValue;
+    expect(messages.last.contentAsString, 'Pink');
+    expect(jsonEncode(messages.first.toMap()), contains(image));
+    expect(jsonEncode(server.payload('a')), isNot(contains(image)));
   });
 
   test('same local image matches the synced placeholder at deletion', () async {
@@ -663,12 +699,21 @@ void main() {
     }, usage: {
       3: const AiMessageUsage(inputTokens: 18, outputTokens: 7)
     }));
+    final window = ProviderContainer();
+    addTearDown(window.dispose);
+    await window.read(aiChatProvider.future);
+    final history = window.read(aiHistoryProvider.notifier);
+    await history.refresh();
+    final chat = window.read(aiChatProvider.notifier)
+      ..loadHistoryEntry(history.findById(shared.id)!);
     await sync('a');
     server.failUpload = true;
     await expectLater(sync('b'), throwsA(isA<SocketException>()));
     server.failUpload = false;
     await sync('b');
     final merged = (await AiHistoryStore.readHistory()).single;
+    await history.refresh();
+    expect(window.read(aiChatProvider).requireValue, merged.messages);
     final positions = <String, int>{
       for (var i = 0; i < merged.messages.length; i++)
         merged.messages[i].contentAsString: i,
@@ -686,6 +731,8 @@ void main() {
     expect(merged.sentAt[positions['B?']], 2345);
     expect(merged.usage[positions['A!']]?.cacheReadTokens, 4);
     expect(merged.usage[positions['B!']]?.outputTokens, 7);
+    expect(chat.usageForMessage(positions['B!']!)?.outputTokens, 7);
+    expect(chat.usageForMessage(positions['A!']!)?.outputTokens, 5);
     final encoded = jsonEncode(server.payload('b'));
     expect(encoded, contains('epubcfi(/6/2)'));
     expect(encoded, contains('epubcfi(/6/4)'));
@@ -719,8 +766,8 @@ void main() {
     expect(AiChatHistoryEntry.fromSyncJson(raw).evidence, isEmpty);
   });
 
-  test('AI answer cache limit does not trim local or remote history', () async {
-    Prefs().maxAiCacheCount = 1;
+  test('obsolete answer cache limit does not trim local or remote history', () async {
+    await Prefs().prefs.setInt('maxAiCacheCount', 1);
     await AiHistoryStore.upsertEntry(_entry('old', 1));
     await sync('a');
     await AiHistoryStore.upsertEntry(_entry('new', 2));

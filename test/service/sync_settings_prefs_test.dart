@@ -8,6 +8,7 @@ import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/provider_settings_sync.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_optional_modules.dart';
+import 'package:anx_reader/service/translate/index.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -77,6 +78,7 @@ void main() {
     const route = '{"providerId":"custom","model":"small"}';
     await a.setString('aiRoute_translate', route);
     await a.setString('aiEffort_translate', 'low');
+    await a.setString('aiEffort_summary', 'medium');
     await a.setString('aiEffort_book', 'high');
     await a.setString('aiEffort_embedding', 'low');
     await a.setString('aiEffort_chat', 'invalid-secret');
@@ -100,6 +102,7 @@ void main() {
     await sync('b');
     expect(b.getString('aiRoute_translate'), route);
     expect(b.getString('aiEffort_translate'), 'low');
+    expect(b.getString('aiEffort_summary'), 'medium');
     expect(b.getString('aiEffort_book'), 'high');
     expect(b.containsKey('aiEffort_embedding'), isFalse);
     expect(b.getString('readStyle'), '{"fontSize":18}');
@@ -148,6 +151,47 @@ void main() {
     expect(a.getString('aiProviders'), _providers('new-secret'));
     await sync('a');
     expect(server.payload('a'), isNot(contains('secret')));
+  });
+
+  test(
+      'removed translation service stays local across offline retry and re-add',
+      () async {
+    const service = TranslateService.deepl;
+    const key = 'translateServiceConfig_deepl';
+    final p = Prefs()..prefs = devices['a']!;
+    p.addTranslationService(service);
+    p.saveTranslateServiceConfig(service, {'api_key': 'old-secret'});
+    await sync('a', keys: true);
+    await sync('b');
+    expect(p.getTranslateServiceConfig(service), isNull);
+    await sync('b', keys: true);
+    expect(p.getTranslateServiceConfig(service)?['api_key'], 'old-secret');
+    await sync('a', keys: true);
+    expect(p.removeTranslationService(service), isTrue);
+    expect((await p.buildPrefsBackupMap()).toString(),
+        isNot(contains('localRemovedTranslationServices')));
+    server.offline = true;
+    await expectLater(sync('a', keys: true), throwsA(isA<SocketException>()));
+    server.offline = false;
+    await sync('a', keys: true);
+    expect(p.getTranslateServiceConfig(service), isNull);
+    expect(p.translationServices, isNot(contains(service)));
+    expect(server.payload('a'), isNot(contains(key)));
+    await devices['b']!.setString('translateService', service.name);
+    await devices['b']!.setString('fullTextTranslateService', service.name);
+    await sync('b', keys: true);
+    expect(p.getTranslateServiceConfig(service)?['api_key'], 'old-secret');
+    await sync('a', keys: true);
+    expect(p.getTranslateServiceConfig(service), isNull);
+    expect(p.translationServices, isNot(contains(service)));
+    p.addTranslationService(service);
+    expect(p.removedTranslationServices, isEmpty);
+    p.saveTranslateServiceConfig(service, {'api_key': 'new-secret'});
+    await sync('a', keys: true);
+    expect(p.getTranslateServiceConfig(service)?['api_key'], 'new-secret');
+    expect(server.payload('a'), contains('new-secret'));
+    await sync('b', keys: true);
+    expect(p.getTranslateServiceConfig(service)?['api_key'], 'old-secret');
   });
 
   test('first sync preserves existing local credentials', () async {

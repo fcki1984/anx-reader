@@ -229,10 +229,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             await AiHistoryStore.readHistory();
         if (!mounted || revision != chat.revision || _scopeBookId != id) return;
         final candidates = entries
-            .where((e) =>
-                !e.archived &&
-                !e.isChapterSummary &&
-                books.resolve(e)?.id == id)
+            .where((e) => !e.archived && books.resolve(e)?.id == id)
             .toList()
           ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
         final book = books.byId(id);
@@ -349,7 +346,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       return;
     }
     ref.read(aiChatProvider.notifier).loadHistoryEntry(hydratedEntry);
-    if (!entry.archived && !entry.isChapterSummary) _rememberTopic(entry.id);
+    if (!entry.archived) _rememberTopic(entry.id);
     setState(_resetComposer);
     _scaffoldKey.currentState?.closeDrawer();
     _scrollToBottom(force: true);
@@ -1457,10 +1454,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final lastAssistantMessage = _getLastAssistantMessage();
     final isLastAssistant = (identical(message, lastAssistantMessage) ||
         index == allMessages.length - 1);
-    // The source text for a legacy generated summary was never saved with
-    // the conversation. Replaying only its short request would lose context.
-    final canRegenerate =
-        isLastAssistant && !(index == 1 && saved?.isChapterSummary == true);
 
     return Padding(
       padding: EdgeInsets.only(
@@ -1535,7 +1528,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                               icon: const Icon(Icons.bookmark_add_outlined,
                                   size: 19),
                             ),
-                            if (canRegenerate)
+                            if (isLastAssistant)
                               IconButton(
                                 tooltip: l10n.aiRegenerate,
                                 visualDensity: VisualDensity.compact,

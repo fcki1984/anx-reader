@@ -83,9 +83,6 @@ class SyncReportView extends StatelessWidget {
       SyncV2Module.library: t.syncV2ReportLibrary,
       SyncV2Module.files: t.syncV2ReportFiles,
       SyncV2Module.aiHistory: t.syncV2ReportAi,
-      if (report.modules[SyncV2Module.bookMemory] != null &&
-          report.modules[SyncV2Module.bookMemory] != SyncV2Status.disabled)
-        SyncV2Module.bookMemory: t.syncV2BookMemoryTitle,
       SyncV2Module.vectors: t.vectorCloud,
       SyncV2Module.settings: t.syncV2ReportSettings,
       SyncV2Module.calibre: 'Calibre',

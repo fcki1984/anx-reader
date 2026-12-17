@@ -71,11 +71,11 @@ void main() {
       final body = jsonDecode(await utf8.decoder.bind(request).join())
           as Map<String, dynamic>;
       requests.add(body);
-      if (requests.length == 4) {
+      if (requests.length == 5) {
         reached.complete();
         await pause.future;
       }
-      if (requests.length == 7) {
+      if (requests.length == 8) {
         deleting.complete();
         await replyLate.future;
       }
@@ -127,7 +127,7 @@ void main() {
             bookTitle: book.title)
         .drain<void>();
     expect(requests, hasLength(2));
-    expect(requests.first['input'].toString(), contains('bookId ${book.id}'));
+    expect(requests.first['instructions'], contains('bookId ${book.id}'));
     expect(
         requests.last['input'].toString(), contains('Lin died in the village'));
     final saved = (await AiHistoryStore.readHistory()).single;
@@ -154,6 +154,20 @@ void main() {
     expect(revised.evidence[1]!.citations.single.digest, source.digest);
     expect(requests.last['input'].toString(), contains('Does Lin die?'));
 
+    // The first window stayed open while another device continued the chat.
+    // Refresh it just as Sync v2 does after applying the merged transcript.
+    await first.read(aiHistoryProvider.notifier).refresh();
+    await chat.startReply(
+        chat.sendMessageStream('Which village?', first, false,
+            scenario: AiScenario.chat, route: route, bookId: book.id),
+        route);
+    final continued = (await AiHistoryStore.readHistory()).single;
+    expect(continued.messages, hasLength(6));
+    expect(continued.messages.take(4), revised.messages);
+    expect(continued.sentAt[2], revised.sentAt[2]);
+    expect(continued.evidence[1]!.citations.single.digest, source.digest);
+    expect(requests.last['input'].toString(), contains('When?'));
+
     final memory = PersonalMemory(
         '123', 'Private reading habit', ['winter'], true, 'book');
     await memory.save();
@@ -179,7 +193,7 @@ void main() {
     chat.clear();
     expect(chat.isReplying, isFalse);
     expect(requests.last['input'].toString(), contains('Describe the ferry'));
-    expect(requests.last['input'].toString(), isNot(contains(method)));
+    expect(requests.last.toString(), isNot(contains(method)));
     expect(requests.last['input'].toString(), isNot(contains('Does Lin die?')));
     await chat.startReply(
         chat.sendMessageStream('Winter', first, false,
@@ -188,7 +202,7 @@ void main() {
     final freeId = chat.currentSessionId;
     expect(requests.last['input'].toString(), contains(memory.text));
     expect(chat.usedMemories, {memory.id});
-    expect(requests.last['input'].toString(), isNot(contains(method)));
+    expect(requests.last.toString(), isNot(contains(method)));
     pause.complete();
     await waiting;
     expect(chat.currentSessionId, freeId);

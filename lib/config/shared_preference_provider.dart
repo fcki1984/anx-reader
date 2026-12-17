@@ -57,11 +57,13 @@ const String localChatSummaryPrefix = 'localChatSummary.';
 const String localChatBudgetPrefix = 'localChatBudget.';
 const String pendingAiHistoryDeletesKey = 'pendingAiHistoryDeletes';
 
+const String _removedTranslations = 'localRemovedTranslationServices';
 const String removedProviderKeys = 'localRemovedProviderKeys';
 
 bool _localOnly(String key) =>
     key == 'lastAppVersion' ||
     key == removedProviderKeys ||
+    key == _removedTranslations ||
     key == pendingAiHistoryDeletesKey ||
     key == 'localTavily' ||
     key.startsWith('localChatTools.') ||
@@ -732,7 +734,14 @@ class Prefs extends ChangeNotifier {
         .toList();
   }
 
+  Set<String> get removedTranslationServices =>
+      prefs.getStringList(_removedTranslations)?.toSet() ?? {};
+
   void addTranslationService(TranslateService service) {
+    final removed = removedTranslationServices;
+    if (removed.remove(service.name)) {
+      prefs.setStringList(_removedTranslations, removed.toList());
+    }
     final added = {
       ...?prefs.getStringList('translationServices'),
       service.name
@@ -744,6 +753,8 @@ class Prefs extends ChangeNotifier {
   bool removeTranslationService(TranslateService service) {
     if (translateService == service || fullTextTranslateService == service)
       return false;
+    prefs.setStringList(_removedTranslations,
+        {...removedTranslationServices, service.name}.toList());
     prefs.remove('translateServiceConfig_${service.name}');
     prefs.setStringList(
         'translationServices',
@@ -1151,34 +1162,6 @@ class Prefs extends ChangeNotifier {
     notifyListeners();
   }
 
-  set autoSummaryPreviousContent(bool status) {
-    prefs.setBool('autoSummaryPreviousContent', status);
-    notifyListeners();
-  }
-
-  bool get autoSummaryPreviousContent {
-    return prefs.getBool('autoSummaryPreviousContent') ?? false;
-  }
-
-  set autoSummaryDelayLevel(int level) {
-    prefs.setInt('autoSummaryDelayLevel', level.clamp(0, 5));
-    notifyListeners();
-  }
-
-  int get autoSummaryDelayLevel {
-    return prefs.getInt('autoSummaryDelayLevel') ?? 0;
-  }
-
-  DateTime? getLastAutoSummaryTimestamp(int bookId) {
-    final str = prefs.getString('lastAutoSummaryTimestamp_$bookId');
-    if (str == null) return null;
-    return DateTime.tryParse(str);
-  }
-
-  void setLastAutoSummaryTimestamp(int bookId, DateTime time) {
-    prefs.setString('lastAutoSummaryTimestamp_$bookId', time.toIso8601String());
-  }
-
   set autoAdjustReadingTheme(bool status) {
     prefs.setBool('autoAdjustReadingTheme', status);
     notifyListeners();
@@ -1216,15 +1199,6 @@ class Prefs extends ChangeNotifier {
   set autoChatTitles(bool enabled) {
     prefs.setBool('autoChatTitles', enabled);
     notifyListeners();
-  }
-
-  set maxAiCacheCount(int count) {
-    prefs.setInt('maxAiCacheCount', count);
-    notifyListeners();
-  }
-
-  int get maxAiCacheCount {
-    return prefs.getInt('maxAiCacheCount') ?? 300;
   }
 
   set aiChatFontSize(double size) {
@@ -1497,13 +1471,6 @@ class Prefs extends ChangeNotifier {
   bool get syncAiHistory {
     return prefs.getBool('syncAiHistory') ?? false;
   }
-
-  set syncBookMemory(bool status) {
-    prefs.setBool('syncBookMemory', status);
-    notifyListeners();
-  }
-
-  bool get syncBookMemory => prefs.getBool('syncBookMemory') ?? false;
 
   set syncGeneralSettings(bool status) {
     prefs.setBool('syncGeneralSettings', status);

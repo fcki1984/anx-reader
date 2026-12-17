@@ -77,6 +77,32 @@ void main() {
     await t.pump();
   }
 
+  testWidgets('paged opening and mode switches preserve a synced strip offset',
+      (t) async {
+    await open(t, page: 2, fraction: .563);
+    expect(events.single, (2, 6, .563));
+    await tap(t, const Offset(200, 360));
+    await t.tap(find.text('Vertical'));
+    await t.pump();
+    await waitFor(
+        t,
+        () => find
+            .byType(CircularProgressIndicator, skipOffstage: false)
+            .evaluate()
+            .isEmpty);
+    await t.pumpAndSettle();
+    final image = t.getRect(find.byType(RawImage).first);
+    final top = t.getTopLeft(find.byType(InteractiveViewer)).dy;
+    expect((top - image.top) / image.height, closeTo(.563, .001));
+    expect(events.last.$3, closeTo(.563, .001));
+    await t.tap(find.text('Right to left'));
+    await t.pumpAndSettle();
+    expect(events.last.$3, closeTo(.563, .001));
+    await tap(t, const Offset(20, 320));
+    await waitFor(t, () => events.last.$1 == 3);
+    expect(events.last, (3, 6, 0.0));
+  });
+
   testWidgets('strip width follows defaults until this volume overrides them',
       (t) async {
     await Prefs().prefs.setString('comicDefaultMode', 'strip');

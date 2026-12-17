@@ -30,6 +30,7 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
   final LangchainAiConfig _config;
   final String? promptCacheKey;
   bool _omitCacheKey = false;
+  bool _inlineInstructions = false;
   final _clients = <HttpClient>{};
   // The runner rebuilds AIChatMessages between tool rounds. The first call
   // identifies the original ordered output, including opaque reasoning items.
@@ -88,9 +89,9 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
                 HttpHeaders.authorizationHeader, 'Bearer ${_config.apiKey}');
           }
           _config.headers.forEach(request.headers.set);
-          request.add(utf8.encode(jsonEncode(
-            _body(input, defaultOptions.merge(options), streaming),
-          )));
+          final payload =
+              _body(input, defaultOptions.merge(options), streaming);
+          request.add(utf8.encode(jsonEncode(payload)));
           response = await request.close();
           if (response.statusCode < 200 || response.statusCode >= 300) {
             if (response.statusCode == 400 || response.statusCode == 413) {
@@ -107,16 +108,27 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
                 // optional parameter, never on a timeout or a generation error.
                 if (response.statusCode == 400 &&
                     promptCacheKey != null &&
-                    !_omitCacheKey &&
                     body is Map &&
                     body['error'] is Map) {
                   final error = body['error'] as Map;
                   final message = error['message'].toString().toLowerCase();
-                  if (error['param'] == 'prompt_cache_key' ||
-                      (message.contains('prompt_cache_key') &&
+                  bool rejected(String key) =>
+                      error['param'] == key ||
+                      (message.contains(key) &&
                           RegExp(r'unsupported|not supported|unknown|unrecognized|unexpected|not permitted|extra inputs')
-                              .hasMatch(message))) {
+                              .hasMatch(message));
+                  if (payload.containsKey('prompt_cache_key') &&
+                      rejected('prompt_cache_key')) {
                     _omitCacheKey = true;
+                    continue;
+                  }
+                  if (!_inlineInstructions &&
+                      options?.instructions == null &&
+                      payload.containsKey('instructions') &&
+                      rejected('instructions')) {
+                    // Retry with the identical system message in input. Never
+                    // omit role, privacy or formatting instructions.
+                    _inlineInstructions = true;
                     continue;
                   }
                 }
@@ -169,13 +181,25 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
   _Json _body(
       PromptValue input, ChatOpenAIResponsesOptions options, bool streaming) {
     final tools = options.tools;
+    final messages = input.toChatMessages();
+    // Some Responses gateways install their own default instructions when
+    // this field is absent. Only promote the session's static first message.
+    // Later system messages (memory, context) must keep their original order.
+    final promote = promptCacheKey != null &&
+        !_inlineInstructions &&
+        options.instructions == null &&
+        messages.length > 1 &&
+        messages.first is SystemChatMessage &&
+        (messages.first as SystemChatMessage).content.trim().isNotEmpty;
     return {
       'model': options.model,
       'store': false,
       'stream': streaming,
       if (!_omitCacheKey && promptCacheKey != null)
         'prompt_cache_key': promptCacheKey,
-      'input': input.toChatMessages().expand(_inputItems).toList(),
+      'input': messages.skip(promote ? 1 : 0).expand(_inputItems).toList(),
+      if (promote)
+        'instructions': (messages.first as SystemChatMessage).content,
       if (options.instructions != null) 'instructions': options.instructions,
       if (options.temperature != null) 'temperature': options.temperature,
       if (options.topP != null) 'top_p': options.topP,

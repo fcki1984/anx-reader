@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _restricted = {
   'chapter_rule': 'chapter contents',
+  'cleanup_rule': 'text replacement',
   'companion_catalog': 'role skill',
   'personal_memory': 'notes',
   'web_search': 'Search the web for passages and sources.',
@@ -117,6 +118,11 @@ void main() {
       '帮我记住这条阅读习惯': 'personal_memory',
       '编辑人物分析技能': 'companion_catalog',
       'Create a custom reading skill': 'companion_catalog',
+      '帮我写一条替换净化规则': 'cleanup_rule',
+      '看看本書的替換規則': 'cleanup_rule',
+      '帮我去掉每章末尾的广告': 'cleanup_rule',
+      '把本书里的云 港替换成云港': 'cleanup_rule',
+      'Edit the text replacement rule': 'cleanup_rule',
       '帮我重建目录': 'chapter_rule',
       '目录漏了两章，帮我补全': 'chapter_rule',
       '看看分章规则': 'chapter_rule',
@@ -136,6 +142,9 @@ void main() {
     }
     for (final query in [
       '看看目录',
+      '不要创建净化规则',
+      '空气净化器的工作原理',
+      '把上一条回答中的标题替换成书名',
       '分析小说中的角色',
       '解释个人记忆这个概念',
       '怎么提高记忆力',
@@ -160,6 +169,33 @@ void main() {
     ]) {
       expect(await ToolSearch.select(query, _restricted), isEmpty,
           reason: query);
+    }
+  });
+
+  test(
+      'web intent requires a grant and respects restrictions anywhere in the turn',
+      () async {
+    final web = _tool('web_search');
+    const request = '请搜索网页核对这个日期';
+    expect(await selectTurnTools([web], '查一下资料，只用本书'), isEmpty);
+    expect(await selectTurnTools([], request), isEmpty);
+    for (final query in [request, '請搜尋網頁核對日期']) {
+      expect(await selectTurnTools([web], query), [web], reason: query);
+    }
+    for (final query in [
+      '查一下资料，只在书内查找',
+      '查一下资料，不要联网',
+      '请搜索网页核对这个日期，还是只用本书吧',
+      '請搜尋網頁核對日期，請勿聯網',
+      'Search the web, but only use this book',
+      '查一下资料，${'核对日期' * 140}，禁止联网',
+      '> 请搜索网页核对这个日期\n\n这段如何理解？',
+      '如何翻译「请搜索网页核对这个日期」？',
+      '解释网页的含义',
+      "What does 'search the web' mean?",
+      '解释 `搜索网页` 这个短语',
+    ]) {
+      expect(await selectTurnTools([web], query), isEmpty, reason: query);
     }
   });
 
@@ -253,6 +289,31 @@ void main() {
     expect(await selectTurnTools([granted.last], '你好'), isEmpty);
   });
 
+  test('ordinary follow-ups do not advertise unrelated book or history tools',
+      () async {
+    final granted = [
+      'book_content_search',
+      'current_book_toc',
+      'chapter_content_by_href',
+      'current_reading_metadata',
+      'reading_history'
+    ].map(_tool).toList();
+    for (final query in ['请根据上一轮解释', '记录本证明了什么', '读到结尾再回头看她的判断']) {
+      final names =
+          (await selectTurnTools(granted, query)).map((tool) => tool.name);
+      expect(names, ['book_content_search', 'discover_tools']);
+    }
+    for (final pair in {
+      '总结第三章': 'chapter_content_by_href',
+      '我上周读了多久': 'reading_history',
+      '本书作者是谁': 'current_reading_metadata'
+    }.entries) {
+      final names =
+          (await selectTurnTools(granted, pair.key)).map((tool) => tool.name);
+      expect(names, contains(pair.value));
+    }
+  });
+
   test('discovery only appends authorized, read-only tools to its own turn',
       () async {
     final granted = [
@@ -276,6 +337,7 @@ void main() {
 
     expect(await find('联网搜索，记住我喜欢短文，帮我新建角色并编辑分章规则'), isEmpty);
     expect(await find('整理书架，写笔记，添加标签'), isEmpty);
+    expect(await find('写一条净化规则'), isEmpty);
     expect(await find('找出我的划线'), isEmpty);
     expect(await find('请查一下目录'), ['current_book_toc']);
     expect(await find('目录'), isEmpty);
@@ -284,7 +346,7 @@ void main() {
         ['discover_tools', 'current_book_toc', 'reading_history']);
     expect(first.last, same(granted[granted.length - 2]));
     expect(second.single.name, 'discover_tools');
-    expect(granted, hasLength(10));
+    expect(granted, hasLength(_restricted.length + 6));
   });
 
   final root = Platform.environment['ANX_TEST_MODELS'];

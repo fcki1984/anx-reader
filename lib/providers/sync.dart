@@ -39,7 +39,6 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/service/notes/notes_json.dart';
-import 'package:anx_reader/service/book_index/book_memory.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -166,7 +165,6 @@ class Sync extends _$Sync {
     await _metaStore.resetSyncState();
     ref.invalidate(syncV2ReportProvider);
     ref.invalidate(syncV2HistoryProvider);
-    await BookMemory.instance.resetSyncState();
     _lastAutoV2SyncAt = null;
     _lastFileSyncScope = null;
     _lastSyncError = null;
@@ -805,7 +803,6 @@ class Sync extends _$Sync {
     final options = SyncV2Options(
       enableCalibreBridge: Prefs().syncCalibreBridgeEnabled,
       syncAiHistory: Prefs().syncAiHistory,
-      syncBookMemory: Prefs().syncBookMemory,
       syncGeneralSettings: Prefs().syncGeneralSettings,
       syncAiApiKeys: Prefs().syncAiApiKeys,
       syncAppearanceSettings: Prefs().syncAppearanceSettings,

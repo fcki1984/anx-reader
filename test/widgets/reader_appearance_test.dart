@@ -121,7 +121,6 @@ void main() {
         completedAt: DateTime(2026, 1, 1),
         modules: {
           SyncV2Module.library: SyncV2Status.completed,
-          SyncV2Module.bookMemory: SyncV2Status.disabled,
           SyncV2Module.settings: SyncV2Status.disabled,
           SyncV2Module.aiHistory: SyncV2Status.failed,
           SyncV2Module.manifest: SyncV2Status.completed,

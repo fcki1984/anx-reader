@@ -76,6 +76,76 @@ void main() {
   }
 
   test(
+      'a stable session sends the role once and keeps newer memories at the end',
+      () async {
+    model = ResponsesChatModel(config, promptCacheKey: 'opaque');
+    serve((request) {
+      _send(request.response, [
+        _complete([_message('ok')])
+      ]);
+    });
+    final messages = [
+      ChatMessage.system('reading role'),
+      ChatMessage.humanText('start')
+    ];
+    for (var turn = 0; turn < 12; turn++) {
+      await model
+          .stream(PromptValue.chat([
+            ...messages,
+            ChatMessage.system('preference $turn'),
+            ChatMessage.humanText('next $turn'),
+          ]))
+          .drain<void>();
+      final sent = requests.last;
+      expect(sent['instructions'], 'reading role');
+      expect(sent['prompt_cache_key'], 'opaque');
+      expect(sent['store'], isFalse);
+      final input = sent['input'] as List;
+      expect(input.where((m) => m['content'] == 'reading role'), isEmpty);
+      expect(input[input.length - 2]['content'], 'preference $turn');
+      expect(input.last['role'], 'user');
+      if (turn > 0) {
+        final previous = requests[turn - 1]['input'] as List;
+        expect(input.take(previous.length - 2),
+            previous.take(previous.length - 2));
+      }
+      messages
+          .addAll([ChatMessage.humanText('next $turn'), ChatMessage.ai('ok')]);
+    }
+  });
+
+  test('an instructions-incompatible gateway keeps the role on retry',
+      () async {
+    model = ResponsesChatModel(config, promptCacheKey: 'opaque');
+    serve((request) {
+      if (requests.length == 1) {
+        request.response.statusCode = 400;
+        request.response.write(jsonEncode({
+          'error': {'param': 'instructions', 'message': 'unsupported parameter'}
+        }));
+      } else {
+        _send(request.response, [
+          _complete([_message('ok')])
+        ]);
+      }
+    });
+    final input = PromptValue.chat(
+        [ChatMessage.system('role'), ChatMessage.humanText('question')]);
+    await model.stream(input).drain<void>();
+    await model.stream(input).drain<void>();
+    expect(requests, hasLength(3));
+    expect(requests.first['instructions'], 'role');
+    for (final sent in requests.skip(1)) {
+      expect(sent, isNot(contains('instructions')));
+      expect(sent['prompt_cache_key'], 'opaque');
+      expect(sent['input'], [
+        {'role': 'system', 'content': 'role'},
+        {'role': 'user', 'content': 'question'},
+      ]);
+    }
+  });
+
+  test(
       'a cache-key rejecting proxy retries only the rejected request without it',
       () async {
     model = ResponsesChatModel(config, promptCacheKey: 'opaque');

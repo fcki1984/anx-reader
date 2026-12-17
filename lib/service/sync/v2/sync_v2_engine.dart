@@ -2,9 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anx_reader/service/ai/ai_history.dart';
-import 'package:anx_reader/service/book_index/book_memory.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
-import 'package:anx_reader/service/sync/v2/book_memory_sync.dart';
 import 'package:anx_reader/service/sync/v2/calibre_db_bridge.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
@@ -22,7 +20,6 @@ class SyncV2Options {
   const SyncV2Options({
     this.enableCalibreBridge = true,
     this.syncAiHistory = false,
-    this.syncBookMemory = false,
     this.syncGeneralSettings = false,
     this.syncAiApiKeys = false,
     this.syncAppearanceSettings = false,
@@ -32,7 +29,6 @@ class SyncV2Options {
 
   final bool enableCalibreBridge;
   final bool syncAiHistory;
-  final bool syncBookMemory;
   final bool syncGeneralSettings;
   final bool syncAiApiKeys;
   final bool syncAppearanceSettings;
@@ -45,7 +41,6 @@ class SyncV2Options {
     return {
       SyncV2Module.library: SyncV2Status.skipped,
       SyncV2Module.aiHistory: optional(syncAiHistory),
-      SyncV2Module.bookMemory: optional(syncBookMemory),
       SyncV2Module.settings:
           optional(syncGeneralSettings || syncAppearanceSettings),
       SyncV2Module.calibre: optional(enableCalibreBridge),
@@ -104,7 +99,6 @@ class SyncV2RunResult {
 class SyncV2Engine {
   SyncV2Engine({
     required this.metaStore,
-    this.bookMemory,
     Future<List<AiChatHistoryEntry>> Function()? readLocalAiHistory,
     Future<void> Function(List<AiChatHistoryEntry> entries)?
         replaceLocalAiHistory,
@@ -116,7 +110,6 @@ class SyncV2Engine {
         _applyLocalPrefsEntries = applyLocalPrefsEntries;
 
   final SyncMetaStore metaStore;
-  final BookMemory? bookMemory;
   final Future<List<AiChatHistoryEntry>> Function()? _readLocalAiHistory;
   final Future<void> Function(List<AiChatHistoryEntry> entries)?
       _replaceLocalAiHistory;
@@ -325,7 +318,6 @@ class SyncV2Engine {
               jsonDecode(previous) as Map<String, dynamic>);
       String? aiHash;
       String? settingsHash;
-      Map<String, String> bookMemoryHashes = const {};
 
       if (options.syncAiHistory) {
         try {
@@ -355,37 +347,6 @@ class SyncV2Engine {
         } catch (e) {
           aiHash = previousManifest?.aiHistoryHash;
           await failed(SyncV2Module.aiHistory, e);
-        }
-      }
-
-      if (options.syncBookMemory) {
-        try {
-          Object? failure;
-          bookMemoryHashes = await BookMemorySync.run(
-            onFailure: (error) => failure ??= error,
-            onUploaded: () => uploaded.add(SyncV2Module.bookMemory),
-            memory: bookMemory ?? BookMemory.instance,
-            client: client,
-            localDeviceId: deviceId,
-            remoteHashes: {
-              for (final e in manifests.entries)
-                if (e.value.bookMemoryHashes.isNotEmpty)
-                  e.key: e.value.bookMemoryHashes,
-            },
-            bookKeys: {
-              for (final book in localRawAfter.books.values)
-                if (!book.isDeleted && book.fileMd5 != null)
-                  book.fileMd5!.trim().toLowerCase(),
-            },
-          );
-          if (failure != null) {
-            await failed(SyncV2Module.bookMemory, failure!);
-          } else {
-            modules[SyncV2Module.bookMemory] = SyncV2Status.completed;
-          }
-        } catch (e) {
-          bookMemoryHashes = previousManifest?.bookMemoryHashes ?? const {};
-          await failed(SyncV2Module.bookMemory, e);
         }
       }
 
@@ -430,7 +391,6 @@ class SyncV2Engine {
         stateHash: ownStateHash,
         aiHistoryHash: aiHash,
         settingsHash: settingsHash,
-        bookMemoryHashes: bookMemoryHashes,
       );
       final stableManifest = jsonEncode(manifest.toJson()
         ..remove('updatedAtIso')
