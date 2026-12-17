@@ -566,6 +566,52 @@ void main() {
     expect(container.read(aiHistoryProvider).requireValue, entries);
   });
 
+  testWidgets(
+      'resumes the selected topic, including empty, across book reopens',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    testDocumentsPathOverride = '/unused';
+    addTearDown(() => testDocumentsPathOverride = null);
+    final old = _entry('Older', key: 'md5:abc');
+    final latest = _letters.copyWith(updatedAt: 50);
+    Future<String?> reopen({int book = 1, bool archive = false}) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          aiHistoryProvider.overrideWith((ref) =>
+              _History([old.copyWith(archived: archive), latest, _other])),
+          conversationBooksProvider.overrideWith((ref) async => _catalog),
+        ],
+        child: MaterialApp(
+          navigatorKey: navigatorKey,
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: L10n.supportedLocales,
+          locale: const Locale('en'),
+          home: AiChatStream(bookId: book, bookTitle: 'Letters'),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      return ProviderScope.containerOf(
+              tester.element(find.byType(AiChatStream)))
+          .read(aiChatProvider.notifier)
+          .currentSessionId;
+    }
+
+    expect(await reopen(), latest.id);
+    await tester.tap(find.byIcon(Icons.forum_outlined).first);
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Older');
+    expect(await reopen(), old.id);
+    expect(await reopen(book: 2), _other.id);
+    expect(await reopen(), old.id);
+    expect(await reopen(archive: true), latest.id);
+    await tester.tap(find.byIcon(Icons.edit_document));
+    await tester.pumpAndSettle();
+    expect(await reopen(), isNull);
+    expect(await reopen(book: 2), _other.id);
+    expect(await reopen(), isNull);
+  });
+
   testWidgets('a narrow reader keeps saved sources without a scope toolbar',
       (tester) async {
     Prefs().setShowHint(HintKey.aiDataSharingConsent, false);

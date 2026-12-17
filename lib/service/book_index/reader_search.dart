@@ -22,12 +22,74 @@ class ReaderMatches {
   final Set<int> _joined;
   bool get hasMore => _remaining.isNotEmpty;
 
+  // Checking the switch must not extract text, build an index or run a model.
+  static Future<bool> semanticReady(Book book,
+      {Future<LocalModel?> Function() model = selectedLocalModel}) async {
+    try {
+      final local = await model();
+      if (local == null) return false;
+      final key = await BookIndex.instance.fileKey(book);
+      return await _complete(key, local);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> _complete(String key, LocalModel model) async {
+    final stats = await BookIndex.instance.stats(key, model.key);
+    return stats.done > 0 && stats.done == stats.total;
+  }
+
   Future<void> more() async {
     final ids = _remaining.take(20).toList();
     if (ids.isEmpty) return;
     final page = await BookIndex.instance.byIds(key, ids, joined: _joined);
     _remaining.removeRange(0, ids.length);
     passages.addAll(page);
+  }
+
+  /// In a conversation, preserve exact matches (even across two chunks)
+  /// while using local rank fusion for the remaining evidence. Manual search
+  /// continues to honor the reader's explicit mode.
+  static Future<({ReaderMatches matches, String mode})> forChat(
+      Book book, String input,
+      {required int limit,
+      Future<LocalModel?> Function() model = selectedLocalModel,
+      Future<List<double>> Function(LocalModel, String)? encode}) async {
+    final exact =
+        await find(book, input, ReaderSearchMode.keyword, limit: limit);
+    final index = BookIndex.instance;
+    try {
+      final local = await model();
+      if (local != null && await _complete(exact.key, local)) {
+        final vector = await (encode ?? LocalIndex.instance.encodeQuery)(
+                local, input.trim())
+            .timeout(const Duration(seconds: 6));
+        final ranked = await index.searchLocal(
+            exact.key, input.trim(), local.key, vector,
+            limit: limit < 8 ? 8 : limit + 1,
+            preferSemantic: exact.passages.isEmpty);
+        final merged = <String, BookPassage>{};
+        final literal = {for (final p in exact.passages) p.locator: p};
+        // Give the first literal passage a guaranteed place, and preserve
+        // joined quotes when a fused result has the same locator.
+        for (final p in [
+          ...exact.passages.take(1),
+          ...ranked,
+          ...exact.passages
+        ]) {
+          merged[p.locator] = literal[p.locator] ?? p;
+        }
+        final page =
+            ReaderMatches._(exact.key, merged.values.take(limit).toList(), []);
+        return (matches: page, mode: 'hybrid');
+      }
+    } catch (_) {
+      // A broken or unavailable encoder cannot disable literal lookup.
+    }
+    if (exact.passages.isNotEmpty) return (matches: exact, mode: 'keyword');
+    final words = await index.search(book, input, limit: limit);
+    return (matches: ReaderMatches._(exact.key, words, []), mode: 'lexical');
   }
 
   static Future<ReaderMatches> find(
@@ -49,9 +111,7 @@ class ReaderMatches {
           result.joined);
     }
     final local = await model();
-    if (local == null) throw const SemanticUnavailable();
-    final stats = await index.stats(key, local.key);
-    if (stats.done == 0 || stats.done != stats.total) {
+    if (local == null || !await _complete(key, local)) {
       throw const SemanticUnavailable();
     }
     final vector =

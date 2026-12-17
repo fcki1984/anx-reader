@@ -1,4 +1,3 @@
-import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/book_toc.dart';
@@ -11,13 +10,11 @@ class TocWidget extends StatefulWidget {
     required this.epubPlayerKey,
     required this.hideAppBarAndBottomBar,
     required this.closeDrawer,
-    this.onReadingGuide,
   });
 
   final GlobalKey<EpubPlayerState> epubPlayerKey;
   final Function hideAppBarAndBottomBar;
   final VoidCallback closeDrawer;
-  final ValueChanged<List<TocItem>>? onReadingGuide;
 
   @override
   State<TocWidget> createState() => _TocWidgetState();
@@ -81,7 +78,6 @@ class _TocWidgetState extends State<TocWidget>
       epubPlayerKey: widget.epubPlayerKey,
       hideAppBarAndBottomBar: widget.hideAppBarAndBottomBar,
       closeDrawer: widget.closeDrawer,
-      onReadingGuide: widget.onReadingGuide,
     );
   }
 }

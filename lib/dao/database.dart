@@ -116,6 +116,18 @@ class DBHelper {
 
   // The Calibre bridge uses the v7 filename. Extend existing local libraries
   // in place, keeping old snapshots and the external reader compatible.
+  static Future<void> ensureFolderOrderColumn(DatabaseExecutor db) async {
+    final columns = await db.rawQuery('PRAGMA table_info(tb_groups)');
+    if (columns.isNotEmpty && !columns.any((c) => c['name'] == 'manual_order')) {
+      await db.execute('ALTER TABLE tb_groups ADD COLUMN manual_order TEXT');
+    }
+  }
+
+  static Future<void> _ensureReaderColumns(Database db) async {
+    await ensureNoteReferenceColumn(db);
+    await ensureFolderOrderColumn(db);
+  }
+
   static Future<void> ensureNoteReferenceColumn(DatabaseExecutor db) async {
     final columns = await db.rawQuery('PRAGMA table_info(tb_notes)');
     if (columns.isNotEmpty &&
@@ -139,7 +151,7 @@ class DBHelper {
             await onUpgradeDatabase(db, 0, version);
           },
           onUpgrade: onUpgradeDatabase,
-          onOpen: ensureNoteReferenceColumn,
+          onOpen: _ensureReaderColumns,
         );
         _database = db;
         return db;
@@ -161,7 +173,7 @@ class DBHelper {
               await onUpgradeDatabase(db, 0, version);
             },
             onUpgrade: onUpgradeDatabase,
-            onOpen: ensureNoteReferenceColumn,
+            onOpen: _ensureReaderColumns,
           ),
         );
         _database = db;

@@ -21,10 +21,12 @@ typedef OcrCacheEntry = ({
 });
 
 class OcrPage {
-  const OcrPage({required this.lines, required this.corrected});
+  const OcrPage(
+      {required this.lines, required this.corrected, this.partial = false});
 
   final List<OcrLine> lines;
   final bool corrected;
+  final bool partial;
 }
 
 /// Device-only data, outside the library, WebDAV and preference backups.
@@ -209,7 +211,7 @@ class OcrStore {
   }
 
   Future<void> save(int page, List<OcrLine> lines,
-      {bool corrected = false}) async {
+      {bool corrected = false, bool partial = false}) async {
     final book = await _book;
     final file =
         File(p.join(book, corrected ? 'edits' : 'cache', '$page.json'));
@@ -218,6 +220,7 @@ class OcrStore {
       if (!await label.exists()) await _write(label, {'title': bookTitle});
     }
     await _write(file, {
+      if (partial) 'partial': true,
       'lines': [
         for (final line in lines)
           {
@@ -228,6 +231,34 @@ class OcrStore {
           },
       ],
     });
+  }
+
+  /// A crop does not count as a complete page in a later batch. Keep
+  /// previously recognized lines outside the box and never replace edits.
+  Future<void> saveArea(int page, Rect area, List<OcrLine> lines) async {
+    final cached = await read(page);
+    if (cached?.corrected == true) return;
+    if (lines.isEmpty) throw const FormatException('Empty OCR region');
+    Rect project(Rect r) => r.isEmpty
+        ? Rect.zero
+        : Rect.fromLTWH(
+            area.left + r.left * area.width,
+            area.top + r.top * area.height,
+            r.width * area.width,
+            r.height * area.height);
+    final merged = <OcrLine>[
+      for (final line in cached?.lines ?? const <OcrLine>[])
+        if (line.box.isEmpty || !area.contains(line.box.center)) line,
+      for (final line in lines)
+        OcrLine(
+            text: line.text,
+            box: project(line.box),
+            charBoxes: line.charBoxes.map(project).toList()),
+    ]..sort((a, b) {
+        final byTop = a.box.top.compareTo(b.box.top);
+        return byTop != 0 ? byTop : a.box.left.compareTo(b.box.left);
+      });
+    await save(page, merged, partial: cached?.partial ?? true);
   }
 
   Future<OcrPage?> read(int page) async {
@@ -252,7 +283,10 @@ class OcrStore {
             throw const FormatException('Invalid OCR line');
           }
         }
-        return OcrPage(lines: lines, corrected: corrected);
+        return OcrPage(
+            lines: lines,
+            corrected: corrected,
+            partial: data['partial'] == true);
       } on FormatException {
         // Only a machine result can be regenerated without loss.
         if (corrected) rethrow;

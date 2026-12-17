@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/pdf_ocr/vision_ocr.dart';
 import 'package:anx_reader/service/pdf_ocr/mineru.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_batch.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
@@ -28,6 +30,7 @@ class PdfOcrSession {
   final OcrBatch batch;
   final RapidOcr local = RapidOcr();
   MineruOcr? _remote;
+  VisionOcr? _vision;
   final download = ValueNotifier<double?>(null);
   bool installFailed = false;
   bool storageFailed = false;
@@ -35,12 +38,20 @@ class PdfOcrSession {
   Future<OcrConfig> readConfig() => OcrStore.readConfig();
 
   /// Render exactly one page, without the reader's overlays, PDF annotations,
-  /// form data, or display filters. Neither engine receives the source PDF.
-  Future<Uint8List> render(int page) async {
+  /// form data, or display filters. No engine receives the source PDF.
+  Future<Uint8List> render(int page, {ui.Rect? area}) async {
     final source = await document.pages[page - 1].ensureLoaded();
     if (batch.closed) throw StateError('Reader closed');
     final scale = 1920 / math.max(source.width, source.height);
+    final w = source.width * scale;
+    final h = source.height * scale;
+    final x = area == null ? 0 : (area.left * w).ceil();
+    final y = area == null ? 0 : (area.top * h).ceil();
     final image = await source.renderForDisplay(
+      x: x,
+      y: y,
+      width: area == null ? null : math.max(1, (area.right * w).floor() - x),
+      height: area == null ? null : math.max(1, (area.bottom * h).floor() - y),
       fullWidth: source.width * scale,
       fullHeight: source.height * scale,
       backgroundColor: 0xffffffff,
@@ -58,15 +69,21 @@ class PdfOcrSession {
   Future<void> start(List<int> pages,
       {required bool remote,
       required String url,
-      required String token}) async {
+      required String token,
+      AiProvider? vision,
+      ui.Rect? area}) async {
     if (batch.running || batch.closed) return;
     storageFailed = installFailed = false;
     try {
       await batch.run(
         pages: pages,
         useRemote: remote,
+        useVision: vision != null,
+        region: area,
         prepare: () async {
-          if (remote) {
+          if (vision != null) {
+            _vision = VisionOcr(vision);
+          } else if (remote) {
             if (!batch.closed) _remote = MineruOcr(url: url, token: token);
           } else if (!await local.isInstalled() && !batch.closed) {
             download.value = 0;
@@ -85,20 +102,30 @@ class PdfOcrSession {
         process: (page, replace) async {
           final cached = await store.read(page);
           if (batch.closed ||
-              (cached != null && (!replace || cached.corrected))) {
+              (cached != null &&
+                  ((!replace && !cached.partial) || cached.corrected))) {
             return;
           }
-          final png = await render(page);
+          final png = await render(page, area: area);
           if (batch.closed) return;
-          final lines = remote
-              ? await _remote!.recognize(png)
-              : await local.recognize(png);
-          if (!batch.closed) await store.save(page, lines);
+          final lines = vision != null
+              ? await _vision!.recognize(png)
+              : remote
+                  ? await _remote!.recognize(png)
+                  : await local.recognize(png);
+          if (batch.closed) return;
+          if (area != null) {
+            await store.saveArea(page, area, lines);
+          } else {
+            await store.save(page, lines);
+          }
         },
       );
     } catch (_) {
       storageFailed = !installFailed;
     } finally {
+      _vision?.dispose();
+      _vision = null;
       _remote?.dispose();
       _remote = null;
       if (batch.closed) await local.dispose();
@@ -108,6 +135,8 @@ class PdfOcrSession {
   void dispose() {
     batch.dispose();
     download.dispose();
+    _vision?.dispose();
+    _vision = null;
     _remote?.dispose();
     _remote = null;
     if (!batch.running) unawaited(local.dispose());

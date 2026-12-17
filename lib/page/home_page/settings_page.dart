@@ -1,3 +1,4 @@
+import 'package:anx_reader/page/book_player/comic/comic_reading_page.dart';
 import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -68,6 +69,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   L10n.of(context).downloadFonts,
                   L10n.of(context).readingPageStyle,
                   L10n.of(context).readingPageOther,
+                ],
+              },
+              {
+                "title": L10n.of(context).comicReadingDefaults,
+                "icon": Icons.view_carousel_outlined,
+                "sections": const ComicSettings(),
+                "subtitles": [
+                  L10n.of(context).comicReadStrip,
+                  L10n.of(context).comicWidth,
                 ],
               },
               {

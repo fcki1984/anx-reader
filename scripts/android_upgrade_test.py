@@ -58,6 +58,7 @@ def main(old, new, version):
 
     # Test the direct upgrade separately from the preview chain. Each
     # fixture starts from a clean install on this disposable emulator.
+    upgrade_path("stable200", "stable200.apk", [(new, version)], previous="2.0.0")
     upgrade_path("stable", "stable1195.apk", [(new, version)])
     upgrade_path("preview", old, [
         ("rc1.apk", "2.0.0-rc.1"),
@@ -66,7 +67,7 @@ def main(old, new, version):
     ])
 
 
-def upgrade_path(name, old, upgrades):
+def upgrade_path(name, old, upgrades, previous="1.19.5"):
     adb("uninstall", PACKAGE)
     adb("install", old)
     start()
@@ -74,7 +75,6 @@ def upgrade_path(name, old, upgrades):
     tap(wait_screen(f"{name}-initial", "Switch to list view")["Switch to list view"])
     wait_screen(f"{name}-saved", "Switch to cover view")
     # The bundled version in reading.16 omitted the preview suffix.
-    previous = "1.19.5"
     for apk, version in upgrades:
         adb("shell", "am", "force-stop", PACKAGE)
         adb("install", "-r", apk)

@@ -13,6 +13,8 @@ import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_annotation_manager.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_context_menu.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_ocr_session.dart';
+import 'package:image/image.dart' as img;
 import 'package:anx_reader/page/book_player/pdf/pdf_reading_page.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart';
@@ -251,6 +253,27 @@ void main() {
         // Page 3 has NO text layer (scanned/image-only PDF simulation)
         final p3Text = await doc.pages[2].loadStructuredText(ensureLoaded: true);
         expect(p3Text.fullText.trim(), isEmpty);
+
+        // Exercise the same native renderer that prepares the OCR payload.
+        // Only the blue rectangle should be visible inside this crop.
+        final ocr = await PdfOcrSession.open('ocr-region-smoke', doc);
+        try {
+          final png = await ocr.render(3,
+              area: const Rect.fromLTRB(.3, .3, .7, .45));
+          final crop = img.decodePng(png)!;
+          expect(crop.width, closeTo(549, 2));
+          expect(crop.height, closeTo(288, 2));
+          for (final pixel in [
+            crop.getPixel(1, 1),
+            crop.getPixel(crop.width - 2, crop.height - 2)
+          ]) {
+            expect(pixel.b, greaterThan(pixel.g));
+            expect(pixel.g, greaterThan(pixel.r));
+          }
+          debugPrint('PDF OCR: PASS isolated native crop and dimensions');
+        } finally {
+          ocr.dispose();
+        }
 
         // Scanned-PDF region anchor resolves, hits, and jumps without text layer
         final manager = PdfAnnotationManager()..attachDocument(doc);

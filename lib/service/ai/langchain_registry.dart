@@ -1,3 +1,5 @@
+import 'package:crypto/crypto.dart';
+import 'package:uuid/uuid.dart';
 import 'session_tools.dart';
 import 'companion_catalog.dart';
 import 'dart:convert';
@@ -28,6 +30,23 @@ class LangchainAiRegistry {
   final bool discussion;
   final ChatBookSources? sources;
   final WidgetRef? ref;
+
+  // Keep the salt on this installation, separate from synced data and keys.
+  String? _cacheKey(LangchainAiConfig config) {
+    final id = sessionId;
+    if (id == null || id.trim().isEmpty) return null;
+    const key = 'localReadingCache.promptSalt';
+    final prefs = Prefs().prefs;
+    var salt = prefs.getString(key);
+    if (salt == null) {
+      salt = const Uuid().v4();
+      prefs.setString(key, salt);
+    }
+    return Hmac(sha256, utf8.encode(salt))
+        .convert(utf8.encode(
+            jsonEncode([config.identifier, config.model, discussion, id])))
+        .toString();
+  }
 
   LangchainPipeline resolve(
     LangchainAiConfig config, {
@@ -69,7 +88,8 @@ class LangchainAiRegistry {
       case AiProtocol.responses:
         return _buildPipeline(
           config,
-          ResponsesChatModel(config),
+          ResponsesChatModel(config,
+              promptCacheKey: useAgent ? _cacheKey(config) : null),
           useAgent: useAgent,
         );
       case AiProtocol.claude:
@@ -196,8 +216,8 @@ class LangchainAiRegistry {
   }) {
     final currentLanguageCode =
         Prefs().locale?.languageCode ?? Platform.localeName;
-    final role =
-        personaOverride?.systemInstruction ?? CompanionCatalog.roleInstruction;
+    final role = personaOverride?.systemInstruction ??
+        SessionRole(sessionId).instruction;
     final customInstructions =
         (customPromptOverride ?? Prefs().aiCustomSystemPrompt).trim();
     final includeFollowUps =

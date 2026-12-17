@@ -1,6 +1,5 @@
 import 'package:anx_reader/widgets/reading_page/progress_notice.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
-import 'package:anx_reader/widgets/reading_page/widgets/reading_guide_button.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -2639,6 +2638,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                   _toggleChrome(false);
                   setState(() => _isRegionCaptureActive = true);
                 },
+                indexBook: _book,
                 onFindInBook: _findInBook,
                 onToggleAiChat: () {
                   if (_aiChat != null) {
@@ -2752,10 +2752,6 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           child: SafeArea(
             child: PdfDrawer(
               bookId: _book.id,
-              onReadingGuide: EnvVar.enableAIFeature
-                  ? (items) => showReadingGuide(
-                      context, _book, items)
-                  : null,
               currentPage: _currentPage,
               totalPages: _totalPages,
               currentChapterHref: _chapterHref,

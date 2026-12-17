@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/book_player/comic/comic_reading_page.dart';
@@ -34,6 +35,16 @@ void registerComicSmoke() {
     final cbz = await ComicArchive.open(book.fileFullPath);
     expect(cbz.names, ['book/1.PNG', 'book/2.PNG', 'book/10.PNG']);
     await cbz.close();
+    final prefs = Prefs().prefs;
+    final oldWidth = prefs.getInt('comicDefaultWidth');
+    addTearDown(() async {
+      if (oldWidth == null) {
+        await prefs.remove('comicDefaultWidth');
+      } else {
+        await prefs.setInt('comicDefaultWidth', oldWidth);
+      }
+    });
+    await prefs.setInt('comicDefaultWidth', 80);
     final session = ComicSession(book);
     var current = 0;
     await tester.pumpWidget(MaterialApp(
@@ -54,6 +65,10 @@ void registerComicSmoke() {
 
     await waitPage(1);
     final rect = tester.getRect(find.byType(ComicReadingPage));
+    final image = find.descendant(
+        of: find.byType(ComicReadingPage), matching: find.byType(RawImage));
+    expect(tester.widget<RawImage>(image.first).width, closeTo(rect.width * .8, 1));
+    debugPrint('CBZ: PASS comic default width');
     await tester.tapAt(Offset(rect.left + rect.width * .87, rect.center.dy));
     await waitPage(2);
     await tester.pumpWidget(const SizedBox.shrink());

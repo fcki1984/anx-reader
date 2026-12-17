@@ -7,11 +7,15 @@ import 'package:anx_reader/service/pdf_ocr/mineru.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_batch.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_types.dart';
+import 'package:anx_reader/service/pdf_ocr/vision_ocr.dart';
 import 'package:flutter/material.dart';
 
+import 'pdf_ocr_area.dart';
 import 'pdf_ocr_session.dart';
 
-enum _Scope { current, range, all }
+enum _Engine { local, mineru, vision }
+
+enum _Scope { current, range, all, area }
 
 class PdfOcrSheet extends StatefulWidget {
   const PdfOcrSheet({super.key, required this.session, required this.page});
@@ -32,14 +36,23 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
   bool _loading = true;
   bool _failed = false;
   bool _installed = false;
-  bool _remote = false;
+  _Engine _engine = _Engine.local;
+  bool get _remote => _engine == _Engine.mineru;
+  bool get _vision => _engine == _Engine.vision;
+  bool _starting = false;
   _Scope _scope = _Scope.current;
   OcrPage? _result;
 
   @override
   void initState() {
     super.initState();
-    _remote = batch.pending && batch.remote;
+    if (batch.pending) {
+      _engine = batch.vision
+          ? _Engine.vision
+          : batch.remote
+              ? _Engine.mineru
+              : _Engine.local;
+    }
     batch.addListener(_changed);
     _load(config: true);
   }
@@ -56,7 +69,9 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
         if (!mounted) return;
         _url = saved.url;
         _token = saved.token;
-        if (!keepEngine) _remote = batch.pending ? batch.remote : saved.remote;
+        if (!keepEngine && !batch.pending) {
+          _engine = saved.remote ? _Engine.mineru : _Engine.local;
+        }
       }
       _result = await session.store.read(widget.page);
       _installed = await session.local.isInstalled();
@@ -78,22 +93,30 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
   List<int>? get _pages {
     if (batch.pending) return batch.remaining;
     return switch (_scope) {
-      _Scope.current => [widget.page],
+      _Scope.current || _Scope.area => [widget.page],
       _Scope.range => parseOcrPages(_range.text, batch.totalPages),
       _Scope.all => List.generate(batch.totalPages, (i) => i + 1),
     };
   }
 
   Future<void> _start(List<int> pages) async {
+    if (_starting) return;
+    final l = L10n.of(context);
+    final remote = _remote;
+    final vision = _vision;
     final url = _url;
     final token = _token;
-    if (_remote) {
-      final l = L10n.of(context);
-      if (!MineruOcr.validConfig(url: url, token: token)) {
+    final chooseArea = !batch.pending && _scope == _Scope.area;
+    Rect? area = batch.pending ? batch.area : null;
+    setState(() => _starting = true);
+    try {
+      final provider = vision ? VisionOcr.configured() : null;
+      if ((vision && provider == null) ||
+          (remote && !MineruOcr.validConfig(url: url, token: token))) {
         await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            content: Text(l.pdfOcrConfigError),
+            content: Text(vision ? l.pdfOcrAiMissing : l.pdfOcrConfigError),
             actions: [
               TextButton(
                   onPressed: () => Navigator.pop(ctx), child: Text(l.commonOk))
@@ -102,14 +125,41 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
         );
         return;
       }
-      if (!await _confirm(l.pdfOcrAgree,
-          '$url\n\n${_preview(pages)}\n\n${pages.length == batch.totalPages ? l.pdfOcrUploadAll : l.pdfOcrUpload}')) {
-        return;
+      if (chooseArea) {
+        final bytes = await session.render(widget.page);
+        if (!mounted) return;
+        final source = session.document.pages[widget.page - 1];
+        area = await Navigator.push<Rect>(
+            context,
+            MaterialPageRoute(
+                builder: (_) => PdfOcrArea(
+                    image: bytes, aspectRatio: source.width / source.height)));
+        if (area == null || !mounted) return;
       }
-      if (!mounted) return;
+      if (remote || provider != null) {
+        final target = provider != null ? VisionOcr.destination(provider) : url;
+        final info = vision
+            ? l.pdfOcrAiConsent
+            : area != null
+                ? l.pdfOcrAreaConsent
+                : pages.length == batch.totalPages
+                    ? l.pdfOcrUploadAll
+                    : l.pdfOcrUpload;
+        final scope = area == null
+            ? _preview(pages)
+            : '${l.pdfOcrAreaResult} · ${_preview(pages)}';
+        if (!await _confirm(l.pdfOcrAgree, '$target\n\n$scope\n\n$info') ||
+            !mounted) {
+          return;
+        }
+      }
+      await session.start(pages,
+          remote: remote, url: url, token: token, vision: provider, area: area);
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _starting = false);
     }
-    await session.start(pages, remote: _remote, url: url, token: token);
-    if (mounted) setState(() {});
   }
 
   Future<bool> _confirm(String title, String info) async {
@@ -153,13 +203,15 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
           context,
           MaterialPageRoute(
             builder: (_) => _CorrectionPage(
+              renderLine: (box) => session.render(widget.page, area: box),
               lines: result.lines,
               image: bytes,
               aspectRatio: source.width / source.height,
             ),
           ));
       if (edits == null || !mounted) return;
-      await session.store.save(widget.page, edits, corrected: true);
+      await session.store
+          .save(widget.page, edits, corrected: true, partial: result.partial);
       if (mounted) await _load();
     } catch (_) {
       if (mounted) setState(() => _failed = true);
@@ -178,186 +230,213 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
     final pages = _pages;
     final result = _result;
     final single = pages?.length == 1 && pages?.first == widget.page;
+    final isArea = batch.pending ? batch.area != null : _scope == _Scope.area;
     final error = TextStyle(color: theme.colorScheme.error);
     return SafeArea(
       child: Padding(
         padding:
             EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-          shrinkWrap: true,
-          children: [
-            Row(children: [
-              Expanded(
-                  child:
-                      Text(l.pdfOcrTitle, style: theme.textTheme.titleLarge)),
-              Text('${widget.page} / ${batch.totalPages}'),
-              CloseButton(onPressed: () => Navigator.pop(context)),
-            ]),
-            if (_loading)
-              const LinearProgressIndicator()
-            else ...[
-              if (_failed || session.storageFailed)
-                Text(l.pdfOcrError, style: error),
-              if (session.installFailed)
-                Text(l.pdfOcrInstallError, style: error),
-              if (batch.total > 0) ...[
-                const SizedBox(height: 8),
-                Text(
-                    '${batch.running ? l.pdfOcrProgress : batch.pending ? l.pdfOcrPaused : l.pdfOcrDone}  ${batch.completed} / ${batch.total}'),
-                const SizedBox(height: 6),
-                ValueListenableBuilder<double?>(
-                  valueListenable: session.download,
-                  builder: (context, progress, _) => progress == null
-                      ? LinearProgressIndicator(
-                          value: batch.completed / batch.total)
-                      : Column(children: [
-                          Text('RapidOCR  ${(progress * 100).round()}%'),
-                          LinearProgressIndicator(value: progress),
-                        ]),
-                ),
-                if (batch.failed.isNotEmpty && !batch.running)
-                  Text(l.pdfOcrError, style: error),
-                if (batch.failed.isNotEmpty)
-                  Text('${l.pdfOcrFailed}  ${formatOcrPages(batch.failed)}',
-                      style: error),
-                if (batch.running)
-                  Text(batch.remote ? l.pdfOcrRemote : l.pdfOcrLocal),
-                if (batch.running)
-                  OutlinedButton(
-                    onPressed: batch.pausing ? null : batch.pause,
-                    child:
-                        Text(batch.pausing ? l.pdfOcrPausing : l.commonPause),
-                  ),
-              ],
-              if (!batch.running) ...[
-                if (result != null) ...[
-                  const SizedBox(height: 12),
-                  if (result.lines.isEmpty)
-                    Text(l.pdfOcrEmpty)
-                  else ...[
-                    Text(result.lines.map((line) => line.text).join(' '),
-                        maxLines: 3, overflow: TextOverflow.ellipsis),
-                    if (result.corrected) Text(l.pdfOcrCorrected),
-                    if (result.lines.any((line) => line.box.isEmpty))
-                      Text(l.pdfOcrNoBox, style: theme.textTheme.bodySmall),
-                    if (result.lines.any((line) => !line.box.isEmpty))
-                      Text(l.pdfOcrHint, style: theme.textTheme.bodySmall),
-                    Wrap(spacing: 8, children: [
-                      if (result.lines.any((line) => !line.box.isEmpty))
-                        FilledButton.tonal(
-                            onPressed: () => Navigator.pop(context),
-                            child: Text(l.pdfOcrReady)),
-                      OutlinedButton(
-                          onPressed: () => _compare(result),
-                          child: Text(l.pdfOcrCompare)),
-                    ]),
-                  ],
-                  const Divider(),
-                ],
-                if (!batch.pending) ...[
-                  Wrap(spacing: 8, children: [
-                    for (final remote in [false, true])
-                      ChoiceChip(
-                        label: Text(remote ? l.pdfOcrRemote : l.pdfOcrLocal),
-                        selected: _remote == remote,
-                        onSelected: (_) => setState(() => _remote = remote),
-                      ),
-                  ]),
-                  const SizedBox(height: 10),
-                  Text(l.pdfOcrScope, style: theme.textTheme.labelLarge),
-                  Wrap(spacing: 8, children: [
-                    for (final option in _Scope.values)
-                      ChoiceChip(
-                        label: Text([
-                          l.pdfOcrPage,
-                          l.pdfOcrRange,
-                          l.pdfOcrAll
-                        ][option.index]),
-                        selected: _scope == option,
-                        onSelected: (_) => setState(() => _scope = option),
-                      ),
-                  ]),
-                  if (_scope == _Scope.range)
-                    TextField(
-                      controller: _range,
-                      maxLength: 160,
-                      decoration: InputDecoration(
-                          labelText: l.pdfOcrPages,
-                          hintText: '37-52, 80',
-                          errorText: pages == null ? l.pdfOcrInvalid : null,
-                          errorMaxLines: 3),
-                      onChanged: (_) => setState(() {}),
+        child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(children: [
+                  Expanded(
+                      child: Text(l.pdfOcrTitle,
+                          style: theme.textTheme.titleLarge)),
+                  Text('${widget.page} / ${batch.totalPages}'),
+                  CloseButton(onPressed: () => Navigator.pop(context)),
+                ]),
+                if (_loading)
+                  const LinearProgressIndicator()
+                else ...[
+                  if (_failed || session.storageFailed)
+                    Text(l.pdfOcrError, style: error),
+                  if (session.installFailed)
+                    Text(l.pdfOcrInstallError, style: error),
+                  if (batch.total > 0) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                        '${batch.running ? l.pdfOcrProgress : batch.pending ? l.pdfOcrPaused : l.pdfOcrDone}  ${batch.completed} / ${batch.total}'),
+                    const SizedBox(height: 6),
+                    ValueListenableBuilder<double?>(
+                      valueListenable: session.download,
+                      builder: (context, progress, _) => progress == null
+                          ? LinearProgressIndicator(
+                              value: batch.completed / batch.total)
+                          : Column(children: [
+                              Text('RapidOCR  ${(progress * 100).round()}%'),
+                              LinearProgressIndicator(value: progress),
+                            ]),
                     ),
-                ] else
-                  Text(_remote ? l.pdfOcrRemote : l.pdfOcrLocal),
-                if (_remote)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(_url,
-                        maxLines: 2, overflow: TextOverflow.ellipsis),
-                    subtitle: Text(l.ocrSettingsTitle),
-                    trailing: const Icon(Icons.settings_outlined),
-                    onTap: () async {
-                      await Navigator.push(
-                          context,
-                          MaterialPageRoute<void>(
-                            builder: (_) => SettingsPageBody(
-                              title: l.ocrSettingsTitle,
-                              isMobile: true,
-                              sections: const OcrSettings(remoteOnly: true),
-                            ),
-                          ));
-                      if (!mounted) return;
-                      setState(() => _loading = true);
-                      await _load(config: true, keepEngine: true);
-                    },
-                  ),
-                const SizedBox(height: 10),
-                if (pages != null)
-                  Text(_preview(pages), style: theme.textTheme.titleSmall),
-                Text(_remote
-                    ? pages?.length == batch.totalPages
-                        ? l.pdfOcrUploadAll
-                        : l.pdfOcrUpload
-                    : l.pdfOcrLocalInfo),
-                Text(l.pdfOcrSkip, style: theme.textTheme.bodySmall),
-                const SizedBox(height: 12),
-                FilledButton(
-                  onPressed: pages == null ||
-                          (single &&
-                              result?.corrected == true &&
-                              !batch.pending)
-                      ? null
-                      : () => _start(pages),
-                  child: Text(
-                      !_remote && !_installed
-                          ? l.pdfOcrDownload
-                          : batch.failed.isNotEmpty
-                              ? l.commonRetry
-                              : batch.pending
-                                  ? l.pdfOcrResume
-                                  : single && result != null
-                                      ? l.pdfOcrReplace
-                                      : l.pdfOcrStart,
-                      textAlign: TextAlign.center),
-                ),
-                if (batch.pending)
-                  TextButton(
-                      onPressed: () async {
-                        try {
-                          await batch.discard();
-                        } catch (_) {
-                          if (mounted) setState(() => _failed = true);
-                        }
-                      },
-                      child: Text(l.pdfOcrStop))
-                else
-                  TextButton(onPressed: _clear, child: Text(l.pdfOcrClear)),
+                    if (batch.failed.isNotEmpty && !batch.running)
+                      Text(l.pdfOcrError, style: error),
+                    if (batch.failed.isNotEmpty)
+                      Text('${l.pdfOcrFailed}  ${formatOcrPages(batch.failed)}',
+                          style: error),
+                    if (batch.running)
+                      Text(batch.vision
+                          ? l.pdfOcrAi
+                          : batch.remote
+                              ? l.pdfOcrRemote
+                              : l.pdfOcrLocal),
+                    if (batch.running)
+                      OutlinedButton(
+                        onPressed: batch.pausing ? null : batch.pause,
+                        child: Text(
+                            batch.pausing ? l.pdfOcrPausing : l.commonPause),
+                      ),
+                  ],
+                  if (!batch.running) ...[
+                    if (result != null) ...[
+                      const SizedBox(height: 12),
+                      if (result.lines.isEmpty)
+                        Text(l.pdfOcrEmpty)
+                      else ...[
+                        Text(result.lines.map((line) => line.text).join(' '),
+                            maxLines: 3, overflow: TextOverflow.ellipsis),
+                        if (result.partial) Text(l.pdfOcrAreaResult),
+                        if (result.corrected) Text(l.pdfOcrCorrected),
+                        if (result.lines.any((line) => line.box.isEmpty))
+                          Text(l.pdfOcrNoBox, style: theme.textTheme.bodySmall),
+                        if (result.lines.any((line) => !line.box.isEmpty))
+                          Text(l.pdfOcrHint, style: theme.textTheme.bodySmall),
+                        Wrap(spacing: 8, children: [
+                          if (result.lines.any((line) => !line.box.isEmpty))
+                            FilledButton.tonal(
+                                onPressed: () => Navigator.pop(context),
+                                child: Text(l.pdfOcrReady)),
+                          OutlinedButton(
+                              onPressed: () => _compare(result),
+                              child: Text(l.pdfOcrCompare)),
+                        ]),
+                      ],
+                      const Divider(),
+                    ],
+                    if (!batch.pending) ...[
+                      Wrap(spacing: 8, children: [
+                        for (final engine in _Engine.values)
+                          ChoiceChip(
+                            label: Text(switch (engine) {
+                              _Engine.local => l.pdfOcrLocal,
+                              _Engine.mineru => l.pdfOcrRemote,
+                              _Engine.vision => l.pdfOcrAi,
+                            }),
+                            selected: engine == _engine,
+                            onSelected: _starting
+                                ? null
+                                : (_) => setState(() => _engine = engine),
+                          ),
+                      ]),
+                      const SizedBox(height: 10),
+                      Text(l.pdfOcrScope, style: theme.textTheme.labelLarge),
+                      Wrap(spacing: 8, children: [
+                        for (final option in _Scope.values)
+                          ChoiceChip(
+                            label: Text([
+                              l.pdfOcrPage,
+                              l.pdfOcrRange,
+                              l.pdfOcrAll,
+                              l.pdfOcrRegion
+                            ][option.index]),
+                            selected: _scope == option,
+                            onSelected: (_) => setState(() => _scope = option),
+                          ),
+                      ]),
+                      if (_scope == _Scope.range)
+                        TextField(
+                          controller: _range,
+                          maxLength: 160,
+                          decoration: InputDecoration(
+                              labelText: l.pdfOcrPages,
+                              hintText: '37-52, 80',
+                              errorText: pages == null ? l.pdfOcrInvalid : null,
+                              errorMaxLines: 3),
+                          onChanged: (_) => setState(() {}),
+                        ),
+                    ] else
+                      Text(_vision
+                          ? l.pdfOcrAi
+                          : _remote
+                              ? l.pdfOcrRemote
+                              : l.pdfOcrLocal),
+                    if (_remote)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(_url,
+                            maxLines: 2, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(l.ocrSettingsTitle),
+                        trailing: const Icon(Icons.settings_outlined),
+                        onTap: () async {
+                          await Navigator.push(
+                              context,
+                              MaterialPageRoute<void>(
+                                builder: (_) => SettingsPageBody(
+                                  title: l.ocrSettingsTitle,
+                                  isMobile: true,
+                                  sections: const OcrSettings(remoteOnly: true),
+                                ),
+                              ));
+                          if (!mounted) return;
+                          setState(() => _loading = true);
+                          await _load(config: true, keepEngine: true);
+                        },
+                      ),
+                    const SizedBox(height: 10),
+                    if (pages != null)
+                      Text(_preview(pages), style: theme.textTheme.titleSmall),
+                    if (isArea) Text(l.pdfOcrAreaResult),
+                    Text(_vision
+                        ? l.pdfOcrAiConsent
+                        : _remote
+                            ? isArea
+                                ? l.pdfOcrAreaConsent
+                                : pages?.length == batch.totalPages
+                                    ? l.pdfOcrUploadAll
+                                    : l.pdfOcrUpload
+                            : l.pdfOcrLocalInfo),
+                    Text(l.pdfOcrSkip, style: theme.textTheme.bodySmall),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: _starting ||
+                              pages == null ||
+                              (single &&
+                                  result?.corrected == true &&
+                                  !batch.pending)
+                          ? null
+                          : () => _start(pages),
+                      child: Text(
+                          !_remote && !_vision && !_installed
+                              ? l.pdfOcrDownload
+                              : batch.failed.isNotEmpty
+                                  ? l.commonRetry
+                                  : batch.pending
+                                      ? l.pdfOcrResume
+                                      : isArea
+                                          ? l.pdfOcrRegion
+                                          : single && result != null
+                                              ? l.pdfOcrReplace
+                                              : l.pdfOcrStart,
+                          textAlign: TextAlign.center),
+                    ),
+                    if (batch.pending)
+                      TextButton(
+                          onPressed: () async {
+                            try {
+                              await batch.discard();
+                            } catch (_) {
+                              if (mounted) setState(() => _failed = true);
+                            }
+                          },
+                          child: Text(l.pdfOcrStop))
+                    else
+                      TextButton(onPressed: _clear, child: Text(l.pdfOcrClear)),
+                  ],
+                ],
               ],
-            ],
-          ],
-        ),
+            )),
       ),
     );
   }
@@ -365,7 +444,11 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
 
 class _CorrectionPage extends StatefulWidget {
   const _CorrectionPage(
-      {required this.lines, required this.image, required this.aspectRatio});
+      {required this.lines,
+      required this.image,
+      required this.aspectRatio,
+      required this.renderLine});
+  final Future<Uint8List> Function(Rect) renderLine;
 
   final List<OcrLine> lines;
   final Uint8List image;
@@ -377,6 +460,100 @@ class _CorrectionPage extends StatefulWidget {
 
 class _CorrectionPageState extends State<_CorrectionPage> {
   late final _lines = List.of(widget.lines);
+  VisionOcr? _vision;
+  int? _checking;
+  int _revision = 0;
+
+  @override
+  void dispose() {
+    _vision?.dispose();
+    super.dispose();
+  }
+
+  void _edit(int index, String text) {
+    final original = widget.lines[index];
+    _lines[index] = OcrLine(
+      text: text,
+      box: original.box,
+      charBoxes: text.runes.length == original.text.runes.length
+          ? original.charBoxes
+          : const [],
+    );
+  }
+
+  Future<void> _proof(int index, Rect box) async {
+    final l = L10n.of(context);
+    final provider = VisionOcr.configured();
+    if (provider == null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(l.pdfOcrAiMissing)));
+      return;
+    }
+    final current = _lines[index].text;
+    final allowed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+              title: Text(l.pdfOcrProof),
+              scrollable: true,
+              content: Text(
+                  '${VisionOcr.destination(provider)}\n\n${l.pdfOcrProofConsent}'),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: Text(l.commonCancel)),
+                FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: Text(l.pdfOcrAgree)),
+              ],
+            ));
+    if (allowed != true || !mounted) return;
+    setState(() => _checking = index);
+    final client = VisionOcr(provider);
+    _vision = client;
+    try {
+      final png = await widget.renderLine(box);
+      if (!mounted) return;
+      final suggestion = await client.proofread(png, current);
+      if (!mounted) return;
+      final accept = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+                title: Text(l.pdfOcrProof),
+                scrollable: true,
+                content: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(current),
+                      const Divider(),
+                      SelectableText(suggestion,
+                          style: TextStyle(
+                              color: Theme.of(ctx).colorScheme.primary)),
+                    ]),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: Text(l.commonCancel)),
+                  if (current != suggestion)
+                    FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: Text(l.pdfOcrAccept)),
+                ],
+              ));
+      if (accept == true && mounted) {
+        _edit(index, suggestion);
+        _revision++;
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(l.pdfOcrError)));
+      }
+    } finally {
+      client.dispose();
+      _vision = null;
+      if (mounted) setState(() => _checking = null);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -386,7 +563,8 @@ class _CorrectionPageState extends State<_CorrectionPage> {
         title: Text(l.pdfOcrCompare),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, _lines),
+            onPressed:
+                _checking == null ? () => Navigator.pop(context, _lines) : null,
             child: Text(l.commonSave),
           ),
         ],
@@ -423,17 +601,27 @@ class _CorrectionPageState extends State<_CorrectionPage> {
                   );
                 }),
               TextFormField(
+                key: ValueKey('$index-$_revision'),
+                readOnly: _checking == index,
                 initialValue: _lines[index].text,
                 maxLines: null,
-                decoration:
-                    InputDecoration(labelText: '${l.pdfOcrLine} ${index + 1}'),
-                onChanged: (text) => _lines[index] = OcrLine(
-                  text: text,
-                  box: original.box,
-                  charBoxes: text.runes.length == original.text.runes.length
-                      ? original.charBoxes
-                      : const [],
-                ),
+                decoration: InputDecoration(
+                    labelText: '${l.pdfOcrLine} ${index + 1}',
+                    suffixIcon: original.box.isEmpty || box.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: l.pdfOcrProof,
+                            onPressed: _checking == null
+                                ? () => _proof(index, box)
+                                : null,
+                            icon: _checking == index
+                                ? const SizedBox.square(
+                                    dimension: 20,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2))
+                                : const Icon(Icons.auto_fix_high_outlined),
+                          )),
+                onChanged: (text) => _edit(index, text),
               ),
             ]),
           );

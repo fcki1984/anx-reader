@@ -1,5 +1,6 @@
 import 'package:anx_reader/service/ai/companion_catalog.dart';
-import 'package:anx_reader/widgets/ai/companion_catalog_page.dart';
+import 'package:anx_reader/service/reading_cache.dart';
+import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 import 'dart:convert';
@@ -102,6 +103,17 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   Uint8List? _pendingImageBytes;
   AiReadingQuoteContext? _quoteContext;
   int? get _scopeBookId => widget.bookId ?? widget.initialQuoteContext?.bookId;
+  String? _resumeKey;
+
+  // An empty value records an explicit new topic without creating a history
+  // entry. Background completions must never move this per-edition cursor.
+  void _rememberTopic(String id) {
+    final key = _resumeKey;
+    if (key != null && Prefs().prefs.getString(key) != id) {
+      unawaited(Prefs().prefs.setString(key, id));
+    }
+  }
+
   String? get _scopeBookTitle =>
       widget.bookTitle ?? widget.initialQuoteContext?.bookTitle;
   bool _opening = false;
@@ -223,7 +235,16 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                 books.resolve(e)?.id == id)
             .toList()
           ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-        final entry = candidates.firstOrNull;
+        final book = books.byId(id);
+        _resumeKey = book == null
+            ? null
+            : 'localReadingCache.lastChat.${cacheBookHash(book)}';
+        final preferred =
+            _resumeKey == null ? null : Prefs().prefs.getString(_resumeKey!);
+        final entry = preferred == ''
+            ? null
+            : candidates.where((e) => e.id == preferred).firstOrNull ??
+                candidates.firstOrNull;
         if (entry == null) {
           chat.clear();
           _memories = {};
@@ -232,6 +253,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           if (!mounted || revision != chat.revision || _scopeBookId != id)
             return;
           chat.loadHistoryEntry(hydrated);
+          _rememberTopic(entry.id);
           _memories = {};
         }
         if (_quoteContext?.inlineDraft.isNotEmpty == true)
@@ -327,6 +349,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       return;
     }
     ref.read(aiChatProvider.notifier).loadHistoryEntry(hydratedEntry);
+    if (!entry.archived && !entry.isChapterSummary) _rememberTopic(entry.id);
     setState(_resetComposer);
     _scaffoldKey.currentState?.closeDrawer();
     _scrollToBottom(force: true);
@@ -460,6 +483,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
     final done = chat.startReply(stream, route);
     final id = chat.currentSessionId;
+    if (id != null && !digest && _templateScenario == null) _rememberTopic(id);
     unawaited(done.then((_) {
       if (mounted && chat.currentSessionId == id) _resumeInlineConversation();
     }, onError: (Object error, StackTrace stack) {
@@ -522,6 +546,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   void _clearMessage() {
     ref.read(aiChatProvider.notifier).clear();
+    _rememberTopic('');
     setState(_resetComposer);
   }
 
@@ -634,8 +659,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         PopupMenuItem(
             value: 'role',
             enabled: !_isStreaming,
-            child:
-                Text('${l.aiPersonaLabel} · ${CompanionCatalog.roleLabel(l)}')),
+            child: Text(
+                '${l.aiSessionRole} · ${SessionRole(chat.currentSessionId).label(l)}')),
         PopupMenuItem(
           enabled: false,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -697,10 +722,35 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                   revision == chat.revision &&
                   identical(_activeHistory, entry)));
     } else if (action == 'role') {
-      await Navigator.push(
-          context,
-          MaterialPageRoute<void>(
-              builder: (_) => const CompanionCatalogPage(skills: false)));
+      final roles = {
+        '': '${l.aiSessionDefaultRole} · ${CompanionCatalog.roleLabel(l)}',
+        for (final preset in AiReadingPersona.values)
+          preset.code: preset.label(l),
+        for (final item in CompanionCatalog.items(skill: false))
+          item.id: item.name,
+      };
+      final current = SessionRole(chat.currentSessionId).selection;
+      final revision = chat.revision;
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: Text(l.aiSessionRole),
+          children: [
+            for (final role in roles.entries)
+              ListTile(
+                title: Text(role.value),
+                trailing:
+                    role.key == (roles.containsKey(current) ? current : '')
+                        ? const Icon(Icons.check)
+                        : null,
+                onTap: () => Navigator.pop(ctx, role.key),
+              ),
+          ],
+        ),
+      );
+      if (!mounted || choice == null || revision != chat.revision) return;
+      await SessionRole(chat.ensureSessionId())
+          .select(choice.isEmpty ? null : choice);
       if (mounted) setState(() {});
     } else if (action == 'tools') {
       await _showTools();
@@ -998,6 +1048,39 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                 isDense: true,
                 hintText: l10n.aiHintInputPlaceholder,
                 border: InputBorder.none,
+                suffixIconConstraints:
+                    const BoxConstraints(minWidth: 0, minHeight: 0),
+                suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: inputController,
+                  builder: (ctx, value, _) => value.text.trim().isEmpty
+                      ? const SizedBox.shrink()
+                      : IconButton(
+                          tooltip: l10n.aiPreviewMarkdown,
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.preview_outlined, size: 20),
+                          onPressed: () => showDialog<void>(
+                            context: ctx,
+                            builder: (dialog) => AlertDialog(
+                              scrollable: true,
+                              title: Text(l10n.aiPreviewMarkdown),
+                              content: SizedBox(
+                                width: 480,
+                                child: StyledMarkdown(
+                                    data: value.text,
+                                    fontSize: _fontSize,
+                                    allowRemoteImages: false),
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(dialog),
+                                  child: Text(MaterialLocalizations.of(dialog)
+                                      .closeButtonLabel),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                ),
               ),
               maxLines: 5,
               minLines: 1,

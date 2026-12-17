@@ -68,6 +68,34 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
     }
   }
 
+  Future<void> _order() async {
+    final shelf = ref.read(bookListProvider.notifier);
+    final id = books.first.groupId;
+    final l = L10n.of(context);
+    // Always reorder the full folder, even when a shelf filter is active.
+    final members = shelf.orderedFolder(shelf.sortBooks(shelf.library
+        .where((b) => b.groupId == id && b.isComic == books.first.isComic)
+        .toList()));
+    if (members.isEmpty) return;
+    final result =
+        await showFolderOrder(context, members, manual: shelf.isManual(id));
+    if (!mounted || result == null) return;
+    try {
+      await shelf.saveFolderOrder(members, reset: !result);
+      if (!mounted) return;
+      final next = ref
+          .read(bookListProvider)
+          .valueOrNull
+          ?.where((g) =>
+              g.first.groupId == id &&
+              g.first.isComic == widget.books.first.isComic)
+          .firstOrNull;
+      if (next != null) setState(() => books = [...next]);
+    } catch (_) {
+      if (mounted) AnxToast.show(l.commonFailed);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final comic = widget.books.first.isComic;
@@ -197,6 +225,11 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
                     )),
       ),
       actions: [
+        if (!isEditing && books.isNotEmpty && books.first.groupId > 0)
+          IconButton(
+              tooltip: L10n.of(context).folderManualOrder,
+              icon: const Icon(Icons.swap_vert),
+              onPressed: _order),
         TextButton(
             onPressed: () {
               if (comic) {
@@ -223,4 +256,56 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
       ],
     );
   }
+}
+
+/// Only the working copy is reordered until the reader saves.
+Future<bool?> showFolderOrder(BuildContext context, List<Book> members,
+    {required bool manual}) {
+  final l = L10n.of(context);
+  return showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+          child: FractionallySizedBox(
+              heightFactor: .7,
+              child: StatefulBuilder(
+                  builder: (ctx, update) => Column(children: [
+                        Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: Row(children: [
+                              Expanded(
+                                  child: Text(l.folderManualOrder,
+                                      style:
+                                          Theme.of(ctx).textTheme.titleLarge)),
+                              FilledButton(
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: Text(l.commonSave)),
+                            ])),
+                        Expanded(
+                            child: ReorderableListView.builder(
+                                buildDefaultDragHandles: false,
+                                itemCount: members.length,
+                                onReorderItem: (a, b) => update(() {
+                                      final moved = members.removeAt(a);
+                                      members.insert(b, moved);
+                                    }),
+                                itemBuilder: (_, i) => ListTile(
+                                      key: ValueKey(members[i].id),
+                                      leading: Text('${i + 1}'),
+                                      title: Text(members[i].title,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis),
+                                      trailing: ReorderableDragStartListener(
+                                          index: i,
+                                          child: const SizedBox.square(
+                                              dimension: 48,
+                                              child: Icon(Icons.drag_handle))),
+                                    ))),
+                        if (manual)
+                          TextButton(
+                              onPressed: () => Navigator.pop(ctx, false),
+                              child: Text(l.folderShelfOrder)),
+                      ])))));
 }

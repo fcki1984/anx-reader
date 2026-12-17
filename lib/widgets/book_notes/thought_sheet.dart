@@ -1,4 +1,5 @@
 import 'package:anx_reader/widgets/book_notes/note_reference.dart';
+import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
 import 'dart:async';
@@ -158,7 +159,29 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     restoreDraft();
     load(reveal: widget.edit?.id ?? widget.revealPost);
 
-    if (widget.write) focus.requestFocus();
+    // Let the sheet settle before keyboard insets start resizing its list.
+    if (widget.write) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final route = ModalRoute.of(context);
+        final animation = route?.animation;
+        if (animation == null || animation.isCompleted) {
+          if (route?.isCurrent ?? true) focus.requestFocus();
+          return;
+        }
+        void afterOpen(AnimationStatus status) {
+          if (status == AnimationStatus.forward) return;
+          animation.removeStatusListener(afterOpen);
+          if (mounted &&
+              status == AnimationStatus.completed &&
+              route!.isCurrent) {
+            focus.requestFocus();
+          }
+        }
+
+        animation.addStatusListener(afterOpen);
+      });
+    }
   }
 
   void changeRange(ReadingSelection value) {
@@ -208,7 +231,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     final token = ++revision;
     try {
       final rows = await bookNoteDao.selectBookNotesByBookId(widget.book.id,
-          includeThoughts: true);
+          includeThoughts: true, anchors: anchors);
       final reviews = await bookNoteDao.thoughtReviews(bookId: widget.book.id);
       if (!mounted || token != revision) return;
       pending = {for (final review in reviews) review.note.id: review};
@@ -395,7 +418,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     if (mounted) setState(() => error = null);
     try {
       final rows = await bookNoteDao.selectBookNotesByBookId(post.bookId,
-          includeThoughts: true);
+          includeThoughts: true, anchors: anchors);
       if (!mounted) return;
       final discussion = ThoughtThread.atSelection(rows, anchors);
       final current = discussion.singleWhere((n) =>
@@ -411,6 +434,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
         scenario: AiScenario.inline,
         toolQuery: ReadingQuestion.text(current),
         discussion: true,
+        sessionId: 'thought:${book.id}:${current.cfi}',
         runner: CancelableLangchainRunner(),
         prepareChat: (provider, overhead) async => thoughtDiscussion(
           title: book.title,
@@ -661,9 +685,15 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                       ? l.questionDone
                       : l.questionPending,
                   style: TextStyle(color: colors.onSurfaceVariant)),
-            SelectableText(body.isEmpty ? l.readingQuestionSaved : body,
+            if (body.isEmpty)
+              Text(l.readingQuestionSaved)
+            else
+              DefaultTextStyle.merge(
                 style: TextStyle(
-                    fontSize: 17, height: 1.55, color: colors.onSurface)),
+                    fontSize: 17, height: 1.55, color: colors.onSurface),
+                child: StyledMarkdown(
+                    data: body, fontSize: 17, allowRemoteImages: false),
+              ),
             if (note.reference case final passage?) NoteReferenceTile(passage),
             if (waiting.contains(id)) Text(l.aiReplyInProgress),
             if (canAsk && failed.contains(id))

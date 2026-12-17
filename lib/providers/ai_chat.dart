@@ -1,6 +1,7 @@
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/memory_background.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
+import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/service/ai/personal_memory.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/service/ai/reading_memory.dart';
@@ -144,6 +145,7 @@ class AiChat extends _$AiChat {
 
   void markSessionDeleted(String sessionId) {
     unawaited(SessionTools(sessionId).clear());
+    unawaited(SessionRole(sessionId).select(null));
     _usedMemories.remove(sessionId);
     _deletedSessionIds.add(sessionId);
     _jobs[sessionId]?.stop();
@@ -151,6 +153,7 @@ class AiChat extends _$AiChat {
 
   void markAllSessionsDeleted() {
     unawaited(SessionTools.clearAll());
+    unawaited(SessionRole.clearAll());
     for (final id in _jobs.keys.toList()) {
       markSessionDeleted(id);
     }

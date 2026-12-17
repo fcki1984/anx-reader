@@ -13,6 +13,156 @@ import 'comic_images.dart';
 
 enum _Mode { ltr, rtl, strip }
 
+const _defaultMode = 'comicDefaultMode';
+const _defaultWidth = 'comicDefaultWidth';
+
+_Mode get _preferredMode =>
+    _Mode.values.asNameMap()[Prefs().prefs.getString(_defaultMode)] ??
+    _Mode.ltr;
+int get _preferredWidth =>
+    (Prefs().prefs.getInt(_defaultWidth) ?? 100).clamp(60, 100);
+
+/// A null book edits the defaults. Existing per-volume mode keys from 2.0.0
+/// remain in place and the two overrides are independent.
+class ComicSettings extends StatefulWidget {
+  const ComicSettings({super.key, this.book, this.onChange});
+  final Book? book;
+  final VoidCallback? onChange;
+
+  @override
+  State<ComicSettings> createState() => _ComicSettingsState();
+}
+
+String _modeFor(Book book) =>
+    'localReadingCache.comicMode.${cacheBookHash(book)}';
+String _widthFor(Book book) =>
+    'localReadingCache.comicWidth.${cacheBookHash(book)}';
+
+class _ComicSettingsState extends State<ComicSettings> {
+  final prefs = Prefs().prefs;
+  late final book = widget.book;
+  late final modeKey = book == null ? _defaultMode : _modeFor(book!);
+  late final widthKey = book == null ? _defaultWidth : _widthFor(book!);
+  int? _pending;
+
+  void changed() {
+    setState(() => _pending = null);
+    widget.onChange?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    final mode =
+        _Mode.values.asNameMap()[prefs.getString(modeKey)] ?? _preferredMode;
+    final width =
+        (_pending ?? prefs.getInt(widthKey) ?? _preferredWidth).clamp(60, 100);
+    return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+        child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(l.comicReadingDefaults,
+                  style: Theme.of(context).textTheme.titleLarge),
+              if (book == null) ...[
+                const SizedBox(height: 16),
+                ExcludeSemantics(
+                    child: SizedBox(
+                        height: 120,
+                        child: ColoredBox(
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest,
+                          child: Center(
+                              child: FractionallySizedBox(
+                            widthFactor: width / 100,
+                            child: ColoredBox(
+                                color: Theme.of(context).colorScheme.surface,
+                                child: Flex(
+                                    direction: mode == _Mode.strip
+                                        ? Axis.vertical
+                                        : Axis.horizontal,
+                                    textDirection: mode == _Mode.rtl
+                                        ? TextDirection.rtl
+                                        : TextDirection.ltr,
+                                    children: [
+                                      for (final number in [1, 2])
+                                        Expanded(
+                                            child: Container(
+                                          margin: const EdgeInsets.all(4),
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                              color: number == 1
+                                                  ? Theme.of(context)
+                                                      .colorScheme
+                                                      .primaryContainer
+                                                  : null,
+                                              border: Border.all(
+                                                  color: Theme.of(context)
+                                                      .colorScheme
+                                                      .outlineVariant),
+                                              borderRadius:
+                                                  BorderRadius.circular(4)),
+                                          child: Text('$number',
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .titleLarge),
+                                        )),
+                                    ])),
+                          )),
+                        ))),
+              ],
+              const SizedBox(height: 16),
+              SegmentedButton<_Mode>(
+                  showSelectedIcon: false,
+                  segments: [
+                    ButtonSegment(
+                        value: _Mode.ltr, label: Text(l.comicReadLtr)),
+                    ButtonSegment(
+                        value: _Mode.rtl, label: Text(l.comicReadRtl)),
+                    ButtonSegment(
+                        value: _Mode.strip, label: Text(l.comicReadStrip))
+                  ],
+                  selected: {mode},
+                  onSelectionChanged: (v) {
+                    prefs.setString(modeKey, v.single.name);
+                    changed();
+                  }),
+              const SizedBox(height: 20),
+              Row(children: [
+                Expanded(child: Text(l.comicWidth)),
+                Text('$width%')
+              ]),
+              Slider(
+                  min: 60,
+                  max: 100,
+                  divisions: 40,
+                  value: width.toDouble(),
+                  onChanged: (v) => setState(() => _pending = v.round()),
+                  onChangeEnd: (v) {
+                    prefs.setInt(widthKey, v.round());
+                    changed();
+                  }),
+              if (book == null)
+                Text(l.comicDefaultInfo,
+                    style: Theme.of(context).textTheme.bodySmall)
+              else
+                TextButton.icon(
+                    onPressed: !prefs.containsKey(modeKey) &&
+                            !prefs.containsKey(widthKey)
+                        ? null
+                        : () {
+                            prefs.remove(modeKey);
+                            prefs.remove(widthKey);
+                            changed();
+                          },
+                    icon: const Icon(Icons.restore),
+                    label: Text(l.comicUseDefaults)),
+            ]));
+  }
+}
+
 const _bar = Color(0xff161c1b);
 const _mint = Color(0xff96d6bd);
 
@@ -35,8 +185,35 @@ class ComicReadingPage extends StatefulWidget {
 }
 
 class _ComicReadingPageState extends State<ComicReadingPage> {
-  late final _modeKey =
-      'localReadingCache.comicMode.${cacheBookHash(widget.book)}';
+  late final _modeKey = _modeFor(widget.book);
+  late final _widthKey = _widthFor(widget.book);
+  late int _width;
+  void _readPreferences() {
+    _mode = _Mode.values.asNameMap()[Prefs().prefs.getString(_modeKey)] ??
+        _preferredMode;
+    _width =
+        (Prefs().prefs.getInt(_widthKey) ?? _preferredWidth).clamp(60, 100);
+  }
+
+  void _configure() {
+    showModalBottomSheet<void>(
+        context: context,
+        useSafeArea: true,
+        isScrollControlled: true,
+        builder: (_) => SafeArea(
+            child: SingleChildScrollView(
+                child: ComicSettings(
+                    book: widget.book,
+                    onChange: () {
+                      if (!mounted) return;
+                      setState(() {
+                        _readPreferences();
+                        if (!_strip) _fraction = 0;
+                        _revision++;
+                      });
+                    }))));
+  }
+
   late _Mode _mode;
   ComicImages? _images;
   bool _failed = false;
@@ -54,8 +231,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
   void initState() {
     super.initState();
     hideStatusBar();
-    final saved = Prefs().prefs.getString(_modeKey);
-    _mode = _Mode.values.asNameMap()[saved] ?? _Mode.ltr;
+    _readPreferences();
     _open();
   }
 
@@ -151,6 +327,11 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
                                 fontWeight: FontWeight.w500, fontSize: 16))),
                     if (images != null)
                       Text('  ${_preview ?? _page} / ${images.length}'),
+                    if (images != null)
+                      IconButton(
+                          tooltip: l.comicReadingDefaults,
+                          onPressed: _configure,
+                          icon: const Icon(Icons.tune)),
                   ]),
                 ),
               ),
@@ -169,6 +350,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
                           key: ValueKey((_revision, size)),
                           images: images,
                           size: size,
+                          width: size.width * _width / 100,
                           initialPage: _page,
                           initialFraction: _fraction,
                           strip: _strip,
@@ -270,6 +452,7 @@ class _ComicViewport extends StatefulWidget {
     required super.key,
     required this.images,
     required this.size,
+    required this.width,
     required this.initialPage,
     required this.initialFraction,
     required this.strip,
@@ -280,6 +463,7 @@ class _ComicViewport extends StatefulWidget {
   });
   final ComicImages images;
   final Size size;
+  final double width;
   final int initialPage;
   final double initialFraction;
   final bool strip;
@@ -389,7 +573,8 @@ class _ComicViewportState extends State<_ComicViewport> {
             widget.onTurn(_drag.dx < 0 ? 1 : -1);
           }
         },
-        child: widget.strip ? _strip() : _picture(_index, _first),
+        child:
+            widget.strip ? _strip() : Center(child: _picture(_index, _first)),
       ),
     );
   }
@@ -400,7 +585,7 @@ class _ComicViewportState extends State<_ComicViewport> {
     return ScrollablePositionedList.builder(
       initialScrollIndex: _index,
       initialAlignment:
-          -widget.initialFraction * ratio * widget.size.aspectRatio,
+          -widget.initialFraction * ratio * widget.width / widget.size.height,
       itemCount: widget.images.length,
       itemPositionsListener: _positions,
       physics: _zoomed
@@ -427,9 +612,9 @@ class _ComicViewportState extends State<_ComicViewport> {
     if (image != null) {
       return RawImage(
         image: image,
-        width: widget.size.width,
+        width: widget.width,
         height: widget.strip
-            ? widget.size.width * image.height / image.width
+            ? widget.width * image.height / image.width
             : widget.size.height,
         fit: BoxFit.contain,
       );

@@ -5,7 +5,6 @@ import 'dart:convert';
 
 import 'package:anx_reader/service/ai/thought_discussion.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
-import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 
 import 'package:anx_reader/service/ai/reading_memory.dart';
 import 'package:anx_reader/enums/hint_key.dart';
@@ -74,6 +73,29 @@ void main() {
   Future<List<BookNote>> all() =>
       bookNoteDao.selectBookNotesByBookId(1, includeThoughts: true);
 
+  test('thought lookup is limited to the requested anchors and their aliases',
+      () async {
+    final a = await post('original');
+    final b = await bookNoteDao.addThought(
+        bookId: 1,
+        cfi: "alias'1",
+        content: 'Other range',
+        chapter: 'A',
+        text: 'alias');
+    addTearDown(() async {
+      await bookNoteDao.changeThought(a, null);
+      await bookNoteDao.changeThought(b, null);
+    });
+    Future<Set<int?>> ids(Set<String> locations) async =>
+        (await bookNoteDao.selectBookNotesByBookId(1,
+                includeThoughts: true, anchors: locations))
+            .map((row) => row.id)
+            .toSet();
+    expect(await ids({}), isEmpty);
+    expect(await ids({b.cfi}), {b.id});
+    expect(await ids({a.cfi, b.cfi}), containsAll([a.id, b.id]));
+  });
+
   test(
       'nested branches collapse, remove only confirmed descendants and reject late replies',
       () async {
@@ -141,26 +163,23 @@ void main() {
           inputTokens: budget);
       expect(messages.map(AiContextWindow.messageCost).reduce((a, b) => a + b),
           lessThanOrEqualTo(budget));
-      return chatMessageDisplayContent(messages.last)
-          .split('\n')
-          .map(jsonDecode)
+      expect(jsonDecode(messages.last.contentAsString), {'target': '1-2'});
+      return messages
+          .skip(1)
+          .take(messages.length - 2)
+          .map((m) => jsonDecode(m.contentAsString))
           .toList();
     }
 
     final full = prompt(8000);
-    expect(full.first, {
-      'book': 'Mock Book',
-      'chapter': 'A',
-      'selection': 'An idea',
-      'target': '1-2',
-      'posts': 5
-    });
+    expect(full.first,
+        {'book': 'Mock Book', 'chapter': 'A', 'selection': 'An idea'});
     expect(full.skip(1).map((r) => r['text']),
-        ['First', 'Context', '@AI Check this', 'Second', other.readerNote]);
-    expect(full[2]['author'], 'AI');
-    expect(full[3]['replyTo'], '1-1');
+        ['First', 'Second', 'Context', '@AI Check this', other.readerNote]);
+    expect(full[3]['author'], 'AI');
+    expect(full[4]['replyTo'], '1-1');
     expect(prompt(400).skip(1).map((r) => r['text']),
-        ['First', 'Context', '@AI Check this', 'Second']);
+        ['First', 'Second', 'Context', '@AI Check this']);
     expect(() => prompt(50), throwsA(isA<AiContextTooLong>()));
   });
 
@@ -428,13 +447,13 @@ void main() {
           cfi: anchor,
           content: 'An idea',
           chapter: 'A',
-          text: 'My first interpretation');
+          text: '**My first interpretation**');
       await bookNoteDao.addThought(
           bookId: 1,
           cfi: anchor,
           content: 'An idea',
           chapter: 'A',
-          text: 'A different reading',
+          text: '**A different reading**',
           replyTo: original.thoughtId,
           ai: true);
       for (int i = 0; i < 7; i++) {
@@ -471,6 +490,10 @@ void main() {
     await waitFor(find.text('Post 1'));
     expect(find.text('Passage locked'), findsOneWidget);
     expect(find.text('AI reply'), findsOneWidget);
+    expect(find.text('My first interpretation', findRichText: true),
+        findsOneWidget);
+    expect(
+        find.text('A different reading', findRichText: true), findsOneWidget);
     expect(find.text('Post 2'), findsOneWidget);
     final branch = find.byKey(ValueKey('thought-branch-$first'));
     await tester.tap(branch);
@@ -480,6 +503,7 @@ void main() {
     await tester.pumpAndSettle();
     final ai = (await tester.runAsync(all))!
         .singleWhere((post) => post.isAiThought && post.cfi == anchor);
+    expect(ai.readerNote, '**A different reading**');
     expect(find.byKey(ValueKey('thought-quote-${ai.thoughtId}')), findsNothing);
     expect(find.text('1-1'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Top-level draft');

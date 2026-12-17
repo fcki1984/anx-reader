@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/ai/companion_catalog.dart';
+import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 import 'package:anx_reader/models/book.dart';
@@ -145,6 +147,39 @@ void main() {
     expect(find.text('private draft'), findsOneWidget);
     expect(find.textContaining('Choose another model'), findsOneWidget);
     expect(chat.requests, isEmpty);
+  });
+
+  testWidgets(
+      'preview preserves markdown source, role changes stay in this topic',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final chat = (await _showChat(tester)).read(aiChatProvider.notifier);
+    final original = CompanionCatalog.roleInstruction;
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Role for this chat'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Feynman Tutor'));
+    await tester.pumpAndSettle();
+    final selected = SessionRole(chat.currentSessionId);
+    expect(selected.instruction, AiReadingPersona.feynman.systemInstruction);
+    expect(CompanionCatalog.roleInstruction, original);
+    const draft = '**Two claims**';
+    await tester.enterText(find.byType(TextField), draft);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Preview Markdown'));
+    await tester.pumpAndSettle();
+    expect(find.text('Two claims', findRichText: true), findsOneWidget);
+    Navigator.pop(tester.element(find.byType(AlertDialog)));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        draft);
+    await tester.tap(find.byIcon(Icons.edit_document));
+    await tester.pumpAndSettle();
+    expect(SessionRole(chat.currentSessionId).instruction, original);
+    expect(selected.instruction, AiReadingPersona.feynman.systemInstruction);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('web and tool switches stay with one conversation on a phone',

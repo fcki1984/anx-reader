@@ -13,7 +13,7 @@ typedef _Json = Map<String, dynamic>;
 /// Stateless Responses requests for one runner. The LangChain adapter loses
 /// reasoning items and emits the full text again on response.completed.
 class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
-  ResponsesChatModel(this._config)
+  ResponsesChatModel(this._config, {this.promptCacheKey})
       : super(
           defaultOptions: ChatOpenAIResponsesOptions(
             model: _config.model,
@@ -28,6 +28,8 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
         );
 
   final LangchainAiConfig _config;
+  final String? promptCacheKey;
+  bool _omitCacheKey = false;
   final _clients = <HttpClient>{};
   // The runner rebuilds AIChatMessages between tool rounds. The first call
   // identifies the original ordered output, including opaque reasoning items.
@@ -71,43 +73,65 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
         final uri = base.replace(
           path: path.endsWith('/responses') ? path : '$path/responses',
         );
-        final request = await client.postUrl(uri);
-        request.headers
-          ..contentType = ContentType.json
-          ..set(
-              HttpHeaders.acceptHeader,
-              streaming
-                  ? 'text/event-stream, application/json'
-                  : 'application/json');
-        if (_config.apiKey.isNotEmpty) {
+        late HttpClientResponse response;
+        while (!controller.isClosed) {
+          final request = await client.postUrl(uri);
           request.headers
-              .set(HttpHeaders.authorizationHeader, 'Bearer ${_config.apiKey}');
-        }
-        _config.headers.forEach(request.headers.set);
-        request.add(utf8.encode(jsonEncode(
-          _body(input, defaultOptions.merge(options), streaming),
-        )));
-        final response = await request.close();
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          if (response.statusCode == 400 || response.statusCode == 413) {
-            // Gateways sometimes echo the prompt. Surface only a known code.
-            final bytes = <int>[];
-            await for (final part
-                in response.timeout(const Duration(seconds: 5))) {
-              if (bytes.length + part.length > 16384) break;
-              bytes.addAll(part);
-            }
-            try {
-              final body = jsonDecode(utf8.decode(bytes));
-              if (body is Map && _contextError(body['error'])) {
-                throw const _ResponsesError('context_length_exceeded');
-              }
-            } on FormatException {
-              // Otherwise report only the HTTP status.
-            }
+            ..contentType = ContentType.json
+            ..set(
+                HttpHeaders.acceptHeader,
+                streaming
+                    ? 'text/event-stream, application/json'
+                    : 'application/json');
+          if (_config.apiKey.isNotEmpty) {
+            request.headers.set(
+                HttpHeaders.authorizationHeader, 'Bearer ${_config.apiKey}');
           }
-          throw _ResponsesError('HTTP ${response.statusCode}');
+          _config.headers.forEach(request.headers.set);
+          request.add(utf8.encode(jsonEncode(
+            _body(input, defaultOptions.merge(options), streaming),
+          )));
+          response = await request.close();
+          if (response.statusCode < 200 || response.statusCode >= 300) {
+            if (response.statusCode == 400 || response.statusCode == 413) {
+              // Gateways sometimes echo the prompt. Surface only a known code.
+              final bytes = <int>[];
+              await for (final part
+                  in response.timeout(const Duration(seconds: 5))) {
+                if (bytes.length + part.length > 16384) break;
+                bytes.addAll(part);
+              }
+              try {
+                final body = jsonDecode(utf8.decode(bytes));
+                // Retry once only when the gateway explicitly rejects this
+                // optional parameter, never on a timeout or a generation error.
+                if (response.statusCode == 400 &&
+                    promptCacheKey != null &&
+                    !_omitCacheKey &&
+                    body is Map &&
+                    body['error'] is Map) {
+                  final error = body['error'] as Map;
+                  final message = error['message'].toString().toLowerCase();
+                  if (error['param'] == 'prompt_cache_key' ||
+                      (message.contains('prompt_cache_key') &&
+                          RegExp(r'unsupported|not supported|unknown|unrecognized|unexpected|not permitted|extra inputs')
+                              .hasMatch(message))) {
+                    _omitCacheKey = true;
+                    continue;
+                  }
+                }
+                if (body is Map && _contextError(body['error'])) {
+                  throw const _ResponsesError('context_length_exceeded');
+                }
+              } on FormatException {
+                // Otherwise report only the HTTP status.
+              }
+            }
+            throw _ResponsesError('HTTP ${response.statusCode}');
+          }
+          break;
         }
+        if (controller.isClosed) return;
         final output = _Output();
         await for (final event in _events(response)) {
           if (controller.isClosed) return;
@@ -149,6 +173,8 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
       'model': options.model,
       'store': false,
       'stream': streaming,
+      if (!_omitCacheKey && promptCacheKey != null)
+        'prompt_cache_key': promptCacheKey,
       'input': input.toChatMessages().expand(_inputItems).toList(),
       if (options.instructions != null) 'instructions': options.instructions,
       if (options.temperature != null) 'temperature': options.temperature,

@@ -95,6 +95,17 @@ void main() {
     await shelf.groupComics([volumes.last], target: first.groupId);
     final second = await bookDao.selectBookById(volumes.last.id);
     expect(second.groupId, first.groupId);
+    await shelf.saveFolderOrder([second, first]);
+    await shelf.refresh();
+    expect(shelf.isManual(first.groupId), isTrue);
+    expect(shelf.orderedFolder([first, second]).map((b) => b.id),
+        [second.id, first.id]);
+    expect((await bookDao.selectBookById(first.id)).lastReadPosition,
+        first.lastReadPosition);
+    expect((await bookDao.selectBookById(second.id)).updateTime,
+        second.updateTime);
+    await shelf.saveFolderOrder([second, first], reset: true);
+    expect(shelf.isManual(first.groupId), isFalse);
     expect(
         shelf.groupBooks(
             [first, second, a.copyWith(groupId: first.groupId)]).length,

@@ -309,13 +309,17 @@ class BookNoteDao extends BaseDao {
   }
 
   Future<List<BookNote>> selectBookNotesByBookId(int bookId,
-      {bool includeThoughts = false}) async {
+      {bool includeThoughts = false, Set<String>? anchors}) async {
+    if (anchors != null && anchors.isEmpty) return [];
+    final filter = includeThoughts ? _visibleFilter : _typeFilter;
+    final locations = anchors == null
+        ? ''
+        : ' AND cfi IN (${List.filled(anchors.length, '?').join(',')})';
     return queryList(
       table,
       mapper: BookNote.fromDb,
-      where:
-          'book_id = ? AND ${includeThoughts ? _visibleFilter : _typeFilter}',
-      whereArgs: [bookId],
+      where: 'book_id = ? AND $filter$locations',
+      whereArgs: [bookId, ...?anchors],
       orderBy: 'update_time DESC',
     );
   }

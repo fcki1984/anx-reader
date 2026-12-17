@@ -52,7 +52,7 @@ class ThoughtThread {
     return seen.toList().reversed.toList();
   }
 
-  static int _chronological(BookNote a, BookNote b) {
+  static int chronological(BookNote a, BookNote b) {
     final time =
         (a.createTime ?? a.updateTime).compareTo(b.createTime ?? b.updateTime);
     if (time != 0) return time;
@@ -65,14 +65,14 @@ class ThoughtThread {
   List<ThoughtRow> visible(Set<String> collapsed) {
     final result = <ThoughtRow>[];
     final seen = <BookNote>{};
-    final ordered = [...posts]..sort(_chronological);
+    final ordered = [...posts]..sort(chronological);
     int floor = 0;
     for (final root in [
       ...ordered.where((n) => !_parent.containsKey(n)),
       ...ordered, // A cycle in an imported discussion has no root.
     ]) {
       if (seen.contains(root)) continue;
-      final replies = branch(root).skip(1).toList()..sort(_chronological);
+      final replies = branch(root).skip(1).toList()..sort(chronological);
       seen.add(root);
       seen.addAll(replies);
       result.add((post: root, depth: 0, floor: ++floor, reply: 0));

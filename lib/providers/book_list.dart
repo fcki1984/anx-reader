@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/tag.dart';
@@ -116,6 +118,48 @@ class BookList extends _$BookList {
     return books;
   }
 
+  final _manual = <int, Map<String, int>>{};
+
+  String _key(Book book) => SyncKeyBuilder.bookKey(
+      fileMd5: book.md5, filePath: book.filePath, title: book.title);
+
+  List<Book> orderedFolder(List<Book> books) {
+    final group = [...books];
+    if (group.isEmpty) return group;
+    final order = _manual[group.first.groupId];
+    if (order == null) return group;
+    group.sort((a, b) {
+      final i = order[_key(a)] ?? order.length;
+      final j = order[_key(b)] ?? order.length;
+      if (i != j) return i.compareTo(j);
+      final created = a.createTime.compareTo(b.createTime);
+      return created != 0 ? created : _key(a).compareTo(_key(b));
+    });
+    return group;
+  }
+
+  bool isManual(int id) => _manual.containsKey(id);
+
+  Future<void> saveFolderOrder(List<Book> books, {bool reset = false}) async {
+    final id = books.first.groupId;
+    if (id <= 0 || books.any((b) => b.groupId != id)) {
+      throw StateError('Invalid folder');
+    }
+    final db = await bookDao.database;
+    final keys = reset ? <String>[] : books.map(_key).toSet().toList();
+    final count = await db.update(
+        'tb_groups',
+        {
+          'manual_order': jsonEncode(keys),
+          'update_time': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ? AND is_deleted = 0',
+        whereArgs: [id]);
+    if (count != 1) throw StateError('Folder unavailable');
+    SyncDirtyTracker.instance.markCoreDirty();
+    await refresh();
+  }
+
   Future<List<List<Book>>> _buildWithFilters({String? query}) async {
     final status = ref.watch(readingStatusFilterNotifierProvider);
     final selectedTags = ref.watch(tagSelectionProvider);
@@ -156,7 +200,30 @@ class BookList extends _$BookList {
 
     _library = books;
     final sortedBooks = sortBooks(filteredByTags);
-    return groupBooks(sortedBooks);
+    final groups = groupBooks(sortedBooks);
+    if (groups.any((g) => g.first.groupId > 0)) {
+      final db = await bookDao.database;
+      final records = await db.query('tb_groups',
+          columns: ['id', 'manual_order'],
+          where: 'manual_order IS NOT NULL AND is_deleted = 0');
+      _manual.clear();
+      for (final record in records) {
+        try {
+          final keys = jsonDecode(record['manual_order'] as String);
+          if (keys is List &&
+              keys.isNotEmpty &&
+              keys.every((k) => k is String)) {
+            _manual[record['id'] as int] = {
+              for (final (i, k) in keys.indexed) k as String: i
+            };
+          }
+        } on FormatException {
+          // Keep the shelf usable if a remote order is malformed.
+        }
+      }
+      return groups.map(orderedFolder).toList();
+    }
+    return groups;
   }
 
   @override
@@ -259,7 +326,8 @@ class BookList extends _$BookList {
 
   void moveBookToTop(int bookId) {
     var groups = state.value!.map((group) {
-      if (group.any((book) => book.id == bookId)) {
+      if (!isManual(group.first.groupId) &&
+          group.any((book) => book.id == bookId)) {
         return [
           group.firstWhere((book) => book.id == bookId),
           ...group.where((b) => b.id != bookId)

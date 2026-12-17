@@ -5,7 +5,6 @@ import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/widgets/reading_page/search_preview.dart';
-import 'package:anx_reader/widgets/reading_page/widgets/reading_guide_button.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/txt_outline_page.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/epub_outline_page.dart';
 import 'package:anx_reader/models/search_result_model.dart';
@@ -24,13 +23,11 @@ class BookToc extends ConsumerStatefulWidget {
     required this.epubPlayerKey,
     required this.hideAppBarAndBottomBar,
     required this.closeDrawer,
-    this.onReadingGuide,
   });
 
   final GlobalKey<EpubPlayerState> epubPlayerKey;
   final Function hideAppBarAndBottomBar;
   final VoidCallback closeDrawer;
-  final ValueChanged<List<TocItem>>? onReadingGuide;
 
   @override
   ConsumerState<BookToc> createState() => _BookTocState();
@@ -438,8 +435,6 @@ class _BookTocState extends ConsumerState<BookToc> {
           if (!isSearchActive) locatingButton,
         ],
       ),
-      if (!isSearchActive && widget.onReadingGuide != null)
-        ReadingGuideButton(onPressed: () => widget.onReadingGuide!(tocItems)),
     ];
 
     columnChildren.add(

@@ -673,22 +673,6 @@ class PassageStore {
     );
   }
 
-  /// Prefer prose over a short heading. Keep samples in reading order and
-  /// cover different chapters even when their display names are identical.
-  List<BookPassage> guideSamples(String key) {
-    final rows = _db.select('''
-      SELECT coalesce(min(CASE WHEN length(body) >= 80 THEN id END), min(id)) AS sample
-      FROM passages WHERE book_key = ?
-      GROUP BY coalesce(chapter_id, section) ORDER BY min(id)
-    ''', [key]);
-    final count = math.min(rows.length, 8);
-    final ids = <int>[
-      for (int i = 0; i < count; i++)
-        rows[(i * rows.length) ~/ count]['sample'] as int,
-    ];
-    return byIds(key, ids);
-  }
-
   List<BookPassage> byIds(String key, List<int> ids,
       {Set<int> joined = const {}}) {
     if (ids.isEmpty) return [];
@@ -734,6 +718,7 @@ class PassageStore {
     String query, {
     int limit = 8,
     List<double>? vector,
+    bool preferSemantic = false,
     String? model,
     PassageScope scope = PassageScope.whole,
     String? locator,
@@ -795,11 +780,15 @@ class PassageStore {
       ''', [...short, key, phrase, candidateLimit]);
       addRanks(hits.map((r) => r['id'] as int));
     }
+    int? closest;
     if (model != null && vector != null) {
       final probe = _normalized(vector);
       if (probe != null) {
-        addRanks(
-            _semantic(key, model, probe, eligible: eligible).map((m) => m.$1));
+        final neighbors = _semantic(key, model, probe, eligible: eligible);
+        if (preferSemantic && neighbors.isNotEmpty) {
+          closest = neighbors.first.$1;
+        }
+        addRanks(neighbors.map((m) => m.$1));
       }
     }
     final ranked = scores.keys.toList()
@@ -807,6 +796,9 @@ class PassageStore {
         final byScore = scores[b]!.compareTo(scores[a]!);
         return byScore != 0 ? byScore : a.compareTo(b);
       });
+    // For a paraphrase with no literal match, reserve one result for the
+    // closest passage, even if common words dominate lexical ranking.
+    if (closest != null && ranked.remove(closest)) ranked.insert(0, closest);
     final ids = ranked.take(limit).toList();
     if (ids.isEmpty) return [];
     final rows = _db.select('''

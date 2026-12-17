@@ -154,6 +154,8 @@ void main() {
       [2, 1],
       [1, 0]
     ]);
+    expect(await ReaderMatches.semanticReady(book, model: () async => model),
+        isFalse);
     await expectLater(
         ReaderMatches.find(book, '最后', ReaderSearchMode.semantic,
             model: () async => model, encode: (m, q) async => [1, 0]),
@@ -162,6 +164,21 @@ void main() {
     await index.cacheVectors(key, model.key, rest, [
       for (final _ in rest) [0, 1]
     ]);
+    expect(await ReaderMatches.semanticReady(book, model: () async => model),
+        isTrue);
+    expect(await ReaderMatches.semanticReady(book, model: () async => null),
+        isFalse);
+    final auto = await ReaderMatches.forChat(book, '林舟',
+        limit: 3, model: () async => model, encode: (m, q) async => [1, 0]);
+    expect(auto.mode, 'hybrid');
+    expect(auto.matches.passages.first.text, contains('林舟'));
+    expect(auto.matches.passages.map((p) => p.locator).toSet(), hasLength(3));
+    final broken = await ReaderMatches.forChat(book, '病逝',
+        limit: 3,
+        model: () async => model,
+        encode: (m, q) async => throw StateError('unavailable'));
+    expect(broken.mode, 'keyword');
+    expect(broken.matches.passages.single.text, contains('病逝'));
     final hits = await ReaderMatches.find(book, '最后', ReaderSearchMode.semantic,
         limit: 2, model: () async => model, encode: (m, q) async => [1, 0]);
     expect(hits.passages.map((p) => p.id), [batch[3].id, batch[2].id]);

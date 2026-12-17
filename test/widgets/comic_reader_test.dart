@@ -77,6 +77,30 @@ void main() {
     await t.pump();
   }
 
+  testWidgets('strip width follows defaults until this volume overrides them',
+      (t) async {
+    await Prefs().prefs.setString('comicDefaultMode', 'strip');
+    await Prefs().prefs.setInt('comicDefaultWidth', 80);
+    await open(t);
+    expect(t.widget<RawImage>(find.byType(RawImage).first).width, 320);
+    await tap(t, const Offset(200, 340));
+    await t.tap(find.byIcon(Icons.tune));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 450));
+    final slider = t.widget<Slider>(find.descendant(
+        of: find.byType(ComicSettings), matching: find.byType(Slider)));
+    slider.onChangeEnd!(65);
+    await t.pump();
+    await t.pump();
+    expect(t.widget<RawImage>(find.byType(RawImage).first).width, 260);
+    expect(Prefs().prefs.getInt('comicDefaultWidth'), 80);
+    await t.tap(find.text('Use comic defaults'));
+    await t.pump();
+    await t.pump();
+    expect(t.widget<RawImage>(find.byType(RawImage).first).width, 320);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
       'immersive paged reading, reverse direction and remember per volume',
       (t) async {

@@ -13,7 +13,7 @@ class BookContentSearchTool
       : super(
           name: 'book_content_search',
           description:
-              'Search this book locally. Use keyword for exact words or names, semantic for questions, events and paraphrases. Check conflicting passages before answering. Cite returned source numbers as [1], [2].',
+              'Search this book locally. Use auto with distinctive names and key terms extracted from the question. Use keyword for literal quotes or semantic for paraphrases. If evidence is weak, retry with a different term. Check conflicting passages before answering. Cite returned source numbers as [1], [2].',
           inputJsonSchema: const {
             'type': 'object',
             'properties': {
@@ -29,9 +29,9 @@ class BookContentSearchTool
               },
               'mode': {
                 'type': 'string',
-                'enum': ['keyword', 'semantic'],
+                'enum': ['auto', 'keyword', 'semantic'],
                 'description':
-                    'Literal keyword (default) or semantic similarity on this device.',
+                    'Auto combines local keyword and semantic evidence when indexed. Keyword and semantic request only that method.',
               },
               'maxResults': {
                 'type': 'integer',
@@ -59,7 +59,7 @@ class BookContentSearchTool
 
   @override
   BookContentSearchInput parseInput(Map<String, dynamic> json) {
-    return BookContentSearchInput.fromJson(json);
+    return BookContentSearchInput.fromJson({'mode': 'auto', ...json});
   }
 
   @override

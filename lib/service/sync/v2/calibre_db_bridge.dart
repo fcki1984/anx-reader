@@ -402,6 +402,7 @@ class CalibreDbBridge {
         final g = entry.value;
         groups[entry.key] = SyncGroupRecord(
           groupKey: g.groupKey,
+          manualOrder: g.manualOrder ?? b?.manualOrder,
           name: g.name,
           parentKey: g.parentKey,
           isDeleted: g.isDeleted,

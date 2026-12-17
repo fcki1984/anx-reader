@@ -8,7 +8,6 @@ import 'package:anx_reader/providers/bookmark.dart';
 import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/utils/error_handler.dart';
 import 'package:anx_reader/widgets/reading_page/widgets/bookmark.dart';
-import 'package:anx_reader/widgets/reading_page/widgets/reading_guide_button.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -43,7 +42,6 @@ class PdfDrawer extends ConsumerStatefulWidget {
     required this.onCancelSearch,
     required this.onClearSearch,
     required this.onCloseDrawer,
-    this.onReadingGuide,
     this.initialTabIndex = 0,
     this.tabSwitchToken = 0,
     this.focusSearchToken = 0,
@@ -64,7 +62,6 @@ class PdfDrawer extends ConsumerStatefulWidget {
   final VoidCallback onCancelSearch;
   final VoidCallback onClearSearch;
   final VoidCallback onCloseDrawer;
-  final ValueChanged<List<TocItem>>? onReadingGuide;
   final int initialTabIndex;
   final int tabSwitchToken;
   final int focusSearchToken;
@@ -252,10 +249,7 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
             child: _buildSearchResults(context, searchState.results),
           ),
         ] else ...[
-          if (widget.isDocumentReady && widget.onReadingGuide != null)
-            ReadingGuideButton(onPressed: () => widget.onReadingGuide!(tocItems))
-          else
-            const SizedBox(height: 10),
+          const SizedBox(height: 10),
           Expanded(
             child: tocItems.isEmpty
                 ? _buildEmptyTocState(context)

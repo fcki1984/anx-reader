@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/semantic_index.dart';
 import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:anx_reader/widgets/reading_page/progress_notice.dart';
 import 'dart:io';
@@ -5,7 +6,6 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/service/book_player/reference_position.dart';
 import 'package:anx_reader/widgets/reading_page/side_by_side.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
-import 'package:anx_reader/widgets/reading_page/widgets/reading_guide_button.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -1009,6 +1009,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                           switch (action) {
                             case 'find':
                               findInBook();
+                            case 'index':
+                              showReaderIndex(context, _book);
                             case 'cleanup':
                               hideBottomBar();
                               player?.editReplacements();
@@ -1030,21 +1032,18 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                           }
                         },
                         itemBuilder: (_) => [
-                          if (canFind && compact)
-                            PopupMenuItem(
-                                value: 'find',
-                                child: ListTile(
-                                    leading: const Icon(Icons.search),
-                                    title: Text(l.readerFind))),
-                          if (compact)
-                            PopupMenuItem(
-                                value: 'bookmark',
-                                child: ListTile(
-                                    leading: bookmarkIcon,
-                                    title: Text(l.readingPageBookmark))),
                           if (_book.filePath
                               .toLowerCase()
                               .endsWith('.epub')) ...[
+                            PopupMenuItem(
+                                value: 'focus',
+                                child: ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: const Icon(
+                                        Icons.center_focus_strong_outlined),
+                                    title: Text(player?.focusedReading == true
+                                        ? l.readerStopFocus
+                                        : l.readerFocus))),
                             PopupMenuItem(
                                 value: 'compare',
                                 child: ListTile(
@@ -1059,16 +1058,23 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                                     leading:
                                         const Icon(Icons.find_replace_outlined),
                                     title: Text(l.cleanupTitle))),
-                            PopupMenuItem(
-                                value: 'focus',
-                                child: ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: const Icon(
-                                        Icons.center_focus_strong_outlined),
-                                    title: Text(player?.focusedReading == true
-                                        ? l.readerStopFocus
-                                        : l.readerFocus))),
                           ],
+                          if (canFind)
+                            PopupMenuItem(
+                                value: 'index',
+                                child: ReaderIndex(book: _book)),
+                          if (canFind && compact)
+                            PopupMenuItem(
+                                value: 'find',
+                                child: ListTile(
+                                    leading: const Icon(Icons.search),
+                                    title: Text(l.readerFind))),
+                          if (compact)
+                            PopupMenuItem(
+                                value: 'bookmark',
+                                child: ListTile(
+                                    leading: bookmarkIcon,
+                                    title: Text(l.readingPageBookmark))),
                           PopupMenuItem(
                               value: 'copy',
                               child: Text(l.readingPageCopyChapterContent)),
@@ -1162,9 +1168,6 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           child: SafeArea(
             child: TocWidget(
               epubPlayerKey: epubPlayerKey,
-              onReadingGuide: EnvVar.enableAIFeature
-                  ? (items) => showReadingGuide(context, _book, items)
-                  : null,
               hideAppBarAndBottomBar: showOrHideAppBarAndBottomBar,
               closeDrawer: () {
                 _scaffoldKey.currentState?.closeDrawer();

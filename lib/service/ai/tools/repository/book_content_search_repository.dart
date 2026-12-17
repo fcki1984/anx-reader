@@ -79,18 +79,30 @@ class BookContentSearchRepository {
       final timer = Stopwatch()..start();
       final semantic = input.mode == 'semantic';
       try {
-        final found = await ReaderMatches.find(book, keyword,
-                semantic ? ReaderSearchMode.semantic : ReaderSearchMode.keyword,
-                limit: input.resolvedMaxResults())
-            .timeout(_searchTimeout);
+        final limit = input.resolvedMaxResults();
+        final result = input.mode == 'auto'
+            ? await ReaderMatches.forChat(book, keyword, limit: limit)
+                .timeout(_searchTimeout)
+            : (
+                matches: await ReaderMatches.find(
+                        book,
+                        keyword,
+                        semantic
+                            ? ReaderSearchMode.semantic
+                            : ReaderSearchMode.keyword,
+                        limit: limit)
+                    .timeout(_searchTimeout),
+                mode: semantic ? 'semantic' : 'keyword'
+              );
+        final found = result.matches;
         if (cancelToken?.isCancelled == true) throw StateError('Cancelled');
         final limited = found.hasMore ||
-            (semantic && found.passages.length == input.resolvedMaxResults());
+            (result.mode != 'keyword' && found.passages.length == limit);
         return {
           'bookId': book.id,
           'bookTitle': book.title,
           'keyword': keyword,
-          'mode': semantic ? 'semantic' : 'keyword',
+          'mode': result.mode,
           'searchDurationMs': timer.elapsedMilliseconds,
           'completed': !limited,
           'status': limited ? 'result_limit_reached' : 'completed',

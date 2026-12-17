@@ -94,6 +94,9 @@ void main() {
     const b = (name: 'New muse', body: 'Use longer examples');
     await CompanionCatalog.save(skill: false, draft: a);
     CatalogItem role() => CompanionCatalog.items(skill: false).single;
+    final topic = SessionRole('own-role');
+    await topic.select(role().id);
+    expect(topic.instruction, a.body);
     await CompanionCatalog.selectRole(role());
     expect(CompanionCatalog.roleInstruction, a.body);
     await CompanionCatalog.save(skill: false, draft: b, original: role());
@@ -101,7 +104,9 @@ void main() {
     await CompanionCatalog.selectPreset(AiReadingPersona.scholar);
     expect(CompanionCatalog.selectedRole, isNull);
     await CompanionCatalog.selectRole(role());
+    expect(topic.instruction, b.body);
     await CompanionCatalog.delete(role());
+    expect(topic.instruction, AiReadingPersona.scholar.systemInstruction);
     expect(CompanionCatalog.roleInstruction,
         AiReadingPersona.scholar.systemInstruction);
   });
@@ -365,6 +370,7 @@ void main() {
     final step = parseReasoningContent(result).toolSteps.single;
     expect(step.output, isNull);
     expect(step.input, contains('critique'));
+    await SessionRole('quiet').select(AiReadingPersona.critical.code);
     await SessionTools('quiet').setAllOff(true);
     await aiGenerateStream(
             [ChatMessage.humanText('How can I test this claim?')],
@@ -376,7 +382,10 @@ void main() {
         .drain<void>();
     expect(requests.last['tools'], isNull);
     expect(requests.last.toString(), isNot(contains(customSkill.name)));
-    expect(requests.last.toString(), contains(customRole.body));
+    expect(requests.last.toString(), isNot(contains(customRole.body)));
+    expect(requests.last.toString(),
+        contains(AiReadingPersona.critical.systemInstruction));
+    expect(CompanionCatalog.roleInstruction, customRole.body);
     await const TavilySettings(enabled: true, url: 'https://example.org')
         .save();
     await SessionTools('network').setWeb(true);

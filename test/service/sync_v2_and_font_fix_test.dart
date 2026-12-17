@@ -1239,6 +1239,55 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       expect(notifier.lastSyncError, isNull);
     });
 
+    test(
+        'manual folder order survives offline updates and resets on cached peers',
+        () async {
+      final a = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
+      final b = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
+      final ma = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
+      final mb = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
+      addTearDown(a.close);
+      addTearDown(b.close);
+      addTearDown(ma.close);
+      addTearDown(mb.close);
+      Future<SyncV2RunResult> run(Database db, SyncMetaStore meta) =>
+          SyncV2Engine(metaStore: meta).runMetadataSync(
+              client: server,
+              localDb: db,
+              options: const SyncV2Options(
+                  enableCalibreBridge: false, computeMissingMd5: false));
+      Future<void> cycle() async {
+        for (final (db, meta) in [(a, ma), (b, mb)]) {
+          final result = await run(db, meta);
+          expect(result.success, isTrue, reason: result.errorMessage);
+        }
+      }
+
+      final id =
+          await a.insert('tb_groups', {'name': 'series', 'parent_id': 0});
+      await cycle();
+      await cycle();
+      await DBHelper.ensureFolderOrderColumn(a);
+      Future<void> change(String order) =>
+          a.update('tb_groups', {'manual_order': order},
+              where: 'id = ?', whereArgs: [id]);
+      Future<Object?> remoteOrder() async =>
+          (await b.query('tb_groups', where: 'name = ?', whereArgs: ['series']))
+              .single['manual_order'];
+      final order = jsonEncode(['md5:b', 'md5:a']);
+      await change(order);
+      server.offline = true;
+      expect((await run(a, ma)).success, isFalse);
+      server.offline = false;
+      await cycle();
+      await cycle();
+      expect(await remoteOrder(), order);
+      await change('[]');
+      await cycle();
+      await cycle();
+      expect(await remoteOrder(), '[]');
+    });
+
     test('a second passage survives offline edits and detaches on cached peers',
         () async {
       final a = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));

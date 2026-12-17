@@ -1,3 +1,8 @@
+import 'dart:typed_data';
+
+import 'package:anx_reader/page/book_player/pdf/pdf_ocr_area.dart';
+import 'package:image/image.dart' as img;
+import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_ocr_session.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_ocr_sheet.dart';
@@ -40,7 +45,9 @@ class _Session extends Fake implements PdfOcrSession {
   Future<void> start(List<int> pages,
       {required bool remote,
       required String url,
-      required String token}) async {
+      required String token,
+      AiProvider? vision,
+      Rect? area}) async {
     expect(remote, isTrue);
     expect(url, 'https://mineru.net');
     expect(token, 'secret-token');
@@ -63,6 +70,33 @@ Future<L10n> _show(WidgetTester tester, _Session session) async {
 }
 
 void main() {
+  testWidgets('crop uses displayed page bounds and clamps reversed drags',
+      (t) async {
+    final bytes =
+        Uint8List.fromList(img.encodePng(img.Image(width: 100, height: 150)));
+    await t.pumpWidget(MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      home: const Scaffold(),
+    ));
+    await t.pumpAndSettle();
+    final context = t.element(find.byType(Scaffold));
+    final l = L10n.of(context);
+    final result = Navigator.push<Rect>(
+        context,
+        MaterialPageRoute(
+            builder: (_) => PdfOcrArea(image: bytes, aspectRatio: 2 / 3)));
+    await t.pumpAndSettle();
+    final rect = t.getRect(find.byKey(const ValueKey('pdf-ocr-area')));
+    final from = rect.center;
+    final to = rect.topLeft - const Offset(20, 20);
+    await t.dragFrom(from, to - from);
+    await t.pumpAndSettle();
+    await t.tap(find.text(l.commonOk));
+    await t.pumpAndSettle();
+    expect(await result, const Rect.fromLTRB(0, 0, .5, .5));
+  });
+
   testWidgets(
       'remote page preview and confirmation are mandatory before starting',
       (tester) async {

@@ -256,6 +256,7 @@ class RawGroupRow {
     required this.groupKey,
     required this.name,
     this.parentKey,
+    this.manualOrder,
     required this.isDeleted,
     this.createTimeIso,
     this.updateTimeIso,
@@ -265,6 +266,8 @@ class RawGroupRow {
   final String groupKey;
   final String name;
   final String? parentKey;
+  // null denotes a legacy group. An explicit [] restores shelf order.
+  final String? manualOrder;
   final bool isDeleted;
   final String? createTimeIso;
   final String? updateTimeIso;
@@ -272,6 +275,7 @@ class RawGroupRow {
   bool contentEquals(RawGroupRow other) =>
       name == other.name &&
       parentKey == other.parentKey &&
+      manualOrder == other.manualOrder &&
       isDeleted == other.isDeleted;
 
   Map<String, dynamic> toJson() => {
@@ -279,6 +283,7 @@ class RawGroupRow {
         'groupKey': groupKey,
         'name': name,
         if (parentKey != null) 'parentKey': parentKey,
+        if (manualOrder != null) 'manualOrder': manualOrder,
         'isDeleted': isDeleted,
         if (createTimeIso != null) 'createTimeIso': createTimeIso,
         if (updateTimeIso != null) 'updateTimeIso': updateTimeIso,
@@ -289,6 +294,7 @@ class RawGroupRow {
         groupKey: json['groupKey']?.toString() ?? 'group:root',
         name: json['name']?.toString() ?? '',
         parentKey: json['parentKey']?.toString(),
+        manualOrder: json['manualOrder']?.toString(),
         isDeleted: json['isDeleted'] == true,
         createTimeIso: json['createTimeIso']?.toString(),
         updateTimeIso: json['updateTimeIso']?.toString(),
@@ -428,6 +434,7 @@ class SqliteSnapshotCodec {
               ? 'group:root'
               : resolveGroupKey(parentId, <int>{}));
       groups[key] = RawGroupRow(
+        manualOrder: row['manual_order'] as String?,
         localId: id,
         groupKey: key,
         name: row['name']?.toString() ?? (id == 0 ? 'Root' : ''),
@@ -841,6 +848,7 @@ class SqliteSnapshotCodec {
       final prev = prevGroups[key];
       if (prev == null) {
         groups[key] = SyncGroupRecord(
+          manualOrder: cur.manualOrder,
           groupKey: key,
           name: cur.name,
           parentKey: cur.parentKey,
@@ -851,9 +859,11 @@ class SqliteSnapshotCodec {
         );
       } else {
         final changed = prev.name != cur.name ||
+            (cur.manualOrder != null && cur.manualOrder != prev.manualOrder) ||
             prev.parentKey != cur.parentKey ||
             prev.isDeleted != cur.isDeleted;
         groups[key] = SyncGroupRecord(
+          manualOrder: cur.manualOrder ?? prev.manualOrder,
           groupKey: key,
           name: cur.name,
           parentKey: cur.parentKey,
@@ -1065,6 +1075,7 @@ class SqliteSnapshotCodec {
     await SyncDirtyTracker.instance.runSuppressed(() async {
       await db.transaction((txn) async {
         // ---- 1. Groups ----
+        await DBHelper.ensureFolderOrderColumn(txn);
         final existingGroups = await _safeQuery(txn, 'tb_groups');
         final existingGroupIdByKey = <String, int>{};
         final existingGroupParentIds = <int, int?>{};
@@ -1123,6 +1134,7 @@ class SqliteSnapshotCodec {
               'tb_groups',
               {
                 'name': g.name,
+                if (g.manualOrder != null) 'manual_order': g.manualOrder,
                 'is_deleted': g.isDeleted ? 1 : 0,
                 'update_time': g.updateTimeIso ?? now,
               },
@@ -1133,6 +1145,7 @@ class SqliteSnapshotCodec {
           } else {
             final newId = await txn.insert('tb_groups', {
               'name': g.name,
+              if (g.manualOrder != null) 'manual_order': g.manualOrder,
               'parent_id': 0,
               'is_deleted': g.isDeleted ? 1 : 0,
               'create_time': g.createTimeIso ?? now,

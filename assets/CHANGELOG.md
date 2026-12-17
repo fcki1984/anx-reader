@@ -1,3 +1,11 @@
+## 2.0.1
+- Continue the last conversation you opened. Book search in chat can combine exact matches and local semantic results. Conversations and comments can reuse cached input on compatible services.
+- Choose a PDF area for text recognition or check individual lines with your OCR model. Remote uploads require confirmation.
+- Set comic reading direction and image width, override them per volume and drag books or comics into a custom folder order.
+- 回到上次打开的会话。会话可结合关键词与本地语义检索书籍，兼容的服务可复用多轮会话和评论的输入缓存。
+- PDF 支持框选识别，也能用 OCR 模型逐行校对。远程上传前会请你确认。
+- 可以设置漫画默认读法和画面宽度，也能单独调整每一册。在文件夹里拖动书籍或漫画即可自定义顺序。
+
 ## 2.0.0
 - Freeing space now reads and verifies the entire cloud copy first. Use Wi-Fi for large files. Batch downloads keep existing local files.
 - Back up your library and settings before upgrading. Install over your current version to keep your books, notes and reading progress.

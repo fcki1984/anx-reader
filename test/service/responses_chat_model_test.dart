@@ -75,6 +75,35 @@ void main() {
     });
   }
 
+  test(
+      'a cache-key rejecting proxy retries only the rejected request without it',
+      () async {
+    model = ResponsesChatModel(config, promptCacheKey: 'opaque');
+    serve((request) {
+      if (requests.length == 1) {
+        request.response.statusCode = 400;
+        request.response.write(jsonEncode({
+          'error': {
+            'param': 'prompt_cache_key',
+            'message': 'unsupported parameter'
+          }
+        }));
+      } else {
+        _send(request.response, [
+          _complete([_message('ok')])
+        ]);
+      }
+    });
+    await model.stream(prompt).drain<void>();
+    await model.stream(prompt).drain<void>();
+    expect(requests, hasLength(3));
+    expect(requests.first['prompt_cache_key'], 'opaque');
+    expect(
+        requests.skip(1).every((body) => !body.containsKey('prompt_cache_key')),
+        isTrue);
+    expect(requests.last['input'], requests.first['input']);
+  });
+
   test('context overflow reports only the safe code', () async {
     serve((request) {
       request.response.statusCode = 400;

@@ -141,11 +141,6 @@ class BookIndex {
   Future<List<BookPassage>> chapter(String key, String locator) =>
       _withStore((store) => store.chapter(key, locator));
 
-  Future<List<BookPassage>> guideSamples(Book book) async {
-    final key = await ensure(book);
-    return _withStore((store) => store.guideSamples(key));
-  }
-
   Future<List<BookPassage>> recent(Book book, String locator,
       {int limit = 8}) async {
     if (!supports(book) || limit <= 0) return const [];
@@ -193,9 +188,17 @@ class BookIndex {
 
   Future<List<BookPassage>> searchLocal(
           String key, String query, String model, List<double> vector,
-          {PassageScope scope = PassageScope.whole, String? locator}) =>
+          {int limit = 8,
+          bool preferSemantic = false,
+          PassageScope scope = PassageScope.whole,
+          String? locator}) =>
       _withStore((store) => store.search(key, query,
-          model: model, vector: vector, scope: scope, locator: locator));
+          limit: limit,
+          model: model,
+          vector: vector,
+          preferSemantic: preferSemantic,
+          scope: scope,
+          locator: locator));
 
   Future<List<BookPassage>> pending(String key, String model) =>
       _withStore((store) => store.missingVectors(key, model, limit: 4));

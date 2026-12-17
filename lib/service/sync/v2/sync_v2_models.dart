@@ -424,6 +424,7 @@ class SyncGroupRecord {
     required this.groupKey,
     required this.name,
     this.parentKey,
+    this.manualOrder,
     required this.isDeleted,
     this.createTimeIso,
     this.updateTimeIso,
@@ -433,6 +434,8 @@ class SyncGroupRecord {
   final String groupKey;
   final String name;
   final String? parentKey;
+  // null denotes a legacy group. An explicit [] restores shelf order.
+  final String? manualOrder;
   final bool isDeleted;
   final String? createTimeIso;
   final String? updateTimeIso;
@@ -442,11 +445,13 @@ class SyncGroupRecord {
       groupKey == other.groupKey &&
       name == other.name &&
       parentKey == other.parentKey &&
+      manualOrder == other.manualOrder &&
       isDeleted == other.isDeleted;
 
   SyncGroupRecord copyWith({
     String? name,
     String? parentKey,
+    String? manualOrder,
     bool? isDeleted,
     String? createTimeIso,
     String? updateTimeIso,
@@ -456,6 +461,7 @@ class SyncGroupRecord {
       groupKey: groupKey,
       name: name ?? this.name,
       parentKey: parentKey ?? this.parentKey,
+      manualOrder: manualOrder ?? this.manualOrder,
       isDeleted: isDeleted ?? this.isDeleted,
       createTimeIso: createTimeIso ?? this.createTimeIso,
       updateTimeIso: updateTimeIso ?? this.updateTimeIso,
@@ -467,6 +473,7 @@ class SyncGroupRecord {
         'groupKey': groupKey,
         'name': name,
         if (parentKey != null) 'parentKey': parentKey,
+        if (manualOrder != null) 'manualOrder': manualOrder,
         'isDeleted': isDeleted,
         if (createTimeIso != null) 'createTimeIso': createTimeIso,
         if (updateTimeIso != null) 'updateTimeIso': updateTimeIso,
@@ -478,6 +485,7 @@ class SyncGroupRecord {
       groupKey: json['groupKey']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
       parentKey: json['parentKey']?.toString(),
+      manualOrder: json['manualOrder']?.toString(),
       isDeleted: json['isDeleted'] == true,
       createTimeIso: json['createTimeIso']?.toString(),
       updateTimeIso: json['updateTimeIso']?.toString(),

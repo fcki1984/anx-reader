@@ -96,6 +96,8 @@ class ConversationBooks {
   final _byKey = <String, Book>{};
   final _byId = <int, Book>{};
 
+  Book? byId(int id) => _byId[id];
+
   Book? resolve(AiChatHistoryEntry entry) {
     final key = entry.bookKey;
     // A foreign numeric ID may match an unrelated book on this device.

@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/semantic_index.dart';
 import 'dart:math' as math;
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -153,6 +154,7 @@ class PdfTopAppBar extends StatelessWidget {
     required this.onOpenThumbnails,
     required this.onStartRegionCapture,
     this.onRecognizeText,
+    this.indexBook,
     required this.onFindInBook,
     required this.onToggleAiChat,
     required this.onCopyChapterContent,
@@ -172,6 +174,7 @@ class PdfTopAppBar extends StatelessWidget {
   final VoidCallback onOpenThumbnails;
   final VoidCallback onStartRegionCapture;
   final VoidCallback? onRecognizeText;
+  final Book? indexBook;
   final VoidCallback onFindInBook;
   final VoidCallback onToggleAiChat;
   final VoidCallback onCopyChapterContent;
@@ -255,6 +258,10 @@ class PdfTopAppBar extends StatelessWidget {
             icon: const Icon(EvaIcons.more_vertical),
             onSelected: (value) {
               switch (value) {
+                case 'index':
+                  if (isDocumentReady && indexBook != null) {
+                    showReaderIndex(context, indexBook!);
+                  }
                 case 'ocr':
                   if (isDocumentReady) onRecognizeText?.call();
                 case 'thumbnails':
@@ -268,6 +275,12 @@ class PdfTopAppBar extends StatelessWidget {
               }
             },
             itemBuilder: (ctx) => [
+              if (indexBook != null)
+                PopupMenuItem(
+                  value: 'index',
+                  enabled: isDocumentReady,
+                  child: ReaderIndex(book: indexBook!),
+                ),
               if (onRecognizeText != null)
                 PopupMenuItem(
                   value: 'ocr',

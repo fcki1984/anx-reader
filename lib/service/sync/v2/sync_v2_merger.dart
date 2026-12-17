@@ -95,7 +95,13 @@ class SyncV2Merger {
       for (final entry in remote.groups.entries) {
         final existing = groups[entry.key];
         if (existing == null || entry.value.hlc > existing.hlc) {
-          groups[entry.key] = entry.value;
+          groups[entry.key] = entry.value.copyWith(
+              manualOrder: entry.value.manualOrder ?? existing?.manualOrder);
+        } else if (existing.manualOrder == null &&
+            entry.value.manualOrder != null) {
+          // A newer legacy device can rename a folder without knowing its order.
+          groups[entry.key] =
+              existing.copyWith(manualOrder: entry.value.manualOrder);
         }
       }
 

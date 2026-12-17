@@ -1,3 +1,6 @@
+import 'package:anx_reader/widgets/reading_page/semantic_index.dart';
+import 'package:anx_reader/service/book_index/model_install.dart';
+import 'package:anx_reader/service/book_index/reader_search.dart';
 import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/database.dart';
@@ -68,6 +71,50 @@ void main() {
     await wait(t);
   }
 
+  testWidgets(
+      'menu and dialog read the current edition and model without indexing',
+      (t) async {
+    const model = LocalModel.e5;
+    final key = (await t.runAsync(() => BookIndex.instance.ensure(book)))!;
+    final passages =
+        (await t.runAsync(() => BookIndex.instance.pending(key, model.key)))!;
+    expect(passages, hasLength(2));
+    await t.runAsync(() => BookIndex.instance.cacheVectors(key, model.key, [
+          passages.first
+        ], [
+          [1, 0]
+        ]));
+    Future<void> show({bool dialog = false}) async {
+      await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+            body: ReaderIndex(
+                key: UniqueKey(),
+                book: book,
+                dialog: dialog,
+                model: () async => model)),
+      ));
+      await wait(t);
+    }
+
+    await show();
+    expect(find.textContaining('50%'), findsOneWidget);
+    await show(dialog: true);
+    expect(find.text('50% · 1 / 2'), findsOneWidget);
+    expect(find.text('Resume indexing'), findsOneWidget);
+    await t.runAsync(() => BookIndex.instance.cacheVectors(key, model.key, [
+          passages.last
+        ], [
+          [0, 1]
+        ]));
+    await show(dialog: true);
+    expect(find.text('100% · 2 / 2'), findsOneWidget);
+    expect(find.text('Resume indexing'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   for (final allowQuote in [true, false]) {
     testWidgets(
         'local lookup previews in place and respects quoting permission $allowQuote',
@@ -85,6 +132,18 @@ void main() {
                   onOpen: (_) => fail('unexpected jump')))));
       await t.pumpAndSettle();
       expect(find.text('Keyword'), findsOneWidget);
+      final modes = t.widget<SegmentedButton<ReaderSearchMode>>(
+          find.byType(SegmentedButton<ReaderSearchMode>));
+      expect(modes.segments.first.enabled, isTrue);
+      expect(modes.segments.last.enabled, isFalse);
+      await t.tap(find.text('Semantic search'));
+      await t.pumpAndSettle();
+      expect(
+          t
+              .widget<SegmentedButton<ReaderSearchMode>>(
+                  find.byType(SegmentedButton<ReaderSearchMode>))
+              .selected,
+          {ReaderSearchMode.keyword});
       expect(find.text('Reading guide'), findsNothing);
       expect(find.text('Ask this book'), findsNothing);
       await t.enterText(find.byType(TextField), 'sealed');

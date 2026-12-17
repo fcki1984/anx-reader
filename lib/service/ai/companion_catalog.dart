@@ -12,6 +12,54 @@ import 'package:uuid/uuid.dart';
 
 typedef CatalogDraft = ({String name, String body});
 
+/// Store only a role ID so edits apply to later turns. A deleted role falls
+/// back to the reader's default without copying the old instructions.
+class SessionRole {
+  SessionRole(this.id);
+  final String? id;
+  static const _prefix = 'localReadingSkill.sessionRole.';
+  String get _key => '$_prefix$id';
+
+  String? get selection => id == null ? null : Prefs().prefs.getString(_key);
+  AiReadingPersona? get _preset {
+    final role = selection;
+    if (role == null) return null;
+    return AiReadingPersona.values.where((p) => p.code == role).firstOrNull;
+  }
+
+  CatalogItem? get _custom {
+    final role = selection;
+    if (role == null) return null;
+    return CompanionCatalog.items(skill: false)
+        .where((item) => item.id == role)
+        .firstOrNull;
+  }
+
+  String get instruction =>
+      _preset?.systemInstruction ??
+      _custom?.body ??
+      CompanionCatalog.roleInstruction;
+  String label(L10n l) =>
+      _preset?.label(l) ?? _custom?.name ?? CompanionCatalog.roleLabel(l);
+
+  Future<void> select(String? role) async {
+    if (id == null || id!.isEmpty) throw StateError('Missing session');
+    if (role == null) {
+      await Prefs().prefs.remove(_key);
+    } else {
+      await Prefs().prefs.setString(_key, role);
+    }
+  }
+
+  static Future<void> clearAll() async {
+    final prefs = Prefs().prefs;
+    for (final key
+        in prefs.getKeys().where((k) => k.startsWith(_prefix)).toList()) {
+      await prefs.remove(key);
+    }
+  }
+}
+
 class CatalogItem {
   const CatalogItem._(
       this.id, this.skill, this.current, this.enabled, this.previous);

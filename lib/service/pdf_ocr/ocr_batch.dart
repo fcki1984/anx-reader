@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/foundation.dart';
 
 /// PDF pages are always one-based, independent of printed page labels.
@@ -44,6 +46,8 @@ class OcrBatch extends ChangeNotifier {
   final Future<void> Function(Map<String, dynamic>?) saveJob;
   int total = 0;
   bool remote = false;
+  bool vision = false;
+  Rect? area;
   bool running = false;
   bool pausing = false;
   bool _closed = false;
@@ -66,6 +70,25 @@ class OcrBatch extends ChangeNotifier {
         job['remote'] is! bool) {
       return;
     }
+    if (job.containsKey('area')) {
+      if (job['area'] case [num l, num t, num r, num b]) {
+        final box = Rect.fromLTRB(
+            l.toDouble(), t.toDouble(), r.toDouble(), b.toDouble());
+        if (!box.isFinite ||
+            box.isEmpty ||
+            l < 0 ||
+            t < 0 ||
+            r > 1 ||
+            b > 1 ||
+            count != 1) {
+          return;
+        }
+        area = box;
+      } else {
+        return;
+      }
+    }
+    vision = job['vision'] == true;
     remote = job['remote'] as bool;
     total = count;
     final errors = parseOcrPages(job['failed']?.toString() ?? '', totalPages);
@@ -77,6 +100,9 @@ class OcrBatch extends ChangeNotifier {
   Future<void> _checkpoint() => saveJob(pending
       ? {
           'remote': remote,
+          if (vision) 'vision': true,
+          if (area case final rect?)
+            'area': [rect.left, rect.top, rect.right, rect.bottom],
           'pages': formatOcrPages(remaining),
           'failed': formatOcrPages(failed),
           'total': total,
@@ -102,15 +128,30 @@ class OcrBatch extends ChangeNotifier {
   Future<void> run({
     required List<int> pages,
     required bool useRemote,
+    bool useVision = false,
+    Rect? region,
     required Future<void> Function(int page, bool replace) process,
     Future<void> Function()? prepare,
   }) async {
     if (running || _closed || pages.isEmpty) return;
-    if (pending && (useRemote != remote || !listEquals(remaining, pages))) {
+    if (region != null &&
+        (pages.length != 1 ||
+            !region.isFinite ||
+            region.isEmpty ||
+            region.intersect(const Rect.fromLTWH(0, 0, 1, 1)) != region)) {
+      throw ArgumentError.value(region);
+    }
+    if (pending &&
+        (useVision != vision ||
+            region != area ||
+            useRemote != remote ||
+            !listEquals(remaining, pages))) {
       throw StateError('Finish or discard the pending OCR job first.');
     }
     if (!pending) total = pages.length;
     remote = useRemote;
+    vision = useVision;
+    area = region;
     _queue = List.of(pages);
     failed.clear();
     _next = 0;
