@@ -16,6 +16,7 @@ import 'package:anx_reader/service/ai/tools/current_time_tool.dart';
 import 'package:anx_reader/service/ai/tools/current_notes_digest_tool.dart';
 import 'chapter_rule_tool.dart';
 import 'cleanup_rule_tool.dart';
+import 'manage_chats_tool.dart';
 import 'companion_catalog_tool.dart';
 import 'personal_memory_tool.dart';
 import 'package:anx_reader/service/ai/tools/mindmap_tool.dart';
@@ -35,7 +36,12 @@ import 'package:langchain_core/tools.dart';
 
 /// Context object shared by AI tools so builders don't need long constructors.
 class AiToolContext {
-  AiToolContext({required this.ref, this.sources, this.discussion = false});
+  AiToolContext(
+      {required this.ref,
+      this.sources,
+      this.discussion = false,
+      this.sessionId});
+  final String? sessionId;
   final bool discussion;
   final ChatBookSources? sources;
 
@@ -141,6 +147,7 @@ class AiToolRegistry {
     currentNotesDigestToolDefinition,
     chapterRuleToolDefinition,
     cleanupRuleToolDefinition,
+    manageChatsToolDefinition,
     companionCatalogToolDefinition,
     personalMemoryToolDefinition,
     readingHistoryToolDefinition,
@@ -186,6 +193,8 @@ class AiToolRegistry {
     final selected = _definitions
         .where((def) => enabled.contains(def.id))
         .where((def) => switch (def.id) {
+              'manage_chats' =>
+                !context.discussion && context.sessionId != null,
               'cleanup_rule' => context.isReading &&
                   context.ref
                       .read(currentReadingProvider)

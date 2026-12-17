@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/ai/chat_citation.dart';
+import 'package:anx_reader/widgets/ai/chat_citation_picker.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
@@ -45,6 +47,7 @@ import 'package:anx_reader/widgets/ai/tool_tiles/organize_bookshelf_step_tile.da
 import 'package:anx_reader/widgets/ai/tool_tiles/study_cards_step_tile.dart';
 import 'package:anx_reader/widgets/common/anx_button.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
+import 'package:anx_reader/widgets/markdown/markdown_input.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -90,7 +93,7 @@ class AiChatStream extends ConsumerStatefulWidget {
 }
 
 class AiChatStreamState extends ConsumerState<AiChatStream> {
-  final TextEditingController inputController = TextEditingController();
+  final inputController = MarkdownInputController();
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   AiChat? _attachedChat;
   final ScrollController _scrollController =
@@ -105,9 +108,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     Uint8List? image,
     AiReadingQuoteContext? quote,
     Set<String> memories,
+    ChatSelection references,
     AiScenario? scenario,
   })>{};
-  bool _showScrollToBottom = false;
+  final _showScrollToBottom = ValueNotifier(false);
 
   double _fontSize = 17.0;
   Uint8List? _pendingImageBytes;
@@ -128,6 +132,79 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       widget.bookTitle ?? widget.initialQuoteContext?.bookTitle;
   bool _opening = false;
   Set<String> _memories = {};
+  static const ChatSelection _emptyReferences = (items: [], pinned: {});
+  ChatSelection _references = _emptyReferences;
+
+  Future<void> _addReferences() async {
+    final chat = ref.read(aiChatProvider.notifier);
+    final id = chat.currentSessionId;
+    final history = ref.read(aiHistoryProvider).valueOrNull ??
+        await AiHistoryStore.readHistory();
+    if (!mounted || id != chat.currentSessionId) return;
+    final picked = await showModalBottomSheet<ChatSelection>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 640),
+      builder: (context) => CitationPicker(
+        history: history,
+        initial: _references,
+        alreadyPinned: ChatPins(id)
+            .resolve(ref.read(aiChatProvider).valueOrNull ?? const [])
+            .map((e) => e.id)
+            .toSet(),
+      ),
+    );
+    if (!mounted || picked == null || chat.currentSessionId != id) return;
+    setState(() => _references = picked);
+  }
+
+  Widget _referenceChips(List<ChatCitation> saved) {
+    final l = L10n.of(context);
+    final id = ref.read(aiChatProvider.notifier).currentSessionId;
+    Widget chip(ChatCitation item, bool sent) {
+      final pinned = sent || _references.pinned.contains(item.id);
+      return Padding(
+          padding: const EdgeInsets.only(right: 5),
+          child: InputChip(
+              avatar: Icon(
+                  pinned ? Icons.push_pin_outlined : Icons.format_quote,
+                  size: 16),
+              label: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 170),
+                  child: Text(item.label,
+                      maxLines: 1, overflow: TextOverflow.ellipsis)),
+              onPressed: () => previewCitation(context, item),
+              deleteButtonTooltipMessage:
+                  sent ? l.chatCiteUnpin : l.commonRemove,
+              onDeleted: _isStreaming
+                  ? null
+                  : () {
+                      if (sent) {
+                        final pins = ChatPins(id);
+                        unawaited(pins.update(pins.ids..remove(item.id)));
+                        setState(() {});
+                      } else {
+                        setState(() => _references = (
+                              items: _references.items
+                                  .where((e) => e.id != item.id)
+                                  .toList(),
+                              pinned: {..._references.pinned}..remove(item.id)
+                            ));
+                      }
+                    }));
+    }
+
+    return Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
+              for (final item in saved) chip(item, true),
+              for (final item in _references.items) chip(item, false),
+            ])));
+  }
+
   AiScenario? _templateScenario;
   AiChatHistoryEntry? get _activeHistory {
     final id = ref.read(aiChatProvider.notifier).currentSessionId;
@@ -281,15 +358,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   void _onScrollChanged() {
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
-    final show = pos.pixels > 96 && pos.maxScrollExtent > 180;
-    if (show != _showScrollToBottom) {
-      setState(() => _showScrollToBottom = show);
-    }
+    _showScrollToBottom.value = pos.pixels > 96 && pos.maxScrollExtent > 180;
   }
 
   @override
   void dispose() {
     _scrollController.removeListener(_onScrollChanged);
+    _showScrollToBottom.dispose();
     inputController.dispose();
     _attachedChat?.flushReply();
     _scrollController.dispose();
@@ -378,6 +453,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         image: _pendingImageBytes,
         quote: _quoteContext,
         memories: _memories,
+        references: _references,
         scenario: _templateScenario,
       );
     }
@@ -391,6 +467,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         _pendingImageBytes = draft.image;
         _quoteContext = draft.quote;
         _memories = draft.memories;
+        _references = draft.references;
         _templateScenario = draft.scenario;
       }
     });
@@ -445,10 +522,12 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         : organizeCurrentNotes;
     final rawInput = (overrideMessage ?? inputController.text).trim();
     final activeQuote = digest ? null : _quoteContext;
+    final references = isRegenerate || digest ? _emptyReferences : _references;
     final pendingImage =
         digest ? null : (_pendingImageBytes ?? activeQuote?.imageBytes);
 
     if (rawInput.isEmpty &&
+        references.items.isEmpty &&
         (pendingImage == null || pendingImage.isEmpty) &&
         (activeQuote == null || !activeQuote.hasText)) {
       return;
@@ -491,8 +570,18 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               : L10n.of(context).aiActionExplainInContext);
       message = activeQuote.buildPromptEnvelope(instruction);
     } else {
-      message =
-          rawInput.isNotEmpty ? rawInput : L10n.of(context).aiAttachedImage;
+      message = rawInput.isNotEmpty
+          ? rawInput
+          : references.items.isNotEmpty
+              ? L10n.of(context).chatCiteQuestion
+              : L10n.of(context).aiAttachedImage;
+    }
+    if (references.items.isNotEmpty) {
+      message = ChatCitation.attach(message, references.items);
+      if (references.pinned.isNotEmpty) {
+        final pins = ChatPins(chat.ensureSessionId());
+        unawaited(pins.update({...pins.ids, ...references.pinned}));
+      }
     }
 
     if (overrideMessage == null) {
@@ -529,7 +618,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     );
 
     setState(() {
-      if (!isRegenerate && !digest) _memories = {};
+      if (!isRegenerate && !digest) {
+        _memories = {};
+        _references = _emptyReferences;
+      }
       _pendingImageBytes = null;
       // Preserve bookId/cfi/existingNoteId metadata on quoteContext only until
       // user clears or replaces it, but clear text/image preview once sent so
@@ -596,8 +688,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   }
 
   void _resetComposer() {
+    _references = _emptyReferences;
     inputController.clear();
-    _showScrollToBottom = false;
+    _showScrollToBottom.value = false;
     _memories = {};
     _templateScenario = null;
     _pendingImageBytes = null;
@@ -878,20 +971,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     if (mounted) setState(() {});
   }
 
-  ChatMessage? _getLastAssistantMessage() {
-    final messages = ref.watch(aiChatProvider).asData?.value;
-    if (messages == null || messages.isEmpty) {
-      return null;
-    }
-
-    for (int i = messages.length - 1; i >= 0; i--) {
-      if (messages[i] is AIChatMessage) {
-        return messages[i];
-      }
-    }
-    return null;
-  }
-
   // ==================== Context Bar & Quote Card ====================
 
   Widget _buildQuoteContextCard(BuildContext context) {
@@ -972,10 +1051,21 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final l10n = L10n.of(context);
 
     final allProviders = ref.watch(aiProvidersProvider);
-    final chatState = ref.watch(aiChatProvider);
+    final chat = ref.watch(aiChatProvider.notifier);
+    // While a reply grows, only its final row needs the token updates.
+    // Keep the surrounding controls in sync with session and job changes.
+    ref.watch(aiChatProvider.select((state) => (
+          chat.currentSessionId,
+          chat.sessionRoute,
+          chat.sendingRoute,
+          state.valueOrNull?.length,
+          chat.isReplying ? null : state,
+        )));
+    final chatState = ref.read(aiChatProvider);
     ref.watch(conversationBooksProvider);
-    _attachedChat = ref.read(aiChatProvider.notifier);
-    final chat = ref.read(aiChatProvider.notifier);
+    _attachedChat = chat;
+    final pinnedReferences = ChatPins(chat.currentSessionId)
+        .resolve(chatState.valueOrNull ?? const []);
     final sessionRoute = chat.sessionRoute;
     final sending = chat.sendingRoute;
     final turnTools = SessionTools(chat.currentSessionId);
@@ -1060,6 +1150,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         child: Column(
           children: [
             _buildQuoteContextCard(context),
+            if (pinnedReferences.isNotEmpty || _references.items.isNotEmpty)
+              _referenceChips(pinnedReferences),
             if (_memories.isNotEmpty)
               Align(
                   alignment: AlignmentDirectional.centerStart,
@@ -1119,32 +1211,35 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                   valueListenable: inputController,
                   builder: (ctx, value, _) => value.text.trim().isEmpty
                       ? const SizedBox.shrink()
-                      : IconButton(
-                          tooltip: l10n.aiPreviewMarkdown,
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.preview_outlined, size: 20),
-                          onPressed: () => showDialog<void>(
-                            context: ctx,
-                            builder: (dialog) => AlertDialog(
-                              scrollable: true,
-                              title: Text(l10n.aiPreviewMarkdown),
-                              content: SizedBox(
-                                width: 480,
-                                child: StyledMarkdown(
-                                    data: value.text,
-                                    fontSize: _fontSize,
-                                    allowRemoteImages: false),
-                              ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.pop(dialog),
-                                  child: Text(MaterialLocalizations.of(dialog)
-                                      .closeButtonLabel),
+                      : Row(mainAxisSize: MainAxisSize.min, children: [
+                          MarkdownSourceButton(inputController),
+                          IconButton(
+                            tooltip: l10n.aiPreviewMarkdown,
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.preview_outlined, size: 20),
+                            onPressed: () => showDialog<void>(
+                              context: ctx,
+                              builder: (dialog) => AlertDialog(
+                                scrollable: true,
+                                title: Text(l10n.aiPreviewMarkdown),
+                                content: SizedBox(
+                                  width: 480,
+                                  child: StyledMarkdown(
+                                      data: value.text,
+                                      fontSize: _fontSize,
+                                      allowRemoteImages: false),
                                 ),
-                              ],
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(dialog),
+                                    child: Text(MaterialLocalizations.of(dialog)
+                                        .closeButtonLabel),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
+                        ]),
                 ),
               ),
               maxLines: 5,
@@ -1157,6 +1252,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Expanded(child: aiService),
+                IconButton(
+                  key: const ValueKey('chat-add-references'),
+                  tooltip: l10n.chatCite,
+                  icon: const Icon(Icons.format_quote_outlined, size: 20),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _isStreaming ? null : _addReferences,
+                ),
                 IconButton(
                   tooltip: l10n.aiAttachImage,
                   icon:
@@ -1282,16 +1384,20 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                         error: (error, stack) =>
                             Center(child: Text('error: $error')),
                       ),
-                      if (_showScrollToBottom)
-                        Positioned(
-                          right: 12,
-                          bottom: 12,
+                      Positioned(
+                        right: 12,
+                        bottom: 12,
+                        child: ValueListenableBuilder<bool>(
+                          valueListenable: _showScrollToBottom,
+                          builder: (_, show, button) =>
+                              show ? button! : const SizedBox.shrink(),
                           child: FloatingActionButton.small(
                             heroTag: null,
                             onPressed: _scrollToBottom,
                             child: const Icon(Icons.arrow_downward, size: 18),
                           ),
                         ),
+                      ),
                     ],
                   ),
                 ),
@@ -1356,6 +1462,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   }
 
   Widget _buildMessageList(List<ChatMessage> messages) {
+    final lastAssistant = messages.lastIndexWhere((m) => m is AIChatMessage);
     // Offset zero is the latest turn. Opening even a long transcript only
     // lays out the visible tail, and each topic has its own reading position.
     return Align(
@@ -1368,10 +1475,23 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         itemCount: messages.length,
         itemBuilder: (context, row) {
           final index = messages.length - 1 - row;
+          if (row == 0) {
+            return Consumer(
+              key: ValueKey(index),
+              builder: (context, ref, _) {
+                final live = ref.watch(aiChatProvider).valueOrNull;
+                if (live == null || live.length != messages.length) {
+                  return const SizedBox.shrink();
+                }
+                return _buildMessageItem(live.last, index, live, _isStreaming,
+                    isLastAssistant: true);
+              },
+            );
+          }
           return KeyedSubtree(
             key: ValueKey(index),
-            child: _buildMessageItem(
-                messages[index], index, messages, _isStreaming && row == 0),
+            child: _buildMessageItem(messages[index], index, messages, false,
+                isLastAssistant: index == lastAssistant),
           );
         },
       ),
@@ -1440,12 +1560,17 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     );
   }
 
+  // Cached only for the lifetime of the immutable message. New stream chunks
+  // replace the last message, while earlier replies retain their parsed tools.
+  final _parsedReplies = Expando<ParsedReasoning>();
+
   Widget _buildMessageItem(
     ChatMessage message,
     int index,
     List<ChatMessage> allMessages,
-    bool isStreaming,
-  ) {
+    bool isStreaming, {
+    required bool isLastAssistant,
+  }) {
     final l10n = L10n.of(context);
     final saved = _activeHistory;
     final content = chatMessageDisplayContent(message);
@@ -1530,15 +1655,14 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }
     final evidence = saved?.evidence[index];
     final usedMemoryIds = ref.read(aiChatProvider.notifier).usedMemories;
-    final parsed = parseReasoningContent(content);
-    final suggestions = getAiRoute(AiScenario.followUp) == null
-        ? parsed.followUpSuggestions
-        : ref
-            .read(aiChatProvider.notifier)
-            .suggestionsFor(message.contentAsString);
-    final lastAssistantMessage = _getLastAssistantMessage();
-    final isLastAssistant = (identical(message, lastAssistantMessage) ||
-        index == allMessages.length - 1);
+    final parsed = _parsedReplies[message] ??= parseReasoningContent(content);
+    final suggestions = !isLastAssistant || isStreaming
+        ? const <String>[]
+        : getAiRoute(AiScenario.followUp) == null
+            ? parsed.followUpSuggestions
+            : ref
+                .read(aiChatProvider.notifier)
+                .suggestionsFor(message.contentAsString);
 
     return Padding(
       padding: EdgeInsets.only(

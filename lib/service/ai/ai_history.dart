@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/service/ai/memory_background.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -94,6 +95,11 @@ List<String> normalizeChatTags(Iterable<String> values) {
   }
   return tags.values.toList(growable: false);
 }
+
+typedef ChatMetadataEdit = ({
+  AiChatHistoryEntry before,
+  AiChatHistoryEntry after
+});
 
 class AiChatHistoryEntry {
   const AiChatHistoryEntry({
@@ -195,6 +201,7 @@ class AiChatHistoryEntry {
     String? generatedTitle,
     List<String>? generatedTags,
     List<String>? customTags,
+    bool clearCustomTags = false,
     String? bookKey,
     bool? pinned,
     bool? archived,
@@ -217,7 +224,7 @@ class AiChatHistoryEntry {
       bookKey: bookKey ?? this.bookKey,
       generatedTitle: generatedTitle ?? this.generatedTitle,
       generatedTags: generatedTags ?? this.generatedTags,
-      customTags: customTags ?? this.customTags,
+      customTags: clearCustomTags ? null : (customTags ?? this.customTags),
       pinned: pinned ?? this.pinned,
       archived: archived ?? this.archived,
       fieldUpdates: fieldUpdates ?? this.fieldUpdates,
@@ -660,6 +667,7 @@ class AiHistoryStore {
           generatedTitle: existing.generatedTitle,
           generatedTags: existing.generatedTags,
           customTags: existing.customTags,
+          clearCustomTags: existing.customTags == null,
           pinned: existing.pinned,
           archived: existing.archived,
           fieldUpdates: existing.fieldUpdates,
@@ -701,6 +709,7 @@ class AiHistoryStore {
   }
 
   static Future<List<AiChatHistoryEntry>> removeEntry(String id) {
+    MemoryBackground.cancelSession(id);
     return _serialized(() async {
       final file = await _resolveFile();
       final imageDir = await _resolveImageDir(create: false);
@@ -762,6 +771,59 @@ class AiHistoryStore {
           generatedTags: updateTags ? normalizeChatTags(tags) : null,
         );
       });
+
+  /// Check the exact metadata previewed by the reader under the same lock
+  /// as sync and chat updates. Always retain the live transcript and images.
+  static Future<List<AiChatHistoryEntry>?> editMetadataBatch(
+      List<ChatMetadataEdit> edits, bool Function() authorized) {
+    return _serialized(() async {
+      final file = await _resolveFile();
+      final history = await _readHistoryUnlocked(backupOnCorrupt: true);
+      if (edits.isEmpty || !authorized()) return null;
+      final pending = {for (final edit in edits) edit.before.id: edit};
+      if (pending.length != edits.length) return null;
+      final now = DateTime.now().microsecondsSinceEpoch;
+      for (final (i, current) in history.indexed) {
+        final edit = pending.remove(current.id);
+        if (edit == null) continue;
+        final before = edit.before, after = edit.after;
+        if (after.id != current.id ||
+            current.createdAt != before.createdAt ||
+            current.bookKey != before.bookKey ||
+            current.bookId != before.bookId ||
+            current.bookTitle != before.bookTitle ||
+            current.customTitle != before.customTitle ||
+            current.generatedTitle != before.generatedTitle ||
+            !listEquals(current.generatedTags, before.generatedTags) ||
+            !listEquals(current.customTags, before.customTags) ||
+            current.archived != before.archived) {
+          return null;
+        }
+        final stamps = {...current.fieldUpdates};
+        for (final key in [
+          if (current.customTitle != after.customTitle) 'customTitle',
+          if (!listEquals(current.customTags, after.customTags)) 'customTags',
+          if (current.archived != after.archived) 'archived',
+        ]) {
+          if (stamps[key] != before.fieldUpdates[key]) return null;
+          final last = stamps[key] ?? 0;
+          stamps[key] = now > last ? now : last + 1;
+        }
+        history[i] = current.copyWith(
+          customTitle: after.customTitle,
+          clearCustomTitle: after.customTitle == null,
+          customTags: after.customTags,
+          clearCustomTags: after.customTags == null,
+          archived: after.archived,
+          fieldUpdates: stamps,
+        );
+      }
+      if (pending.isNotEmpty) return null;
+      await _writeHistoryAtomically(file, history);
+      SyncDirtyTracker.instance.markAiHistoryDirty();
+      return history;
+    });
+  }
 
   static Future<List<AiChatHistoryEntry>?> _editField(
     String id,
@@ -844,6 +906,9 @@ class AiHistoryStore {
         throw StateError('AI history changed during sync');
       }
       if (deletedMessages.isNotEmpty) {
+        for (final session in deletedMessages.keys) {
+          MemoryBackground.cancelSession(session);
+        }
         final reviews = await _HistoryReviews.read();
         final changed = deletedMessages.entries
             .any((e) => reviews.deleted[e.key]?.length != e.value.length);
@@ -868,6 +933,7 @@ class AiHistoryStore {
   }
 
   static Future<void> clear() {
+    MemoryBackground.cancelAll();
     return _serialized(() async {
       final file = await _resolveFile();
       if (await file.exists()) {

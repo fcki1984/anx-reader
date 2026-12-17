@@ -11,10 +11,15 @@ import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/models/book_notes_state.dart';
+import 'package:anx_reader/page/book_notes_page.dart';
+import 'package:anx_reader/providers/book_notes.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
+import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,9 +44,43 @@ const _second = AiProvider(
   models: ['text', 'other'],
 );
 
+class _Notes extends BookNotesController {
+  @override
+  Future<BookNotesState> build(Book book) async {
+    const sort =
+        NotesSortMode(field: NotesSortField.cfi, direction: SortDirection.asc);
+    final notes = [
+      for (final id in [1, 2])
+        BookNote(
+          id: id,
+          bookId: book.id,
+          chapter: 'The ferry',
+          content: 'The bell rang.',
+          cfi: 'epubcfi(/6/4!/4/2:$id)',
+          type: id == 1 ? 'highlight' : 'thought:v1:user:root',
+          color: '408675',
+          readerNote:
+              id == 1 ? 'A bell signals departure' : 'Private discussion',
+          updateTime: DateTime(2026, 2, id),
+        ),
+    ];
+    return BookNotesState(
+      book: book,
+      allNotes: notes,
+      visibleNotes: notes,
+      viewSortMode: sort,
+      exportSortMode: sort,
+      showBookmarks: true,
+      enabledTypeColors: NoteFilterDefaults.initialTypeColorSelection(),
+      selectedNoteIds: {},
+    );
+  }
+}
+
 class _RecordingChat extends AiChat {
   final requests = <({AiScenario scenario, AiRoute route})>[];
   final finish = Completer<void>();
+  final messages = <String>[];
 
   @override
   Stream<List<ChatMessage>> sendMessageStream(
@@ -59,6 +98,7 @@ class _RecordingChat extends AiChat {
     String? bookTitle,
   }) async* {
     requests.add((scenario: scenario, route: route));
+    messages.add(message);
     yield [ChatMessage.humanText(message)];
     await finish.future;
   }
@@ -98,6 +138,50 @@ void main() {
     ]);
   });
 
+  for (final (scenario, label) in [
+    (AiScenario.notesDigest, 'Organize book notes'),
+    (AiScenario.mindmap, 'Notes Mindmap'),
+    (AiScenario.cards, 'Review Flashcards'),
+  ]) {
+    testWidgets('book notes open $label with the assigned model',
+        (tester) async {
+      final book = Book.mock().copyWith(title: 'Harbor');
+      final chat = _RecordingChat();
+      const route = AiRoute(providerId: 'beta', model: 'other');
+      await setAiRoute(scenario, route);
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          aiChatProvider.overrideWith(() => chat),
+          bookNotesControllerProvider(book).overrideWith(_Notes.new),
+          conversationBooksProvider
+              .overrideWith((ref) async => ConversationBooks([book])),
+        ],
+        child: MaterialApp(
+          navigatorKey: navigatorKey,
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: L10n.supportedLocales,
+          locale: const Locale('en'),
+          home: BookNotesPage(book: book, numberOfNotes: 2, isMobile: true),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.more_horiz));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('AI Digest'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      chat.finish.complete();
+      await tester.pumpAndSettle();
+      expect(chat.requests, [(scenario: scenario, route: route)]);
+      final prompt = chat.messages.single;
+      expect(prompt, contains('A bell signals departure'));
+      expect(prompt, isNot(contains('Private discussion')));
+      expect(Prefs().selectedAiService, _first.id);
+    });
+  }
+
   testWidgets('a temporary model never changes service defaults',
       (tester) async {
     final container = await _showChat(tester);
@@ -129,6 +213,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(chat.sessionRoute, isNull);
     expect(find.text('Alpha · text'), findsOneWidget);
+  });
+
+  testWidgets('switching Markdown display sends the original message',
+      (tester) async {
+    final chat = _RecordingChat();
+    await _showChat(tester, chat: chat);
+    const message = '# 对照\n- **第一条**\n> 引文';
+    await tester.enterText(find.byType(TextField), message);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Show Markdown source'));
+    await tester.pump();
+    expect(find.byTooltip('Show Markdown formatting'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    chat.finish.complete();
+    await tester.pumpAndSettle();
+    expect(chat.messages, [message]);
   });
 
   testWidgets('a missing model blocks sending and leaves the draft intact',

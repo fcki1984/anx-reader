@@ -407,8 +407,8 @@ class _AiScenarioSettingsPageState
         AiScenario.translate => l10n.aiSceneTranslation,
         AiScenario.ocr => l10n.aiSceneOcr,
         AiScenario.vision => l10n.aiSceneVision,
-        AiScenario.mindmap => l10n.aiToolMindmapName,
-        AiScenario.cards => l10n.settingsAiPromptStudyCards,
+        AiScenario.mindmap => l10n.aiNotesDigestMindmap,
+        AiScenario.cards => l10n.aiNotesDigestFlashcards,
       };
 
   String _default(L10n l10n, AiScenario scenario) => switch (scenario) {

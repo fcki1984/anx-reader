@@ -170,8 +170,11 @@ class LangchainAiRegistry {
       if (discussion && sources == null) {
         throw ArgumentError('A discussion requires a book.');
       }
-      final toolContext =
-          AiToolContext(ref: ref!, sources: sources, discussion: discussion);
+      final toolContext = AiToolContext(
+          ref: ref!,
+          sources: sources,
+          discussion: discussion,
+          sessionId: sessionId);
       final book = sources?.skillBook;
       tools = [
         ...AiToolRegistry.buildTools(toolContext, enabledIds,

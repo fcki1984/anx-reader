@@ -67,6 +67,11 @@ class ToolSearch {
 
   // No semantic score or incidental word in a description can enable these.
   static final _explicit = {
+    'manage_chats': RegExp(
+      r'(?:查找|搜索|搜[寻尋]|搜一下|[检檢]索|找出|找一下|找找|列出|查看|整理|管理|重命名|重新命名|改名|[归歸][档檔]|封存|恢[复復]|[标標][签籤]).{0,26}(?:[会會][话話]|[对對][话話]|聊天(?:[记記][录錄])?|[话話][题題])|'
+      r'(?:[会會][话話]|[对對][话話]|聊天(?:[记記][录錄])?|[话話][题題]).{0,24}(?:改名|改[为為]|改成|重命名|[归歸][档檔]|封存|[标標][签籤]|有哪[些几幾])|'
+      r'\b(?:find|search|list|rename|tag|untag|archive|unarchive|manage|organize|restore)\b.{0,48}\b(?:chats?|conversations?)\b',
+    ),
     'cleanup_rule': RegExp(
       r'替[换換][净淨]化|(?:替[换換]|[净淨]化|清理|正[则則]替[换換])(?:文字|文本|正文|[译譯]文)?[规規][则則]|'
       r'(?:本[书書]|[书書]中|正文|[译譯]文|全[书書]).{0,32}替[换換](?:成|[为為])|'
@@ -98,7 +103,7 @@ class ToolSearch {
     r'(?:勿|別|别|不|無需)(?:[联聯][网網]|上[网網]|搜索[网網][页頁]|搜尋網頁)|[离離][线線]|'
     r'\b(?:only (?:use |search |in )?(?:this|the) book|(?:this|the) book only)\b',
   );
-  static final _webQuotes = RegExp(
+  static final _quotes = RegExp(
     r'「[^」]*(?:」|$)|“[^”]*(?:”|$)|"[^"]*(?:"|$)|『[^』]*(?:』|$)|'
     r"‘[^’]*(?:’|$)|(?<![a-z])'[^']*(?:'|$)|`[^`]*(?:`|$)",
   );
@@ -179,12 +184,16 @@ class ToolSearch {
       final explicit = _explicit[id];
       if (explicit != null) {
         // A trailing restriction still applies beyond the ranking window.
-        // Quoted examples cannot grant network access.
+        // Quoted examples cannot grant web or conversation access.
         final web = id == 'web_search';
-        final match = explicit
-            .firstMatch(web ? query.replaceAll(_webQuotes, '\n') : query);
+        final management = id == 'manage_chats';
+        final request = web || management
+            ? query.replaceAll(_quotes, web ? '\n' : ' ')
+            : query;
+        final match = explicit.firstMatch(request);
         if (match == null) continue;
-        final scope = web ? text.toLowerCase() : query.substring(0, match.end);
+        final scope =
+            web ? text.toLowerCase() : request.substring(0, match.end);
         if (_negative.hasMatch(scope) || (web && _localOnly.hasMatch(scope))) {
           continue;
         }

@@ -1968,7 +1968,7 @@
   "notesExportReference": "Related passage",
   "notesExportDetached": "Reply · original unavailable",
   "noteReferenceStage": "Save for quoting",
-  "noteReferenceStaged": "Passage saved for this session. Choose “Quote another passage” when writing a thought.",
+  "noteReferenceStaged": "Passage saved for this session. Choose it in a thought or chat.",
   "noteReferenceAdd": "Quote another passage",
   "noteReferencePending": "Saved selection",
   "noteReferenceEmpty": "No other passages found. Highlight a passage or save a selection for quoting.",
@@ -2058,5 +2058,27 @@
       }
     }
   },
-  "aiSceneConfigureModel": "No model selected · Configure"
+  "aiSceneConfigureModel": "No model selected · Configure",
+  "chatManageTool": "Manage conversations",
+  "chatManageHint": "Find conversations by title, book or tag. AI can see matching titles and tags, but not messages. Review changes on this device before applying.",
+  "chatManagePreview": "Select the conversations to change. Messages will stay intact.",
+  "chatManageStale": "The conversation or permissions changed. Review the current list and try again.",
+  "chatManageNoTags": "No tags",
+  "markdownShowSource": "Show Markdown source",
+  "markdownShowFormatting": "Show Markdown formatting",
+  "chatCite": "Add references",
+  "chatCiteTip": "Select the passages, notes or replies to send. A copy of the selected text stays in this conversation.",
+  "chatCiteStage": "Saved passages",
+  "chatCitePassage": "Highlights",
+  "chatCiteNotes": "Notes",
+  "chatCiteChats": "Chats",
+  "chatCitePin": "Pin in this chat",
+  "chatCitePinHint": "Keep the selected text available after compression on this device. Unpin at any time.",
+  "chatCiteUnpin": "Unpin",
+  "chatCiteEmpty": "No matching text",
+  "chatCiteQuestion": "Discuss the selected references.",
+  "chatCiteSelection": "Current selection",
+  "chatCitePreview": "Review text",
+  "chatCiteRemove": "Remove from saved passages",
+  "chatCiteSame": "Already pinned"
 }

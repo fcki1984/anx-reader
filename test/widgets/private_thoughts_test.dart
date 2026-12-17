@@ -396,20 +396,27 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('reader-panel-grip')));
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(ThoughtSheet)).height, greaterThan(650));
-    await tester.enterText(find.byType(TextField), 'local draft');
+    const draft = '**local draft**';
+    await tester.enterText(find.byType(TextField), draft);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Show Markdown source'));
+    await tester.pump();
+    expect(find.byTooltip('Show Markdown formatting'), findsOneWidget);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        draft);
     expect((await Prefs().buildPrefsBackupMap()).toString(),
         isNot(contains('local draft')));
     await tester.tap(find.byType(CloseButton));
     await tester.pumpAndSettle();
     await open();
-    expect(find.text('local draft'), findsOneWidget);
+    expect(find.text(draft), findsOneWidget);
     tester.view.physicalSize = const Size(640, 320);
     tester.view.viewInsets = const FakeViewPadding(bottom: 218);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(tester.getBottomLeft(find.byType(TextField)).dy,
         lessThanOrEqualTo(102));
-    expect(find.text('local draft'), findsOneWidget);
+    expect(find.text(draft), findsOneWidget);
     tester.view.physicalSize = const Size(360, 780);
     tester.view.viewInsets = const FakeViewPadding(bottom: 390);
     await tester.pumpAndSettle();
@@ -439,6 +446,8 @@ void main() {
             .where((k) => k.startsWith('localThoughtDraft.')),
         isEmpty);
     expect(find.text('local draft', findRichText: true), findsOneWidget);
+    expect((await tester.runAsync(all))!.any((n) => n.readerNote == draft),
+        isTrue);
     await tester.tap(find.byType(CloseButton));
     await tester.pumpAndSettle();
   });

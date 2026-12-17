@@ -30,7 +30,17 @@ NoteReference notePassage(
         content: content);
 
 // Deliberately session-only. No clipboard access, database entry or backup.
-NoteReference? _staged;
+final _staged = <NoteReference>[];
+
+List<NoteReference> get stagedNoteReferences => List.unmodifiable(_staged);
+
+int _stagedIndex(NoteReference ref) => _staged
+    .indexWhere((item) => item.bookKey == ref.bookKey && item.cfi == ref.cfi);
+
+void removeStagedNoteReference(NoteReference ref) {
+  final index = _stagedIndex(ref);
+  if (index >= 0) _staged.removeAt(index);
+}
 
 void stageNoteReference(
     BuildContext context, Book book, AiReadingQuoteContext quote) {
@@ -39,19 +49,24 @@ void stageNoteReference(
       (quote.bookId != null && book.id != quote.bookId)) {
     return;
   }
-  final old = _staged;
   final next = notePassage(
       book, quote.cfi!, quote.chapterTitle ?? '', quote.selectedText!);
-  _staged = next;
+  final index = _stagedIndex(next);
+  final old = index < 0 ? null : _staged.removeAt(index);
+  _staged.insert(0, next);
   final l = L10n.of(context);
   ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
+    ..removeCurrentSnackBar()
     ..showSnackBar(SnackBar(
         content: Text(l.noteReferenceStaged),
         action: SnackBarAction(
             label: l.commonUndo,
             onPressed: () {
-              if (identical(_staged, next)) _staged = old;
+              if (!identical(_staged.firstOrNull, next)) return;
+              _staged.removeAt(0);
+              if (old != null) {
+                _staged.insert(index.clamp(0, _staged.length), old);
+              }
             })));
 }
 
@@ -59,24 +74,20 @@ Future<NoteReference?> chooseNoteReference(
     BuildContext context, Book book, String cfi) {
   final l = L10n.of(context);
   final source = _key(book);
-  final staged = _staged;
   Future<List<NoteReference>> passages() async {
     final books = {
       for (final b in await bookDao.selectNotDeleteBooks()) b.id: b
     };
     final notes =
         await bookNoteDao.searchBookNotesAdvanced(includeThoughts: true);
-    final seen = {(source, cfi)};
     return [
-      if (staged != null && seen.add((staged.bookKey, staged.cfi))) staged,
       for (final n in notes)
         if (!n.isAiThought &&
             n.type != 'bookmark' &&
             n.content.trim().isNotEmpty &&
             n.cfi.isNotEmpty)
           if (books[n.bookId] case final b?)
-            if (seen.add((_key(b), n.cfi)))
-              notePassage(b, n.cfi, n.chapter, n.content)
+            notePassage(b, n.cfi, n.chapter, n.content)
     ];
   }
 
@@ -97,7 +108,14 @@ Future<NoteReference?> chooseNoteReference(
               builder: (ctx, update) => FutureBuilder<List<NoteReference>>(
                   future: data,
                   builder: (ctx, result) {
-                    final items = (result.data ?? const <NoteReference>[])
+                    // A stored highlight can reappear when its temporary
+                    // snapshot is removed. Staging works while notes load.
+                    final seen = {(source, cfi)};
+                    final items = [
+                      ..._staged,
+                      ...?result.data,
+                    ]
+                        .where((p) => seen.add((p.bookKey, p.cfi)))
                         .where((p) => '${p.label} ${p.author} ${p.content}'
                             .toLowerCase()
                             .contains(query))
@@ -131,7 +149,8 @@ Future<NoteReference?> chooseNoteReference(
                                         () => query = v.trim().toLowerCase())),
                               ]),
                         )),
-                        if (items.isEmpty)
+                        if (items.isEmpty ||
+                            result.connectionState != ConnectionState.done)
                           SliverToBoxAdapter(
                               child: Padding(
                                   padding: const EdgeInsets.all(24),
@@ -141,17 +160,30 @@ Future<NoteReference?> chooseNoteReference(
                                           child: CircularProgressIndicator())
                                       : Text(result.hasError
                                           ? l.commonFailed
-                                          : l.noteReferenceEmpty)))
-                        else
+                                          : l.noteReferenceEmpty))),
+                        if (items.isNotEmpty)
                           SliverList.builder(
                               itemCount: items.length,
                               itemBuilder: (ctx, i) {
                                 final item = items[i];
-                                final pending = identical(item, staged);
+                                final pending = _staged.contains(item);
                                 return ListTile(
-                                  leading: Icon(pending
-                                      ? Icons.push_pin_outlined
-                                      : Icons.format_quote),
+                                  leading: pending
+                                      ? IconButton(
+                                          icon: const Icon(
+                                              Icons.visibility_outlined),
+                                          tooltip: l.thoughtOriginal,
+                                          onPressed: () => previewNotePassage(
+                                              ctx, item,
+                                              snapshotOnly: true))
+                                      : const Icon(Icons.format_quote),
+                                  trailing: pending
+                                      ? IconButton(
+                                          icon: const Icon(Icons.close),
+                                          tooltip: l.commonRemove,
+                                          onPressed: () => update(() =>
+                                              removeStagedNoteReference(item)))
+                                      : null,
                                   title: Text(item.content,
                                       maxLines: 3,
                                       overflow: TextOverflow.ellipsis),
@@ -192,7 +224,8 @@ Book? resolveNoteReference(NoteReference passage, List<Book> books) {
   return book;
 }
 
-Future<void> previewNotePassage(BuildContext context, NoteReference passage) =>
+Future<void> previewNotePassage(BuildContext context, NoteReference passage,
+        {bool snapshotOnly = false}) =>
     showDialog<void>(
       context: context,
       builder: (ctx) => Consumer(builder: (ctx, ref, _) {
@@ -204,50 +237,51 @@ Future<void> previewNotePassage(BuildContext context, NoteReference passage) =>
               style: const TextStyle(fontSize: 17, height: 1.65)),
           actions: [
             const CloseButton(),
-            FilledButton.tonalIcon(
-              icon: const Icon(Icons.menu_book_outlined),
-              label: Text(l.notesOpenSource),
-              onPressed: () async {
-                final book = resolveNoteReference(
-                    passage, await bookDao.selectNotDeleteBooks());
-                final offline =
-                    book == null || !await File(book.fileFullPath).exists();
-                if (!ctx.mounted || ModalRoute.isCurrentOf(ctx) != true) {
-                  return;
-                }
-                if (offline) {
-                  await showDialog<void>(
-                      context: ctx,
-                      builder: (_) => AlertDialog(
-                          content: Text(l.noteReferenceUnavailable),
-                          actions: const [CloseButton()]));
-                  return;
-                }
-                final reader = ActiveReaderRegistry.current;
-                final epub = readingPageKey.currentState;
-                final navigator = Navigator.of(ctx);
-                if (epub != null) {
-                  if (book.isPdf) {
-                    await navigator.push(MaterialPageRoute<void>(
-                      fullscreenDialog: true,
-                      builder: (_) =>
-                          PdfReferencePreview(book: book, passage: passage),
-                    ));
+            if (!snapshotOnly)
+              FilledButton.tonalIcon(
+                icon: const Icon(Icons.menu_book_outlined),
+                label: Text(l.notesOpenSource),
+                onPressed: () async {
+                  final book = resolveNoteReference(
+                      passage, await bookDao.selectNotDeleteBooks());
+                  final offline =
+                      book == null || !await File(book.fileFullPath).exists();
+                  if (!ctx.mounted || ModalRoute.isCurrentOf(ctx) != true) {
                     return;
                   }
-                  // Even a reference to the primary book is a temporary lookup.
-                  // Only the reference pane's Continue action may move it.
-                  epub.openNoteReference(book, passage.cfi);
-                } else if (reader != null && reader.book.id == book.id) {
-                  reader.goToLocation(passage.cfi);
-                } else {
-                  // Open from the library or notes view without changing the saved location.
-                  await pushToReadingPage(ref, ctx, book, cfi: passage.cfi);
-                  return;
-                }
-                navigator.popUntil((r) => r is! PopupRoute);
-              },
-            ),
+                  if (offline) {
+                    await showDialog<void>(
+                        context: ctx,
+                        builder: (_) => AlertDialog(
+                            content: Text(l.noteReferenceUnavailable),
+                            actions: const [CloseButton()]));
+                    return;
+                  }
+                  final reader = ActiveReaderRegistry.current;
+                  final epub = readingPageKey.currentState;
+                  final navigator = Navigator.of(ctx);
+                  if (epub != null) {
+                    if (book.isPdf) {
+                      await navigator.push(MaterialPageRoute<void>(
+                        fullscreenDialog: true,
+                        builder: (_) =>
+                            PdfReferencePreview(book: book, passage: passage),
+                      ));
+                      return;
+                    }
+                    // Even a reference to the primary book is a temporary lookup.
+                    // Only the reference pane's Continue action may move it.
+                    epub.openNoteReference(book, passage.cfi);
+                  } else if (reader != null && reader.book.id == book.id) {
+                    reader.goToLocation(passage.cfi);
+                  } else {
+                    // Open from the library or notes view without changing the saved location.
+                    await pushToReadingPage(ref, ctx, book, cfi: passage.cfi);
+                    return;
+                  }
+                  navigator.popUntil((r) => r is! PopupRoute);
+                },
+              ),
           ],
         );
       }),

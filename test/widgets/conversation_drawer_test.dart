@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:anx_reader/page/settings_page/subpage/ai_chat_page.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
@@ -7,12 +9,15 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
+import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -749,6 +754,111 @@ void main() {
     await tester.pumpAndSettle();
     expect(scope.read(aiChatProvider.notifier).currentSessionId, long.id);
     expect(find.text('Draft for the long chat'), findsOneWidget);
+  });
+
+  testWidgets(
+      'the reading panel keeps earlier Markdown stable across keyboard, drawer and streaming frames',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    final entry = _letters.copyWith(messages: [
+      for (var i = 0; i < 200; i++) ...[
+        ChatMessage.humanText('Question $i'),
+        ChatMessage.ai('**Answer $i**'),
+      ]
+    ]);
+    await tester.binding.setSurfaceSize(const Size(430, 920));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        aiHistoryProvider.overrideWith((ref) => _History([entry, _general])),
+        conversationBooksProvider.overrideWith((ref) async => _catalog),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Builder(
+            builder: (context) => Material(
+                  child: TextButton(
+                    onPressed: () => showModalBottomSheet<void>(
+                      context: context,
+                      isScrollControlled: true,
+                      useSafeArea: true,
+                      enableDrag: false,
+                      builder: (_) => const ReaderPanel(
+                          initial: .62,
+                          avoidKeyboard: false,
+                          child: AiChatStream(bookId: 1, bookTitle: 'Letters')),
+                    ),
+                    child: const Text('Open chat'),
+                  ),
+                )),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open chat'));
+    await tester.pumpAndSettle();
+    final scope =
+        ProviderScope.containerOf(tester.element(find.byType(AiChatStream)));
+    final chat = scope.read(aiChatProvider.notifier);
+    final previous = debugOnRebuildDirtyWidget;
+    var earlier = 0;
+    var shell = 0;
+    final seen = find.byWidgetPredicate(
+        (w) => w is StyledMarkdown && w.data.contains('Answer 199'));
+    expect(seen, findsOneWidget);
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    debugOnRebuildDirtyWidget = (element, built) {
+      previous?.call(element, built);
+      if (element.widget case StyledMarkdown(:final data)
+          when data.contains('Answer 199')) {
+        earlier++;
+      }
+      if (element.widget is AiChatStream) shell++;
+    };
+    addTearDown(tester.view.resetViewInsets);
+    for (final inset in [40, 80, 120, 160, 120, 80, 40, 0]) {
+      tester.view.viewInsets =
+          FakeViewPadding(bottom: inset * tester.view.devicePixelRatio);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('reader-panel-grip')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.forum_outlined).first);
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(418, 350));
+    await tester.pumpAndSettle();
+    final panelBuilds = earlier;
+    final updates = StreamController<List<ChatMessage>>();
+    final reply = chat.startReply(
+        updates.stream, AiRoute(providerId: 'offline', model: 'model'));
+    void emit(int i) => updates.add([
+          ...entry.messages,
+          ChatMessage.humanText('Continue'),
+          ChatMessage.ai('Part $i'),
+        ]);
+    emit(0);
+    await tester.pump();
+    await tester.pump();
+    expect(seen, findsOneWidget);
+    earlier = shell = 0;
+    for (var i = 1; i <= 12; i++) {
+      emit(i);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pump();
+    expect(find.text('Part 12', findRichText: true), findsOneWidget);
+    final streamBuilds = earlier;
+    final shellBuilds = shell;
+    await updates.close();
+    await reply;
+    await tester.pumpAndSettle();
+    debugPrint(
+        'Earlier reply builds: panel $panelBuilds, stream $streamBuilds. Chat window builds while streaming: $shellBuilds');
+    expect(streamBuilds, 0);
+    expect(shellBuilds, 0);
+    expect(panelBuilds, 0);
   });
 
   testWidgets('open a saved chat from the toolbar, then start a new topic',

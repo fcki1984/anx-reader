@@ -13,6 +13,9 @@ import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/service/ai/langchain_ai_config.dart';
 import 'package:anx_reader/service/ai/langchain_registry.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
+import 'package:anx_reader/service/ai/session_tools.dart';
+import 'package:anx_reader/service/ai/tools/mindmap_tool.dart';
+import 'package:anx_reader/service/ai/tools/study_cards_tool.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -128,15 +131,27 @@ Stream<String> aiGenerateStream(
   final status = agent && !discussion
       ? toolAvailabilityForTurn(query, available.tools, sessionId)
       : null;
+  // The notes page already supplies the material. Offer only the requested
+  // renderer, without adding regular chat tools or its system prompt.
+  final renderer = switch (scenario) {
+    AiScenario.mindmap => MindmapTool().tool,
+    AiScenario.cards => StudyCardsTool().tool,
+    _ => null,
+  };
+  var tools = available.tools;
+  if (renderer != null) {
+    tools = [
+      if (SessionTools(sessionId).enabled.contains(renderer.name)) renderer,
+    ];
+  } else if (status != null) {
+    tools = const [];
+  } else if (agent && tools.isNotEmpty) {
+    tools = await selectTurnTools(tools, query, bookAttached: sources != null);
+  }
   final pipeline = LangchainPipeline(
     model: available.model,
     systemMessage: available.systemMessage,
-    tools: status != null
-        ? const []
-        : !agent || available.tools.isEmpty
-            ? available.tools
-            : await selectTurnTools(available.tools, query,
-                bookAttached: sources != null),
+    tools: tools,
   );
   if (checkScene && !isAiScenarioEnabled(scenario)) {
     pipeline.model.close();
@@ -180,7 +195,7 @@ Stream<String> aiGenerateStream(
     model: pipeline.model,
     pipeline: pipeline,
     sanitizedMessages: _sanitizeMessagesForPrompt(input),
-    useAgent: agent,
+    useAgent: agent || renderer != null,
   );
 }
 

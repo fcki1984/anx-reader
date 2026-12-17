@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/chat_citation.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/memory_background.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
@@ -149,6 +150,7 @@ class AiChat extends _$AiChat {
   }
 
   void markSessionDeleted(String sessionId) {
+    unawaited(ChatPins(sessionId).update({}));
     _suggestions.clear(sessionId);
     unawaited(SessionTools(sessionId).clear());
     unawaited(SessionRole(sessionId).select(null));
@@ -158,6 +160,12 @@ class AiChat extends _$AiChat {
   }
 
   void markAllSessionsDeleted() {
+    for (final key in Prefs()
+        .prefs
+        .getKeys()
+        .where((k) => k.startsWith(ChatPins.prefix))) {
+      unawaited(Prefs().prefs.remove(key));
+    }
     _suggestions.clearAll();
     unawaited(SessionTools.clearAll());
     unawaited(SessionRole.clearAll());
@@ -422,7 +430,8 @@ class AiChat extends _$AiChat {
           if (scenario == AiScenario.chat &&
               digest == null &&
               imageBytes == null) {
-            final memories = PersonalMemory.relevant(message, memoryBook);
+            final memories = PersonalMemory.relevant(
+                ChatCitation.instruction(message), memoryBook);
             if (memories.isNotEmpty) {
               _usedMemories[sessionId] = {for (final m in memories) m.id};
               // Preferences depend on this question. Keep earlier turns
@@ -448,20 +457,26 @@ class AiChat extends _$AiChat {
           yield* aiGenerateStream(
             input,
             sessionId: sessionId,
-            toolQuery: message,
+            toolQuery: ChatCitation.instruction(message),
             prepareChat: (provider, overhead) async {
               replyProvider = provider;
               replyOverhead = overhead;
-              if (!canPrepareHistory) return input;
+              final fixedOverhead = overhead;
+              List<ChatMessage> withPins(List<ChatMessage> prepared) =>
+                  digest != null
+                      ? prepared
+                      : ChatPins(sessionId).protect(messages, prepared,
+                          AiContextWindow.forProvider(provider), fixedOverhead);
+              if (!canPrepareHistory) return withPins(input);
               final earlier = messages.sublist(0, messages.length - 1);
               final compact =
                   ConversationCompaction(sessionId, provider, earlier);
-              if (!compact.supported) return input;
+              if (!compact.supported) return withPins(input);
               // Memory and attached notes apply only to this turn.
               // Keep both out of the stored summary.
               final start =
                   input.indexWhere((m) => identical(m, earlier.first));
-              if (start < 0) return input;
+              if (start < 0) return withPins(input);
               final end = start + earlier.length;
               for (final m in input.whereType<SystemChatMessage>()) {
                 overhead += AiContextWindow.messageCost(m);
@@ -472,11 +487,12 @@ class AiChat extends _$AiChat {
                 throw const AiContextTooLong();
               }
               replyOverhead = overhead;
-              return [
+              final prepared = [
                 ...input.take(start),
                 ...compact.contextFor(message, overhead: overhead),
                 ...input.skip(end)
               ];
+              return withPins(prepared);
             },
             scenario: scenario,
             route: route,

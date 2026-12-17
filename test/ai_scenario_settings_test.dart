@@ -54,6 +54,20 @@ void main() {
 
   Finder tile(AiScenario scenario) => find.byKey(ValueKey(scenario));
 
+  testWidgets('note model labels match the actions on the book notes page',
+      (tester) async {
+    await open(tester);
+    final l10n = L10n.of(tester.element(find.byType(AiScenarioSettingsPage)));
+    for (final (scenario, label) in [
+      (AiScenario.mindmap, l10n.aiNotesDigestMindmap),
+      (AiScenario.cards, l10n.aiNotesDigestFlashcards),
+    ]) {
+      await tester.scrollUntilVisible(tile(scenario), 200);
+      expect(find.descendant(of: tile(scenario), matching: find.text(label)),
+          findsOneWidget);
+    }
+  });
+
   testWidgets('filter, choose, dismiss and clear a single model assignment',
       (tester) async {
     await open(tester);

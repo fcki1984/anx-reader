@@ -1,3 +1,11 @@
+## 2.0.4
+- Keep the comic image in place as controls appear. Refresh just the active reply while streaming and reduce work during chat transitions.
+- Cite saved passages, notes and conversation turns. Pin references locally, edit Markdown with inline formatting and review AI-proposed changes to conversation titles, tags and archives.
+- Fix note mind maps and study cards, and cancel pending memory extraction when a conversation is deleted.
+- 漫画呼出工具栏更快，减少 AI 会话动画和流式回复时的重复绘制。
+- 支持跨书暂存多条出处，引用选文、想法与会话问答，按需固定。会话与想法可切换 Markdown 样式和源码。可以用对话整理会话标题、标签与归档，确认后生效。
+- 修复笔记导图与闪卡的工具调用。删除会话时取消未完成的记忆提取。
+
 ## 2.0.3
 - Choose models for follow-up suggestions and @AI comments, turn scenes on or off, and see the active model in translation and OCR settings. Reasoning defaults to automatic.
 - Refresh available tools in existing conversations, switch long conversations more smoothly and see the share of cached input for each reply. New compression settings use eight turns per batch and two retries.

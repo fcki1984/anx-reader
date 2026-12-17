@@ -19,8 +19,22 @@ abstract final class MemoryBackground {
   static const _prefix = 'localReadingMemory.personal.background.';
   static const _config = '${_prefix}config';
   static const _usage = '${_prefix}usage';
-  static int _revision = 0;
-  static final _running = <CancelableLangchainRunner>{};
+  static final _running = <CancelableLangchainRunner, String>{};
+
+  static void cancelSession(String session) {
+    for (final runner in _running.keys.toList()) {
+      if (_running[runner] == session) {
+        _running.remove(runner);
+        runner.cancel();
+      }
+    }
+  }
+
+  static void cancelAll() {
+    for (final session in _running.values.toSet()) {
+      cancelSession(session);
+    }
+  }
 
   static Map _read(String key) {
     try {
@@ -83,10 +97,7 @@ abstract final class MemoryBackground {
   }
 
   static Future<void> _saveConfig(Map config) async {
-    _revision++;
-    for (final runner in _running.toList()) {
-      runner.cancel();
-    }
+    cancelAll();
     await Prefs().prefs.setString(_config, jsonEncode(config));
     PersonalMemory.changes.value++;
   }
@@ -143,6 +154,7 @@ abstract final class MemoryBackground {
   /// only its final turn, including when the chat predates opt-in.
   static Future<void> schedule(
       String session, List<ChatMessage> messages) async {
+    final runner = CancelableLangchainRunner();
     try {
       if (!enabled || session.isEmpty || messages.length < 2) return;
       final user = messages[messages.length - 2];
@@ -160,8 +172,6 @@ abstract final class MemoryBackground {
       if (sentences.isEmpty) return;
       final provider = target;
       if (provider == null) return;
-      final revision = _revision;
-      bool current() => revision == _revision && enabled && target == provider;
       final marker = '${_prefix}last.${sha256.convert(utf8.encode(session))}';
       final fingerprint = sha256
           .convert(utf8.encode(jsonEncode([messages.length, sentences])))
@@ -170,9 +180,10 @@ abstract final class MemoryBackground {
       if (prefs.getString(marker) == fingerprint) return;
       // Claim before the first network await so duplicate completions and
       // later retries cannot bill twice or recreate an entry after deletion.
+      _running[runner] = session;
+      bool current() =>
+          _running.containsKey(runner) && enabled && target == provider;
       if (!await prefs.setString(marker, fingerprint) || !current()) return;
-      final runner = CancelableLangchainRunner();
-      _running.add(runner);
       String result;
       try {
         result = await aiGenerateStream([
@@ -183,7 +194,6 @@ abstract final class MemoryBackground {
             .timeout(const Duration(seconds: 60));
       } finally {
         runner.cancel();
-        _running.remove(runner);
         await prefs.setString(
             _usage,
             jsonEncode({
@@ -218,6 +228,8 @@ abstract final class MemoryBackground {
       }
     } catch (_) {
       // A malformed result or failed background request must not affect chat.
+    } finally {
+      _running.remove(runner);
     }
   }
 }

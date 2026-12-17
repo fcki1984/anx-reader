@@ -68,6 +68,7 @@ bool _localOnly(String key) =>
     key == 'localTavily' ||
     key.startsWith('localChatTools.') ||
     key.startsWith('localChatScene.') ||
+    key.startsWith('localChatPins.') ||
     key == 'aiShowFollowUpSuggestions' ||
     key == 'autoChatTitles' ||
     key.startsWith(localChatSummaryPrefix) ||

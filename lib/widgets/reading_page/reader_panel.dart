@@ -66,7 +66,12 @@ class _ReaderPanelState extends State<ReaderPanel> {
                                                 .colorScheme
                                                 .outlineVariant,
                                             borderRadius: BorderRadius.circular(4))))))),
-                  Expanded(child: widget.child)
+                  // Chat owns its keyboard inset. Keep its painted content
+                  // separate from the moving sheet and drag handle.
+                  Expanded(
+                      child: widget.avoidKeyboard
+                          ? widget.child
+                          : RepaintBoundary(child: widget.child))
                 ]));
           })),
     );

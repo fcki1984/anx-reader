@@ -74,12 +74,17 @@ void main() {
     final requests = <Map>[];
     final lateReply = Completer<void>();
     final waiting = Completer<void>();
+    final waitingRevocation = Completer<void>();
+    final revokedReply = Completer<void>();
     server.listen((request) async {
       final raw = await utf8.decoder.bind(request).join();
       requests.add(jsonDecode(raw));
       if (requests.length == 3) {
         waiting.complete();
         await lateReply.future;
+      } else if (requests.length == 4) {
+        waitingRevocation.complete();
+        await revokedReply.future;
       }
       request.response.headers.contentType = ContentType.json;
       request.response.write(jsonEncode({
@@ -151,11 +156,27 @@ void main() {
     expect(MemoryBackground.calls, 2);
     expect(MemoryBackground.usage.inputTokens, 84);
     expect(PersonalMemory.all(), isEmpty);
+    // A failed reply is not automatically replayed after preferences reload.
+    await Prefs().initPrefs();
+    await MemoryBackground.schedule('s', messages);
+    expect(requests, hasLength(2));
+    final deleted = MemoryBackground.schedule('deleted', messages);
+    MemoryBackground.cancelSession('deleted');
+    await deleted;
+    expect(requests, hasLength(2));
     final pending = MemoryBackground.schedule('another', messages);
     await waiting.future.timeout(const Duration(seconds: 5));
-    await MemoryBackground.configure(_route, enabled: false);
+    MemoryBackground.cancelSession('another');
     lateReply.complete();
     await pending;
+    expect(PersonalMemory.all(), isEmpty);
+    expect(MemoryBackground.enabled, isTrue);
+    final revoked = MemoryBackground.schedule('revoked', messages);
+    await waitingRevocation.future.timeout(const Duration(seconds: 5));
+    await MemoryBackground.configure(_route, enabled: false);
+    revokedReply.complete();
+    await revoked;
+    expect(requests, hasLength(4));
     expect(PersonalMemory.all(), isEmpty);
   });
 

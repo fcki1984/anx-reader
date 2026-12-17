@@ -77,6 +77,70 @@ void main() {
     await t.pump();
   }
 
+  testWidgets('toolbar, slider preview and settings reuse the comic viewport',
+      (t) async {
+    await open(t, page: 2);
+    await t.pumpAndSettle();
+    final viewer = find.byType(InteractiveViewer);
+    final image = find.byType(RawImage);
+    final original = t.widget<RawImage>(image);
+    final viewport = t.widget<InteractiveViewer>(viewer);
+    final rebuilt = <String>[];
+    void check(String step) {
+      expect(t.widget<RawImage>(image).image, same(original.image));
+      if (!identical(t.widget<InteractiveViewer>(viewer), viewport)) {
+        rebuilt.add(step);
+      }
+    }
+
+    await tap(t, const Offset(200, 320));
+    check('show');
+    final slider = t.widget<Slider>(find.byType(Slider));
+    slider.onChanged!(5);
+    await t.pump();
+    expect(find.text('5 / 6'), findsOneWidget);
+    check('preview');
+    slider.onChangeEnd!(2);
+    await t.pumpAndSettle();
+    await t.tap(find.byIcon(Icons.tune));
+    await t.pumpAndSettle();
+    check('settings');
+    Navigator.of(t.element(find.byType(ComicSettings))).pop();
+    await t.pumpAndSettle();
+    await tap(t, const Offset(200, 320));
+    check('hide');
+    expect(events, [(2, 6, 0.0)]);
+    expect(rebuilt, isEmpty);
+  });
+
+  testWidgets('toolbar responds at 200 ms and a held second tap only zooms',
+      (t) async {
+    await open(t);
+    const center = Offset(200, 320);
+    final settings = find.byIcon(Icons.tune);
+    for (final expected in [findsOneWidget, findsNothing]) {
+      await t.tapAt(center);
+      await t.pump(const Duration(milliseconds: 200));
+      expect(settings, expected);
+    }
+    await t.tapAt(center);
+    await t.pump(const Duration(milliseconds: 180));
+    final next = await t.startGesture(center);
+    await t.pump(const Duration(milliseconds: 80));
+    expect(settings, findsNothing);
+    await next.up();
+    await t.pump(const Duration(milliseconds: 350));
+    expect(settings, findsNothing);
+    expect(
+        t
+            .widget<InteractiveViewer>(find.byType(InteractiveViewer))
+            .transformationController!
+            .value
+            .getMaxScaleOnAxis(),
+        2);
+    expect(events, [(1, 6, 0.0)]);
+  });
+
   Future<void> changeMode(WidgetTester t, String label) async {
     expect(find.text(label), findsNothing);
     await t.tap(find.byIcon(Icons.tune));

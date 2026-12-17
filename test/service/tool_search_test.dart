@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 const _restricted = {
   'chapter_rule': 'chapter contents',
   'cleanup_rule': 'text replacement',
+  'manage_chats': 'chat metadata',
   'companion_catalog': 'role skill',
   'personal_memory': 'notes',
   'web_search': 'Search the web for passages and sources.',
@@ -118,6 +119,12 @@ void main() {
       '帮我记住这条阅读习惯': 'personal_memory',
       '编辑人物分析技能': 'companion_catalog',
       'Create a custom reading skill': 'companion_catalog',
+      '把昨天的会话归档': 'manage_chats',
+      '把这次聊天改名为四季': 'manage_chats',
+      '搜索标签为人物的会话': 'manage_chats',
+      '查找「沿河而上」的会话': 'manage_chats',
+      '幫我重新命名這個對話並封存': 'manage_chats',
+      'Find archived chats': 'manage_chats',
       '帮我写一条替换净化规则': 'cleanup_rule',
       '看看本書的替換規則': 'cleanup_rule',
       '帮我去掉每章末尾的广告': 'cleanup_rule',
@@ -143,6 +150,9 @@ void main() {
     for (final query in [
       '看看目录',
       '不要创建净化规则',
+      '不要归档会话',
+      '这段对话有何含义？',
+      '解释「把昨天的会话归档」这句话',
       '空气净化器的工作原理',
       '把上一条回答中的标题替换成书名',
       '分析小说中的角色',
@@ -349,6 +359,7 @@ void main() {
     expect(await find('联网搜索，记住我喜欢短文，帮我新建角色并编辑分章规则'), isEmpty);
     expect(await find('整理书架，写笔记，添加标签'), isEmpty);
     expect(await find('写一条净化规则'), isEmpty);
+    expect(await find('帮我查找所有会话'), isEmpty);
     expect(await find('找出我的划线'), isEmpty);
     expect(await find('请查一下目录'), ['current_book_toc']);
     expect(await find('目录'), isEmpty);

@@ -40,6 +40,19 @@ class AiHistoryNotifier
     state = AsyncValue.data(updated);
   }
 
+  /// Derive undo from this exact commit, even if a refresh arrives next.
+  Future<List<ChatMetadataEdit>?> editMetadataBatch(
+      List<ChatMetadataEdit> edits, bool Function() authorized) async {
+    final updated = await AiHistoryStore.editMetadataBatch(edits, authorized);
+    if (updated == null) return null;
+    if (mounted) state = AsyncValue.data(updated);
+    final byId = {for (final entry in updated) entry.id: entry};
+    return [
+      for (final edit in edits)
+        (before: byId[edit.before.id]!, after: edit.before),
+    ];
+  }
+
   Future<bool> setPinned(String id, bool value) =>
       _applyEdit(AiHistoryStore.setPinned(id, value));
 

@@ -1,4 +1,5 @@
 import 'package:anx_reader/widgets/book_notes/note_reference.dart';
+import 'package:anx_reader/widgets/markdown/markdown_input.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/widgets/context_menu/selection_scope.dart';
@@ -82,7 +83,7 @@ class ThoughtSheet extends ConsumerStatefulWidget {
 }
 
 class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
-  final input = TextEditingController();
+  final input = MarkdownInputController();
   final focus = FocusNode();
   final scroll = ItemScrollController();
   List<BookNote>? notes;
@@ -833,6 +834,9 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                   fillColor: colors.surface,
                   hintText: hint,
                   hintMaxLines: 1,
+                  suffixIconConstraints:
+                      const BoxConstraints(minWidth: 0, minHeight: 0),
+                  suffixIcon: MarkdownSourceButton(input),
                   contentPadding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
                   enabledBorder: OutlineInputBorder(

@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
@@ -214,7 +217,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
   late _Mode _mode;
   ComicImages? _images;
   bool _failed = false;
-  bool _controls = false;
+  final _controls = ValueNotifier(false);
   late int _page;
   double _fraction = 0;
   int? _preview;
@@ -259,6 +262,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
 
   @override
   void dispose() {
+    _controls.dispose();
     _images?.dispose();
     showStatusBar();
     super.dispose();
@@ -354,68 +358,78 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
         resizeToAvoidBottomInset: false,
         backgroundColor: const Color(0xff121715),
         body: SafeArea(
-          child: Stack(fit: StackFit.expand, children: [
-            images == null
-                ? Center(
-                    child: _failed
-                        ? _Problem(
-                            message: l.comicOpenError,
-                            action: l.commonRetry,
-                            onPressed: _open)
-                        : const CircularProgressIndicator())
-                : LayoutBuilder(builder: (context, constraints) {
-                    final size = constraints.biggest;
-                    return _ComicViewport(
-                      key: ValueKey((_revision, size)),
-                      images: images,
-                      size: size,
-                      width: size.width * _width / 100,
-                      initialPage: _page,
-                      initialFraction: _fraction,
-                      strip: _strip,
-                      onToggle: () => setState(() => _controls = !_controls),
-                      onTurn: (step) => _go(_page + step * _direction),
-                      onSkip: _go,
-                      onProgress: _progress,
-                    );
-                  }),
-            if (_controls || _failed)
-              Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: ColoredBox(
-                    color: _bar,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(4, 4, 18, 4),
-                      child: Row(children: [
-                        const BackButton(color: Colors.white),
-                        const SizedBox(width: 4),
-                        Expanded(
-                            child: Text(widget.book.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w500,
-                                    fontSize: 16))),
-                        if (images != null)
-                          IconButton(
-                              tooltip: l.comicReadingDefaults,
-                              onPressed: _configure,
-                              icon: const Icon(Icons.tune)),
-                      ]),
-                    ),
-                  )),
-            if (_controls && images != null)
-              Positioned(
-                  bottom: 0, left: 0, right: 0, child: _tray(l, images.length)),
-          ]),
+          child: ValueListenableBuilder<bool>(
+              valueListenable: _controls,
+              child: RepaintBoundary(
+                  child: images == null
+                      ? Center(
+                          child: _failed
+                              ? _Problem(
+                                  message: l.comicOpenError,
+                                  action: l.commonRetry,
+                                  onPressed: _open)
+                              : const CircularProgressIndicator())
+                      : LayoutBuilder(builder: (context, constraints) {
+                          final size = constraints.biggest;
+                          return _ComicViewport(
+                            key: ValueKey((_revision, size)),
+                            images: images,
+                            size: size,
+                            width: size.width * _width / 100,
+                            initialPage: _page,
+                            initialFraction: _fraction,
+                            strip: _strip,
+                            onToggle: () => _controls.value = !_controls.value,
+                            onTurn: (step) => _go(_page + step * _direction),
+                            onSkip: _go,
+                            onProgress: _progress,
+                          );
+                        })),
+              builder: (context, visible, viewport) =>
+                  Stack(fit: StackFit.expand, children: [
+                    viewport!,
+                    if (visible || _failed)
+                      Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          child: ColoredBox(
+                            color: _bar,
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(4, 4, 18, 4),
+                              child: Row(children: [
+                                const BackButton(color: Colors.white),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                    child: Text(widget.book.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w500,
+                                            fontSize: 16))),
+                                if (images != null)
+                                  IconButton(
+                                      tooltip: l.comicReadingDefaults,
+                                      onPressed: _configure,
+                                      icon: const Icon(Icons.tune)),
+                              ]),
+                            ),
+                          )),
+                    if (visible && images != null)
+                      Positioned(
+                          bottom: 0,
+                          left: 0,
+                          right: 0,
+                          child: StatefulBuilder(
+                              builder: (_, update) =>
+                                  _tray(l, images.length, update))),
+                  ])),
         ),
       ),
     );
   }
 
-  Widget _tray(L10n l, int total) {
+  Widget _tray(L10n l, int total, StateSetter update) {
     Widget stepButton(int step) {
       final delta = step * _direction;
       return IconButton(
@@ -451,10 +465,10 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
                 inactiveColor: const Color(0xff4b5c55),
                 onChanged: total == 1
                     ? null
-                    : (v) => setState(() => _preview = v.round()),
+                    : (v) => update(() => _preview = v.round()),
                 onChangeEnd: (v) {
                   if (v.round() == _page) {
-                    setState(() => _preview = null);
+                    update(() => _preview = null);
                   } else {
                     _go(v.round());
                   }
@@ -519,6 +533,8 @@ class _ComicViewportState extends State<_ComicViewport> {
   final _positions = ItemPositionsListener.create();
   late final int _index = widget.initialPage - 1;
   late final ComicFrame _first = widget.images.request(_index);
+  Timer? _single;
+  bool _secondTap = false;
   Offset _tap = Offset.zero;
   Offset? _start;
   Offset _drag = Offset.zero;
@@ -555,6 +571,7 @@ class _ComicViewportState extends State<_ComicViewport> {
 
   @override
   void dispose() {
+    _single?.cancel();
     _first.removeListener(_ready);
     _positions.itemPositions.removeListener(_scrolled);
     _zoom.dispose();
@@ -574,46 +591,61 @@ class _ComicViewportState extends State<_ComicViewport> {
           ..scaleByDouble(2, 2, 1, 1));
   }
 
-  void _singleTap(TapUpDetails event) {
+  void _tapDown(PointerDownEvent event) {
+    // Reserve a nearby second tap on contact so holding it past the
+    // deadline never flashes the toolbar.
+    _secondTap = (_single?.isActive ?? false) &&
+        (event.localPosition - _tap).distance <= kDoubleTapSlop;
+    if (_secondTap) _single!.cancel();
+    _tap = event.localPosition;
+  }
+
+  void _tapUp(TapUpDetails event) {
+    if (_secondTap) {
+      _doubleTap();
+      return;
+    }
+    _single?.cancel();
     final x = event.localPosition.dx / widget.size.width;
     if (!widget.strip && !_zoomed && (x < .27 || x > .73)) {
-      widget.onTurn(x < .27 ? -1 : 1);
+      _single = Timer(kDoubleTapTimeout, () => widget.onTurn(x < .27 ? -1 : 1));
     } else {
-      widget.onToggle();
+      _single = Timer(const Duration(milliseconds: 200), widget.onToggle);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     if (!_first.loaded) return const Center(child: CircularProgressIndicator());
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapUp: _singleTap,
-      onDoubleTapDown: (event) => _tap = event.localPosition,
-      onDoubleTap: _doubleTap,
-      child: InteractiveViewer(
-        transformationController: _zoom,
-        maxScale: 5,
-        onInteractionStart: (event) {
-          _drag = Offset.zero;
-          _start = !_zoomed && !widget.strip && event.pointerCount == 1
-              ? event.localFocalPoint
-              : null;
-        },
-        onInteractionUpdate: (event) {
-          if (_zoomed || event.pointerCount > 1) _start = null;
-          if (_start != null) _drag = event.localFocalPoint - _start!;
-        },
-        onInteractionEnd: (event) {
-          if (_start == null || _zoomed) return;
-          _start = null;
-          if (_drag.dx.abs() > 40 && _drag.dx.abs() > _drag.dy.abs()) {
-            widget.onTurn(_drag.dx < 0 ? 1 : -1);
-          }
-        },
-        child:
-            widget.strip ? _strip() : Center(child: _picture(_index, _first)),
-      ),
+    return Listener(
+      onPointerDown: _tapDown,
+      child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: _tapUp,
+          child: InteractiveViewer(
+            transformationController: _zoom,
+            maxScale: 5,
+            onInteractionStart: (event) {
+              _drag = Offset.zero;
+              _start = !_zoomed && !widget.strip && event.pointerCount == 1
+                  ? event.localFocalPoint
+                  : null;
+            },
+            onInteractionUpdate: (event) {
+              if (_zoomed || event.pointerCount > 1) _start = null;
+              if (_start != null) _drag = event.localFocalPoint - _start!;
+            },
+            onInteractionEnd: (event) {
+              if (_start == null || _zoomed) return;
+              _start = null;
+              if (_drag.dx.abs() > 40 && _drag.dx.abs() > _drag.dy.abs()) {
+                widget.onTurn(_drag.dx < 0 ? 1 : -1);
+              }
+            },
+            child: widget.strip
+                ? _strip()
+                : Center(child: _picture(_index, _first)),
+          )),
     );
   }
 

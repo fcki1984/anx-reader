@@ -13,7 +13,10 @@ import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/ai_key_rotator.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
+import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:anx_reader/service/ai/responses_chat_model.dart';
+import 'package:anx_reader/service/ai/session_tools.dart';
+import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langchain/langchain.dart';
@@ -94,6 +97,104 @@ void main() {
     expect(provider?.model, 'fast');
     expect(provider?.reasoningEffort, AiReasoningEffort.low);
   });
+
+  for (final (scenario, model, tool) in [
+    (AiScenario.mindmap, 'fast', 'mindmap_draw'),
+    (AiScenario.cards, 'image', 'study_cards'),
+  ]) {
+    test('${scenario.name} sends only its permitted notes renderer', () async {
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = previous);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final requests = <Map<String, dynamic>>[];
+      server.listen((request) async {
+        requests.add(jsonDecode(await utf8.decoder.bind(request).join()));
+        request.response.headers.contentType = ContentType.json;
+        final arguments = scenario == AiScenario.mindmap
+            ? {'title': 'Ferry', 'hierarchicalList': '- River\n  - Bell'}
+            : {
+                'title': 'Ferry',
+                'cards': [
+                  {'question': 'Where?', 'answer': 'River'},
+                  {'question': 'What sound?', 'answer': 'Bell'},
+                ],
+              };
+        request.response.write(jsonEncode({
+          'status': 'completed',
+          if (requests.length == 1)
+            'output': [
+              {
+                'type': 'function_call',
+                'id': 'fc_1',
+                'call_id': 'call_1',
+                'name': tool,
+                'arguments': jsonEncode(arguments),
+              }
+            ]
+          else
+            'output_text': '- Bell',
+        }));
+        await request.response.close();
+      });
+      Prefs().saveAiProviders([
+        _provider.copyWith(
+          url: 'http://127.0.0.1:${server.port}/v1/responses',
+          protocol: AiProtocol.responses,
+        ),
+      ]);
+      Prefs().aiCustomSystemPrompt = 'unrelated-chat-preference';
+      await setAiRoute(scenario, _route(model));
+      final prompt = (scenario == AiScenario.mindmap
+              ? generatePromptMindmap()
+              : generatePromptStudyCards())
+          .buildString();
+      expect(prompt, contains(tool));
+      expect(prompt, contains('Markdown'));
+      expect(prompt, isNot(contains('current_chapter_content')));
+      expect(prompt, isNot(contains('notes_search')));
+      Future<String> render(String sessionId) => aiGenerateStream(
+            [ChatMessage.humanText('$prompt\nRiver ferry bell')],
+            sessionId: sessionId,
+            scenario: scenario,
+          ).last;
+
+      final step =
+          parseReasoningContent(await render('enabled')).toolSteps.single;
+      expect(step.name, tool);
+      expect(step.status, 'success');
+      final result = jsonDecode(step.output!);
+      expect(result['status'], 'ok');
+      final data = result['data'];
+      if (scenario == AiScenario.mindmap) {
+        expect(data['root']['children'].single['children'].single['label'],
+            'Bell');
+      } else {
+        expect(data['cards'].last['answer'], 'Bell');
+      }
+      expect(requests, hasLength(2));
+      for (final body in requests) {
+        expect((body['tools'] as List).single['name'], tool);
+      }
+      expect(
+          requests.last['input'].toString(), contains('function_call_output'));
+
+      await SessionTools('quiet').setEnabled(tool, false);
+      expect(await render('quiet'), '- Bell');
+      Prefs().enabledAiToolIds =
+          Prefs().enabledAiToolIds.where((id) => id != tool).toList();
+      expect(await render('enabled'), '- Bell');
+      expect(requests, hasLength(4));
+      for (final body in requests.skip(2)) {
+        expect(body['tools'], isNull);
+      }
+      for (final body in requests) {
+        expect(body['model'], model);
+        expect(jsonEncode(body), isNot(contains('unrelated-chat-preference')));
+      }
+    });
+  }
 
   for (final protocol in [AiProtocol.responses, AiProtocol.openai]) {
     test(
