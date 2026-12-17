@@ -1205,6 +1205,15 @@ class Prefs extends ChangeNotifier {
     notifyListeners();
   }
 
+  // A phone and a hardware keyboard can have different submit shortcuts.
+  bool get enterSendsMessage =>
+      prefs.getBool('localChatScene.enterSendsMessage') ?? false;
+
+  set enterSendsMessage(bool value) {
+    prefs.setBool('localChatScene.enterSendsMessage', value);
+    notifyListeners();
+  }
+
   // Consent for sending title excerpts is local to this installation.
   bool get autoChatTitles => prefs.getBool('autoChatTitles') ?? false;
 

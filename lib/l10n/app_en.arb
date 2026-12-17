@@ -2089,5 +2089,8 @@
   "notesCoveragePage": "Page limit reached. Continue at {next}.",
   "notesCoverageBudget": "Length limit reached. Continue at {next}.",
   "notesCoverageClipped": "Some entries were shortened.",
-  "notesCoverageDenied": "Private thoughts were excluded."
+  "notesCoverageDenied": "Private thoughts were excluded.",
+  "enterSendsMessage": "Send with Enter",
+  "enterSendsMessageOn": "In chats and thoughts, Enter sends and Shift + Enter starts a new line.",
+  "enterSendsMessageOff": "In chats and thoughts, Enter starts a new line. Use Shift + Enter or the send button to send."
 }

@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/markdown/message_input.dart';
 import 'package:anx_reader/service/ai/chat_image_target.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/widgets/ai/interactive_reply.dart';
@@ -1248,20 +1249,14 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                 ),
               ),
             ],
-            TextField(
+            MessageInput(
               controller: inputController,
+              onSend: _sendMessage,
               decoration: InputDecoration(
                 isDense: true,
                 hintText: l10n.aiHintInputPlaceholder,
                 border: InputBorder.none,
-                suffixIconConstraints:
-                    const BoxConstraints(minWidth: 0, minHeight: 0),
-                suffixIcon: MarkdownSourceButton(inputController),
               ),
-              maxLines: 5,
-              minLines: 1,
-              textInputAction: TextInputAction.send,
-              onSubmitted: (_) => _sendMessage(),
             ),
             const SizedBox(height: 4),
             Row(

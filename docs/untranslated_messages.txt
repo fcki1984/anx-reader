@@ -1068,7 +1068,10 @@
     "notesCoveragePage",
     "notesCoverageBudget",
     "notesCoverageClipped",
-    "notesCoverageDenied"
+    "notesCoverageDenied",
+    "enterSendsMessage",
+    "enterSendsMessageOn",
+    "enterSendsMessageOff"
   ],
 
   "de": [
@@ -2140,7 +2143,10 @@
     "notesCoveragePage",
     "notesCoverageBudget",
     "notesCoverageClipped",
-    "notesCoverageDenied"
+    "notesCoverageDenied",
+    "enterSendsMessage",
+    "enterSendsMessageOn",
+    "enterSendsMessageOff"
   ],
 
   "es": [
@@ -3212,7 +3218,10 @@
     "notesCoveragePage",
     "notesCoverageBudget",
     "notesCoverageClipped",
-    "notesCoverageDenied"
+    "notesCoverageDenied",
+    "enterSendsMessage",
+    "enterSendsMessageOn",
+    "enterSendsMessageOff"
   ],
 
   "fr": [
@@ -4284,7 +4293,10 @@
     "notesCoveragePage",
     "notesCoverageBudget",
     "notesCoverageClipped",
-    "notesCoverageDenied"
+    "notesCoverageDenied",
+    "enterSendsMessage",
+    "enterSendsMessageOn",
+    "enterSendsMessageOff"
   ],
 
   "it": [
@@ -5356,7 +5368,10 @@
     "notesCoveragePage",
     "notesCoverageBudget",
     "notesCoverageClipped",
-    "notesCoverageDenied"
+    "notesCoverageDenied",
+    "enterSendsMessage",
+    "enterSendsMessageOn",
+    "enterSendsMessageOff"
   ],
 
   "ja": [
@@ -6428,7 +6443,10 @@
     "notesCoveragePage",
     "notesCoverageBudget",
     "notesCoverageClipped",
-    "notesCoverageDenied"
+    "notesCoverageDenied",
+    "enterSendsMessage",
+    "enterSendsMessageOn",
+    "enterSendsMessageOff"
   ],
 
   "ko": [
@@ -7500,7 +7518,10 @@
     "notesCoveragePage",
     "notesCoverageBudget",
     "notesCoverageClipped",
-    "notesCoverageDenied"
+    "notesCoverageDenied",
+    "enterSendsMessage",
+    "enterSendsMessageOn",
+    "enterSendsMessageOff"
   ],
 
   "pt": [
@@ -8572,7 +8593,10 @@
     "notesCoveragePage",
     "notesCoverageBudget",
     "notesCoverageClipped",
-    "notesCoverageDenied"
+    "notesCoverageDenied",
+    "enterSendsMessage",
+    "enterSendsMessageOn",
+    "enterSendsMessageOff"
   ],
 
   "ro": [
@@ -9644,7 +9668,10 @@
     "notesCoveragePage",
     "notesCoverageBudget",
     "notesCoverageClipped",
-    "notesCoverageDenied"
+    "notesCoverageDenied",
+    "enterSendsMessage",
+    "enterSendsMessageOn",
+    "enterSendsMessageOff"
   ],
 
   "ru": [
@@ -10716,7 +10743,10 @@
     "notesCoveragePage",
     "notesCoverageBudget",
     "notesCoverageClipped",
-    "notesCoverageDenied"
+    "notesCoverageDenied",
+    "enterSendsMessage",
+    "enterSendsMessageOn",
+    "enterSendsMessageOff"
   ],
 
   "tr": [
@@ -11788,6 +11818,9 @@
     "notesCoveragePage",
     "notesCoverageBudget",
     "notesCoverageClipped",
-    "notesCoverageDenied"
+    "notesCoverageDenied",
+    "enterSendsMessage",
+    "enterSendsMessageOn",
+    "enterSendsMessageOff"
   ]
 }

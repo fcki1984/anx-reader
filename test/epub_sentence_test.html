@@ -1,6 +1,8 @@
 <!doctype html>
 <meta charset="utf-8">
-<style>foliate-view { display: block; width: 100%; max-width: 580px; height: 620px }</style>
+<!-- Reserve space for both sample paragraphs with mobile text autosizing.
+     All four marker endpoints must be visible on the same page. -->
+<style>foliate-view { display: block; width: 100%; max-width: 580px; height: 780px }</style>
 <body>LOADING</body>
 <script type="module">
 // Run in Chromium with --allow-file-access-from-files and wait for PASS.
@@ -128,8 +130,11 @@ async function exercise() {
   check(passage() === '甲😀。', 'one sentence only')
   await view.next()
   check(passage() === '乙！', 'page-turn action advances one sentence')
+  // A WebView resize can deliver relocation after the new passage renders.
+  await waitFor(() => resolve(view.lastLocation.cfi).startOffset === 4,
+    'sentence saves its original CFI', calls)
   const focusedAt = view.lastLocation.cfi
-  check(resolve(focusedAt).startOffset === 4, 'sentence saves its original CFI')
+  check(focusedAt === cfi(4, 4), 'sentence anchor belongs to the original paragraph')
   press('paragraph')
   check(passage() === first.textContent, 'restore paragraph')
   press('sentence')
@@ -469,6 +474,10 @@ async function parallel(view, doc, mixed, original, second, resolve) {
   const parts = utterances.slice(0, following)
   check(parts.map(s => s.text).join('') === expected, 'no dropped or repeated text across pages')
   const firstPage = view.renderer.page
+  check(tts.highlightCfi(parts.at(-1).cfi, false).text === parts.at(-1).text &&
+    view.renderer.page === firstPage && tts.prepare() === '下一句。',
+    'background cursor catches up without painting a page')
+  check(tts.highlightCfi(parts[0].cfi).text === parts[0].text, 'sync the visible page')
   for (const [i, part] of parts.entries()) {
     const range = view.resolveCFI(part.cfi).anchor(longDoc)
     const pages = Array.from(range.getClientRects()).filter(r => r.width && r.height)

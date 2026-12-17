@@ -227,12 +227,19 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       annotationManager: _annotationManager,
       getDocument: () => _document,
       getCurrentPage: () => _currentPage,
-      onGoToPage: (page) => _goToPageInternal(page, recordHistory: false),
+      // Tickers stop with the screen off. Narration must not await a
+      // page transition animation before it can read the next sentence.
+      onGoToPage: (page) async {
+        if (!_pdfController.isReady) return;
+        _progressGuard.onPageChanged(page, explicitUserAction: true);
+        await _pdfController.goToPage(pageNumber: page, duration: Duration.zero);
+      },
       onEnsureRectVisible: (page, rect) async {
         if (!_pdfController.isReady) return;
         await _pdfController.goToRectInsidePage(
           pageNumber: page,
           rect: rect,
+          duration: Duration.zero,
           anchor: PdfPageAnchor.center,
         );
       },

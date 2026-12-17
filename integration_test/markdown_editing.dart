@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
@@ -100,9 +101,12 @@ void registerMarkdownTest(Book Function() testBook) {
   for (final chatMode in [true, false]) {
     final entry = chatMode ? 'chat' : 'thought';
     testWidgets('Android Markdown in $entry', (tester) async {
+      final prior = Prefs().enterSendsMessage;
+      addTearDown(() => Prefs().enterSendsMessage = prior);
       final book = testBook();
       final field = find.byType(TextField);
       for (final mode in ['formatted', 'source', 'edited']) {
+        Prefs().enterSendsMessage = mode == 'source';
         final chat = _LocalChat();
         final anchor = 'markdown-test-$mode';
         final quote = AiReadingQuoteContext(
@@ -146,14 +150,22 @@ void registerMarkdownTest(Book Function() testBook) {
           expect(editable.focusNode.hasFocus, isTrue);
         }
         if (mode == 'edited') {
-          await tester.enterText(field, '## B');
-          await tester.pump();
+          // Keep the Android IME in sync with edits. WidgetTester.enterText
+          // only updates Flutter and can leave stale platform text behind.
+          Future<void> replace(String action, String expected) async {
+            input.selection = TextSelection(
+                baseOffset: 0, extentOffset: input.value.text.length);
+            await tester.pumpAndSettle();
+            debugPrint('ANX_MARKDOWN_REPLACE_$action');
+            await _waitFor(tester, () => input.text == expected, expected);
+          }
+
+          await replace('SOURCE', '## B');
           await tester.tap(find.byType(MarkdownSourceButton));
           await tester.pump();
           expect(_headingSize(tester, 'B'), lessThan(h1));
           expect(editable.focusNode.hasFocus, isTrue);
-          await tester.enterText(field, 'C');
-          await tester.pump();
+          await replace('FORMATTED', '## C');
         }
         final raw = mode == 'edited' ? '## C' : '# A';
         final shown = mode == 'edited' ? 'C' : 'A';
@@ -161,10 +173,17 @@ void registerMarkdownTest(Book Function() testBook) {
         expect(input.value.text, mode == 'source' ? raw : shown);
         if (mode != 'edited') await _capture(tester, '$entry-$mode');
         expect(editable.focusNode.hasFocus, isTrue);
-        if (chatMode && mode == 'source') {
+        if (mode == 'source') {
           expect(editable.textInputAction, TextInputAction.send);
           await tester.testTextInput.receiveAction(TextInputAction.send);
         } else {
+          expect(editable.textInputAction, TextInputAction.newline);
+          if (mode == 'formatted') {
+            debugPrint('ANX_MARKDOWN_NEWLINE');
+            await _waitFor(
+                tester, () => input.text == '# A\n', 'Enter adds a line');
+            expect(chat.sent, isEmpty);
+          }
           await tester.tap(
               chatMode ? find.byIcon(Icons.send) : find.byType(FilledButton));
         }
@@ -224,7 +243,7 @@ void registerMarkdownTest(Book Function() testBook) {
         }
       }
       debugPrint(
-          'Android Markdown: PASS $entry formatted, source and edited headings');
+          'Android Markdown: PASS $entry formatted, source and edited headings, Enter newline and send');
     });
   }
 

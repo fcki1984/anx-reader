@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/markdown/message_input.dart';
 import 'package:anx_reader/widgets/book_notes/note_reference.dart';
 import 'package:anx_reader/widgets/markdown/markdown_input.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
@@ -820,24 +821,19 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                     style: TextStyle(fontWeight: FontWeight.w700)),
               ),
             Expanded(
-              child: TextField(
+              child: MessageInput(
                 controller: input,
+                onSend: save,
                 style: const TextStyle(fontSize: 17, height: 1.45),
                 focusNode: focus,
                 readOnly: busy,
-                minLines: 1,
                 maxLines: maxLines,
-                keyboardType: TextInputType.multiline,
-                textInputAction: TextInputAction.newline,
                 decoration: InputDecoration(
                   isDense: true,
                   filled: true,
                   fillColor: colors.surface,
                   hintText: hint,
                   hintMaxLines: 1,
-                  suffixIconConstraints:
-                      const BoxConstraints(minWidth: 0, minHeight: 0),
-                  suffixIcon: MarkdownSourceButton(input),
                   contentPadding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
                   enabledBorder: OutlineInputBorder(
@@ -915,11 +911,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
           !locked &&
           selection != null &&
           widget.write;
-      final maxLines = compact
-          ? 1
-          : height > fixed + 18 * line
-              ? 4
-              : 2;
+      final maxLines = height > fixed + 18 * line ? 4 : 2;
       return ColoredBox(
         color: colors.surface,
         child: Column(children: [

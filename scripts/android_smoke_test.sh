@@ -305,6 +305,12 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
           -n com.anxcye.anx_reader/.MainActivity </dev/null
       elif [[ "$line" == *ANX_MARKDOWN_TYPE* ]]; then
         adb shell "input text '#'; input keyevent KEYCODE_SPACE; input text A" </dev/null
+      elif [[ "$line" == *ANX_MARKDOWN_REPLACE_SOURCE* ]]; then
+        adb shell "input text '##'; input keyevent KEYCODE_SPACE; input text B" </dev/null
+      elif [[ "$line" == *ANX_MARKDOWN_REPLACE_FORMATTED* ]]; then
+        adb shell input text C </dev/null
+      elif [[ "$line" == *ANX_MARKDOWN_NEWLINE* ]]; then
+        adb shell input keyevent KEYCODE_ENTER </dev/null
       elif [[ "$line" =~ ANX_MARKDOWN_SNAPSHOT[[:space:]]+([a-z-]+) ]]; then
         adb exec-out screencap -p </dev/null > "android-markdown-${BASH_REMATCH[1]}.png"
       elif [[ "$line" == *ANX_FOCUS_VISIBLE* ]]; then

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:anx_reader/widgets/reading_page/semantic_index.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:anx_reader/service/book_index/reader_search.dart';
@@ -70,6 +71,57 @@ void main() {
     await t.tap(target);
     await wait(t);
   }
+
+  testWidgets('reading menu stays in place while 0, 50 and 100 percent load',
+      (t) async {
+    const model = LocalModel.e5;
+    final key = (await t.runAsync(() => BookIndex.instance.ensure(book)))!;
+    final passages =
+        (await t.runAsync(() => BookIndex.instance.pending(key, model.key)))!;
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 750);
+    addTearDown(t.view.reset);
+    for (final step in [0, 1, 2]) {
+      if (step != 0) {
+        await t.runAsync(() => BookIndex.instance.cacheVectors(key, model.key, [
+              passages[step - 1]
+            ], [
+              [1, 0]
+            ]));
+      }
+      final gate = Completer<LocalModel?>();
+      await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+          appBar: AppBar(actions: [
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert),
+              itemBuilder: (context) => [
+                const PopupMenuItem(value: 'copy', child: Text('复制本章内容')),
+                PopupMenuItem(
+                    value: 'index',
+                    child: ReaderIndex(book: book, model: () => gate.future)),
+              ],
+            ),
+          ]),
+        ),
+      ));
+      await t.pumpAndSettle();
+      await t.tap(find.byIcon(Icons.more_vert));
+      await t.pumpAndSettle();
+      final item = find.byType(PopupMenuItem<String>).last;
+      final before = t.getRect(item);
+      gate.complete(model);
+      await wait(t);
+      expect(find.text('${step * 50}%').hitTestable(), findsOneWidget);
+      expect(t.getRect(item), before, reason: 'progress step $step');
+      expect(t.takeException(), isNull);
+      await t.tap(item);
+      await t.pumpAndSettle();
+    }
+  });
 
   testWidgets(
       'menu and dialog read the current edition and model without indexing',

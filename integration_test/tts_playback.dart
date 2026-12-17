@@ -1,7 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/main.dart';
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
+import 'package:anx_reader/service/tts/models/tts_sentence.dart';
+import 'package:anx_reader/service/tts/openai_tts_backend.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/system_tts.dart';
@@ -11,9 +16,73 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+class _NarrationReader extends Fake implements ActiveReaderBridge {
+  _NarrationReader(this.reader);
+
+  final EpubPlayerState reader;
+  @override
+  final book = Book.mock()..coverPath = 'cover/no-cover.png';
+  @override
+  String get chapterTitle => 'Background playback';
+  @override
+  void ttsStop() => reader.ttsStop();
+  @override
+  Future<void> ttsHighlightByLocation(String location) =>
+      reader.ttsHighlightByCfi(location);
+  @override
+  Future<List<TtsSentence>> ttsCollectDetails({
+    int count = 1,
+    bool includeCurrent = false,
+    int offset = 1,
+  }) =>
+      reader.ttsCollectDetails(
+          count: count, includeCurrent: includeCurrent, offset: offset);
+}
+
+// Self-generated MPEG-1 Layer III mono tone, 32 kHz at 32 kb/s. Each
+// 144-byte frame has two granules with a single non-zero coefficient in
+// Huffman codebook 1 (eleven zero pairs then +1,0). Ten frames give 360 ms.
+Uint8List _tone() {
+  const data = [
+    0xff,
+    0xfb,
+    0x18,
+    0xc0,
+    0x00,
+    0x00,
+    0x00,
+    0x38,
+    0x19,
+    0x7c,
+    0x00,
+    0x84,
+    0x20,
+    0x00,
+    0x07,
+    0x03,
+    0x2f,
+    0x80,
+    0x10,
+    0x84,
+    0x00,
+    0xff,
+    0xeb,
+    0xff,
+    0xa0
+  ];
+  final bytes = Uint8List(144 * 10);
+  for (var offset = 0; offset < bytes.length; offset += 144) {
+    bytes.setAll(offset, data);
+  }
+  return bytes;
+}
 
 /// The host sends HOME and SLEEP while the real media service and WebView
-/// run. Stub only the speech plugin since AOSP images may have no voices.
+/// run. AOSP may have no voices, so simulate the system voice, then test
+/// both OpenAI request formats with a real decoder and offline responses.
 void registerTtsPlaybackTest() {
   testWidgets('Android narration continues on Home and while asleep',
       (tester) async {
@@ -24,9 +93,20 @@ void registerTtsPlaybackTest() {
         initialData: InAppWebViewInitialData(data: '''
           <!doctype html><body><script>
           let index = 0;
-          function ttsHere() { return String(index) }
+          function ttsHere() { index = 0; return String(index) }
           function ttsNext() { return String(++index) }
           function ttsPrepare() { return String(index + 1) }
+          function ttsCollectDetails(count) {
+            // Short sections require several real WebView refills.
+            return Array.from({length: Math.min(count, 7)}, (_, i) =>
+              ({text: String(index+i), cfi: 'p'+(index+i)}))
+          }
+          function ttsHighlightByCfi(cfi, visible) {
+            if (visible && document.hidden) return new Promise(() => {})
+            index = Number(cfi.slice(1))
+            return true
+          }
+          function ttsStop() {}
           </script></body>'''),
         onWebViewCreated: (controller) =>
             reader.webViewController = InAppEpubWebViewController(controller),
@@ -53,10 +133,15 @@ void registerTtsPlaybackTest() {
     });
 
     final oldService = Prefs().ttsService;
+    final oldConfig = Prefs().getOnlineTtsConfig('openai');
+    final active = _NarrationReader(reader);
+    ActiveReaderRegistry.attach(active);
     await initAudioService();
     final handler = TtsHandler();
     addTearDown(() async {
+      ActiveReaderRegistry.detach(active);
       await handler.stop();
+      OpenAiTtsProvider().saveConfig(oldConfig);
       await handler.switchTtsType(oldService);
       messenger.setMockMethodCallHandler(channel, null);
     });
@@ -74,19 +159,24 @@ void registerTtsPlaybackTest() {
     }
 
     await waitFor(() => spoken.length >= 3, 'narration did not start');
-    for (final event in ['HOME', 'SLEEP']) {
-      debugPrint('ANX_TTS_$event');
-      await waitFor(
-          () => tester.binding.lifecycleState == AppLifecycleState.paused,
-          'did not enter background during $event');
-      final before = spoken.length;
-      await waitFor(
-          () => tester.binding.lifecycleState == AppLifecycleState.resumed,
-          'did not resume after $event');
-      expect(spoken.length - before, greaterThanOrEqualTo(2),
-          reason: 'narration stalled during $event');
-      expect(handler.isPlaying && handler.playbackState.value.playing, isTrue);
+    Future<void> background(int Function() completed) async {
+      for (final event in ['HOME', 'SLEEP']) {
+        debugPrint('ANX_TTS_$event');
+        await waitFor(
+            () => tester.binding.lifecycleState == AppLifecycleState.paused,
+            'did not enter background during $event');
+        final before = completed();
+        await waitFor(
+            () => tester.binding.lifecycleState == AppLifecycleState.resumed,
+            'did not resume after $event');
+        expect(completed() - before, greaterThanOrEqualTo(2),
+            reason: 'narration stalled during $event');
+        expect(
+            handler.isPlaying && handler.playbackState.value.playing, isTrue);
+      }
     }
+
+    await background(() => spoken.length);
     await audioHandler.pause();
     expect(handler.ttsStateNotifier.value, TtsStateEnum.paused);
     expect(handler.playbackState.value.playing, isFalse);
@@ -109,7 +199,67 @@ void registerTtsPlaybackTest() {
     expect(spoken[retries], failed);
     await audioHandler.stop();
     expect(handler.ttsStateNotifier.value, TtsStateEnum.stopped);
-    await tester.pumpWidget(const SizedBox.shrink());
     debugPrint('Android background narration: PASS (simulated voice)');
-  });
+
+    final mp3 = _tone();
+    await handler.switchTtsType('openai');
+    for (final chat in [false, true]) {
+      final completed = <int>[];
+      final requests = <int>[];
+      final route = chat ? 'chat/completions' : 'audio/speech';
+      OpenAiTtsProvider().saveConfig({
+        'url': 'https://reader.invalid/v1/$route',
+        'model': 'fixture-${DateTime.now().microsecondsSinceEpoch}',
+        'voice': 'tone',
+      });
+      await handler.init(reader.initTts, () async {
+        final next = await reader.ttsNext();
+        completed.add(int.parse(next) - 1);
+        return next;
+      }, reader.ttsPrev);
+      await http.runWithClient(() async {
+        final playing = audioHandler.play();
+        try {
+          await waitFor(
+              () => completed.length >= 2, 'MediaPlayer did not start');
+          await background(() => completed.length);
+          expect(completed, List.generate(completed.length, (i) => i));
+          expect(requests.length, greaterThan(7));
+          expect(requests.toSet().length, requests.length);
+          expect(requests.length, lessThanOrEqualTo(completed.length + 11));
+          await audioHandler.pause();
+          // A completion already delivered while pausing may finish its turn.
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          final count = completed.length;
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          expect(completed.length, count);
+          await audioHandler.play();
+          await waitFor(() => completed.length > count, 'MediaPlayer resume');
+        } finally {
+          await audioHandler.stop();
+          await playing;
+        }
+      },
+          () => MockClient((request) async {
+                final body = jsonDecode(request.body);
+                final id = int.parse(
+                    chat ? body['messages'].last['content'] : body['input']);
+                requests.add(id);
+                if (chat) {
+                  return http.Response(
+                      jsonEncode({
+                        'audio': {'data': base64Encode(mp3)}
+                      }),
+                      200,
+                      headers: {'content-type': 'application/json'});
+                }
+                return http.Response.bytes(mp3, 200,
+                    headers: {'content-type': 'audio/mpeg'});
+              }));
+      debugPrint('Android MediaPlayer background narration: PASS '
+          '($route, ${completed.length} completed clips, offline audio)');
+    }
+    ActiveReaderRegistry.detach(active);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }

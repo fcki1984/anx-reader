@@ -277,7 +277,18 @@ class ListIterator {
         }
         return results
     }
-    find(f) {
+    find(f, nearby = false) {
+        // Narration usually moves by one cached passage. Avoid recomputing
+        // every preceding CFI in a long chapter on each utterance.
+        if (nearby) {
+            for (const index of [this.#index + 1, this.#index, this.#index - 1]) {
+                const entry = this.#arr[index]
+                if (entry && f(entry)) {
+                    this.#index = index
+                    return this.#f(entry)
+                }
+            }
+        }
         const index = this.#arr.findIndex(x => f(x))
         if (index > -1) {
             this.#index = index
@@ -414,13 +425,13 @@ export class TTS {
         return details
     }
 
-    highlightCfi(cfi) {
+    highlightCfi(cfi, highlight = true) {
         if (!cfi) return null
         const entry = this.#list.find(range => {
             const candidate = this.#getCfi?.(range.cloneRange?.())
             return candidate === cfi
-        })
+        }, true)
         if (!entry) return null
-        return this.#resultFrom(entry, { highlight: true })
+        return this.#resultFrom(entry, { highlight })
     }
 }

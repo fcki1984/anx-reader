@@ -47,8 +47,9 @@ Future<void> initAudioService() async {
     config: const AudioServiceConfig(
       androidNotificationChannelId: 'com.anx.reader.tts.channel.audio',
       androidNotificationChannelName: 'ANX Reader TTS',
-      androidNotificationOngoing: true,
-      androidStopForegroundOnPause: true,
+      // Keep the media service eligible to resume from the lock screen
+      // after a transient focus loss. Stop/end still tears it down.
+      androidStopForegroundOnPause: false,
     ),
   );
 }

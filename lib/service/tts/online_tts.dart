@@ -140,13 +140,16 @@ class OnlineTts extends BaseTts {
   Future<AudioPlayer> _ensurePlayer() async {
     if (_player != null) return _player!;
 
-    _player = AudioPlayer();
+    // Narration consumes native completion events, never display-frame
+    // position updates (which stop when Android backgrounds the activity).
+    _player = AudioPlayer()..positionUpdater = null;
     if (AnxPlatform.isAndroid) {
       // The book's media session owns focus across utterances. A second
       // request for each clip can be denied while the screen is off, leaving
       // the player waiting for a completion event that will never arrive.
       await _player!.setAudioContext(AudioContext(
         android: const AudioContextAndroid(
+          stayAwake: true,
           contentType: AndroidContentType.speech,
           audioFocus: AndroidAudioFocus.none,
         ),
@@ -157,7 +160,8 @@ class OnlineTts extends BaseTts {
     await _player!.setVolume(volume);
 
     _playerCompleteSubscription = _player!.onPlayerComplete.listen((_) {
-      _playbackCompleter?.complete();
+      final pending = _playbackCompleter;
+      if (pending != null && !pending.isCompleted) pending.complete();
     });
 
     return _player!;
@@ -235,8 +239,11 @@ class OnlineTts extends BaseTts {
           continue;
         }
 
-        // Collect sentences from the reader
+        // Never act on an empty response from an earlier chapter after the
+        // player has advanced the cursor while this read was in flight.
+        final canAdvance = _buffer.isEmpty && _currentSegment == null;
         final sentences = await _collectSentences(neededCount);
+        if (_shouldStop) break;
 
         if (sentences.isEmpty) {
           if (_reachedEndOfBook) {
@@ -244,7 +251,7 @@ class OnlineTts extends BaseTts {
           }
           // When nothing is buffered or playing, try advancing once to skip
           // blank chapters or detect true end-of-book.
-          if (_buffer.isEmpty && _currentSegment == null) {
+          if (canAdvance && _buffer.isEmpty && _currentSegment == null) {
             final nextText = (await getNextTextFunction())?.toString() ?? '';
             if (nextText.trim().isEmpty) {
               _reachedEndOfBook = true;
@@ -466,6 +473,7 @@ class OnlineTts extends BaseTts {
           }
           if (_shouldStop) break;
           await audioPlayer.play(source);
+          if (!isPlaying && !_shouldStop) await audioPlayer.pause();
           await _playbackCompleter!.future;
         } catch (e) {
           if (backend is OpenAiTtsProvider) {
@@ -537,15 +545,21 @@ class OnlineTts extends BaseTts {
 
   // ============ Public API ============
   @override
-  Future<void> speak({String? content}) async {
+  Future<void> speak({String? content}) => _playFromCursor(locate: true);
+
+  Future<void> _playFromCursor({required bool locate}) async {
     _shouldStop = false;
     _reachedEndOfBook = false;
     updateTtsState(TtsStateEnum.playing);
 
-    // Sync to current location first
-    try {
-      await getHereFunction();
-    } catch (_) {}
+    // Skip controls already moved to a specific passage. Re-locating from
+    // the visible page here would replay its first sentence while hidden.
+    if (locate) {
+      try {
+        await getHereFunction();
+      } catch (_) {}
+    }
+    if (_shouldStop) return;
 
     // Start both loops
     unawaited(_startPrefetcher());
@@ -578,12 +592,24 @@ class OnlineTts extends BaseTts {
   @override
   Future<void> pause() async {
     updateTtsState(TtsStateEnum.paused);
-    await _player?.pause();
+    // Between clips the player still holds the completed source at offset
+    // zero. Pausing it here makes resume replay that source.
+    if (_playbackCompleter?.isCompleted == false &&
+        _player?.state == PlayerState.playing) {
+      await _player?.pause();
+    }
   }
 
   @override
   Future<void> resume() async {
-    if (_player?.state == PlayerState.paused) await _player?.resume();
+    // Focus may have been denied before either loop was started.
+    if (!_isPlayerRunning && !_isPrefetcherRunning) {
+      return speak();
+    }
+    if (_playbackCompleter?.isCompleted == false &&
+        _player?.state == PlayerState.paused) {
+      await _player?.resume();
+    }
     updateTtsState(TtsStateEnum.playing);
   }
 
@@ -591,14 +617,14 @@ class OnlineTts extends BaseTts {
   Future<void> prev() async {
     await stop();
     await getPrevTextFunction();
-    await speak();
+    await _playFromCursor(locate: false);
   }
 
   @override
   Future<void> next() async {
     await stop();
     await getNextTextFunction();
-    await speak();
+    await _playFromCursor(locate: false);
   }
 
   @override

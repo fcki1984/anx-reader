@@ -1,4 +1,8 @@
 ## 2.0.5
+- Enter now inserts a line in chats and thoughts. Use Shift + Enter or the send button to submit, or enable Send with Enter in AI settings.
+- Stabilize the reader menu as index progress loads. Keep background narration independent of on-screen highlighting and improve pause and resume between clips.
+- 会话和想法默认回车换行，Shift + 回车或点按钮发送。可在 AI 设置开启「回车发送」。
+- 修复语义索引进度加载时阅读菜单突然变宽。后台朗读不再逐句等待画面高亮，改善锁屏续播和段落间暂停恢复。
 - Edit formatted Markdown or source in chats and thoughts. Both modes send the same formatted message.
 - Use your current chat to organize notes, discuss images, compare sources, explore mind maps and flip flashcards. Four separate model settings have been retired.
 - Fixed book filters for notes and reading history. Search can include adjacent passages. Reading private thoughts requires your permission for that turn.

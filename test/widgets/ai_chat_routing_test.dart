@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'dart:convert';
 import 'package:anx_reader/service/ai/chat_image_target.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
@@ -137,6 +138,45 @@ void main() {
     expect(chat.sessionRoute, isNull);
     expect(find.text('Alpha · text'), findsOneWidget);
   });
+
+  for (final enterSends in [false, true]) {
+    testWidgets('chat edits multiline Markdown, enterSends=$enterSends',
+        (tester) async {
+      if (enterSends) Prefs().enterSendsMessage = true;
+      final chat = _RecordingChat();
+      await _showChat(tester, chat: chat);
+      final field = find.byType(TextField);
+      final input = tester.widget<TextField>(field);
+      expect(input.textInputAction,
+          enterSends ? TextInputAction.send : TextInputAction.newline);
+      await tester.enterText(field, '# 标题');
+      await tester.pump();
+      if (enterSends) {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      if (enterSends) {
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      }
+      await tester.pump();
+      expect(chat.messages, isEmpty);
+      expect(input.controller!.text, '# 标题\n');
+      await tester.enterText(field, '标题\n第二行');
+      await tester.pump();
+      if (!enterSends) {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      if (!enterSends) {
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      }
+      await tester.pump();
+      chat.finish.complete();
+      await tester.pumpAndSettle();
+      expect(chat.messages, ['# 标题\n第二行']);
+      expect(input.controller!.text, isEmpty);
+    });
+  }
 
   testWidgets('switching Markdown display sends the original message',
       (tester) async {

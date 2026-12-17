@@ -43,6 +43,7 @@ import 'package:anx_reader/service/book_player/epub_outline.dart';
 import 'package:anx_reader/providers/toc_search.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
+import 'package:anx_reader/service/tts/epub_narration.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/utils/coordinates_to_part.dart';
@@ -590,40 +591,46 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     webViewController.execute("clearSearch()");
   }
 
-  Future<String> initTts({String? fromCfi}) async {
+  late final _narration = AnxPlatform.isAndroid
+      ? EpubNarration(
+          collect: (count) => _collectFromView(count, true, 1),
+          highlight: _highlightInView,
+        )
+      : null;
+
+  Future<String> _ttsCall(String expression) async =>
+      _jsString(await webViewController.callAsyncJavaScript(
+        functionBody: 'return await $expression',
+      ));
+
+  Future<String> initTts({String? fromCfi}) {
     final here = fromCfi != null && fromCfi.isNotEmpty
         ? 'ttsFromCfi(${jsonEncode(fromCfi)})'
         : 'ttsHere()';
-    return _jsString(await webViewController.callAsyncJavaScript(
-      functionBody: 'return await $here',
-    ));
+    return _narration?.start(() => _ttsCall(here)) ?? _ttsCall(here);
   }
 
-  void ttsStop() => webViewController.execute("ttsStop()");
+  void ttsStop() {
+    _narration?.clear();
+    webViewController.execute("ttsStop()");
+  }
 
-  Future<String> ttsNext() async => _jsString(
-        await webViewController.callAsyncJavaScript(
-          functionBody: "return await ttsNext()",
-        ),
-      );
+  Future<String> ttsNext() =>
+      _narration?.step(1, () => _ttsCall('ttsNext(!document.hidden)')) ??
+      _ttsCall('ttsNext()');
 
-  Future<String> ttsPrev() async => _jsString(
-        await webViewController.callAsyncJavaScript(
-          functionBody: "return await ttsPrev()",
-        ),
-      );
+  Future<String> ttsPrev() =>
+      _narration?.step(-1, () => _ttsCall('ttsPrev()')) ?? _ttsCall('ttsPrev()');
 
-  Future<String> ttsPrevSection() async => _jsString(
-        await webViewController.callAsyncJavaScript(
-          functionBody: "return await ttsPrevSection()",
-        ),
-      );
+  Future<String> ttsPrevSection() {
+    _narration?.clear();
+    return _ttsCall('ttsPrevSection()');
+  }
 
-  Future<String> ttsNextSection() async => _jsString(
-        await webViewController.callAsyncJavaScript(
-          functionBody: "return await ttsNextSection()",
-        ),
-      );
+  Future<String> ttsNextSection() {
+    _narration?.clear();
+    return _ttsCall('ttsNextSection()');
+  }
 
   Future<String> ttsPrepare() async =>
       (await webViewController.evaluate("ttsPrepare()"))?.toString() ?? '';
@@ -664,6 +671,12 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     bool includeCurrent = false,
     int offset = 1,
   }) async {
+    return _narration?.peek(count, includeCurrent, offset) ??
+        await _collectFromView(count, includeCurrent, offset);
+  }
+
+  Future<List<TtsSentence>> _collectFromView(
+      int count, bool includeCurrent, int offset) async {
     final result = await webViewController.callAsyncJavaScript(
       functionBody:
           'return ttsCollectDetails($count, ${includeCurrent ? 'true' : 'false'}, $offset)',
@@ -675,8 +688,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       result.value?.toString() ?? '';
 
   Future<void> ttsHighlightByCfi(String cfi) async {
+    if (_narration?.currentCfi == cfi) return;
+    await _highlightInView(cfi, true);
+  }
+
+  Future<void> _highlightInView(String cfi, bool visible) async {
     await webViewController.callAsyncJavaScript(
-      functionBody: 'return ttsHighlightByCfi(${jsonEncode(cfi)})',
+      functionBody: 'return ttsHighlightByCfi(${jsonEncode(cfi)}, $visible)',
     );
   }
 
@@ -1377,6 +1395,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
 
   @override
   void dispose() {
+    _narration?.clear();
     _noteChanges.cancel();
     _outlineChanges?.cancel();
     _epubChanges?.cancel();

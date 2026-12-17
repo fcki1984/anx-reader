@@ -116,6 +116,16 @@ class _AISettingsState extends ConsumerState<AISettings> {
                   MaterialPageRoute<void>(
                       builder: (_) => const PersonalMemoryPage()))),
           SettingsTile.switchTile(
+            leading: const Icon(Icons.keyboard_return_outlined),
+            title: Text(l10n.enterSendsMessage),
+            description: Text(Prefs().enterSendsMessage
+                ? l10n.enterSendsMessageOn
+                : l10n.enterSendsMessageOff),
+            initialValue: Prefs().enterSendsMessage,
+            onToggle: (value) =>
+                setState(() => Prefs().enterSendsMessage = value),
+          ),
+          SettingsTile.switchTile(
             title: Text(l10n.aiTitleAuto),
             description: Text(l10n.aiTitleAutoHint),
             initialValue: Prefs().autoChatTitles,

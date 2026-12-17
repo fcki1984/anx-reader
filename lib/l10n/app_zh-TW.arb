@@ -1922,5 +1922,8 @@
   "notesCoveragePage": "已達本頁上限，可從第 {next} 條繼續。",
   "notesCoverageBudget": "已達長度上限，可從第 {next} 條繼續。",
   "notesCoverageClipped": "部分內容已截短。",
-  "notesCoverageDenied": "未授權檢索私人想法。"
+  "notesCoverageDenied": "未授權檢索私人想法。",
+  "enterSendsMessage": "按 Enter 傳送",
+  "enterSendsMessageOn": "AI 對話與寫想法時，Enter 傳送，Shift + Enter 換行。",
+  "enterSendsMessageOff": "AI 對話與寫想法時，Enter 換行，按 Shift + Enter 或點傳送按鈕傳送。"
 }

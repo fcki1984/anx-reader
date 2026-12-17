@@ -2033,5 +2033,8 @@
   "notesCoveragePage": "已到本页上限，可从第 {next} 条继续。",
   "notesCoverageBudget": "已到长度上限，可从第 {next} 条继续。",
   "notesCoverageClipped": "部分内容已截短。",
-  "notesCoverageDenied": "未授权检索私人想法。"
+  "notesCoverageDenied": "未授权检索私人想法。",
+  "enterSendsMessage": "回车发送",
+  "enterSendsMessageOn": "AI 会话和写想法中，回车发送，Shift + 回车换行。",
+  "enterSendsMessageOff": "AI 会话和写想法中，回车换行，按 Shift + 回车或点发送按钮发送。"
 }

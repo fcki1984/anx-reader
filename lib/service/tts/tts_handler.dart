@@ -23,6 +23,7 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   BaseTts get tts => _ttsFactory.current;
 
   bool _wasPlaying = false;
+  int _control = 0;
   Function? _getCurrentText;
   Function? _getNextText;
   Function? _getPrevText;
@@ -36,6 +37,9 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   Future<void> switchTtsType(String serviceId) async {
+    if (Prefs().ttsService != serviceId && _getCurrentText != null) {
+      await stop();
+    }
     await _ttsFactory.switchTtsType(serviceId);
     if (_getCurrentText != null &&
         _getNextText != null &&
@@ -84,8 +88,12 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   @override
   Future<void> play() async {
     if (_getCurrentText == null || tts.isPlaying) return;
+    final control = ++_control;
     final session = await AudioSession.instance;
-    if (!await session.setActive(true)) {
+    final active = await session.setActive(true);
+    // Media keys and transient focus restoration can race a user action.
+    if (control != _control) return;
+    if (!active) {
       await pauseForInterruption();
       return;
     }
@@ -140,6 +148,7 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   Future<void> pauseForInterruption() async {
+    ++_control;
     playbackState.add(playbackState.value.copyWith(
       controls: [MediaControl.play, MediaControl.stop],
       queueIndex: queue.value.isNotEmpty ? 0 : null,
@@ -152,6 +161,7 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   @override
   Future<void> stop() async {
+    ++_control;
     _wasPlaying = false;
     playbackState.add(playbackState.value.copyWith(
       controls: [],

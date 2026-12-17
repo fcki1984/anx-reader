@@ -104,7 +104,14 @@ class _ReaderIndexState extends State<ReaderIndex> {
         const Icon(Icons.manage_search_outlined),
         const SizedBox(width: 14),
         Flexible(child: Text(l.readerSemanticIndex)),
-        if (model != null && !loading) Text('  $percentage%'),
+        // PopupMenuButton rounds intrinsic width to 56 px steps. Reserve
+        // the complete counter before the asynchronous lookup returns.
+        const SizedBox(width: 8),
+        Stack(alignment: AlignmentDirectional.centerEnd, children: [
+          const ExcludeSemantics(
+              child: Opacity(opacity: 0, child: Text('100%'))),
+          if (model != null && !loading) Text('$percentage%'),
+        ]),
       ]);
     }
     return AlertDialog(

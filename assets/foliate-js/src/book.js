@@ -2014,9 +2014,9 @@ window.ttsCollectDetails = (count = 1, includeCurrent = false, offset = 1) => {
   return reader.view.tts.collectDetails(count, { includeCurrent, offset })
 }
 
-window.ttsHighlightByCfi = cfi => {
+window.ttsHighlightByCfi = (cfi, highlight = true) => {
   initTts()
-  return reader.view.tts.highlightCfi(cfi)
+  return reader.view.tts.highlightCfi(cfi, highlight)
 }
 
 const _ttsSectionSnapshot = () => {
@@ -2040,7 +2040,7 @@ const _ttsSameSection = (before, after) => {
   return before.doc === after.doc
 }
 
-window.ttsNextSection = async () => {
+window.ttsNextSection = async (highlight = true) => {
   const maxHops = _ttsMaxSectionHops()
   for (let hop = 0; hop < maxHops; hop++) {
     const before = _ttsSectionSnapshot()
@@ -2050,7 +2050,7 @@ window.ttsNextSection = async () => {
       return ''
     }
     initTts()
-    const result = reader.view.tts?.next(true)
+    const result = reader.view.tts?.next(highlight)
     if (result) return result
   }
   return ''
@@ -2072,10 +2072,10 @@ window.ttsPrevSection = async (last) => {
   return ''
 }
 
-window.ttsNext = async () => {
-  const result = reader.view.tts?.next(true)
+window.ttsNext = async (highlight = true) => {
+  const result = reader.view.tts?.next(highlight)
   if (result) return result
-  return await ttsNextSection()
+  return await ttsNextSection(highlight)
 }
 
 window.ttsPrev = async () => {
