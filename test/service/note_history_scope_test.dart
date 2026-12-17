@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,26 +7,38 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/dao/reading_time.dart';
+import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
+import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:anx_reader/service/ai/tools/notes_search_tool.dart';
 import 'package:anx_reader/service/ai/tools/reading_history_tool.dart';
 import 'package:anx_reader/service/ai/tools/repository/notes_repository.dart';
 import 'package:anx_reader/service/ai/tools/repository/reading_history_repository.dart';
+import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:langchain_core/chat_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _Ref extends Fake implements WidgetRef {}
+
+class _LocalRef extends Fake implements WidgetRef {
+  final container = ProviderContainer();
+  @override
+  T read<T>(ProviderListenable<T> provider) => container.read(provider);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -438,5 +451,149 @@ void main() {
     await tester.tap(find.text('允许本轮使用'));
     await tester.pumpAndSettle();
     expect(await approved, true);
+  });
+
+  testWidgets(
+      'a private note is available for one run only and resolves in place until edited',
+      (t) async {
+    final saved = await t.runAsync(() => post(a, '**river-level-secret**'));
+    final foreign = await t.runAsync(() => post(b, 'river-level-FOREIGN'));
+    await t.pumpWidget(MaterialApp(
+        navigatorKey: navigatorKey,
+        locale: const Locale('zh', 'CN'),
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        home: const Scaffold()));
+    await t.pumpAndSettle();
+    final savedOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    final server = (await t
+        .runAsync(() => HttpServer.bind(InternetAddress.loopbackIPv4, 0)))!;
+    final requests = <Map<String, dynamic>>[];
+    final r = _LocalRef();
+    addTearDown(() async {
+      r.container.dispose();
+      await server.close(force: true);
+      HttpOverrides.global = savedOverrides;
+    });
+    await t.runAsync(() async {
+      server.listen((req) async {
+        requests.add(jsonDecode(await utf8.decoder.bind(req).join()));
+        final output = requests.length == 1
+            ? {
+                'type': 'function_call',
+                'id': 'fc_1',
+                'call_id': 'call_1',
+                'name': 'notes_search',
+                'arguments': jsonEncode({
+                  'book_id': a,
+                  'kind': 'thoughts',
+                  'keyword': 'river-level'
+                })
+              }
+            : {
+                'type': 'message',
+                'role': 'assistant',
+                'content': [
+                  {'type': 'output_text', 'text': 'It is uncertain [1].'}
+                ]
+              };
+        req.response.write(jsonEncode({
+          'status': 'completed',
+          'output': [output]
+        }));
+        await req.response.close();
+      });
+    });
+    final provider = AiProvider(
+        id: 'fixture',
+        title: 'local',
+        url: 'http://127.0.0.1:${server.port}/v1/responses',
+        protocol: AiProtocol.responses,
+        model: 'text',
+        apiKeys: const [AiApiKey(id: 'local', key: 'test')]);
+    const consent = HintKey.aiDataSharingConsent;
+    final showHint = Prefs().shouldShowHint(consent);
+    final settings = Prefs().enabledAiToolIds;
+    addTearDown(() {
+      Prefs().enabledAiToolIds = settings;
+      Prefs().setShowHint(consent, showHint);
+    });
+    Prefs().setShowHint(consent, false);
+    Prefs().enabledAiToolIds = ['notes_search'];
+    final sources = ChatBookSources(a);
+    final question = ChatMessage.humanText('找找我写的笔记和想法');
+    String? answer;
+    Object? failure;
+    Future<String> ask(List<ChatMessage> turns) => aiGenerateStream(turns,
+            explicitProvider: provider,
+            ref: r,
+            useAgent: true,
+            sources: sources)
+        .last;
+    await t.runAsync(() async {
+      ask([question]).then((v) {
+        answer = v;
+      }, onError: (Object e) {
+        failure = e;
+      });
+    });
+    Future<void> wait(bool Function() check) async {
+      for (var i = 0; i < 150 && !check() && failure == null; i++) {
+        await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(failure, isNull);
+      expect(check(), isTrue, reason: 'HTTP calls: ${requests.length}');
+    }
+
+    await wait(() => find.text('允许本轮使用').evaluate().isNotEmpty);
+    await t.pumpAndSettle();
+    expect(requests, hasLength(1));
+    await t.tap(find.text('允许本轮使用'));
+    await t.pumpAndSettle();
+    await wait(() => answer != null);
+    expect(requests, hasLength(2));
+    expect(jsonEncode(requests.last), contains('river-level-secret'));
+    expect(jsonEncode(requests.last), isNot(contains('FOREIGN')));
+    final step = parseReasoningContent(answer!).toolSteps.single;
+    expect(step.output, isNot(contains('river-level-secret')));
+    expect(step.input, isNull);
+    expect(step.output, contains('returned'));
+    final evidence = BookEvidence.fromJson(sources.evidence!.toJson());
+    expect(evidence.citations.single.matchesNote(saved!), isTrue);
+    expect(evidence.citations.single.matchesNote(foreign!), isFalse);
+    final followup = await t.runAsync(() => ask([
+          question,
+          assistantMessageFromDisplayContent(answer!),
+          ChatMessage.humanText('Why?')
+        ]));
+    expect(followup, isNotNull);
+    expect(requests, hasLength(3));
+    expect(jsonEncode(requests.last), isNot(contains('river-level-secret')));
+    expect(jsonEncode(requests.last), contains('It is uncertain'));
+    Future<void> preview() async {
+      await t.runAsync(() async {
+        unawaited(BookEvidenceView.preview(
+            navigatorKey.currentState!.overlay!.context,
+            evidence.citations.single,
+            book: () async => Book.mock().copyWith(id: a)));
+      });
+      await wait(() => find.byType(BottomSheet).evaluate().isNotEmpty);
+      await t.pumpAndSettle();
+    }
+
+    await preview();
+    expect(find.text('river-level-secret', findRichText: true), findsOneWidget);
+    expect(find.text('水尺上挂着一根草。'), findsOneWidget);
+    navigatorKey.currentState!.pop();
+    await t.pumpAndSettle();
+    await t.runAsync(() async {
+      await bookNoteDao.save(saved..readerNote = 'changed');
+    });
+    await preview();
+    expect(find.text('这条笔记已更改或删除。'), findsOneWidget);
+    expect(requests, hasLength(3));
   });
 }

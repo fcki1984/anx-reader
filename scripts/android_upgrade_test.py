@@ -20,10 +20,11 @@ def start():
     time.sleep(4)
 
 
-def wait_screen(name, *expected):
+def wait_screen(name, *expected, retry_after_update=None):
     deadline = time.monotonic() + 55
     path = Path(f"android-upgrade-{name}.xml")
     nodes = {}
+    dismissed_update = False
     while time.monotonic() < deadline:
         time.sleep(1)
         # A failed dump must never reuse the previous screen.
@@ -40,8 +41,18 @@ def wait_screen(name, *expected):
             if node.get("package") == PACKAGE
             for label in (node.get("content-desc") or node.get("text") or "").splitlines()
         }
+        # Older releases can announce a newer version while their shelf
+        # remains visible to UIAutomator behind the modal.
+        if {"New version!", "Cancel", "Via GitHub"} <= nodes.keys():
+            tap(nodes["Cancel"])
+            dismissed_update = True
+            continue
         if all(label in nodes for label in expected):
             return nodes
+        # The modal may also have intercepted a tap after the prior dump.
+        if dismissed_update and retry_after_update in nodes:
+            tap(nodes[retry_after_update])
+            dismissed_update = False
     raise RuntimeError(f"{name} expected {expected}, found {list(nodes)}")
 
 
@@ -77,7 +88,8 @@ def upgrade_path(name, old, upgrades, previous="1.19.5"):
     start()
     tap(wait_screen(f"{name}-welcome", "Skip")["Skip"])
     tap(wait_screen(f"{name}-initial", "Switch to list view")["Switch to list view"])
-    wait_screen(f"{name}-saved", "Switch to cover view")
+    wait_screen(f"{name}-saved", "Switch to cover view",
+                retry_after_update="Switch to list view")
     # The bundled version in reading.16 omitted the preview suffix.
     for apk, version in upgrades:
         adb("shell", "am", "force-stop", PACKAGE)
