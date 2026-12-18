@@ -4,7 +4,7 @@
 
 | 阶段 | 重点 | 怎么验收 |
 | --- | --- | --- |
-| 2.0.7 待构建 | 后台朗读、漫画与 EPUB 续读、混合导入 | [逐项核对](reading-2.0.7-plan.md) |
+| 2.0.7 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.7-6dc4746) · 后台朗读、漫画与 EPUB 续读、混合导入 | [本版计划](reading-2.0.7-plan.md) · [发布复核和下载校验](reading-2.0-release.md#207-发布前复核) |
 | 2.0.6 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.6-0aac7c9) · 书内检索与联网子代理、漫画切白边、跨页拆分与双页阅读、六类可选同步和朗读暂停修复 | [本版计划](reading-2.0.6-plan.md) · [发布复核和下载校验](reading-2.0-release.md#206-发布前复核) |
 | 2.0.5 修订版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.5-0fac2ee) · 交互展示、检索追问、跨书出处及笔记覆盖范围 | [九项复核](reading-2.0-release.md) · [检索实测](reading-2.0.5-retrieval-review.md) |
 | 2.0.5 原版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.5-05adad3) · 精简模型场景、笔记权限与出处、Markdown 编辑和发送。已支持四种交互显示，通用交互工具尚未交付 | [取舍与验收](reading-2.0.5-proposal.md) · [书内检索](reading-2.0.5-search.md) · [缓存和技能](reading-2.0.5-cache.md) · [发布记录](reading-2.0-release.md) |

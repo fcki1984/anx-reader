@@ -1,6 +1,36 @@
 # Anx Reader 2.0 发布与验收
 
-当前正式版为 [2.0.6](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.6-0aac7c9)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+当前正式版为 [2.0.7](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.7-6dc4746)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+
+## 2.0.7 发布前复核
+
+[正式下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.7-6dc4746) · [第 81 次构建与 Android 模拟器](https://github.com/fcki1984/anx-reader/actions/runs/50303408061) · [应用提交](https://github.com/fcki1984/anx-reader/commit/6dc474629bfc9e3c6830dc7ec2dcf18e5be6f8fb) · 构建号 6832
+
+对照[本版计划](reading-2.0.7-plan.md)和 2.0.6 真机报告中的四个问题，按读者确认的范围逐项复核。
+
+| 问题 | 修复和验证 |
+| --- | --- |
+| B3 后台朗读无声，进度仍前进 | 2.0.6 四个 APK 均缺 5 个播放器图标，新四包均已保留。Android API 34 模拟器在回桌面和锁屏时的 6 次前台服务检查均通过。两个兼容接口在模拟启动失败时都没有请求音频，暂停期间进度不动，单击可恢复。系统播放器使用离线音频，`audio/speech` 和 `chat/completions` 分别完成 25 和 24 段。 |
+| A8 漫画偶发回到封面 | 已复现并修复同步期间旧进度覆盖新进度的问题。用两套已有数据模拟同步，远端记录为第 1 页或第 3 页时，两端最终都保留了本机刚翻到的第 6 页。原 CBZ 在多次切换模式后重开到 6/8 后半。模拟器核对了重开、双页、切白边和原文件完整性。缺少真机当时的同步时序，无法认定唯一原因。 |
+| A4 EPUB 重开显示 0% | 排版数据有效后更新百分比，即使定位没变也能刷新。原样书 6 组打开和恢复条件下均显示第三章 13.88%。Android WebView 另测了原文定位和翻页。 |
+| 混合导入后要点取消 | 组件测试模拟 EPUB 和 CBZ 同批导入，核对了全部成功后自动关闭及部分失败时保留结果。原机文件选择器可在下次导入新书时复核。 |
+
+本机 Flutter 全量 808 项和重点复测 97 项通过，Chromium 通过 5 组阅读测试。静态分析无错误，保留旧分析器插件和第三方 WebDAV 两条既有警告。Windows 74 项和 Android 模拟器 18 项测试通过，9 条签名升级路径通过，含从 2.0.6 覆盖升级。
+
+模拟器未启用声音输出。本轮未在日常设备操作或请求付费服务。按读者确认的顺序，发布后由机主在一加 Ace 5 的 Android 17 上试听，重点核对回桌面、锁屏 5 分钟、拔线、跨章和单击恢复。
+
+### 2.0.7 下载校验
+
+发布前核对提交、草稿附件的名称、字节数和 SHA-256。四个 APK 均为 `2.0.7+6832`，通过原证书 v2 签名校验。Windows x64 安装包沿用 AppId，便携版包含 PDFium、Flutter 和 ONNX，两个包均无 Authenticode 签名。发布后复核正式标签和最新版本，从公开链接重新下载全部附件，逐个比对构建文件。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| [Anx-Reader-android-2.0.7-arm64-v8a.apk](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.7-6dc4746/Anx-Reader-android-2.0.7-arm64-v8a.apk) | 43459955 | `7c1ef52e75bb939af787ede5fe7e72d903c05e8dcc82ed290cb708c70aa76ebe` |
+| [Anx-Reader-android-2.0.7-armeabi-v7a.apk](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.7-6dc4746/Anx-Reader-android-2.0.7-armeabi-v7a.apk) | 43101583 | `1fff963640eb25400de0fbca2f6de5e26e6361f1140e23e9d7379874eaf690ac` |
+| [Anx-Reader-android-2.0.7-universal.apk](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.7-6dc4746/Anx-Reader-android-2.0.7-universal.apk) | 99957671 | `13cb214481a3a57da064adf98743e086057d7a63a8b80ee72cdcffc7bc525f8f` |
+| [Anx-Reader-android-2.0.7-x86_64.apk](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.7-6dc4746/Anx-Reader-android-2.0.7-x86_64.apk) | 45246719 | `608d75ef2b50f9a3ac06eb32470f3bdd74c592a6991c190d39620268ff8fa207` |
+| [Anx-Reader-windows-2.0.7.exe](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.7-6dc4746/Anx-Reader-windows-2.0.7.exe) | 35358648 | `aba2b97e6ef8610fd3abe3e94129e7b707f44257f513b4ae2cb53568a2f93762` |
+| [Anx-Reader-windows-2.0.7.zip](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.7-6dc4746/Anx-Reader-windows-2.0.7.zip) | 45032791 | `13a3e2a06b257c69f6ea931042537773d6b6c88fa08fffc586293e28fe55de2c` |
 
 ## 2.0.6 发布前复核
 
