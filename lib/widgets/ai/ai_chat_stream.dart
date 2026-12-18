@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/service/ai/tools/visualization_tool.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/visualization_step_tile.dart';
 import 'package:anx_reader/widgets/markdown/message_input.dart';
@@ -1028,6 +1029,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       final settings =
           SessionTools(ref.read(aiChatProvider.notifier).ensureSessionId());
       await settings.setWeb(!settings.web);
+      if (mounted && settings.web && SearchAgent.web.provider == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(L10n.of(context).webAgentUnavailable)));
+      }
     }
     if (mounted) setState(() {});
   }

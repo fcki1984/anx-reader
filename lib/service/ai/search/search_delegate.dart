@@ -5,8 +5,7 @@ import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 
-/// Offline experiment. No production chat, provider or additional network
-/// permission is registered. The parent chooses one scope and one lookup.
+/// Each lookup is bound to one search backend and one parent conversation.
 typedef SearchScope = ({
   String chat,
   AiRoute route,
@@ -25,7 +24,10 @@ class _Trail {
   final SearchScope scope;
   List<String> clues;
   Timer? expiry;
+  void Function()? abort;
   void clear() {
+    abort?.call();
+    abort = null;
     expiry?.cancel();
     clues = [];
   }
@@ -35,15 +37,25 @@ class _Trail {
 /// citation numbers. All source IDs are issued by the current turn's tools.
 class SearchDelegate {
   SearchDelegate(
-      {this.ttl = const Duration(minutes: 15),
+      {required this.selectedRoute,
+      this.ttl = const Duration(minutes: 15),
       this.timeout = const Duration(seconds: 45)});
+
+  final AiRoute? Function({required bool web}) selectedRoute;
   final Duration ttl;
   final Duration timeout;
   final _trails = <_Slot, _Trail>{};
 
-  void forget(String chat) {
+  void forget(String chat, {bool? network}) {
     for (final web in [true, false]) {
+      if (network != null && network != web) continue;
       _trails.remove((chat, web))?.clear();
+    }
+  }
+
+  void clearKind({required bool web}) {
+    for (final slot in _trails.keys.where((s) => s.$2 == web).toList()) {
+      _trails.remove(slot)?.clear();
     }
   }
 
@@ -61,12 +73,14 @@ class SearchDelegate {
     required bool Function() current,
     required Lookup lookup,
     required Decide decide,
+    void Function()? cancel,
   }) async {
     final web = scope.bookKey == null;
     final slot = (scope.chat, web);
     final old = _trails.remove(slot);
     final trail = _Trail(scope, old?.scope == scope ? old!.clues : []);
     old?.clear();
+    trail.abort = cancel;
     _trails[slot] = trail;
     void discard() {
       if (_trails[slot] == trail) _trails.remove(slot);
@@ -77,6 +91,7 @@ class SearchDelegate {
       final tools = SessionTools(scope.chat);
       if (_trails[slot] != trail ||
           !current() ||
+          selectedRoute(web: web) != scope.route ||
           tools.allOff ||
           (web ? !tools.web : !tools.enabled.contains('book_content_search'))) {
         throw StateError('Search no longer authorized');
@@ -158,6 +173,7 @@ class SearchDelegate {
     try {
       final result = await search().timeout(timeout);
       check();
+      trail.abort = null;
       trail.expiry = Timer(ttl, discard);
       return result;
     } catch (_) {

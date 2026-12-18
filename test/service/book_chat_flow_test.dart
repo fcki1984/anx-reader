@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'dart:async';
 import 'package:anx_reader/service/ai/personal_memory.dart';
 import 'package:anx_reader/providers/ai_history.dart';
@@ -62,6 +63,7 @@ void main() {
     }
     await File(book.fileFullPath).writeAsBytes(ZipEncoder().encode(archive));
     book.id = await bookDao.save(book);
+    final children = <Map>[];
     final requests = <Map<String, dynamic>>[];
     final deleting = Completer<void>();
     final replyLate = Completer<void>();
@@ -70,6 +72,23 @@ void main() {
     server.listen((request) async {
       final body = jsonDecode(await utf8.decoder.bind(request).join())
           as Map<String, dynamic>;
+      if (body['model'] == 'child') {
+        children.add(body);
+        request.response.write(jsonEncode({
+          'status': 'completed',
+          'output': [
+            {
+              'type': 'message',
+              'role': 'assistant',
+              'content': [
+                {'type': 'output_text', 'text': '{"select":[1]}'}
+              ]
+            }
+          ]
+        }));
+        await request.response.close();
+        return;
+      }
       requests.add(body);
       if (requests.length == 5) {
         reached.complete();
@@ -85,7 +104,7 @@ void main() {
               'id': 'fc_1',
               'call_id': 'call_1',
               'name': 'book_content_search',
-              'arguments': jsonEncode({'bookId': book.id, 'keyword': 'Lin'})
+              'arguments': jsonEncode({'keyword': 'Lin'})
             }
           : {
               'type': 'message',
@@ -109,11 +128,18 @@ void main() {
         url: 'http://127.0.0.1:${server.port}/v1/responses',
         protocol: AiProtocol.responses,
         model: 'text',
+        models: ['child'],
         apiKeys: const [AiApiKey(id: 'local', key: 'fake')]);
     Prefs().saveAiProviders([service]);
     Prefs().selectedAiService = service.id;
+    await SearchAgent.book
+        .select(AiRoute(providerId: service.id, model: 'child'));
+    addTearDown(SearchAgent.delegates.dispose);
     Prefs().enabledAiToolIds = ['book_content_search'];
     Prefs().autoChatTitles = false;
+    const preference =
+        PersonalMemory('9001', 'memory-only-parent', ['Lin'], true, 'book');
+    await preference.save();
     final first = _LocalRef();
     addTearDown(first.container.dispose);
     final route = AiRoute(providerId: service.id, model: service.model);
@@ -127,6 +153,13 @@ void main() {
             bookTitle: book.title)
         .drain<void>();
     expect(requests, hasLength(2));
+    expect(requests.first.toString(), contains(preference.text));
+    expect(children.single.toString(), isNot(contains(preference.text)));
+    expect(PersonalMemory.all().single.text, preference.text);
+    await preference.forget();
+    expect(children.single['tools'], isNull);
+    expect(jsonEncode(children), contains('Lin died in the village'));
+    expect(jsonEncode(children), isNot(contains('Does Lin die?')));
     expect(requests.first['instructions'], contains('bookId ${book.id}'));
     expect(
         requests.last['input'].toString(), contains('Lin died in the village'));

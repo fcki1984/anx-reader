@@ -1,3 +1,5 @@
+import '../search/search_settings.dart';
+import '../session_tools.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/current_reading.dart';
@@ -38,9 +40,11 @@ class AiToolContext {
       {required this.ref,
       this.sources,
       this.readerQuery,
+      this.isCurrent,
       this.discussion = false,
       this.sessionId});
   final String? sessionId;
+  final bool Function()? isCurrent;
   final String? readerQuery;
   final bool discussion;
   final ChatBookSources? sources;
@@ -192,6 +196,10 @@ class AiToolRegistry {
     final selected = _definitions
         .where((def) => enabled.contains(def.id))
         .where((def) => switch (def.id) {
+              'book_content_search' => context.discussion ||
+                  (context.sessionId != null &&
+                      context.sources != null &&
+                      SearchAgent.book.provider != null),
               VisualizationTool.id => !context.discussion,
               'manage_chats' =>
                 !context.discussion && context.sessionId != null,
@@ -214,7 +222,12 @@ class AiToolRegistry {
         .map((def) => def.build(context));
     return [
       ...selected,
-      if (allowWeb && TavilySettings.load().available)
+      if (allowWeb &&
+          !context.discussion &&
+          context.sessionId != null &&
+          !SessionTools(context.sessionId).allOff &&
+          SessionTools(context.sessionId).web &&
+          SearchAgent.web.provider != null)
         tavilySearchDefinition.build(context),
     ];
   }

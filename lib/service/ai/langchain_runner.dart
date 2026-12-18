@@ -360,9 +360,13 @@ class CancelableLangchainRunner {
               consecutiveToolErrors += 1;
               toolStep.status = ToolStepStatus.failed;
               toolStep.error = message;
-              final recoveryObservation =
-                  'Tool ${agentAction.tool} failed with error: $message. '
-                  'Either correct the input, use another available tool, or answer with the context already available.';
+              final recoveryObservation = switch (agentAction.tool) {
+                'web_search' ||
+                'book_content_search' =>
+                  'Search failed. Answer from available evidence and state the gap. Do not retry or switch tools.',
+                _ => 'Tool ${agentAction.tool} failed with error: $message. '
+                    'Either correct the input, use another available tool, or answer with the context already available.'
+              };
               toolStep.observation = recoveryObservation;
               emit();
               steps.add(

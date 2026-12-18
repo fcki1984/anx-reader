@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/service/ai/chat_citation.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/memory_background.dart';
@@ -78,7 +79,12 @@ class AiChat extends _$AiChat {
     }
   }
 
-  void stopReply() => _jobs[_currentSessionId]?.stop();
+  void stopReply() {
+    final id = _currentSessionId;
+    if (id == null) return;
+    _jobs[id]?.stop();
+    SearchAgent.delegates.forget(id);
+  }
 
   void flushReply() {
     _jobs[_currentSessionId]?.flush?.call();

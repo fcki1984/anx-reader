@@ -203,6 +203,28 @@ void main() {
     }
   });
 
+  test('a delegated lookup needs no magic words and respects an offline turn',
+      () async {
+    final web = _tool('web_search');
+    for (final q in [
+      '她后来还出版了新书吗？',
+      '不用解释，查下作者今年的作品',
+      'When was the last edition published?'
+    ]) {
+      expect(await selectTurnTools([web], q, offerWeb: true), [web], reason: q);
+    }
+    for (final q in [
+      '不要联网，解释一下',
+      '请只用本书',
+      '請勿聯網',
+      'Please do not go online',
+      '> quoted request'
+    ]) {
+      expect(await selectTurnTools([web], q, offerWeb: true), isEmpty,
+          reason: q);
+    }
+  });
+
   test(
       'web intent requires a grant and respects restrictions anywhere in the turn',
       () async {

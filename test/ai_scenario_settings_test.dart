@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -53,6 +54,44 @@ void main() {
   }
 
   Finder tile(AiScenario scenario) => find.byKey(ValueKey(scenario));
+
+  testWidgets('search agents pick models separately and never inherit chat',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(380, 840));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(const ProviderScope(
+      child: MaterialApp(
+          locale: Locale('en'),
+          supportedLocales: L10n.supportedLocales,
+          localizationsDelegates: L10n.localizationsDelegates,
+          home: Scaffold(body: AISettings())),
+    ));
+    await tester.pumpAndSettle();
+    final book = find.byKey(const ValueKey('search-agent-book'));
+    final web = find.byKey(const ValueKey('search-agent-web'));
+    await tester.scrollUntilVisible(book, 350,
+        scrollable: find.byType(Scrollable).first);
+    expect(SearchAgent.book.provider, isNull);
+    expect(SearchAgent.web.provider, isNull);
+    await tap(tester, book);
+    await tap(tester, find.text('First · other'));
+    expect(SearchAgent.book.provider!.protocol, AiProtocol.responses);
+    expect(SearchAgent.web.provider, isNull);
+    await tap(tester, web);
+    await tap(tester, find.text('First · images'));
+    expect(SearchAgent.web.provider!.protocol, AiProtocol.claude);
+    expect(SearchAgent.book.provider!.model, 'other');
+    expect(getAiRoute(AiScenario.chat), isNull);
+    final backup = await Prefs().buildPrefsBackupMap();
+    expect(backup.keys.where((k) => k.contains('searchAgent')), isEmpty);
+    await tap(tester, book);
+    await tap(
+        tester,
+        find.descendant(
+            of: find.byType(AlertDialog), matching: find.text('Off')));
+    expect(SearchAgent.book.route, isNull);
+    expect(SearchAgent.web.provider!.model, 'images');
+  });
 
   testWidgets('six active scenes stay in their three groups after upgrade',
       (tester) async {

@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 
+import '../search/delegated_search_tool.dart';
+import '../search/search_settings.dart';
 import 'ai_tool_registry.dart';
 import 'base_tool.dart';
 
@@ -59,10 +61,16 @@ class TavilySettings {
 
   bool get available => enabled && endpoint != null && validKey;
 
-  Future<bool> save() => Prefs().prefs.setString(
-        _key,
-        jsonEncode({'enabled': enabled, 'url': url, 'apiKey': apiKey}),
-      );
+  Future<bool> save() {
+    final old = load();
+    if (enabled != old.enabled || url != old.url || apiKey != old.apiKey) {
+      SearchAgent.delegates.clearKind(web: true);
+    }
+    return Prefs().prefs.setString(
+          _key,
+          jsonEncode({'enabled': enabled, 'url': url, 'apiKey': apiKey}),
+        );
+  }
 }
 
 Uri? webUri(Object? raw) {
@@ -110,6 +118,8 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
       'sources with [page title](url) links. Reserve [1], [2] for book evidence.';
   static const _maxResults = 5;
   final TavilySettings _config;
+  HttpClient? _active;
+  void cancel() => _active?.close(force: true);
 
   @override
   JsonMap parseInput(JsonMap json) => json;
@@ -137,13 +147,14 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
       throw const FormatException('Use short, public search terms.');
     }
 
-    final client = HttpClient();
+    final client = _active = HttpClient();
     try {
       final pages = await _search(client, text.trim())
           .timeout(const Duration(seconds: 15));
       if (!_hasPermission) throw StateError('Web search is unavailable.');
       return {'source': 'web', 'results': pages};
     } finally {
+      if (_active == client) _active = null;
       client.close(force: true);
     }
   }
@@ -214,5 +225,5 @@ final tavilySearchDefinition = AiToolDefinition(
   displayNameBuilder: (l) => l.tavilyTitle,
   descriptionBuilder: (l) => l.tavilyDescription,
   agentDescription: TavilySearchTool.instructions,
-  build: (_) => TavilySearchTool().tool,
+  build: (context) => DelegatedSearchTool(context, SearchAgent.web).tool,
 );

@@ -1,3 +1,4 @@
+import 'search/search_settings.dart';
 import 'ai_routing.dart';
 import 'package:crypto/crypto.dart';
 import 'package:uuid/uuid.dart';
@@ -30,8 +31,10 @@ class LangchainAiRegistry {
       {this.sources,
       this.sessionId,
       this.readerQuery,
+      this.isCurrent,
       this.discussion = false});
   final String? readerQuery;
+  final bool Function()? isCurrent;
   final String? sessionId;
   final bool discussion;
   final ChatBookSources? sources;
@@ -182,6 +185,7 @@ class LangchainAiRegistry {
       }
       final toolContext = AiToolContext(
           ref: ref!,
+          isCurrent: isCurrent,
           sources: sources,
           readerQuery: readerQuery,
           discussion: discussion,
@@ -281,11 +285,16 @@ class LangchainAiRegistry {
           ToolSearch.asksForContents(readerQuery ?? ''))
         'Use current_book_toc for chapter titles, count and order. Search hits are not a table of contents.'
       else if (sources?.bookId != null &&
-          enabled.contains('book_content_search'))
-        'For book facts, even brief or follow-up questions, FIRST call book_content_search. '
-            'Resolve pronouns from history. Search in the language of the text. Keep names and negation. '
-            'For exact names or quotes use keyword with includeContext. Otherwise use auto. Check any exception separately. '
-            'If inconclusive retry the original wording or another phrase. Contents are navigation only. Never cite a chapter number or previous turn as a source.',
+          enabled.contains('book_content_search') &&
+          SearchAgent.book.provider != null)
+        'If the supplied evidence is insufficient, delegate verification to book_content_search. '
+            'Resolve pronouns from history and keep exact names and negation. '
+            'Never cite chapter numbers or previous turns as sources.',
+      if (SessionTools(sessionId).web &&
+          !SessionTools(sessionId).allOff &&
+          SearchAgent.web.provider != null &&
+          !ToolSearch.forbidsWeb(readerQuery ?? ''))
+        'Delegate to web_search when external information would help. Use public search terms only. Respect requests to stay offline.',
       if (sources?.bookId != null && enabled.contains('notes_search'))
         'Verify the reader’s own thoughts with notes_search kind=thoughts. Never infer them from the book. Respect denial.',
       if (book != null &&

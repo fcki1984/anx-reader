@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:core';
 
+import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/enums/ai_prompts.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/enums/bgimg_alignment.dart';
@@ -1082,7 +1083,11 @@ class Prefs extends ChangeNotifier {
         return p.toJson();
       }
     }).toList();
-    prefs.setString('aiProviders', jsonEncode(jsonList));
+    final next = jsonEncode(jsonList);
+    // An endpoint can change without changing its provider ID. Never reuse
+    // queries with a newly configured service.
+    if (prefs.get('aiProviders') != next) SearchAgent.delegates.dispose();
+    prefs.setString('aiProviders', next);
     notifyListeners();
   }
 
@@ -1133,6 +1138,9 @@ class Prefs extends ChangeNotifier {
   }
 
   set enabledAiToolIds(List<String> ids) {
+    if (!ids.contains('book_content_search')) {
+      SearchAgent.delegates.clearKind(web: false);
+    }
     final old = prefs.getStringList(_enabledAiToolsKey);
     prefs.setStringList(
       _enabledAiToolsKey,

@@ -111,6 +111,14 @@ class ToolSearch {
     r'不要|无需|不必|不用|禁止|别帮|别再|不(?:要|许)?(?:联网|上网|记录|记住)|别(?:联网|上网|记住|修改|删除)|只用本书|'
     r"\b(?:do not|don't|never|without|offline|no web|no internet)\b",
   );
+  static final _noWeb = RegExp(
+    r'(?:不(?:要|必|用|許|许)|无需|無需|禁止|别|別|勿).{0,8}(?:[联聯上][网網]|[网網][页頁路]|外部|搜索|搜尋|查[资資]料)|'
+    r"\b(?:(?:do not|don't|never|without).{0,32}(?:web|internet|online|search|browse)|offline|no web|no internet)\b",
+  );
+  static bool forbidsWeb(String query) =>
+      _noWeb.hasMatch(query.toLowerCase()) ||
+      _localOnly.hasMatch(query.toLowerCase());
+
   static final _chapterTitles = RegExp(
       r'[章回卷篇节節](?:的?(?:叫什[么麼]|[标標][题題]|名)|有哪[些几幾])|共[几幾]章|'
       r'\b(?:chapter titles?|(?:title|name) of (?:the )?chapter|chapter \d+.{0,12}(?:called|title[d]?)|how many chapters)\b',

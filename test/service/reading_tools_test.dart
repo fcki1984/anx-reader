@@ -1,3 +1,6 @@
+import 'package:anx_reader/service/ai/search/search_settings.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/ai/langchain_registry.dart';
@@ -23,12 +26,26 @@ void main() {
         .contentAsString;
     const search = 'book_content_search';
     expect(system(null), isNot(contains(search)));
+    expect(system(1), isNot(contains(search)));
+    Prefs().saveAiProviders([
+      const AiProvider(
+          id: 'one',
+          title: 'Fixture',
+          protocol: AiProtocol.responses,
+          model: 'child',
+          url: 'https://example.invalid',
+          apiKeys: [AiApiKey(id: 'local', key: 'fake')])
+    ]);
+    await SearchAgent.book
+        .select(const AiRoute(providerId: 'one', model: 'child'));
     expect(system(1), contains(search));
     const titles = 'current_book_toc';
     const titleQuestion = '这本书第二章叫什么？';
     expect(system(1, titleQuestion), contains(titles));
-    expect(system(1, titleQuestion), isNot(contains('FIRST call $search')));
-    expect(system(1, '第二章为什么要改渡船规定？'), contains('FIRST call $search'));
+    expect(system(1, titleQuestion),
+        isNot(contains('delegate verification to $search')));
+    expect(system(1, '第二章为什么要改渡船规定？'),
+        contains('delegate verification to $search'));
     expect(system(1, '例外呢？'), isNot(contains(titles)));
     await SessionTools('one').setEnabled(titles, false);
     expect(system(1, titleQuestion), isNot(contains(titles)));

@@ -1,5 +1,12 @@
+import 'package:anx_reader/service/ai/search/search_settings.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
+import 'dart:async';
 import 'dart:convert';
+import 'package:anx_reader/service/ai/index.dart';
+import 'package:anx_reader/service/ai/search/delegated_search_tool.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:langchain_core/chat_models.dart';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -29,7 +36,7 @@ void main() {
 
   test('only local opt-in registers web search, even with no other tools',
       () async {
-    final context = AiToolContext(ref: _Ref());
+    final context = AiToolContext(ref: _Ref(), sessionId: 'web');
     expect(
         AiToolRegistry.defaultEnabledToolIds(), isNot(contains('web_search')));
     expect(AiToolRegistry.buildTools(context, ['web_search']), isEmpty);
@@ -39,8 +46,32 @@ void main() {
             apiKey: 'local-key')
         .save();
     expect(AiToolRegistry.buildTools(context, []), isEmpty);
+    await SessionTools('web').setWeb(true);
+    expect(AiToolRegistry.buildTools(context, [], allowWeb: true), isEmpty);
+    Prefs().saveAiProviders([
+      const AiProvider(
+          id: 'main',
+          title: 'Main',
+          model: 'main',
+          models: ['child'],
+          url: 'https://example.invalid',
+          protocol: AiProtocol.responses,
+          apiKeys: [AiApiKey(id: 'test', key: 'dummy')])
+    ]);
+    await SearchAgent.web
+        .select(const AiRoute(providerId: 'main', model: 'child'));
     expect(AiToolRegistry.buildTools(context, [], allowWeb: true).single.name,
         'web_search');
+    await SessionTools('web').setAllOff(true);
+    expect(AiToolRegistry.buildTools(context, [], allowWeb: true), isEmpty);
+    await SessionTools('web').setAllOff(false);
+    await SessionTools('web').setWeb(false);
+    expect(AiToolRegistry.buildTools(context, [], allowWeb: true), isEmpty);
+    expect(SearchAgent.web.provider!.model, 'child');
+    await SessionTools('web').setWeb(true);
+    await SearchAgent.web
+        .select(const AiRoute(providerId: 'main', model: 'removed'));
+    expect(AiToolRegistry.buildTools(context, [], allowWeb: true), isEmpty);
     final backup = await Prefs().buildPrefsBackupMap();
     expect(backup.containsKey('localTavily'), isFalse);
     await Prefs().applyPrefsBackupMap({
@@ -162,6 +193,7 @@ void main() {
     addTearDown(() => server.close(force: true));
     final host = 'http://127.0.0.1:${server.port}';
     final chat = <Map>[];
+    final child = <Map>[];
     final search = <Map>[];
     server.listen((request) async {
       final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
@@ -175,8 +207,27 @@ void main() {
               'title': 'Fable',
               'url': 'https://example.net/fable',
               'content': 'A fable'
+            },
+            {
+              'title': 'Noise',
+              'url': 'https://example.net/noise',
+              'content': 'not-for-parent'
             }
           ],
+        }));
+      } else if (body['model'] == 'child') {
+        child.add(body);
+        response.write(jsonEncode({
+          'status': 'completed',
+          'output': [
+            {
+              'type': 'message',
+              'role': 'assistant',
+              'content': [
+                {'type': 'output_text', 'text': '{"select":[1]}'}
+              ]
+            }
+          ]
         }));
       } else {
         chat.add(body);
@@ -212,6 +263,18 @@ void main() {
             enabled: true, url: '$host/private-service', apiKey: 'search-key')
         .save();
     await SessionTools('web').setWeb(true);
+    Prefs().saveAiProviders([
+      AiProvider(
+          id: 'fixture',
+          title: 'Fixture',
+          model: 'child',
+          url: '$host/v1/responses',
+          protocol: AiProtocol.responses,
+          apiKeys: const [AiApiKey(id: 'test', key: 'dummy')])
+    ]);
+    await SearchAgent.web
+        .select(const AiRoute(providerId: 'fixture', model: 'child'));
+    addTearDown(SearchAgent.delegates.dispose);
     final pipeline =
         LangchainAiRegistry(_Ref(), sessionId: 'web').resolveByProtocol(
             AiProtocol.responses,
@@ -233,6 +296,10 @@ void main() {
         )
         .last;
     expect(chat, hasLength(2));
+    expect(child.single['tools'], isNull);
+    expect(jsonEncode(child), contains('not-for-parent'));
+    expect(jsonEncode(child), isNot(contains('My private note')));
+    expect(jsonEncode(chat), isNot(contains('not-for-parent')));
     expect((chat.first['tools'] as List).single['name'], 'web_search');
     expect(jsonEncode(chat), isNot(contains('search-key')));
     expect(jsonEncode(chat), isNot(contains('private-service')));
@@ -242,6 +309,166 @@ void main() {
     expect(step.name, 'web_search');
     expect(step.status, 'success');
     expect(jsonDecode(step.output!)['data']['source'], 'web');
+  });
+
+  test(
+      'delegates on an implicit question without exposing parent state or tools',
+      () async {
+    final old = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = old);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final host = 'http://127.0.0.1:${server.port}';
+    final provider = AiProvider(
+        id: 'local',
+        title: 'Fixture',
+        protocol: AiProtocol.responses,
+        model: 'parent',
+        models: ['child'],
+        url: '$host/v1/responses',
+        apiKeys: const [AiApiKey(id: '1', key: 'test')]);
+    Prefs()
+      ..saveAiProviders([provider])
+      ..aiCustomSystemPrompt = 'role-parent-only'
+      ..enabledAiToolIds = [
+        'personal_memory',
+        'notes_search',
+        'companion_catalog',
+        'manage_chats',
+        'book_content_search'
+      ];
+    await TavilySettings(enabled: true, url: host).save();
+    const route = AiRoute(providerId: 'local', model: 'child');
+    await SearchAgent.web.select(route);
+    await SearchAgent.book.select(route);
+    addTearDown(SearchAgent.delegates.dispose);
+    final settings = SessionTools('main');
+    await settings.setWeb(true);
+    final parents = <Map>[];
+    final children = <Map>[];
+    final queries = <String>[];
+    final received = Completer<void>();
+    final proceed = Completer<void>();
+    server.listen((request) async {
+      final data = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      final response = request.response;
+      response.headers.contentType = ContentType.json;
+      if (request.uri.path == '/search') {
+        queries.add(data['query']);
+        response.write(jsonEncode({
+          'results': [
+            {
+              'title': 'News',
+              'url': 'https://example.net/${queries.length}',
+              'content': queries.length == 1
+                  ? 'discarded material'
+                  : 'confirmed evidence'
+            }
+          ]
+        }));
+      } else {
+        Map answer(String text) => {
+              'type': 'message',
+              'role': 'assistant',
+              'content': [
+                {'type': 'output_text', 'text': text}
+              ]
+            };
+        late Map output;
+        if (data['model'] == 'child') {
+          children.add(data);
+          if (children.length == 4) {
+            received.complete();
+            await proceed.future;
+          }
+          output = answer(switch (children.length) {
+            1 => '{"query":"writer interview"}',
+            2 => '{"select":[2]}',
+            3 => '{"tool":"personal_memory","action":"add"}',
+            _ => '{"query":"after cancel"}',
+          });
+        } else {
+          parents.add(data);
+          output = parents.length == 1
+              ? {
+                  'type': 'function_call',
+                  'id': 'fc_1',
+                  'call_id': 'call_1',
+                  'name': 'web_search',
+                  'arguments': jsonEncode({'query': 'writer news'}),
+                }
+              : answer('done');
+        }
+        response.write(jsonEncode({
+          'status': 'completed',
+          'output': [output]
+        }));
+      }
+      await response.close();
+    });
+    var prepared = 0;
+    Future<void> ask(String question) async {
+      await aiGenerateStream([ChatMessage.humanText(question)],
+          ref: _Ref(),
+          sessionId: 'main',
+          explicitProvider: provider,
+          useAgent: true, prepareChat: (_, __) async {
+        prepared++;
+        return [
+          ChatMessage.system('compaction-parent-only'),
+          ChatMessage.humanText('prior-question-parent-only'),
+          ChatMessage.ai('prior-answer-parent-only'),
+          ChatMessage.humanText(question)
+        ];
+      }).drain<void>();
+    }
+
+    await ask('这位作者今年接受过访谈吗？');
+    expect(prepared, 1);
+    expect(parents, hasLength(2));
+    expect(parents.first.toString(), contains('compaction-parent-only'));
+    expect(parents.first.toString(), contains('role-parent-only'));
+    expect(parents.last.toString(), contains('confirmed evidence'));
+    expect(parents.last.toString(), isNot(contains('discarded material')));
+    expect((parents.first['tools'] as List).map((t) => t['name']),
+        contains('web_search'));
+    expect(queries, ['writer news', 'writer interview']);
+    expect(children, hasLength(2));
+    for (final child in children) {
+      expect(child['tools'], isNull);
+      expect(child['prompt_cache_key'], isNull);
+      expect(child['store'], isFalse);
+      expect(child.toString(), isNot(contains('parent-only')));
+      expect(child.toString(), isNot(contains('访谈吗')));
+      expect(child.toString(), isNot(contains('https://example.net')));
+      expect((child['input'] as List).where((m) => m['role'] == 'user'),
+          hasLength(1));
+    }
+    await ask('只用本书，不要联网');
+    expect((parents.last['tools'] as List? ?? []).map((t) => t['name']),
+        isNot(contains('web_search')));
+    final context = AiToolContext(
+        ref: _Ref(), sessionId: 'main', sources: ChatBookSources(33));
+    final book = DelegatedSearchTool(context, SearchAgent.book);
+    await expectLater(
+        book.run({'keyword': 'fiction', 'bookId': 12}), throwsFormatException);
+    final web = DelegatedSearchTool(context, SearchAgent.web);
+    await expectLater(web.run({'query': 'News', 'task': 'private text'}),
+        throwsFormatException);
+    await expectLater(web.run({'query': 'next'}), throwsFormatException);
+    expect(children, hasLength(3));
+    expect(jsonEncode(children.last), contains('writer interview'));
+    expect(parents, hasLength(3));
+    final late = web.run({'query': 'stop'});
+    final rejected = expectLater(late, throwsA(anything));
+    await received.future.timeout(const Duration(seconds: 5));
+    await settings.setWeb(false);
+    proceed.complete();
+    await rejected;
+    expect(queries, ['writer news', 'writer interview', 'next', 'stop']);
+    expect(children, hasLength(4));
+    expect(parents, hasLength(3));
   });
 
   testWidgets('service changes clear the saved key, settings require opt-in',

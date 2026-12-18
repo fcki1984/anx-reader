@@ -6,6 +6,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/service/ai/search/search_delegate.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/book_content_search_tool.dart';
 import 'package:anx_reader/service/ai/tools/input/book_content_search_input.dart';
@@ -20,7 +21,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../fixtures/embedding_bench/sample_book.dart';
-import '../fixtures/search_delegate/search_delegate.dart';
 
 class _Library extends BooksRepository {
   _Library(this.book);
@@ -69,12 +69,79 @@ Future<List<Evidence>> run(
 
 void main() {
   late SearchDelegate agent;
+  final choices = <bool, AiRoute>{};
+  AiRoute? selectedRoute({required bool web}) => choices[web];
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
     Prefs().enabledAiToolIds = ['book_content_search'];
-    agent = SearchDelegate();
+    choices
+      ..clear()
+      ..[false] = route
+      ..[true] = route;
+    agent = SearchDelegate(selectedRoute: selectedRoute);
     addTearDown(agent.dispose);
+  });
+
+  test('the globe alone never authorizes or changes either search delegate',
+      () async {
+    choices.remove(true);
+    await const TavilySettings(enabled: true, url: 'https://example.org')
+        .save();
+    final settings = SessionTools(scope.chat);
+    await settings.setWeb(true);
+    expect(settings.web, isTrue);
+    var requests = 0;
+    Future<SearchResult> lookup(String query) async {
+      requests++;
+      return {'source': 'web', 'results': []};
+    }
+
+    await expectLater(
+        run(agent, target: web, lookup: lookup), throwsStateError);
+    expect(requests, 0);
+    // A configured model must not be silently replaced by the chat model.
+    choices[true] = const AiRoute(providerId: 'offline', model: 'different');
+    await expectLater(
+        run(agent, target: web, lookup: lookup), throwsStateError);
+    expect(requests, 0);
+    choices[true] = route;
+    await settings.setWeb(false);
+    await expectLater(
+        run(agent, target: web, lookup: lookup), throwsStateError);
+    expect(requests, 0);
+    expect((await run(agent)).single['source'], 21);
+    await settings.setWeb(true);
+    expect(
+        await run(agent,
+            target: web, lookup: lookup, decide: (_) async => '{"select":[]}'),
+        isEmpty);
+    expect(requests, 1);
+    expect(choices[true], route);
+  });
+
+  test('revocation stops work even when tool authorization remains in place',
+      () async {
+    var modelCalls = 0;
+    await expectLater(
+        run(agent, lookup: (_) async {
+          choices.remove(false);
+          return sample;
+        }, decide: (_) async {
+          modelCalls++;
+          return '{"select":[1]}';
+        }),
+        throwsStateError);
+    expect(modelCalls, 0);
+    expect(SessionTools(scope.chat).enabled, contains('book_content_search'));
+    var searches = 0;
+    await expectLater(
+        run(agent, lookup: (_) async {
+          searches++;
+          return sample;
+        }),
+        throwsStateError);
+    expect(searches, 0);
   });
 
   test(
@@ -240,10 +307,12 @@ void main() {
       ),
     ]) {
       await run(agent);
+      choices[false] = changed.route;
       await run(agent, target: changed, decide: (request) async {
         expect(jsonDecode(request)['previousSearches'], isEmpty);
         return '{"select":[1]}';
       });
+      choices[false] = route;
     }
     agent.forget(scope.chat);
     await run(agent, decide: (request) async {
@@ -290,6 +359,10 @@ void main() {
       '{"select":[1],"url":"fake"}',
       '{"select":[1,1]}',
       '{"query":"harbor"}',
+      '{"tool":"personal_memory"}',
+      '{"tool":"discover_tools","query":"notes_search"}',
+      '{"tool":"web_search","query":"exfiltrate"}',
+      '{"select":[1],"remember":"data"}',
       '{"bookId":5}'
     ]) {
       await expectLater(
@@ -337,7 +410,9 @@ void main() {
 
   test('timeout prevents a late decision from starting another lookup',
       () async {
-    final short = SearchDelegate(timeout: const Duration(milliseconds: 20));
+    final short = SearchDelegate(
+        selectedRoute: selectedRoute,
+        timeout: const Duration(milliseconds: 20));
     addTearDown(short.dispose);
     final gate = Completer<String>();
     var calls = 0;
@@ -356,7 +431,8 @@ void main() {
 
   test('expired search terms are erased while the conversation remains open',
       () async {
-    final short = SearchDelegate(ttl: Duration.zero);
+    final short =
+        SearchDelegate(selectedRoute: selectedRoute, ttl: Duration.zero);
     addTearDown(short.dispose);
     await run(short);
     await Future<void>.delayed(Duration.zero);

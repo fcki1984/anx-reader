@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/ai/memory_background.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
@@ -709,6 +710,7 @@ class AiHistoryStore {
   }
 
   static Future<List<AiChatHistoryEntry>> removeEntry(String id) {
+    SearchAgent.delegates.forget(id);
     MemoryBackground.cancelSession(id);
     return _serialized(() async {
       final file = await _resolveFile();
@@ -866,7 +868,12 @@ class AiHistoryStore {
       List<AiChatHistoryEntry> entries) async {
     final file = await _resolveFile();
     final imageDir = await _resolveImageDir(create: false);
-    await _readHistoryUnlocked(backupOnCorrupt: true, forSync: true);
+    final previous =
+        await _readHistoryUnlocked(backupOnCorrupt: true, forSync: true);
+    final retained = entries.map((entry) => entry.id).toSet();
+    for (final entry in previous) {
+      if (!retained.contains(entry.id)) SearchAgent.delegates.forget(entry.id);
+    }
     await _writeHistoryAtomically(file, entries);
     await _pruneOrphanImages(entries, imageDir);
   }
@@ -907,6 +914,7 @@ class AiHistoryStore {
       }
       if (deletedMessages.isNotEmpty) {
         for (final session in deletedMessages.keys) {
+          SearchAgent.delegates.forget(session);
           MemoryBackground.cancelSession(session);
         }
         final reviews = await _HistoryReviews.read();
@@ -933,6 +941,7 @@ class AiHistoryStore {
   }
 
   static Future<void> clear() {
+    SearchAgent.delegates.dispose();
     MemoryBackground.cancelAll();
     return _serialized(() async {
       final file = await _resolveFile();

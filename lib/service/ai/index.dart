@@ -119,6 +119,7 @@ Stream<String> aiGenerateStream(
       toolQuery ?? _latestHumanMessage(messages)?.contentAsString ?? '';
   final agent = useAgent && (discussion || scenario == AiScenario.chat);
   final registry = LangchainAiRegistry(ref,
+      isCurrent: isCurrent,
       sources: sources,
       sessionId: sessionId,
       discussion: discussion,
@@ -133,7 +134,7 @@ Stream<String> aiGenerateStream(
     tools = const [];
   } else if (agent && tools.isNotEmpty) {
     tools = await selectTurnTools(tools, query,
-        bookAttached: sources?.bookId != null);
+        offerWeb: !discussion, bookAttached: sources?.bookId != null);
   }
   final pipeline = LangchainPipeline(
     model: available.model,

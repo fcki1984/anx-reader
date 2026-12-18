@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 
@@ -38,18 +39,28 @@ class SessionTools {
       if (name == 'notes_search') flags.remove('current_notes_digest');
     }
     if (flags.isEmpty) {
-      await clear();
+      await Prefs().prefs.remove(_key);
     } else {
       await Prefs().prefs.setStringList(_key, flags.toList());
     }
   }
 
-  Future<void> setWeb(bool on) =>
-      _flag('+web', on && TavilySettings.load().available);
-  Future<void> setAllOff(bool off) => _flag('-all', off);
+  Future<void> setWeb(bool on) {
+    if (!on && id != null) SearchAgent.delegates.forget(id!, network: true);
+    return _flag('+web', on && TavilySettings.load().available);
+  }
+
+  Future<void> setAllOff(bool off) {
+    if (off && id != null) SearchAgent.delegates.forget(id!);
+    return _flag('-all', off);
+  }
+
   Future<void> setEnabled(String tool, bool on) {
     if (!Prefs().enabledAiToolIds.contains(tool)) {
       throw ArgumentError.value(tool);
+    }
+    if (!on && tool == 'book_content_search' && id != null) {
+      SearchAgent.delegates.forget(id!, network: false);
     }
     return _flag(tool, !on);
   }
@@ -65,10 +76,14 @@ class SessionTools {
   }
 
   Future<void> clear() async {
-    if (id != null) await Prefs().prefs.remove(_key);
+    if (id != null) {
+      SearchAgent.delegates.forget(id!);
+      await Prefs().prefs.remove(_key);
+    }
   }
 
   static Future<void> clearAll() async {
+    SearchAgent.delegates.dispose();
     final store = Prefs().prefs;
     for (final key
         in store.getKeys().where((k) => k.startsWith(prefix)).toList()) {

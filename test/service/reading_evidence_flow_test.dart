@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/ai/search/search_settings.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -52,6 +54,7 @@ class _LoopbackOnly extends HttpOverrides {
 /// exercises the tool/answer/preview contract, not model or ranking quality.
 class _ReadingModel {
   final requests = <_Json>[];
+  final children = <_Json>[];
   Object? failure;
 
   Future<void> handle(HttpRequest request) async {
@@ -60,7 +63,11 @@ class _ReadingModel {
         throw StateError('Unexpected endpoint: ${request.uri.path}');
       }
       final body = jsonDecode(await utf8.decoder.bind(request).join()) as _Json;
-      requests.add(body);
+      if (body['model'] == 'child') {
+        children.add(body);
+      } else {
+        requests.add(body);
+      }
       request.response.write(jsonEncode({
         'status': 'completed',
         'output': [_reply(body)],
@@ -113,6 +120,20 @@ class _ReadingModel {
           ],
         };
 
+    if (body['model'] == 'child') {
+      final task = jsonDecode(question);
+      final texts = (task['candidates'] as List).cast<_Json>();
+      final query = task['task'] as String;
+      final hits =
+          texts.where((c) => (c['text'] as String).contains(query)).toList();
+      final selected = [
+        if (hits.isNotEmpty) hits.first['id'],
+        if (query == '林舟' && hits.isNotEmpty)
+          for (final c in texts)
+            if ((c['text'] as String).contains('没有')) c['id']
+      ];
+      return answer(jsonEncode({'select': selected}));
+    }
     if (question == '这两个人我总分不清。') {
       if (results.isEmpty) {
         return call(VisualizationTool.id, {
@@ -131,7 +152,7 @@ class _ReadingModel {
     final action = match[2]!;
     const search = 'book_content_search';
     if (results.isEmpty) {
-      return call(search, {'mode': 'auto', 'keyword': action});
+      return call(search, {'keyword': action});
     }
     String excerpt(_Json hit) => hit['matches'].single['match'] as String;
     final hits = (results.first['results'] as List).cast<_Json>();
@@ -141,17 +162,14 @@ class _ReadingModel {
       return answer('${excerpt(direct)} [${direct['source']}]');
     }
     if (results.length == 1) {
-      return call(search,
-          {'mode': 'keyword', 'keyword': person, 'includeContext': true});
+      return call(search, {'keyword': person});
     }
     final lookup = results[1];
     final names = (lookup['results'] as List).cast<_Json>();
     final index = names.indexWhere((hit) => excerpt(hit).contains(person));
     if (index < 0) return answer('找不到$person的记录，资料不足以确认。');
     final subject = names[index];
-    final adjacent = (lookup['context'] as List).cast<_Json>().singleWhere(
-        (hit) =>
-            hit['position'] == 'after' && hit['resultNumber'] == index + 1);
+    final adjacent = names.singleWhere((hit) => excerpt(hit).contains('没有'));
     final statement = excerpt(adjacent).split('\n').last;
     if (!statement.contains('没有')) {
       throw StateError('Missing negative evidence');
@@ -255,8 +273,12 @@ void main() {
         title: 'Offline',
         protocol: AiProtocol.responses,
         model: 'text',
+        models: ['child'],
         url: 'http://127.0.0.1:${server.port}/v1/responses',
         apiKeys: const [AiApiKey(id: 'fixture', key: 'local')]);
+    await SearchAgent.book
+        .select(AiRoute(providerId: service.id, model: 'child'));
+    addTearDown(SearchAgent.delegates.dispose);
     Prefs()
       ..saveAiProviders([service])
       ..selectedAiService = service.id
@@ -305,6 +327,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('#${book.id}'), findsOneWidget);
     expect(model.requests, hasLength(3));
+    expect(model.children, hasLength(2));
+    expect(model.children.every((r) => r['tools'] == null), isTrue);
+    expect(jsonEncode(model.children), isNot(contains(thought)));
     expect(model.requests.first['instructions'], contains('bookId ${book.id}'));
     expect(jsonEncode(model.requests.first['input']), contains(question));
     for (final hidden in [nearName, subject, denial, thought]) {

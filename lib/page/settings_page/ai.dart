@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/widgets/ai/companion_catalog_page.dart';
 import 'package:anx_reader/widgets/ai/compaction_settings.dart';
@@ -218,10 +219,37 @@ class _AISettingsState extends ConsumerState<AISettings> {
                   context,
                   MaterialPageRoute<void>(
                       builder: (_) => const TavilySearchPage()))),
+          for (final agent in SearchAgent.values) _searchAgentTile(agent, l10n),
           toolsTile,
         ],
       ),
     ]);
+  }
+
+  SettingsTile _searchAgentTile(SearchAgent agent, L10n l10n) {
+    final web = agent == SearchAgent.web;
+    final title = web ? l10n.webAgentTitle : l10n.bookAgentTitle;
+    final current = agent.route;
+    final provider = agent.provider;
+    final label = current == null
+        ? l10n.searchAgentOff
+        : provider == null
+            ? l10n.aiSceneUnavailable
+            : '${provider.title} · ${provider.model}';
+    return SettingsTile.navigation(
+      key: ValueKey('search-agent-${agent.name}'),
+      leading: Icon(web ? Icons.travel_explore : Icons.manage_search),
+      title: Text(title),
+      description:
+          Text('$label\n${web ? l10n.webAgentHint : l10n.bookAgentHint}'),
+      onPressed: (context) async {
+        final selection = await _chooseModel(context, l10n,
+            ref.read(aiProvidersProvider), current, title, l10n.searchAgentOff);
+        if (selection == null) return;
+        await agent.select(selection.route);
+        if (mounted) setState(() {});
+      },
+    );
   }
 
   // Build description showing current selected provider
@@ -423,17 +451,6 @@ class _AiScenarioSettingsPageState
         _ => l10n.aiSceneGlobal,
       };
 
-  String? _issue(L10n l10n, AiProvider? provider, String model) {
-    if (provider == null) return l10n.aiSceneUnavailable;
-    if (!provider.enabled) return l10n.aiSceneDisabled;
-    if (!provider.availableModels.contains(model)) {
-      return l10n.aiSceneUnavailable;
-    }
-    if (!provider.hasValidKey) return l10n.settingsAiProviderNoValidKeys;
-    if (provider.url.trim().isEmpty) return l10n.aiCatalogMissing;
-    return null;
-  }
-
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
@@ -505,7 +522,7 @@ class _AiScenarioSettingsPageState
     final model = route != null && route.model.isNotEmpty
         ? route.model
         : provider?.model.trim() ?? '';
-    final issue = remoteDefault ? null : _issue(l10n, provider, model);
+    final issue = remoteDefault ? null : _modelIssue(l10n, provider, model);
     final canSetEffort = remoteDefault
         ? scenario == AiScenario.title &&
             providers.any((p) =>
@@ -608,75 +625,8 @@ class _AiScenarioSettingsPageState
 
   Future<void> _choose(L10n l10n, List<AiProvider> providers,
       AiScenario scenario, AiRoute? current) async {
-    final options = <AiRoute, String>{
-      for (final provider in providers)
-        for (final model in provider.availableModels)
-          if (_issue(l10n, provider, model) == null)
-            AiRoute(providerId: provider.id, model: model):
-                '${provider.title} · $model',
-    };
-    var filter = '';
-    // Dismissing the picker and choosing the default have different effects.
-    final selection = await showDialog<({AiRoute? route})>(
-      context: context,
-      builder: (context) => StatefulBuilder(builder: (context, update) {
-        final matches = options.entries
-            .where((entry) => entry.value.toLowerCase().contains(filter))
-            .toList();
-        Widget choice(AiRoute? route, String label) => ListTile(
-              title: Text(label),
-              selected: route == current,
-              trailing: route == current ? const Icon(Icons.check) : null,
-              onTap: () => Navigator.pop(context, (route: route)),
-            );
-        return AlertDialog(
-          title: Text(_title(l10n, scenario)),
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-          content: SizedBox(
-            width: 440,
-            height: 420,
-            child: Column(
-              children: [
-                if (options.isNotEmpty)
-                  TextField(
-                    decoration: InputDecoration(
-                      prefixIcon: const Icon(Icons.search),
-                      hintText: l10n.aiCatalogFilter,
-                    ),
-                    onChanged: (value) =>
-                        update(() => filter = value.trim().toLowerCase()),
-                  ),
-                Expanded(
-                  child: ListView.builder(
-                    itemCount: matches.isEmpty ? 2 : matches.length + 1,
-                    itemBuilder: (context, index) {
-                      if (index == 0) {
-                        return choice(null, _default(l10n, scenario));
-                      }
-                      if (matches.isEmpty) {
-                        return ListTile(
-                            title: Text(options.isEmpty
-                                ? l10n.aiSceneNoModels
-                                : l10n.aiCatalogNoResults));
-                      }
-                      final entry = matches[index - 1];
-                      return choice(entry.key, entry.value);
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(l10n.commonCancel),
-            ),
-          ],
-        );
-      }),
-    );
+    final selection = await _chooseModel(context, l10n, providers, current,
+        _title(l10n, scenario), _default(l10n, scenario));
     if (selection == null) return;
     await setAiRoute(scenario, selection.route);
     if (mounted) setState(() {});
@@ -738,4 +688,92 @@ class _AiRpmTileState extends State<_AiRpmTile> {
       ),
     );
   }
+}
+
+String? _modelIssue(L10n l10n, AiProvider? provider, String model) {
+  if (provider == null) return l10n.aiSceneUnavailable;
+  if (!provider.enabled) return l10n.aiSceneDisabled;
+  if (!provider.availableModels.contains(model)) {
+    return l10n.aiSceneUnavailable;
+  }
+  if (!provider.hasValidKey) return l10n.settingsAiProviderNoValidKeys;
+  if (provider.url.trim().isEmpty) return l10n.aiCatalogMissing;
+  return null;
+}
+
+Future<({AiRoute? route})?> _chooseModel(
+    BuildContext context,
+    L10n l10n,
+    List<AiProvider> providers,
+    AiRoute? current,
+    String title,
+    String fallback) {
+  final options = <AiRoute, String>{
+    for (final provider in providers)
+      for (final model in provider.availableModels)
+        if (_modelIssue(l10n, provider, model) == null)
+          AiRoute(providerId: provider.id, model: model):
+              '${provider.title} · $model',
+  };
+  var filter = '';
+  // Dismissing the picker and choosing the default have different effects.
+  return showDialog<({AiRoute? route})>(
+    context: context,
+    builder: (context) => StatefulBuilder(builder: (context, update) {
+      final matches = options.entries
+          .where((entry) => entry.value.toLowerCase().contains(filter))
+          .toList();
+      Widget choice(AiRoute? route, String label) => ListTile(
+            title: Text(label),
+            selected: route == current,
+            trailing: route == current ? const Icon(Icons.check) : null,
+            onTap: () => Navigator.pop(context, (route: route)),
+          );
+      return AlertDialog(
+        title: Text(title),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        content: SizedBox(
+          width: 440,
+          height: 420,
+          child: Column(
+            children: [
+              if (options.isNotEmpty)
+                TextField(
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: l10n.aiCatalogFilter,
+                  ),
+                  onChanged: (value) =>
+                      update(() => filter = value.trim().toLowerCase()),
+                ),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: matches.isEmpty ? 2 : matches.length + 1,
+                  itemBuilder: (context, index) {
+                    if (index == 0) {
+                      return choice(null, fallback);
+                    }
+                    if (matches.isEmpty) {
+                      return ListTile(
+                          title: Text(options.isEmpty
+                              ? l10n.aiSceneNoModels
+                              : l10n.aiCatalogNoResults));
+                    }
+                    final entry = matches[index - 1];
+                    return choice(entry.key, entry.value);
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(l10n.commonCancel),
+          ),
+        ],
+      );
+    }),
+  );
 }

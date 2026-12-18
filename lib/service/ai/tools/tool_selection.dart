@@ -96,19 +96,22 @@ String? toolAvailabilityForTurn(
 /// Returns a request-local, growable list. The runner reads it again after
 /// discovery, so the model only sees schemas for the tools it needs.
 Future<List<Tool>> selectTurnTools(List<Tool> granted, String query,
-    {bool bookAttached = false}) async {
+    {bool bookAttached = false, bool offerWeb = false}) async {
   final available = {for (final tool in granted) tool.name: tool};
   final hasBook = bookAttached ||
       available.containsKey('load_reading_skill') ||
       available.containsKey('current_book_toc');
+  final intent = toolIntent(query);
+  if (ToolSearch.forbidsWeb(intent)) available.remove('web_search');
   final active = <Tool>[
+    if (offerWeb && intent.isNotEmpty)
+      if (available.remove('web_search') case final web?) web,
     // The model can choose to illustrate an implicit question, without keywords.
     if (available.remove(VisualizationTool.id) case final view?) view,
     if (available.remove('load_reading_skill') case final skill?) skill,
     if (hasBook)
       if (available.remove('book_content_search') case final search?) search,
   ];
-  final intent = toolIntent(query);
   final matches =
       await ToolSearch.select(intent, _descriptions(available.values));
   // Query ranking decides membership, not schema order. Reordering the
