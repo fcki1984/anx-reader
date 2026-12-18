@@ -2061,5 +2061,8 @@
   "aiVisualizationFallback": "交互内容无法加载，仍可阅读文字回复。",
   "aiVisualizationDraft": "加入输入框？",
   "aiVisualizationAdd": "加入草稿",
-  "aiVisualizationLocal": "本机离线运行 · AI 生成"
+  "aiVisualizationLocal": "本机离线运行 · AI 生成",
+  "comicPairedPages": "双页",
+  "comicTrim": "切白边",
+  "comicTrimInfo": "仅调整显示范围，保留原图。"
 }

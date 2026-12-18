@@ -14,10 +14,11 @@ import 'comic_images.dart';
 
 enum _Mode { ltr, rtl, strip }
 
-enum _Layout { single, split }
+enum _Layout { single, split, pair }
 
 const _defaultMode = 'comicDefaultMode';
 const _defaultWidth = 'comicDefaultWidth';
+const _defaultTrim = 'comicDefaultTrim';
 const _defaultLayout = 'comicDefaultLayout';
 
 _Mode get _preferredMode =>
@@ -51,12 +52,18 @@ String _widthFor(Book book) =>
 String _layoutFor(Book book) =>
     'localReadingCache.comicLayout.${cacheBookHash(book)}';
 
+String _trimFor(Book book) =>
+    'localReadingCache.comicTrim.${cacheBookHash(book)}';
+bool _trim(String key) =>
+    Prefs().prefs.getBool(key) ?? Prefs().prefs.getBool(_defaultTrim) ?? false;
+
 class _ComicSettingsState extends State<ComicSettings> {
   final prefs = Prefs().prefs;
   late final book = widget.book;
   late final modeKey = book == null ? _defaultMode : _modeFor(book!);
   late final widthKey = book == null ? _defaultWidth : _widthFor(book!);
   late final layoutKey = book == null ? _defaultLayout : _layoutFor(book!);
+  late final trimKey = book == null ? _defaultTrim : _trimFor(book!);
   int? _pending;
 
   void changed() {
@@ -152,6 +159,8 @@ class _ComicSettingsState extends State<ComicSettings> {
                         value: _Layout.single, label: Text(l.comicSinglePage)),
                     ButtonSegment(
                         value: _Layout.split, label: Text(l.comicSplitSpreads)),
+                    ButtonSegment(
+                        value: _Layout.pair, label: Text(l.comicPairedPages)),
                   ],
                   selected: {_layout(layoutKey)},
                   onSelectionChanged: (v) {
@@ -160,7 +169,15 @@ class _ComicSettingsState extends State<ComicSettings> {
                   },
                 ),
               ],
-              const SizedBox(height: 20),
+              SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l.comicTrim),
+                  subtitle: Text(l.comicTrimInfo),
+                  value: _trim(trimKey),
+                  onChanged: (v) {
+                    prefs.setBool(trimKey, v);
+                    changed();
+                  }),
               Row(children: [
                 Expanded(child: Text(l.comicWidth)),
                 Text('$width%')
@@ -182,11 +199,13 @@ class _ComicSettingsState extends State<ComicSettings> {
                 TextButton.icon(
                     onPressed: !prefs.containsKey(modeKey) &&
                             !prefs.containsKey(layoutKey) &&
+                            !prefs.containsKey(trimKey) &&
                             !prefs.containsKey(widthKey)
                         ? null
                         : () {
                             prefs.remove(modeKey);
                             prefs.remove(layoutKey);
+                            prefs.remove(trimKey);
                             prefs.remove(widthKey);
                             changed();
                           },
@@ -246,6 +265,11 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
                       if (!mounted) return;
                       setState(() {
                         _readPreferences();
+                        final old = _images!;
+                        if (old.trim != _trim(_trimFor(widget.book))) {
+                          _images = _createImages(old.archive);
+                          old.dispose(closeArchive: false);
+                        }
                         _revision++;
                       });
                     }))));
@@ -263,6 +287,31 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
 
   bool get _strip => _mode == _Mode.strip;
   bool get _split => !_strip && _pageLayout == _Layout.split;
+  // Fixed pairs (2,3), (4,5), ... keep page jumps independent of how many
+  // earlier images have loaded. A landscape or broken partner stands alone.
+  int? get _partner {
+    if (_strip || _pageLayout != _Layout.pair || _page == 1) return null;
+    final other = _page.isEven ? _page + 1 : _page - 1;
+    return other <= _images!.length ? other : null;
+  }
+
+  bool get _paired {
+    final other = _partner;
+    if (other == null) return false;
+    final first = _images!.imageAt(_page - 1);
+    final second = _images!.imageAt(other - 1);
+    return first != null &&
+        second != null &&
+        first.width <= first.height &&
+        second.width <= second.height;
+  }
+
+  int _target(int delta) {
+    if (!_paired) return _page + delta;
+    final start = _page - _page % 2;
+    return delta > 0 ? start + 2 : start - 1;
+  }
+
   bool get _wide {
     if (!_split) return false;
     final image = _images!.imageAt(_page - 1);
@@ -279,6 +328,11 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
     _open();
   }
 
+  ComicImages _createImages(ComicArchive archive) =>
+      ComicImages(archive, trim: _trim(_trimFor(widget.book)), onLoad: () {
+        if (mounted && (_strip || _wide || _partner != null)) setState(() {});
+      });
+
   Future<void> _open() async {
     if (_failed) setState(() => _failed = false);
     try {
@@ -288,12 +342,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
         return;
       }
       setState(() {
-        _images = ComicImages(archive, onLoad: () {
-          // A fast scroll can stop on a placeholder before its real height
-          // is known. Remeasure the strip when the image finishes loading.
-          // A wide page may also enable a turn at either end of the book.
-          if (mounted && (_strip || _wide)) setState(() {});
-        });
+        _images = _createImages(archive);
         _page = widget.initialPage.clamp(1, archive.length);
         _second = _page == widget.initialPage &&
             Prefs().prefs.getInt(_halfKey) == _page;
@@ -341,7 +390,8 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
     if (_reported == (page, fraction)) return;
     _reported = (page, fraction);
     widget.onProgress(page, _images!.length, fraction);
-    if (!_strip && page < _images!.length) _images!.request(page);
+    if (!_strip && _target(1) <= _images!.length)
+      _images!.request(_target(1) - 1);
   }
 
   bool _turnWithinPage(int delta) => _wide && _second == (delta < 0);
@@ -351,7 +401,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
     if (_turnWithinPage(delta)) {
       _go(_page, second: !_second);
     } else {
-      _go(_page + delta, second: _split && delta < 0);
+      _go(_target(delta), second: _split && delta < 0);
     }
   }
 
@@ -454,6 +504,8 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
                             initialFraction: _fraction,
                             strip: _strip,
                             split: _split,
+                            partner: _partner,
+                            rtl: _mode == _Mode.rtl,
                             rightHalf: _second != (_mode == _Mode.rtl),
                             onToggle: () => _controls.value = !_controls.value,
                             onTurn: _turn,
@@ -513,7 +565,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
         tooltip: delta > 0 ? l.pdfNextPage : l.pdfPrevPage,
         icon: Icon(step > 0 ? Icons.chevron_right : Icons.chevron_left),
         onPressed: _turnWithinPage(delta) ||
-                (_page + delta > 0 && _page + delta <= total)
+                (_target(delta) > 0 && _target(delta) <= total)
             ? () => _turn(step)
             : null,
       );
@@ -523,7 +575,12 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
     final half = _wide && page == _page
         ? (_second ? l.comicSecondHalf : l.comicFirstHalf)
         : '';
-    final label = l.shelfComicPages(page, total);
+    final paired = _preview == null && _paired;
+    final start = page - page % 2;
+    final range = paired ? '$start–${start + 1}' : '$page';
+    final label = paired
+        ? '${l.shelfComicPages(start, total)}, ${l.shelfComicPages(start + 1, total)}'
+        : l.shelfComicPages(page, total);
     return ColoredBox(
       color: _bar,
       child: Padding(
@@ -564,7 +621,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
                 onPressed: total == 1 ? null : () => _jump(l, total),
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
-                  child: Text('$page / $total${half.isEmpty ? '' : '\n$half'}',
+                  child: Text('$range / $total${half.isEmpty ? '' : '\n$half'}',
                       textAlign: TextAlign.center,
                       semanticsLabel: [
                         if (total > 1) l.comicJumpToPage,
@@ -594,6 +651,8 @@ class _ComicViewport extends StatefulWidget {
     required this.initialFraction,
     required this.strip,
     required this.split,
+    required this.partner,
+    required this.rtl,
     required this.rightHalf,
     required this.onToggle,
     required this.onTurn,
@@ -607,6 +666,8 @@ class _ComicViewport extends StatefulWidget {
   final double initialFraction;
   final bool strip;
   final bool split;
+  final int? partner;
+  final bool rtl;
   final bool rightHalf;
   final VoidCallback onToggle;
   final ValueChanged<int> onTurn;
@@ -622,6 +683,11 @@ class _ComicViewportState extends State<_ComicViewport> {
   final _positions = ItemPositionsListener.create();
   late final int _index = widget.initialPage - 1;
   late final ComicFrame _first = widget.images.request(_index);
+  late final ComicFrame? _other = widget.partner == null
+      ? null
+      : widget.images.request(widget.partner! - 1);
+  bool get _waiting =>
+      !_first.loaded || (_first.portrait && _other?.loaded == false);
   Timer? _single;
   bool _secondTap = false;
   Offset _tap = Offset.zero;
@@ -635,11 +701,12 @@ class _ComicViewportState extends State<_ComicViewport> {
     _zoom.addListener(_scaleChanged);
     _positions.itemPositions.addListener(_scrolled);
     _first.addListener(_ready);
-    if (_first.loaded) _ready();
+    _other?.addListener(_ready);
+    if (!_waiting) _ready();
   }
 
   void _ready() {
-    if (!widget.strip) {
+    if (!widget.strip && !_waiting) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) widget.onProgress(_index + 1, widget.initialFraction);
       });
@@ -662,6 +729,7 @@ class _ComicViewportState extends State<_ComicViewport> {
   void dispose() {
     _single?.cancel();
     _first.removeListener(_ready);
+    _other?.removeListener(_ready);
     _positions.itemPositions.removeListener(_scrolled);
     _zoom.dispose();
     super.dispose();
@@ -705,7 +773,7 @@ class _ComicViewportState extends State<_ComicViewport> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_first.loaded) return const Center(child: CircularProgressIndicator());
+    if (_waiting) return const Center(child: CircularProgressIndicator());
     return Listener(
       onPointerDown: _tapDown,
       child: GestureDetector(
@@ -731,15 +799,13 @@ class _ComicViewportState extends State<_ComicViewport> {
                 widget.onTurn(_drag.dx < 0 ? 1 : -1);
               }
             },
-            child: widget.strip
-                ? _strip()
-                : Center(child: _picture(_index, _first)),
+            child: widget.strip ? _strip() : Center(child: _paged()),
           )),
     );
   }
 
   Widget _strip() {
-    final image = _first.image;
+    final image = _first.bounds;
     final ratio = image == null ? 1 : image.height / image.width;
     return ScrollablePositionedList.builder(
       initialScrollIndex: _index,
@@ -766,37 +832,70 @@ class _ComicViewportState extends State<_ComicViewport> {
     );
   }
 
+  Widget _paged() {
+    final other = _other;
+    if (other == null || !other.portrait || !_first.portrait)
+      return _picture(_index, _first);
+    final leftFirst = (_index + 1 < widget.partner!) != widget.rtl;
+    final frames = leftFirst ? [_first, other] : [other, _first];
+    return SizedBox(
+        width: widget.width,
+        height: widget.size.height,
+        child: FittedBox(
+            child: Row(
+                mainAxisSize: MainAxisSize.min,
+                textDirection: TextDirection.ltr,
+                children: [
+              for (final frame in frames)
+                SizedBox(
+                    height: 1000,
+                    width: 1000 * frame.bounds!.width / frame.bounds!.height,
+                    child: FittedBox(child: _clip(frame))),
+            ])));
+  }
+
+  Widget _clip(ComicFrame frame) {
+    final image = frame.image!;
+    var rect = frame.bounds!;
+    if (widget.split && image.width > image.height) {
+      // Split about the original centre, even for asymmetric margins.
+      rect = rect.intersect(Rect.fromLTRB(
+          widget.rightHalf ? (image.width ~/ 2).toDouble() : 0,
+          0,
+          widget.rightHalf
+              ? image.width.toDouble()
+              : ((image.width + 1) ~/ 2).toDouble(),
+          image.height.toDouble()));
+    }
+    double position(double start, double diff) =>
+        diff == 0 ? 0 : start * 2 / diff - 1;
+    return ClipRect(
+        child: Align(
+            alignment: Alignment(position(rect.left, image.width - rect.width),
+                position(rect.top, image.height - rect.height)),
+            widthFactor: rect.width / image.width,
+            heightFactor: rect.height / image.height,
+            child: RawImage(image: image)));
+  }
+
   Widget _picture(int index, ComicFrame frame) {
     final image = frame.image;
     if (image != null) {
-      if (widget.split && image.width > image.height) {
-        // Fit just the selected half into the viewport. Share the centre pixel
-        // on odd widths. Both halves borrow the original decoded frame.
+      final bounds = frame.bounds!;
+      final height = widget.strip
+          ? widget.width * bounds.height / bounds.width
+          : widget.size.height;
+      if (frame.crop != null || (widget.split && image.width > image.height)) {
         return SizedBox(
-          width: widget.width,
-          height: widget.size.height,
-          child: FittedBox(
-            child: ClipRect(
-              child: Align(
-                alignment: widget.rightHalf
-                    ? Alignment.centerRight
-                    : Alignment.centerLeft,
-                widthFactor: ((image.width + 1) ~/ 2) / image.width,
-                heightFactor: 1,
-                child: RawImage(image: image),
-              ),
-            ),
-          ),
-        );
+            width: widget.width,
+            height: height,
+            child: FittedBox(child: _clip(frame)));
       }
       return RawImage(
-        image: image,
-        width: widget.width,
-        height: widget.strip
-            ? widget.width * image.height / image.width
-            : widget.size.height,
-        fit: BoxFit.contain,
-      );
+          image: image,
+          width: widget.width,
+          height: height,
+          fit: BoxFit.contain);
     }
     final l = L10n.of(context);
     final next = index + 1 < widget.images.length;

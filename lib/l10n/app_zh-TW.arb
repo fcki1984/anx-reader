@@ -1950,5 +1950,8 @@
   "aiVisualizationFallback": "互動內容無法載入，仍可閱讀文字回覆。",
   "aiVisualizationDraft": "加入輸入框？",
   "aiVisualizationAdd": "加入草稿",
-  "aiVisualizationLocal": "本機離線執行 · AI 產生"
+  "aiVisualizationLocal": "本機離線執行 · AI 產生",
+  "comicPairedPages": "雙頁",
+  "comicTrim": "切白邊",
+  "comicTrimInfo": "僅調整顯示範圍，保留原圖。"
 }

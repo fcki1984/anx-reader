@@ -555,6 +555,126 @@ void main() {
     expect(find.byType(BackButton), findsOneWidget);
   });
 
+  void numberedVolume() {
+    final archive = Archive();
+    for (var n = 1; n <= 8; n++) {
+      final image = img.Image(width: n == 4 ? 160 : 90, height: 120);
+      img.fill(image, color: img.ColorRgb8(255, 255, 255));
+      img.fillRect(image,
+          x1: 10,
+          y1: 12,
+          x2: image.width - 11,
+          y2: 107,
+          color: img.ColorRgb8(n * 20, 20, 20));
+      img.drawString(image, '$n', font: img.arial24, x: 30, y: 30);
+      if (n == 3) image.setPixelRgb(0, 40, 0, 0, 0);
+      if (n == 5) img.fill(image, color: img.ColorRgb8(18, 18, 18));
+      archive.addFile(ArchiveFile.bytes('$n.png', img.encodePng(image)));
+    }
+    File(book.fileFullPath).writeAsBytesSync(ZipEncoder().encodeBytes(archive));
+  }
+
+  testWidgets(
+      'paired view keeps the exact source page and never loses a wide scan or tail',
+      (t) async {
+    numberedVolume();
+    await Prefs().prefs.setString('comicDefaultLayout', 'pair');
+    await open(t);
+    await tap(t, const Offset(200, 340));
+    Future<void> check(String range, int anchor, List<int> pages) async {
+      await waitFor(
+          t,
+          () =>
+              events.last.$1 == anchor &&
+              find.text('$range / 8').evaluate().isNotEmpty);
+      final raw = t.widgetList<RawImage>(find.byType(RawImage));
+      expect(raw.length, pages.length);
+      final scans = await t.runAsync(() async => [
+            for (final scan in raw)
+              (await scan.image!.toByteData())!
+                  .getUint8((55 * scan.image!.width + 21) * 4),
+          ]);
+      expect(scans, [for (final p in pages) p == 5 ? 18 : p * 20]);
+    }
+
+    await check('1', 1, [1]);
+    for (final item in [
+      ('2–3', 2, [2, 3]),
+      ('4', 4, [4]),
+      ('5', 5, [5]),
+      ('6–7', 6, [6, 7]),
+      ('8', 8, [8])
+    ]) {
+      await tap(t, const Offset(380, 330));
+      await check(item.$1, item.$2, item.$3);
+    }
+    await tap(t, const Offset(12, 340));
+    await check('6–7', 7, [6, 7]);
+    await changeMode(t, 'Right to left');
+    await check('6–7', 7, [7, 6]);
+    await tap(t, const Offset(18, 310));
+    await check('8', 8, [8]);
+    t.widget<Slider>(find.byType(Slider)).onChangeEnd!(3);
+    await t.pump();
+    await check('2–3', 3, [3, 2]);
+    t.view.physicalSize = const Size(720, 400);
+    await t.pumpAndSettle();
+    await check('2–3', 3, [3, 2]);
+    await changeMode(t, 'Single page');
+    await check('3', 3, [3]);
+    await changeMode(t, 'Two pages');
+    await t.pumpWidget(const SizedBox());
+    events.clear();
+    await open(t, page: 3);
+    await tap(t, const Offset(200, 340));
+    await check('2–3', 3, [3, 2]);
+  });
+
+  testWidgets(
+      'optional trim respects edge lettering, dark pages, strip and original file',
+      (t) async {
+    numberedVolume();
+    final bytes = File(book.fileFullPath).readAsBytesSync();
+    await open(t, page: 2);
+    await tap(t, const Offset(200, 340));
+    await changeMode(t, 'Trim white borders');
+    Future<void> check(int page, Size? size) async {
+      await waitFor(
+          t,
+          () =>
+              find.byType(RawImage).evaluate().isNotEmpty &&
+              events.last.$1 == page);
+      final crop = find.ancestor(
+          of: find.byType(RawImage), matching: find.byType(ClipRect));
+      if (size == null) {
+        expect(t.widget<RawImage>(find.byType(RawImage)).fit, BoxFit.contain);
+      } else {
+        expect(t.getSize(crop.first).width, closeTo(size.width, .001));
+        expect(t.getSize(crop.first).height, closeTo(size.height, .001));
+      }
+    }
+
+    await check(2, const Size(74, 100));
+    await tap(t, const Offset(385, 340));
+    await check(3, const Size(82, 100));
+    await tap(t, const Offset(385, 340));
+    await check(4, const Size(144, 100));
+    await tap(t, const Offset(385, 340));
+    await check(5, null);
+    await changeMode(t, 'Vertical');
+    await waitFor(t, () => find.byType(RawImage).evaluate().length >= 2);
+    await waitFor(
+        t,
+        () => find
+            .byType(CircularProgressIndicator, skipOffstage: false)
+            .evaluate()
+            .isEmpty);
+    expect(events.last.$1, 5);
+    await changeMode(t, 'Use comic defaults');
+    await check(5, null);
+    expect(File(book.fileFullPath).readAsBytesSync(), bytes);
+  });
+
   test('decode budget caps tall and high resolution pages without enlarging',
       () {
     expect(ComicImages.targetSize(720, 1280).width, isNull);

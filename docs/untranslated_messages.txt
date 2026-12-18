@@ -1096,7 +1096,10 @@
     "aiVisualizationFallback",
     "aiVisualizationDraft",
     "aiVisualizationAdd",
-    "aiVisualizationLocal"
+    "aiVisualizationLocal",
+    "comicPairedPages",
+    "comicTrim",
+    "comicTrimInfo"
   ],
 
   "de": [
@@ -2196,7 +2199,10 @@
     "aiVisualizationFallback",
     "aiVisualizationDraft",
     "aiVisualizationAdd",
-    "aiVisualizationLocal"
+    "aiVisualizationLocal",
+    "comicPairedPages",
+    "comicTrim",
+    "comicTrimInfo"
   ],
 
   "es": [
@@ -3296,7 +3302,10 @@
     "aiVisualizationFallback",
     "aiVisualizationDraft",
     "aiVisualizationAdd",
-    "aiVisualizationLocal"
+    "aiVisualizationLocal",
+    "comicPairedPages",
+    "comicTrim",
+    "comicTrimInfo"
   ],
 
   "fr": [
@@ -4396,7 +4405,10 @@
     "aiVisualizationFallback",
     "aiVisualizationDraft",
     "aiVisualizationAdd",
-    "aiVisualizationLocal"
+    "aiVisualizationLocal",
+    "comicPairedPages",
+    "comicTrim",
+    "comicTrimInfo"
   ],
 
   "it": [
@@ -5496,7 +5508,10 @@
     "aiVisualizationFallback",
     "aiVisualizationDraft",
     "aiVisualizationAdd",
-    "aiVisualizationLocal"
+    "aiVisualizationLocal",
+    "comicPairedPages",
+    "comicTrim",
+    "comicTrimInfo"
   ],
 
   "ja": [
@@ -6596,7 +6611,10 @@
     "aiVisualizationFallback",
     "aiVisualizationDraft",
     "aiVisualizationAdd",
-    "aiVisualizationLocal"
+    "aiVisualizationLocal",
+    "comicPairedPages",
+    "comicTrim",
+    "comicTrimInfo"
   ],
 
   "ko": [
@@ -7696,7 +7714,10 @@
     "aiVisualizationFallback",
     "aiVisualizationDraft",
     "aiVisualizationAdd",
-    "aiVisualizationLocal"
+    "aiVisualizationLocal",
+    "comicPairedPages",
+    "comicTrim",
+    "comicTrimInfo"
   ],
 
   "pt": [
@@ -8796,7 +8817,10 @@
     "aiVisualizationFallback",
     "aiVisualizationDraft",
     "aiVisualizationAdd",
-    "aiVisualizationLocal"
+    "aiVisualizationLocal",
+    "comicPairedPages",
+    "comicTrim",
+    "comicTrimInfo"
   ],
 
   "ro": [
@@ -9896,7 +9920,10 @@
     "aiVisualizationFallback",
     "aiVisualizationDraft",
     "aiVisualizationAdd",
-    "aiVisualizationLocal"
+    "aiVisualizationLocal",
+    "comicPairedPages",
+    "comicTrim",
+    "comicTrimInfo"
   ],
 
   "ru": [
@@ -10996,7 +11023,10 @@
     "aiVisualizationFallback",
     "aiVisualizationDraft",
     "aiVisualizationAdd",
-    "aiVisualizationLocal"
+    "aiVisualizationLocal",
+    "comicPairedPages",
+    "comicTrim",
+    "comicTrimInfo"
   ],
 
   "tr": [
@@ -12096,6 +12126,9 @@
     "aiVisualizationFallback",
     "aiVisualizationDraft",
     "aiVisualizationAdd",
-    "aiVisualizationLocal"
+    "aiVisualizationLocal",
+    "comicPairedPages",
+    "comicTrim",
+    "comicTrimInfo"
   ]
 }

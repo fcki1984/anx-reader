@@ -1,16 +1,20 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:anx_reader/service/comic/comic_archive.dart';
 import 'package:flutter/foundation.dart';
 
+import 'comic_margins.dart';
+
 /// Owns the decoded frames for one open comic. RawImage borrows these handles.
 /// Decode serially so that a fling cannot unpack a whole run of pages at once.
 class ComicImages {
-  ComicImages(this.archive, {required this.onLoad});
+  ComicImages(this.archive, {required this.onLoad, required this.trim});
 
   final ComicArchive archive;
+  final bool trim;
   final VoidCallback onLoad;
   final _pages = <int, ComicFrame>{};
   Future<void> _pending = Future.value();
@@ -41,6 +45,18 @@ class ComicImages {
       } catch (_) {
         // Keep the broken page in its original position, including in strips.
       }
+      if (trim && image != null && _pages[index] == page) {
+        try {
+          final bytes =
+              await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+          if (bytes != null) {
+            page.crop = await _crop(
+                bytes.buffer.asUint8List(), image.width, image.height);
+          }
+        } catch (_) {
+          // A failed readback must never turn a valid scan into a broken page.
+        }
+      }
       if (_pages[index] == page) {
         page.complete(image);
         onLoad();
@@ -49,6 +65,15 @@ class ComicImages {
       }
     });
     return page;
+  }
+
+  static Future<ui.Rect?> _crop(Uint8List bytes, int w, int h) async {
+    final data = TransferableTypedData.fromList([bytes]);
+    final edges = await Isolate.run(
+        () => comicMargins(data.materialize().asUint8List(), w, h));
+    if (edges == null) return null;
+    return ui.Rect.fromLTRB(edges.left.toDouble(), edges.top.toDouble(),
+        (w - edges.right).toDouble(), (h - edges.bottom).toDouble());
   }
 
   /// About 16 MiB per full-sized scan. Also limit very tall webtoon panels.
@@ -70,18 +95,25 @@ class ComicImages {
     }
   }
 
-  void dispose() {
+  void dispose({bool closeArchive = true}) {
     for (final frame in _pages.values) {
       frame.dispose();
     }
     _pages.clear();
-    unawaited(archive.close());
+    if (closeArchive) unawaited(archive.close());
   }
 }
 
 class ComicFrame extends ChangeNotifier {
   ui.Image? image;
+  ui.Rect? crop;
   bool loaded = false;
+  ui.Rect? get bounds => image == null
+      ? null
+      : crop ??
+          ui.Rect.fromLTWH(
+              0, 0, image!.width.toDouble(), image!.height.toDouble());
+  bool get portrait => image != null && image!.width <= image!.height;
   bool get inUse => hasListeners;
 
   void complete(ui.Image? value) {

@@ -2155,5 +2155,8 @@
   "aiVisualizationFallback": "The interactive view is unavailable. You can still read the reply.",
   "aiVisualizationDraft": "Add to your draft?",
   "aiVisualizationAdd": "Add to draft",
-  "aiVisualizationLocal": "Runs offline · AI-generated"
+  "aiVisualizationLocal": "Runs offline · AI-generated",
+  "comicPairedPages": "Two pages",
+  "comicTrim": "Trim white borders",
+  "comicTrimInfo": "Only the view changes. The original image is preserved."
 }
