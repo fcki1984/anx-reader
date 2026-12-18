@@ -205,6 +205,7 @@ void registerTtsPlaybackTest() {
     await handler.switchTtsType('openai');
     for (final chat in [false, true]) {
       final completed = <int>[];
+      var advances = 0;
       final requests = <int>[];
       final route = chat ? 'chat/completions' : 'audio/speech';
       OpenAiTtsProvider().saveConfig({
@@ -213,6 +214,7 @@ void registerTtsPlaybackTest() {
         'voice': 'tone',
       });
       await handler.init(reader.initTts, () async {
+        advances++;
         final next = await reader.ttsNext();
         completed.add(int.parse(next) - 1);
         return next;
@@ -227,14 +229,29 @@ void registerTtsPlaybackTest() {
           expect(requests.length, greaterThan(7));
           expect(requests.toSet().length, requests.length);
           expect(requests.length, lessThanOrEqualTo(completed.length + 11));
+          // Count entry separately. At the end of each seven-sentence
+          // window the last advance can still be waiting on the WebView.
+          final count = advances;
           await audioHandler.pause();
-          // A completion already delivered while pausing may finish its turn.
-          await Future<void>.delayed(const Duration(milliseconds: 150));
-          final count = completed.length;
-          await Future<void>.delayed(const Duration(milliseconds: 600));
+          expect(handler.isPlaying, isFalse);
+          expect(handler.playbackState.value.playing, isFalse);
+          expect(advances, count, reason: 'advanced while pausing $route');
+          if (completed.length != count) {
+            debugPrint(
+                'Android narration: $route finishing a pending WebView advance');
+            await waitFor(
+                () => completed.length == count, 'WebView transition');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 750));
+          expect(advances, count,
+              reason: 'started a new sentence while paused');
           expect(completed.length, count);
+          expect(handler.isPlaying, isFalse);
           await audioHandler.play();
           await waitFor(() => completed.length > count, 'MediaPlayer resume');
+          expect(completed, List.generate(completed.length, (i) => i));
+          debugPrint(
+              'Android MediaPlayer pause: PASS ($route, no advance, single resume)');
         } finally {
           await audioHandler.stop();
           await playing;

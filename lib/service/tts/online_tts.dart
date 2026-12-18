@@ -251,7 +251,10 @@ class OnlineTts extends BaseTts {
           }
           // When nothing is buffered or playing, try advancing once to skip
           // blank chapters or detect true end-of-book.
-          if (canAdvance && _buffer.isEmpty && _currentSegment == null) {
+          if (isPlaying &&
+              canAdvance &&
+              _buffer.isEmpty &&
+              _currentSegment == null) {
             final nextText = (await getNextTextFunction())?.toString() ?? '';
             if (nextText.trim().isEmpty) {
               _reachedEndOfBook = true;
@@ -447,42 +450,38 @@ class OnlineTts extends BaseTts {
         // Highlight current sentence
         await _highlightSegment(segment);
 
-        // Handle silent segment
         if (segment.isSilent) {
           await Future.delayed(const Duration(milliseconds: 100));
-          final nextText = (await getNextTextFunction())?.toString() ?? '';
-          _currentSegment = null;
-          if (nextText.trim().isEmpty) {
-            _reachedEndOfBook = true;
-            if (_buffer.isEmpty) {
-              _shouldStop = true;
+        } else {
+          try {
+            final audioPlayer = await _ensurePlayer();
+            if (_shouldStop) break;
+            // Preparing a source is asynchronous. A pause during preparation
+            // must prevent the native player from starting even briefly.
+            await audioPlayer
+                .setSource(BytesSource(segment.audio!, mimeType: 'audio/mp3'));
+            while (!isPlaying && !_shouldStop) {
+              await Future.delayed(const Duration(milliseconds: 50));
+            }
+            if (_shouldStop) break;
+            _playbackCompleter = Completer<void>();
+            await audioPlayer.resume();
+            if (!isPlaying && !_shouldStop) await audioPlayer.pause();
+            await _playbackCompleter!.future;
+          } catch (e) {
+            if (backend is OpenAiTtsProvider) {
+              failure = const OpenAiTtsException.audio();
               break;
             }
+            AnxLog.severe('Playback error: $e');
+          } finally {
+            _playbackCompleter = null;
           }
-          continue;
         }
-
-        // Play audio
-        _playbackCompleter = Completer<void>();
-        final source = BytesSource(segment.audio!, mimeType: 'audio/mp3');
-
-        try {
-          final audioPlayer = await _ensurePlayer();
-          while (!isPlaying && !_shouldStop) {
-            await Future.delayed(const Duration(milliseconds: 50));
-          }
-          if (_shouldStop) break;
-          await audioPlayer.play(source);
-          if (!isPlaying && !_shouldStop) await audioPlayer.pause();
-          await _playbackCompleter!.future;
-        } catch (e) {
-          if (backend is OpenAiTtsProvider) {
-            failure = const OpenAiTtsException.audio();
-            break;
-          }
-          AnxLog.severe('Playback error: $e');
-        } finally {
-          _playbackCompleter = null;
+        // A native completion can arrive after pause. Consume it once, but
+        // leave the cursor here until the reader resumes or stops playback.
+        while (!isPlaying && !_shouldStop) {
+          await Future.delayed(const Duration(milliseconds: 50));
         }
         // Keep the segment active until the reader advances. Otherwise an
         // empty prefetch buffer can advance the chapter a second time.

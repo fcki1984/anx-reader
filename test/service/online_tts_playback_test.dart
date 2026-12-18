@@ -19,6 +19,7 @@ class _BookReader extends Fake implements ActiveReaderBridge {
   @override
   final book = Book.mock();
   int index = 0;
+  int advances = 0;
   final turn = Completer<void>();
   late final cursor = EpubNarration(
     collect: (count) async => List.generate(
@@ -29,10 +30,13 @@ class _BookReader extends Fake implements ActiveReaderBridge {
   Future<String> start() => cursor.start(() async => '0');
 
   @override
-  Future<String> ttsNext() => cursor.step(1, () async {
-        if (index == 6) await turn.future;
-        return '${++index}';
-      });
+  Future<String> ttsNext() {
+    advances++;
+    return cursor.step(1, () async {
+      if (index == 6) await turn.future;
+      return '${++index}';
+    });
+  }
 
   @override
   Future<void> ttsHighlightByLocation(String location) async {
@@ -86,6 +90,8 @@ void main() {
       final requested = <int>[];
       late String events;
       late int source;
+      final preparing = Completer<void>();
+      final prepared = Completer<void>();
       Future<void> emit(String event) => messenger.handlePlatformMessage(
           events,
           const StandardMethodCodec()
@@ -104,6 +110,10 @@ void main() {
                 MethodChannel(events), (_) async => null);
           case 'setSourceBytes':
             source = (call.arguments['bytes'] as Uint8List).first;
+            if (source == 10) {
+              preparing.complete();
+              await prepared.future;
+            }
             await emit('onPrepared');
           case 'resume':
             started.add(source);
@@ -124,8 +134,27 @@ void main() {
         final playing = engine.speak();
         try {
           for (var i = 0; i < 21; i++) {
+            if (i == 10) {
+              await preparing.future.timeout(const Duration(seconds: 3));
+              await engine.pause();
+              prepared.complete();
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+              expect(started, List.generate(i, (n) => n),
+                  reason: 'native preparation must not start a paused clip');
+              await engine.resume();
+            }
             await waitFor(() => started.length > i);
             expect(started[i], i);
+            if (i == 3) {
+              await engine.pause();
+              await emit('onComplete');
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+              expect(reader.advances, i,
+                  reason: 'late completion advanced the paused reader');
+              expect(started.length, i + 1);
+              await engine.resume();
+              continue;
+            }
             await emit('onComplete');
             if (i == 6) {
               await waitFor(() => reader.index == 6);
@@ -140,8 +169,15 @@ void main() {
           expect(started, List.generate(22, (i) => i));
           expect(requested.toSet().length, requested.length);
           expect(requested.length, lessThanOrEqualTo(32));
+          await engine.pause();
+          await emit('onComplete');
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await engine.stop().timeout(const Duration(seconds: 2));
+          expect(reader.advances, 21);
+          expect(started.length, 22);
         } finally {
           if (!reader.turn.isCompleted) reader.turn.complete();
+          if (!prepared.isCompleted) prepared.complete();
           await engine.stop();
           await playing;
         }
