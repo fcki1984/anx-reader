@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -8,6 +9,7 @@ import 'package:anx_reader/page/book_player/comic/comic_reading_page.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -151,6 +153,143 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 450));
   }
+
+  void writeSpread({bool alone = false, bool brokenLast = false}) {
+    final wide = img.Image(width: 201, height: 150);
+    for (final p in wide) {
+      p.setRgb(p.x < 100 ? 255 : 0, p.x == 100 ? 255 : 0, p.x > 100 ? 255 : 0);
+    }
+    final portrait = img.encodePng(img.Image(width: 70, height: 110));
+    final archive = Archive();
+    if (!alone) archive.addFile(ArchiveFile.bytes('1.png', portrait));
+    archive.addFile(ArchiveFile.bytes('2.png', img.encodePng(wide)));
+    if (!alone) {
+      archive.addFile(ArchiveFile.bytes('3.png', brokenLast ? [1] : portrait));
+    }
+    File(book.fileFullPath).writeAsBytesSync(ZipEncoder().encodeBytes(archive));
+  }
+
+  Future<void> expectHalf(WidgetTester t, {required bool right}) async {
+    await t.pumpAndSettle();
+    final boundary = t.renderObject<RenderRepaintBoundary>(find
+        .ancestor(
+            of: find.byType(RawImage), matching: find.byType(RepaintBoundary))
+        .first);
+    final rgb = await t.runAsync(() async {
+      final bitmap = await boundary.toImage();
+      try {
+        final rgba =
+            (await bitmap.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+        final center =
+            ((bitmap.height ~/ 2) * bitmap.width + bitmap.width ~/ 2) * 4;
+        return rgba.buffer.asUint8List(center, 3).toList();
+      } finally {
+        bitmap.dispose();
+      }
+    });
+    expect(rgb, right ? [0, 0, 255] : [255, 0, 0]);
+    final crop = find
+        .ancestor(of: find.byType(RawImage), matching: find.byType(ClipRect))
+        .first;
+    expect(t.getSize(crop).width, closeTo(101, .0001));
+  }
+
+  testWidgets('a split spread turns twice without changing the source bookmark',
+      (t) async {
+    writeSpread();
+    final original = File(book.fileFullPath).readAsBytesSync();
+    await open(t, page: 2, fraction: .25);
+    await tap(t, const Offset(200, 320));
+    await changeMode(t, 'Split wide pages');
+    await expectHalf(t, right: false);
+    expect(find.text('2 / 3\nFirst half'), findsOneWidget);
+    final frame = t.widget<RawImage>(find.byType(RawImage)).image;
+    await tap(t, const Offset(380, 310));
+    await expectHalf(t, right: true);
+    expect(t.widget<RawImage>(find.byType(RawImage)).image, same(frame));
+    expect(find.text('2 / 3\nSecond half'), findsOneWidget);
+    t.view.physicalSize = const Size(720, 340);
+    await expectHalf(t, right: true);
+    expect(events, [(2, 3, .25)]);
+    await t.pumpWidget(const SizedBox());
+    events.clear();
+    await open(t, page: 2, fraction: .25);
+    await expectHalf(t, right: true);
+    await t.drag(find.byType(InteractiveViewer), const Offset(-160, 0));
+    await waitFor(t, () => events.last.$1 == 3);
+    await tap(t, const Offset(15, 310));
+    await waitFor(t, () => events.last.$1 == 2);
+    await expectHalf(t, right: true);
+    await tap(t, const Offset(15, 310));
+    await expectHalf(t, right: false);
+    await tap(t, const Offset(15, 310));
+    await waitFor(t, () => events.last.$1 == 1);
+    expect(events, [(2, 3, .25), (3, 3, 0.0), (2, 3, 0.0), (1, 3, 0.0)]);
+    expect(File(book.fileFullPath).readAsBytesSync(), original);
+  });
+
+  testWidgets('RTL split supports both halves of a single-image volume',
+      (t) async {
+    writeSpread(alone: true);
+    await Prefs().prefs.setString('comicDefaultMode', 'rtl');
+    await Prefs().prefs.setString('comicDefaultLayout', 'split');
+    await open(t);
+    await tap(t, const Offset(200, 320));
+    await expectHalf(t, right: true);
+    final next = find.widgetWithIcon(IconButton, Icons.chevron_left);
+    final prev = find.widgetWithIcon(IconButton, Icons.chevron_right);
+    expect(t.widget<IconButton>(prev).onPressed, isNull);
+    await t.tap(next);
+    await expectHalf(t, right: false);
+    expect(t.widget<IconButton>(next).onPressed, isNull);
+    expect(t.widget<Slider>(find.byType(Slider)).onChanged, isNull);
+    await t.tap(prev);
+    await expectHalf(t, right: true);
+    await changeMode(t, 'Single page');
+    await t.pumpAndSettle();
+    expect(t.widget<RawImage>(find.byType(RawImage)).width, 400);
+    await changeMode(t, 'Use comic defaults');
+    await expectHalf(t, right: true);
+    expect(events, [(1, 1, 0.0)]);
+  });
+
+  testWidgets(
+      'strip, damaged scans and another volume respect the half bookmark',
+      (t) async {
+    writeSpread(brokenLast: true);
+    await Prefs().prefs.setString('comicDefaultLayout', 'split');
+    await open(t, page: 2);
+    await tap(t, const Offset(380, 310));
+    await expectHalf(t, right: true);
+    await tap(t, const Offset(200, 320));
+    await changeMode(t, 'Vertical');
+    await waitFor(
+        t,
+        () => find
+            .byType(CircularProgressIndicator, skipOffstage: false)
+            .evaluate()
+            .isEmpty);
+    expect(
+        t
+            .widgetList<RawImage>(find.byType(RawImage))
+            .singleWhere((v) => v.image?.width == 201)
+            .width,
+        400);
+    await changeMode(t, 'Left to right');
+    await expectHalf(t, right: true);
+    await tap(t, const Offset(380, 310));
+    await waitFor(t,
+        () => find.byIcon(Icons.broken_image_outlined).evaluate().isNotEmpty);
+    expect(events.last.$1, 2);
+    await t.pumpWidget(const SizedBox());
+    events.clear();
+    await open(t, page: 2, volume: book.copyWith(id: 20));
+    await expectHalf(t, right: false);
+    await t.pumpWidget(const SizedBox());
+    events.clear();
+    await open(t, page: 2);
+    await expectHalf(t, right: true);
+  });
 
   testWidgets(
       'slider previews and validates numeric page jumps inside safe area',
