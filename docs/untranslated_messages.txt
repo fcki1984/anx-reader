@@ -1,5 +1,6 @@
 {
   "ar": [
+    "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
     "aiReplyInProgress",
@@ -1124,6 +1125,7 @@
   ],
 
   "de": [
+    "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
     "aiReplyInProgress",
@@ -2248,6 +2250,7 @@
   ],
 
   "es": [
+    "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
     "aiReplyInProgress",
@@ -3372,6 +3375,7 @@
   ],
 
   "fr": [
+    "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
     "aiReplyInProgress",
@@ -4496,6 +4500,7 @@
   ],
 
   "it": [
+    "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
     "aiReplyInProgress",
@@ -5620,6 +5625,7 @@
   ],
 
   "ja": [
+    "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
     "aiReplyInProgress",
@@ -6744,6 +6750,7 @@
   ],
 
   "ko": [
+    "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
     "aiReplyInProgress",
@@ -7868,6 +7875,7 @@
   ],
 
   "pt": [
+    "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
     "aiReplyInProgress",
@@ -8992,6 +9000,7 @@
   ],
 
   "ro": [
+    "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
     "aiReplyInProgress",
@@ -10116,6 +10125,7 @@
   ],
 
   "ru": [
+    "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
     "aiReplyInProgress",
@@ -11240,6 +11250,7 @@
   ],
 
   "tr": [
+    "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
     "aiReplyInProgress",

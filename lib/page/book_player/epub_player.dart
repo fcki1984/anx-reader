@@ -987,14 +987,25 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         handlerName: 'onRelocated',
         callback: (args) {
           Map<String, dynamic> location = args[0];
-          if (!mounted || cfi == location['cfi']) return;
-          // if (chapterHref != location['chapterHref']) {
-          //   refreshToc();
-          // }
+          final nextCfi = location['cfi'] as String?;
+          final value = double.tryParse(location['percentage'].toString());
+          if (!mounted ||
+              nextCfi == null ||
+              nextCfi.isEmpty ||
+              value == null ||
+              !value.isFinite) {
+            return;
+          }
+          final nextPercentage = value.clamp(0.0, 1.0);
+          if (cfi == nextCfi &&
+              percentage == nextPercentage &&
+              chapterCurrentPage == location['chapterCurrentPage'] &&
+              chapterTotalPages == location['chapterTotalPages']) {
+            return;
+          }
           setState(() {
-            cfi = location['cfi'] ?? '';
-            percentage =
-                double.tryParse(location['percentage'].toString()) ?? 0.0;
+            cfi = nextCfi;
+            percentage = nextPercentage;
             _nativeTitle = location['chapterTitle'] ?? '';
             _nativeHref = location['chapterHref'] ?? '';
             _updateChapter();
@@ -1350,6 +1361,9 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   @override
   void initState() {
     book = widget.book;
+    if (widget.cfi == null && book.lastReadPosition.isNotEmpty) {
+      percentage = book.readingPercentage;
+    }
     _noteChanges =
         bookNoteDao.changesFor(book.id).listen((_) => refreshThoughts());
     _translation = EpubTranslationSession(book.id,

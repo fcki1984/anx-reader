@@ -77,6 +77,7 @@ def main(old, new, version):
 
     # Test the direct upgrade separately from the preview chain. Each
     # fixture starts from a clean install on this disposable emulator.
+    upgrade_path("stable206", "stable206.apk", [(new, version)], previous="2.0.6")
     upgrade_path("stable205", "stable205.apk", [(new, version)], previous="2.0.5")
     upgrade_path("stable204", "stable204.apk", [(new, version)], previous="2.0.4")
     upgrade_path("stable203", "stable203.apk", [(new, version)], previous="2.0.3")

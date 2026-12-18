@@ -191,9 +191,12 @@ class _TtsWidgetState extends State<TtsWidget> {
             children: [
               IconButton(
                 onPressed: () async {
-                  audioHandler.stop();
-                  await widget.epubPlayerKey.currentState!.ttsPrevSection();
-                  TtsHandler().playPrevious();
+                  await audioHandler.stop();
+                  if (!mounted) return;
+                  final player = widget.epubPlayerKey.currentState;
+                  if (player == null) return;
+                  await player.ttsPrevSection();
+                  if (mounted && player.mounted) TtsHandler().playPrevious();
                 },
                 icon: const Icon(EvaIcons.arrowhead_left),
               ),
@@ -227,9 +230,12 @@ class _TtsWidgetState extends State<TtsWidget> {
               ),
               IconButton(
                 onPressed: () async {
-                  audioHandler.stop();
-                  await widget.epubPlayerKey.currentState!.ttsNextSection();
-                  TtsHandler().playNext();
+                  await audioHandler.stop();
+                  if (!mounted) return;
+                  final player = widget.epubPlayerKey.currentState;
+                  if (player == null) return;
+                  await player.ttsNextSection();
+                  if (mounted && player.mounted) TtsHandler().playNext();
                 },
                 icon: const Icon(EvaIcons.arrowhead_right),
               ),

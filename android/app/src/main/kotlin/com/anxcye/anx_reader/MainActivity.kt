@@ -1,6 +1,8 @@
 package com.anxcye.anx_reader
 
+import android.app.ActivityManager
 import android.content.pm.PackageManager
+import android.media.session.PlaybackState
 import android.content.Intent
 import android.os.Build
 import com.ryanheise.audioservice.AudioServiceActivity
@@ -17,6 +19,22 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.anxcye.anx_reader/narration"
+        ).setMethodCallHandler { call, result ->
+            if (call.method == "isPlaying") {
+                val controller = mediaController
+                result.success(
+                    controller != null && controller.packageName == packageName &&
+                        controller.playbackState?.state == PlaybackState.STATE_PLAYING &&
+                        narrationForeground()
+                )
+            } else {
+                result.notImplemented()
+            }
+        }
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -47,6 +65,21 @@ class MainActivity : AudioServiceActivity() {
 
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    // Since Android O getRunningServices is restricted to our own services.
+    // Some devices hide even these. In that case rely on the media controller.
+    @Suppress("DEPRECATION")
+    private fun narrationForeground(): Boolean {
+        val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        return try {
+            manager.getRunningServices(Int.MAX_VALUE).firstOrNull {
+                it.service.packageName == packageName &&
+                    it.service.className == "com.ryanheise.audioservice.AudioService"
+            }?.foreground ?: true
+        } catch (_: SecurityException) {
+            true
         }
     }
 

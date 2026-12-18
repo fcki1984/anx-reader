@@ -176,6 +176,7 @@ jobs:
             "dist-android/Anx-Reader-android-${VERSION}-arm64-v8a.apk" \
             "dist-android/Anx-Reader-android-${VERSION}-armeabi-v7a.apk" \
             "dist-android/Anx-Reader-android-${VERSION}-x86_64.apk"; do
+            bash scripts/check_android_media_resources.sh "$apk" "$AAPT2"
             BADGING="$("$AAPT2" dump badging "$apk" | head -n 1)"
             echo "$(basename "$apk"): $BADGING"
             ACTUAL_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")"
@@ -293,6 +294,11 @@ jobs:
             https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.5-0fac2ee/Anx-Reader-android-2.0.5-x86_64.apk \
             --output stable205.apk
           echo '07e80997b8f7021c3cb5694962b285ff38522032e81e7bac600bbd21bbe42486  stable205.apk' | sha256sum --check
+
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.6-0aac7c9/Anx-Reader-android-2.0.6-x86_64.apk \
+            --output stable206.apk
+          echo '3bf0afe463821657c3bc4b42a58b0a58457f8be062905615038f2d50b665bafc  stable206.apk' | sha256sum --check
 
       - name: Enable KVM group permissions
         run: |

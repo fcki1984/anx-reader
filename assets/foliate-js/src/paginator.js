@@ -1318,10 +1318,15 @@ export class Paginator extends HTMLElement {
 
     const index = this.#index
     const detail = { reason, range, index }
-    if (this.scrolled) detail.fraction = this.start / this.viewSize
-    else if (this.pages > 0) {
+    // Hidden panes and pending column layouts have no measurable text yet.
+    // The first and last columns are padding, never reading locations.
+    if (this.scrolled) {
+      if (!this.viewSize) return
+      detail.fraction = this.start / this.viewSize
+    } else {
       const { page, pages } = this
-      detail.fraction = (page - 1) / (pages - 2)
+      if (!Number.isFinite(pages) || pages <= 2) return
+      detail.fraction = (Math.min(Math.max(page, 1), pages - 2) - 1) / (pages - 2)
       detail.size = 1 / (pages - 2)
     }
 

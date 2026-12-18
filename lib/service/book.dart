@@ -127,7 +127,7 @@ void _checkDuplicatesAndShowDialog(
       }
     }
 
-    _showImportDialog(
+    showImportDialog(
       uniqueFiles,
       duplicateFiles,
       duplicateInfo,
@@ -139,7 +139,7 @@ void _checkDuplicatesAndShowDialog(
   } catch (e) {
     Navigator.of(navigatorKey.currentContext!).pop();
     AnxLog.severe('MD5 check failed: $e');
-    _showImportDialog(
+    showImportDialog(
       supportedFiles,
       [],
       {},
@@ -151,15 +151,16 @@ void _checkDuplicatesAndShowDialog(
   }
 }
 
-void _showImportDialog(
+void showImportDialog(
   List<File> uniqueFiles,
   List<File> duplicateFiles,
   Map<String, Book> duplicateInfo,
   Map<String, String> digests,
   List<File> unsupportedFiles,
   List<File> fileList,
-  WidgetRef ref,
-) {
+  WidgetRef ref, {
+  Future<void> Function(File, WidgetRef, {String? digest}) importer = importBook,
+}) {
   // delete unsupported files
   for (var file in unsupportedFiles) {
     file.deleteSync();
@@ -251,16 +252,16 @@ void _showImportDialog(
   final supportedFiles = [...uniqueFiles, ...duplicateFiles];
   bool importing = false;
   bool skipDuplicates = true;
+  // Keep the result across a shelf switch or an inherited theme rebuild.
+  String currentHandlingFile = '';
+  final errorFiles = <String>[];
+  final errorMessages = <String, String>{};
+  bool finished = false;
 
   showDialog(
       context: context,
       barrierDismissible: false,
       builder: (BuildContext context) {
-        String currentHandlingFile = '';
-        List<String> errorFiles = [];
-        bool finished = false;
-        Map<String, String> errorMessages = {};
-
         return StatefulBuilder(builder: (context, setState) {
           return PopScope(
               canPop: !importing,
@@ -410,8 +411,9 @@ void _showImportDialog(
                                     currentHandlingFile = file.path;
                                   });
                                   try {
-                                    await importBook(file, ref,
+                                    await importer(file, ref,
                                         digest: digests[file.path]);
+                                    if (!context.mounted) return;
                                     hasComic = hasComic ||
                                         path
                                                 .extension(file.path)
@@ -421,10 +423,12 @@ void _showImportDialog(
                                       currentHandlingFile = '';
                                     });
                                   } catch (e, stackTrace) {
+                                    if (!context.mounted) return;
                                     AnxLog.severe(
                                         'Failed to import ${file.path}: $e');
                                     AnxLog.severe('Stack trace: $stackTrace');
                                     setState(() {
+                                      currentHandlingFile = '';
                                       errorFiles.add(file.path);
                                       errorMessages[file.path] =
                                           e is FormatException &&
@@ -447,10 +451,21 @@ void _showImportDialog(
                                   }
                                 }
 
+                                if (!context.mounted) return;
                                 setState(() {
                                   importing = false;
                                   finished = true;
                                 });
+                                if (errorFiles.isEmpty &&
+                                    unsupportedFiles.isEmpty &&
+                                    (!skipDuplicates || duplicateFiles.isEmpty)) {
+                                  final route = ModalRoute.of(context)!;
+                                  if (route.isCurrent) {
+                                    Navigator.of(context).pop();
+                                  } else {
+                                    route.navigator?.removeRoute(route);
+                                  }
+                                }
                                 if (hasComic) {
                                   ref
                                       .read(bookListProvider.notifier)
@@ -551,6 +566,27 @@ Future<void> pushToReadingPage(
     }
   }
   if (book.isComic) {
+    // A folder or search result may still hold the previous shelf snapshot.
+    // ComicSession also checks any newer progress still in the write queue.
+    final latest = await bookDao.querySingle(
+      BookDao.table,
+      mapper: Book.fromDb,
+      where: 'id = ?',
+      whereArgs: [book.id],
+    );
+    if (!context.mounted) return;
+    if (latest == null ||
+        latest.isDeleted ||
+        latest.filePath != book.filePath ||
+        (book.md5?.isNotEmpty == true &&
+            latest.md5?.isNotEmpty == true &&
+            latest.md5 != book.md5)) {
+      AnxToast.show(L10n.of(context).bookDeleted);
+      return;
+    }
+    book.lastReadPosition = latest.lastReadPosition;
+    book.readingPercentage = latest.readingPercentage;
+    book.updateTime = latest.updateTime;
     final shelf = ref.read(bookListProvider.notifier);
     final reading = ref.read(currentReadingProvider.notifier);
     final session = ComicSession(book);

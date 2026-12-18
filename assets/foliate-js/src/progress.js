@@ -80,7 +80,7 @@ export class SectionProgress {
         const remainingTotal = sizeTotal - size
         const remainingSection = (1 - fractionInSection) * sizeInSection
         return {
-            fraction: nextSize / sizeTotal,
+            fraction: sizeTotal ? nextSize / sizeTotal : 0,
             section: {
                 current: index,
                 total: sizes.length,

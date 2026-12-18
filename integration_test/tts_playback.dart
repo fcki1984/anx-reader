@@ -8,6 +8,7 @@ import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
 import 'package:anx_reader/service/tts/openai_tts_backend.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
+import 'package:anx_reader/service/tts/android_media_session.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/system_tts.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
@@ -166,6 +167,9 @@ void registerTtsPlaybackTest() {
             () => tester.binding.lifecycleState == AppLifecycleState.paused,
             'did not enter background during $event');
         final before = completed();
+        await Future<void>.delayed(const Duration(milliseconds: 750));
+        expect(await AndroidMediaSession.isPlaying(), isTrue,
+            reason: 'Android media session lost during $event');
         await waitFor(
             () => tester.binding.lifecycleState == AppLifecycleState.resumed,
             'did not resume after $event');
@@ -220,6 +224,20 @@ void registerTtsPlaybackTest() {
         return next;
       }, reader.ttsPrev);
       await http.runWithClient(() async {
+        // Recreate the failed Android acknowledgement before either protocol
+        // has fetched a clip. Retry must start at the untouched cursor.
+        const media = MethodChannel('com.anxcye.anx_reader/narration');
+        messenger.setMockMethodCallHandler(media, (_) async => false);
+        try {
+          await audioHandler.play().timeout(const Duration(seconds: 4));
+          expect(handler.ttsStateNotifier.value, TtsStateEnum.paused);
+          expect(handler.playbackState.value.playing, isFalse);
+          expect(requests, isEmpty);
+          expect(advances, 0);
+        } finally {
+          messenger.setMockMethodCallHandler(media, null);
+        }
+        debugPrint('Android narration: PASS no fetch on failed start ($route)');
         final playing = audioHandler.play();
         try {
           await waitFor(

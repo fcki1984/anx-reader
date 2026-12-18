@@ -1,4 +1,5 @@
 {
+  "ttsMediaUnavailable": "Android could not start media playback. Narration paused. Try again from the reader.",
   "aiManageChats": "Manage AI conversations",
   "aiReplyInterrupted": "Reply interrupted · Partial text retained",
   "aiReplyInProgress": "Replying…",

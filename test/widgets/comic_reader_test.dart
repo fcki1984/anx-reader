@@ -146,7 +146,9 @@ void main() {
   Future<void> changeMode(WidgetTester t, String label) async {
     expect(find.text(label), findsNothing);
     await t.tap(find.byIcon(Icons.tune));
-    await t.pumpAndSettle();
+    // A strip can still be decoding other pages behind the open sheet.
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 450));
     await t.tap(find.text(label));
     await t.pump();
     Navigator.of(t.element(find.byType(ComicSettings))).pop();
@@ -555,10 +557,10 @@ void main() {
     expect(find.byType(BackButton), findsOneWidget);
   });
 
-  void numberedVolume() {
+  void numberedVolume({int widePage = 4}) {
     final archive = Archive();
     for (var n = 1; n <= 8; n++) {
-      final image = img.Image(width: n == 4 ? 160 : 90, height: 120);
+      final image = img.Image(width: n == widePage ? 160 : 90, height: 120);
       img.fill(image, color: img.ColorRgb8(255, 255, 255));
       img.fillRect(image,
           x1: 10,
@@ -573,6 +575,45 @@ void main() {
     }
     File(book.fileFullPath).writeAsBytesSync(ZipEncoder().encodeBytes(archive));
   }
+
+  testWidgets('strip to pair, jump, trim and split restores page six second half',
+      (t) async {
+    numberedVolume(widePage: 6);
+    await Prefs().prefs.setString('comicDefaultMode', 'strip');
+    await Prefs().prefs.setInt('comicDefaultWidth', 90);
+    await Prefs().prefs.setBool('comicDefaultTrim', true);
+    await open(t);
+    await tap(t, const Offset(200, 320));
+    await changeMode(t, 'Left to right');
+    await changeMode(t, 'Two pages');
+    await tap(t, const Offset(380, 330));
+    await changeMode(t, 'Right to left');
+    await changeMode(t, 'Left to right');
+    t.widget<Slider>(find.byType(Slider)).onChangeEnd!(3);
+    await t.pump();
+    await waitFor(t, () => events.last.$1 == 3);
+    await changeMode(t, 'Single page');
+    await changeMode(t, 'Trim white borders');
+    await changeMode(t, 'Trim white borders');
+    await changeMode(t, 'Split wide pages');
+    t.widget<Slider>(find.byType(Slider)).onChangeEnd!(6);
+    await t.pump();
+    await waitFor(t, () => events.last.$1 == 6);
+    await tap(t, const Offset(380, 330));
+    await t.tap(find.byIcon(Icons.tune));
+    await t.pumpAndSettle();
+    Navigator.of(t.element(find.byType(ComicSettings))).pop();
+    await t.pumpAndSettle();
+    const half = '6 / 8\nSecond half';
+    expect(find.text(half), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    final last = events.last;
+    expect(last.$1, 6);
+    events.clear();
+    await open(t, page: last.$1, fraction: last.$3);
+    await tap(t, const Offset(200, 320));
+    expect(find.text(half), findsOneWidget);
+  });
 
   testWidgets(
       'paired view keeps the exact source page and never loses a wide scan or tail',

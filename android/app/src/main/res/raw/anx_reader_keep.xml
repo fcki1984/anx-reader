@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- audio_service resolves controls by name. Android 13+ rejects a stop
+     action with icon ID 0 before it publishes playback or starts the service. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/audio_service_*" />

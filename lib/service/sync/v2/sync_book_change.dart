@@ -41,7 +41,8 @@ class SyncBookChange {
       sha256.convert(utf8.encode(bookKey)).toString();
 
   static List<SyncBookChange> compare(
-      RawSqliteSnapshot before, RawSqliteSnapshot after) {
+      RawSqliteSnapshot before, RawSqliteSnapshot after,
+      {Set<String> localMoves = const {}}) {
     final notes = <String, int>{};
     final added = <String, int>{};
     final updated = <String, int>{};
@@ -87,6 +88,7 @@ class SyncBookChange {
         update = SyncBookUpdate.metadata;
       }
       final moved = exists &&
+          !localMoves.contains(key) &&
           (existed
               ? !old.progressEquals(next)
               : next.readingPercentage > 0 || next.lastReadPosition.isNotEmpty);

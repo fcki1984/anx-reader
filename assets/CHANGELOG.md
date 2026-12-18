@@ -1,3 +1,11 @@
+## 2.0.7
+- Keep the Android media controls in release builds. Narration checks system playback at startup and when leaving the app, and pauses if playback cannot start.
+- Keep the position you just read when a sync response arrives late. Reopen comics with the latest saved progress and restore EPUB percentages after layout.
+- Close the import dialog after a successful batch. Keep skipped files and errors visible for review.
+- Android 正式包保留朗读媒体控件。启动朗读和切到后台时检查系统播放状态，启动失败时暂停朗读。
+- 同步期间翻页会保留刚读到的位置。漫画重开时读取最新进度，EPUB 排版完成后刷新百分比。
+- 批量导入全部成功后自动关闭弹窗，跳过的文件和失败原因仍可查看。
+
 ## 2.0.6
 - Select separate models for book and web searches under AI tools. Both start off, including after an upgrade. The globe only grants this chat permission to go online. In-book search remains available offline.
 - Read CBZ pages in pairs, split wide scans or trim white borders without changing the original files.

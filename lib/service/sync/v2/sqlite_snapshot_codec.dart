@@ -1067,11 +1067,13 @@ class SqliteSnapshotCodec {
   /// Applies a merged [SyncV2MergeOutcome] atomically into local
   /// `app_database.db`, preserving existing local `tb_books.id` and
   /// `tb_groups.id` so active UI providers remain stable.
-  static Future<void> applyMergedOutcomeToLocalDb(
+  static Future<Set<String>> applyMergedOutcomeToLocalDb(
     Database db,
     SyncV2MergeOutcome outcome, {
     required RawSqliteSnapshot before,
+    required HlcClock clock,
   }) async {
+    final liveProgress = <String, SyncBookRecord>{};
     await SyncDirtyTracker.instance.runSuppressed(() async {
       await db.transaction((txn) async {
         // ---- 1. Groups ----
@@ -1180,11 +1182,38 @@ class SqliteSnapshotCodec {
             filePath: row['file_path']?.toString() ?? '',
             title: row['title']?.toString(),
           );
-          existingBookIdByKey.putIfAbsent(key, () => id);
+          if (existingBookIdByKey.putIfAbsent(key, () => id) != id) continue;
+
+          // Reading can continue during the network round trip. Check inside
+          // this transaction, including intentional moves to earlier pages.
+          final old = before.books[key];
+          final merged = outcome.books[key];
+          if (old == null ||
+              merged == null ||
+              old.localId != id ||
+              old.filePath != row['file_path'] ||
+              old.isDeleted ||
+              merged.isDeleted ||
+              row['is_deleted'] == 1) {
+            continue;
+          }
+          final position = row['last_read_position']?.toString() ?? '';
+          final fraction = (row['reading_percentage'] as num?)?.toDouble() ?? 0;
+          if (position == old.lastReadPosition &&
+              (fraction - old.readingPercentage).abs() < 1e-6) {
+            continue;
+          }
+          liveProgress[key] = merged.copyWith(
+            lastReadPosition: position,
+            readingPercentage: fraction,
+            progressUpdateTimeIso: row['update_time']?.toString(),
+            progressHlc: clock.observe(merged.progressHlc),
+          );
         }
 
         final bookKeyToLocalId = <String, int>{};
-        for (final book in outcome.books.values) {
+        for (final merged in outcome.books.values) {
+          final book = liveProgress[merged.bookKey] ?? merged;
           final existingId = existingBookIdByKey[book.bookKey];
           final groupId = groupKeyToLocalId[book.groupKey] ?? 0;
           final values = <String, Object?>{
@@ -1451,6 +1480,11 @@ class SqliteSnapshotCodec {
         }
       });
     });
+    // The local database, sync metadata and outgoing snapshot must agree.
+    outcome.books.addAll(liveProgress);
+    outcome.progressNotices
+        .removeWhere((n) => liveProgress.containsKey(n.bookKey));
+    return liveProgress.keys.toSet();
   }
 
   static Future<List<Map<String, Object?>>> _safeQuery(

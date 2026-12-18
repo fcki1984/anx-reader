@@ -159,8 +159,11 @@ void main() {
             if (i == 6) {
               await waitFor(() => reader.index == 6);
               await engine.pause();
+              final before = requested.length;
               reader.turn.complete();
               await Future<void>.delayed(const Duration(milliseconds: 150));
+              expect(requested.length, before,
+                  reason: 'prefetched a new page while paused');
               expect(started.length, 7);
               await engine.resume();
             }

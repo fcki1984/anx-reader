@@ -1,4 +1,5 @@
 {
+  "ttsMediaUnavailable": "Android 未能启动媒体播放，朗读已暂停。请回到阅读页重试。",
   "aiManageChats": "AI 会话管理",
   "aiReplyInterrupted": "回复已中断，已保留现有内容",
   "aiReplyInProgress": "正在回复…",

@@ -244,16 +244,19 @@ class SyncV2Engine {
       // 6. Apply merged state to local app_database.db when needed.
       var localRawAfter = localRawBefore;
       if (outcome.localDbChanged) {
-        await SqliteSnapshotCodec.applyMergedOutcomeToLocalDb(
+        final localMoves =
+            await SqliteSnapshotCodec.applyMergedOutcomeToLocalDb(
           localDb,
           outcome,
           before: localRawBefore,
+          clock: clock,
         );
         applied = outcome;
         // A tombstone or a newer clock need not change any visible row.
         // Compare the actual database before/after, before the next request.
         localRawAfter = await SqliteSnapshotCodec.extractRawSnapshot(localDb);
-        changes = SyncBookChange.compare(localRawBefore, localRawAfter);
+        changes = SyncBookChange.compare(localRawBefore, localRawAfter,
+            localMoves: localMoves);
         booksMerged =
             changes.where((e) => e.update != null || e.to != null).length;
         notesMerged = changes.fold(0, (total, change) => total + change.notes);

@@ -80,7 +80,6 @@ export class View extends HTMLElement {
   isFixedLayout = false
   lastLocation
   history = new History()
-  #lastCfi = null
   #translator = new Translator()
   #parallel
   #parallelOptions
@@ -190,8 +189,10 @@ export class View extends HTMLElement {
     return this.dispatchEvent(new CustomEvent(name, { detail, cancelable }))
   }
   #onRelocate({ reason, range, index, fraction, size }) {
-    this.#index = index
+    const previous = this.lastLocation
     const progress = this.#sectionProgress?.getProgress(index, fraction, size) ?? {}
+    if (this.#sectionProgress?.sizeTotal && !Number.isFinite(progress.fraction)) return
+    this.#index = index
     const tocItem = this.#tocProgress?.getProgress(index, range)
     const pageItem = this.#pageProgress?.getProgress(index, range)
     const focus = this.#readingFocus?.position(index)
@@ -210,8 +211,10 @@ export class View extends HTMLElement {
     if (focus || reason === 'snap' || reason === 'page' || reason === 'scroll')
       this.history.replaceState(cfi)
 
-    if (cfi && (!this.#lastCfi || cfi !== this.#lastCfi)) {
-      this.#lastCfi = cfi
+    // Reflow can change the progress or page count at the same text.
+    if (cfi && (cfi !== previous?.cfi || previous.fraction !== progress.fraction
+      || previous.chapterLocation.current !== currentPage
+      || previous.chapterLocation.total !== totalPages)) {
       this.#emit('relocate', this.lastLocation)
     }
   }

@@ -2274,6 +2274,68 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       });
     });
 
+    for (final peerPage in [1, 3]) {
+      test(
+          'a late sync response cannot rewind a comic the reader just turned (peer $peerPage)',
+          () async {
+        final phone = await _openTempAnxDb(p.join(tempRoot.path, 'phone.db'));
+        final pc = await _openTempAnxDb(p.join(tempRoot.path, 'pc.db'));
+        final first =
+            SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'p1.db'));
+        final second =
+            SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'p2.db'));
+        addTearDown(phone.close);
+        addTearDown(pc.close);
+        addTearDown(first.close);
+        addTearDown(second.close);
+        Future<SyncV2RunResult> run(Database db, SyncMetaStore meta) =>
+            SyncV2Engine(metaStore: meta).runMetadataSync(
+                client: server,
+                localDb: db,
+                options: const SyncV2Options(
+                    enableCalibreBridge: false, computeMissingMd5: false));
+        await _insertBookRow(phone,
+            title: 'Page check',
+            filePath: 'file/check.cbz',
+            md5: 'page-check',
+            position: 'cbz:1:1:8:0',
+            percentage: .125);
+        expect((await run(phone, first)).success, isTrue);
+        expect((await run(pc, second)).success, isTrue);
+        await pc.update('tb_books', {
+          'title': 'New title',
+          'last_read_position': 'cbz:1:$peerPage:8:0',
+          'reading_percentage': peerPage / 8
+        });
+        expect((await run(pc, second)).success, isTrue);
+        final now = DateTime.now().toIso8601String();
+        server.afterLocalRead = () async {
+          await phone.update('tb_books', {
+            'last_read_position': 'cbz:1:6:8:0',
+            'reading_percentage': .75,
+            'update_time': now
+          });
+        };
+        final result = await run(phone, first);
+        expect(result.success, isTrue);
+        Future<void> check(Database db) async {
+          final row = (await db.query('tb_books')).single;
+          expect(row['last_read_position'], 'cbz:1:6:8:0');
+          expect(row['reading_percentage'], .75);
+          expect(row['update_time'], now);
+          expect(row['title'], 'New title');
+        }
+
+        await check(phone);
+        expect(result.progressNotices, isEmpty);
+        expect(result.report.changes.where((e) => e.to != null), isEmpty);
+        expect((await run(pc, second)).success, isTrue);
+        await check(pc);
+        expect((await run(phone, first)).success, isTrue);
+        await check(phone);
+      });
+    }
+
     test('CBZ metadata reaches a cached peer while file transfers require opt-in', () async {
       await DBHelper.close();
       final db = await DBHelper().initDB();

@@ -1,13 +1,21 @@
+import 'dart:async';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/service/tts/android_media_session.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/tts_factory.dart';
+import 'package:anx_reader/utils/platform_utils.dart';
+import 'package:anx_reader/utils/toast/common.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 
-class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
+class TtsHandler extends BaseAudioHandler
+    with QueueHandler, SeekHandler, WidgetsBindingObserver {
   final TtsFactory _ttsFactory = TtsFactory();
 
   static final TtsHandler _instance = TtsHandler._internal();
@@ -18,6 +26,7 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   TtsHandler._internal() {
     _initAudioSession();
+    if (AnxPlatform.isAndroid) WidgetsBinding.instance.addObserver(this);
   }
 
   BaseTts get tts => _ttsFactory.current;
@@ -86,8 +95,30 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   @override
-  Future<void> play() async {
-    if (_getCurrentText == null || tts.isPlaying) return;
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused && playbackState.value.playing) {
+      unawaited(_checkPlayback(_control));
+    }
+  }
+
+  Future<bool> _checkPlayback(int control) async {
+    bool current() => control == _control && playbackState.value.playing;
+    if (await AndroidMediaSession.waitForPlayback(current)) return true;
+    if (current()) {
+      await pause();
+      final context = navigatorKey.currentContext;
+      if (context != null && context.mounted && !playbackState.value.playing) {
+        AnxToast.show(L10n.of(context).ttsMediaUnavailable);
+      }
+    }
+    return false;
+  }
+
+  @override
+  Future<void> play() => _play();
+
+  Future<void> _play({Future<void> Function()? move}) async {
+    if (_getCurrentText == null || (tts.isPlaying && move == null)) return;
     final control = ++_control;
     final session = await AudioSession.instance;
     final active = await session.setActive(true);
@@ -132,6 +163,9 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       updatePosition: Duration.zero,
       bufferedPosition: Duration.zero,
     ));
+    if (AnxPlatform.isAndroid && !await _checkPlayback(control)) return;
+    if (control != _control) return;
+    if (move != null) return move();
     if (tts.ttsStateNotifier.value == TtsStateEnum.paused) {
       tts.updateTtsState(TtsStateEnum.playing);
       await tts.resume();
@@ -201,13 +235,9 @@ class TtsHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     await playPrevious();
   }
 
-  Future<void> playPrevious() async {
-    await tts.prev();
-  }
+  Future<void> playPrevious() => _play(move: tts.prev);
 
-  Future<void> playNext() async {
-    await tts.next();
-  }
+  Future<void> playNext() => _play(move: tts.next);
 
   ValueNotifier<TtsStateEnum> get ttsStateNotifier => tts.ttsStateNotifier;
 

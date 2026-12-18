@@ -298,7 +298,22 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
         else
           adb shell input keyevent KEYCODE_SLEEP </dev/null
         fi
-        sleep 5
+        if [[ "$line" == *ANX_TTS_* ]]; then
+          sleep 2
+          # Check Android independently of Flutter's playback flag and cursor.
+          # Limit dumpsys to this app's audio service and log only the verdict.
+          service="$(adb shell dumpsys activity services \
+            com.anxcye.anx_reader/com.ryanheise.audioservice.AudioService </dev/null)"
+          if ! grep -Eq 'isForeground=true|foregroundId=[1-9][0-9]*' <<<"$service"; then
+            adb shell input keyevent KEYCODE_WAKEUP </dev/null
+            echo "::error::Android narration service is not in the foreground"
+            exit 1
+          fi
+          echo "Android narration foreground service: PASS"
+          sleep 3
+        else
+          sleep 5
+        fi
         adb shell input keyevent KEYCODE_WAKEUP </dev/null
         adb shell wm dismiss-keyguard </dev/null
         adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \

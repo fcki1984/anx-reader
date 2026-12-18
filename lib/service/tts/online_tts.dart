@@ -215,6 +215,10 @@ class OnlineTts extends BaseTts {
 
     try {
       while (!_shouldStop) {
+        if (!isPlaying) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          continue;
+        }
         // Check for segments that need audio re-fetch (after settings change)
         final segmentsNeedingAudio =
             _buffer.where((s) => !s.isReady && !s.isSilent).toList();
@@ -365,7 +369,10 @@ class OnlineTts extends BaseTts {
     final targetVersion = segment.fetchVersion;
 
     for (var attempt = 0; attempt <= _maxRetries; attempt++) {
-      if (_shouldStop) return;
+      while (!isPlaying && !_shouldStop) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      if (_shouldStop || segment.fetchVersion != targetVersion) return;
       if (segment.isReady) return;
 
       try {

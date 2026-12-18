@@ -34,10 +34,28 @@ async function exercise(fixed) {
   document.body.append(view)
   await view.open(book)
   check(view.isFixedLayout === fixed, 'layout')
+  const positions = []
+  view.addEventListener('relocate', e => positions.push(e.detail))
   await view.goTo(0)
   const locator = 'epubcfi(/6/4!/4,/2/1:1,/6/1:1)'
   const text = '😀乙\n丙'
   check(await view.showBookPassage(locator, text), 'cross-section passage')
+  check(positions.length && positions.every(p => Number.isFinite(p.fraction)),
+    'never publish an unmeasured position')
+  if (!fixed) {
+    const { range, cfi } = view.lastLocation
+    const report = fraction => view.renderer.dispatchEvent(new CustomEvent('relocate',
+      { detail: { reason: 'anchor', index: 1, range, fraction, size: 0.1 } }))
+    const count = positions.length
+    report(NaN)
+    check(positions.length === count, 'ignore invalid layout')
+    report(0.25)
+    report(0.25)
+    report(0.5)
+    check(positions.length === count + 2 && positions.at(-1).cfi === cfi
+      && positions.at(-1).fraction > positions.at(-2).fraction,
+      'refresh progress at the same text without duplicate notifications')
+  }
   const getRects = () => {
     const page = view.renderer.getContents().find(x => x.index === 1)
     return (page.overlayer?.element ?? page.doc).querySelectorAll('svg g rect')
