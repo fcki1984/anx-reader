@@ -175,8 +175,9 @@ class BookIndex {
           String key, String model, int width, Uint8List data) =>
       _withStore((store) => store.unpackVectors(key, model, width, data));
 
-  Future<LiteralMatches> literal(String key, String query) =>
-      _withStore((store) => store.literal(key, query));
+  Future<LiteralMatches> literal(String key, String query,
+          {String? question}) =>
+      _withStore((store) => store.literal(key, query, question: question));
 
   Future<List<BookPassage>> byIds(String key, List<int> ids,
           {Set<int> joined = const {}}) =>

@@ -27,6 +27,30 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
+  test('event clues never promote a mention across chapters or spine items',
+      () {
+    for (final (chapter, section) in [('other', 2), ('same', 4), ('same', 2)]) {
+      store.replace(key, [
+        _passage('林舟在图书馆。'),
+        _passage('开学。'),
+        const BookPassage(
+            text: '林舟外号老林。',
+            chapter: '记录',
+            chapterId: 'same',
+            locator: 'epubcfi(/6/2!/4/6)'),
+        BookPassage(
+            text: '老林把书捐给了学校。',
+            chapter: '记录',
+            chapterId: chapter,
+            locator: 'epubcfi(/6/$section!/4/8)'),
+      ]);
+      final result = store.literal(key, '林舟', question: '林舟把书捐给了谁？');
+      expect(result.first!.text,
+          chapter == 'same' && section == 2 ? '林舟外号老林。' : '林舟在图书馆。');
+      expect(result.ids, unorderedEquals(store.literal(key, '林舟').ids));
+    }
+  });
+
   test('literal boundary matches require one EPUB text node and chapter', () {
     final left = _passage('长江', 'epubcfi(/6/2!/4/2,/1:0,/1:2)');
     for (final right in [

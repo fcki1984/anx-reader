@@ -622,7 +622,7 @@ class PassageStore {
 
   /// A shelf query is literal. In particular, keep punctuation, short words,
   /// and quotes instead of applying the question expansion used in search().
-  LiteralMatches literal(String key, String query) {
+  LiteralMatches literal(String key, String query, {String? question}) {
     final term = query.trim().toLowerCase();
     if (term.isEmpty || term.contains('\x00')) {
       return (ids: <int>[], first: null, joined: <int>{});
@@ -666,11 +666,53 @@ class PassageStore {
         ..addAll(joined)
         ..sort();
     }
+    if (question != null &&
+        ids.length > 1 &&
+        term.length <= 64 &&
+        question.length <= 256 &&
+        question.toLowerCase().contains(term)) {
+      final topic = question.toLowerCase().replaceAll(term, ' ').trim();
+      if (topic.length >= 2 && !topic.contains('\x00')) {
+        _prioritizeMentions(key, ids, joined, topic);
+      }
+    }
     return (
       ids: ids,
       joined: joined,
       first: ids.isEmpty ? null : byIds(key, [ids.first], joined: joined).single
     );
+  }
+
+  // The model can ask for a name alone. Among exact matches only, prefer
+  // occurrences at or next to an event from the reader's actual question.
+  // Read a bounded set of candidates, never every occurrence of a common name.
+  void _prioritizeMentions(
+      String key, List<int> ids, Set<int> joined, String topic) {
+    final hits = search(key, topic, limit: 12);
+    if (hits.isEmpty) return;
+    final mentioned = ids.toSet();
+    final preferred = <int>{};
+    for (final hit in hits) {
+      final id = hit.id!;
+      if (mentioned.contains(id)) {
+        preferred.add(id);
+      } else if (joined.contains(id - 1)) {
+        preferred.add(id - 1);
+      } else {
+        final nearby = [id - 1, id + 1, if (joined.contains(id - 2)) id - 2]
+            .where(mentioned.contains)
+            .toList();
+        if (nearby.isEmpty || hit.chapterId == null) continue;
+        final rows = _db.select('''
+          SELECT id FROM passages WHERE book_key=? AND chapter_id=? AND section=?
+            AND id IN (${nearby.join(',')}) ORDER BY id
+        ''', [key, hit.chapterId, _section(hit.locator)]);
+        preferred.addAll(rows.map((r) => r['id'] as int));
+      }
+    }
+    if (preferred.isEmpty) return;
+    ids.removeWhere(preferred.contains);
+    ids.insertAll(0, preferred);
   }
 
   List<BookPassage> byIds(String key, List<int> ids,

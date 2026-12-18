@@ -1,4 +1,6 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/service/ai/langchain_registry.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
@@ -10,6 +12,23 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
+  });
+  test('book lookup guidance follows the current book and session permissions',
+      () async {
+    String system(int? bookId) => LangchainAiRegistry(null,
+            sessionId: 'one',
+            sources: bookId == null ? null : ChatBookSources(bookId))
+        .buildAgentSystemMessageForTest(isReading: true)
+        .contentAsString;
+    const search = 'book_content_search';
+    expect(system(null), isNot(contains(search)));
+    expect(system(1), contains(search));
+    await SessionTools('one').setEnabled(search, false);
+    expect(system(1), isNot(contains(search)));
+    await SessionTools('one').followGlobal();
+    expect(system(1), contains(search));
+    Prefs().enabledAiToolIds = ['calculator'];
+    expect(system(1), isNot(contains(search)));
   });
   test('legacy restrictions survive retirement of dedicated generation tools',
       () async {

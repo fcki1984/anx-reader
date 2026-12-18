@@ -11,9 +11,10 @@ import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:anx_reader/service/book_index/reader_search.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
-import 'package:archive/archive.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../fixtures/embedding_bench/sample_book.dart';
 
 class _LocalBooks extends BooksRepository {
   _LocalBooks(this.book);
@@ -38,7 +39,7 @@ void main() {
       await dir.delete(recursive: true);
     });
     book = Book.mock()..filePath = 'sample.epub';
-    _writeEpub(
+    writeEpub(
         book.fileFullPath,
         '<h1>第一章　旧渡口</h1><p>林舟把船拴在最后一根木桩上。他说，等北岸的槐花开了，就回来教阿澄划船。</p>'
         '<h1>第二章　夜航</h1><p>林舟推开舱门时，雾已经漫上了甲板。阿澄站在岸边，直到那盏灯消失在河心，才想起信还在自己手里。</p>'
@@ -53,7 +54,7 @@ void main() {
       'EPUB keywords can bridge a split in one text node and restore its source',
       () async {
     final body = '${'水' * 598}长江大桥旁边是学校。';
-    _writeEpub(book.fileFullPath, '<p>$body</p><p>$body</p>');
+    writeEpub(book.fileFullPath, '<p>$body</p><p>$body</p>');
     final index = BookIndex.instance;
     final key = await index.ensure(book);
     final before = await index.stats(key, 'unused');
@@ -85,7 +86,7 @@ void main() {
 
   test('chat returns a joined quote once even when both halves rank highly',
       () async {
-    _writeEpub(
+    writeEpub(
         book.fileFullPath, '<p>${'水' * 598}长江大桥${'岸' * 598}</p><p>渡轮已停运。</p>');
     final index = BookIndex.instance;
     final key = await index.ensure(book);
@@ -109,7 +110,7 @@ void main() {
   test(
       'optional context connects identities and events with separate citations',
       () async {
-    final rows = _writeAdjacentBook(book.fileFullPath);
+    final rows = writeAdjacentBook(book.fileFullPath);
     for (final (i, row) in rows.indexed) {
       final sources = ChatBookSources(book.id);
       final tool = BookContentSearchTool(BookContentSearchRepository(
@@ -125,6 +126,8 @@ void main() {
       final extra = (followUp['context'] as List).single;
       expect(extra['position'], i.isEven ? 'after' : 'before');
       expect(extra['source'], 2);
+      expect(extra['adjacentToSource'], 1);
+      expect(followUp.toString(), isNot(contains('epubcfi(')));
       expect(followUp.toString(), isNot(contains(row[4])));
       expect(sources.evidence!.citations, hasLength(2));
       for (final c in sources.evidence!.citations) {
@@ -135,11 +138,120 @@ void main() {
     }
   });
 
+  test('context relates to the citation, even when result order restarts',
+      () async {
+    final rows = writeAdjacentBook(book.fileFullPath);
+    final sources = ChatBookSources(book.id);
+    BookContentSearchTool search(ChatBookSources? session) =>
+        BookContentSearchTool(BookContentSearchRepository(
+            ref: _NoPlayer(),
+            booksRepository: _LocalBooks(book),
+            sources: session));
+    final tool = search(sources);
+    Map<String, dynamic> args(String query) => {
+          'keyword': query,
+          'mode': 'keyword',
+          'bookId': book.id,
+          'includeContext': true
+        };
+    await tool.run(tool.parseInput(args(rows[0][0])));
+    final next = await tool.run(tool.parseInput(args(rows[1][0])));
+    final extra = (next['context'] as List).single;
+    expect(extra['resultNumber'], 1);
+    expect(extra['adjacentToSource'], 3);
+    expect(extra['source'], 4);
+    expect(next['hint'], contains('[3][4]'));
+    final unnumbered = search(null);
+    final legacy =
+        await unnumbered.run(unnumbered.parseInput(args(rows[1][0])));
+    expect(legacy.toString(), contains('epubcfi('));
+    expect(legacy.toString(), isNot(contains('adjacentToSource')));
+    final missing = await tool.run(tool.parseInput(args('从未出现的整句')));
+    expect(missing['results'], isEmpty);
+    expect(missing['hint'], isNotEmpty);
+    expect(sources.evidence!.citations, hasLength(4));
+  });
+
+  test('near-name checks use the returned sources, not assumed positions',
+      () async {
+    final rows = writeAdjacentBook(book.fileFullPath);
+    final sources = ChatBookSources(book.id);
+    final tool = BookContentSearchTool(BookContentSearchRepository(
+        ref: _NoPlayer(),
+        booksRepository: _LocalBooks(book),
+        sources: sources));
+    await tool
+        .run(tool.parseInput({'keyword': rows.first.first, 'mode': 'keyword'}));
+    final result = await tool.run(tool.parseInput({'keyword': rows[8][1]}));
+    final check = result['nameCheck'] as Map;
+    expect(check['spelling'], rows[8][0]);
+    expect(check['sameChapterNeighborSource'], 2);
+    expect(check['exactNameSource'], 3);
+    final evidence = sources.evidence!.citations;
+    for (final (source, text) in [(2, rows[8][3]), (3, rows[8][2])]) {
+      final c = evidence.singleWhere((c) => c.number == source);
+      final passage =
+          await BookIndex.instance.resolve(book, c.locator, c.digest);
+      expect(c.quote(passage!), contains(text));
+    }
+  });
+
+  test('repeat mentions use the question only in contextual chat lookup',
+      () async {
+    final rows =
+        writeAdjacentBook(book.fileFullPath, fixture: 'adjacent_repeat');
+    for (final (i, row) in rows.indexed.skip(6)) {
+      final sources = ChatBookSources(book.id);
+      final tool = BookContentSearchTool(BookContentSearchRepository(
+          ref: _NoPlayer(),
+          booksRepository: _LocalBooks(book),
+          readerQuery: row[1],
+          sources: sources));
+      final input = {'keyword': row[0], 'mode': 'keyword', 'maxResults': 1};
+      final plain = await tool.run(tool.parseInput(input));
+      expect(plain['results'].toString(), contains(rows.first[2]));
+      final data =
+          await tool.run(tool.parseInput({...input, 'includeContext': true}));
+      expect(data['results'].toString(), contains(row[2]), reason: row[1]);
+      expect(data['context'].toString(), contains(row[3]));
+      expect(data.toString(), isNot(contains(row[4])));
+      expect(data['completed'], false);
+      final grouped = await tool.run(tool.parseInput({
+        'keyword': row[0],
+        'mode': 'keyword',
+        'includeContext': true,
+      }));
+      final first = (grouped['results'] as List).first;
+      final neighbor = first[i.isEven ? 'after' : 'before'];
+      expect(neighbor['source'], (data['context'] as List).single['source']);
+      expect(neighbor['matches'].single['match'], contains(row[3]));
+      expect(grouped['context'], isNull);
+      expect(grouped['hint'],
+          contains('[${first['source']}][${neighbor['source']}]'));
+
+      final found = await ReaderMatches.find(
+          book, row[0], ReaderSearchMode.keyword,
+          limit: 1, question: row[1]);
+      expect(found.passages.single.id, inInclusiveRange(i * 3 + 1, i * 3 + 2));
+      await found.more();
+      expect(found.passages.map((p) => p.id).toSet(), hasLength(rows.length));
+      expect(found.hasMore, isFalse);
+    }
+    final plain =
+        await ReaderMatches.find(book, rows.first[0], ReaderSearchMode.keyword);
+    expect(plain.passages.first.text, contains(rows.first[2]));
+    final unrelated = await ReaderMatches.find(
+        book, rows.first[0], ReaderSearchMode.keyword,
+        question: '他为什么取消婚礼？');
+    expect(
+        unrelated.passages.map((p) => p.id), plain.passages.map((p) => p.id));
+  });
+
   test('context keeps the closest text and complete Unicode characters',
       () async {
     final prior = '甲' * 99;
     final next = '乙' * 96;
-    _writeEpub(
+    writeEpub(
         book.fileFullPath,
         '<h1 id="a">记录</h1><p>开头𠀀$prior</p><h2>中间</h2><p>林舟</p>'
         '<h2>附录</h2><p>$next𠀀结尾</p>',
@@ -181,7 +293,7 @@ void main() {
 
   test('EPUB joins preserve word spacing and never bridge different paragraphs',
       () async {
-    _writeEpub(book.fileFullPath,
+    writeEpub(book.fileFullPath,
         '<p>${'a' * 586} New York City continues to grow as time passes.</p>');
     final matches = await ReaderMatches.find(
         book, 'York City continues', ReaderSearchMode.keyword);
@@ -291,7 +403,7 @@ void main() {
         chapter.write('<h1 id="h$i">记录</h1><p>$text</p>');
         if (split || i <= 1) toc.write('<a href="part.xhtml#h$i">记录</a>');
       }
-      _writeEpub(book.fileFullPath, chapter.toString(), toc: toc.toString());
+      writeEpub(book.fileFullPath, chapter.toString(), toc: toc.toString());
       final index = BookIndex.instance;
       final key = await index.rebuild(book);
       final batch = await index.pending(key, model.key, limit: 10);
@@ -303,6 +415,12 @@ void main() {
       final result = await ReaderMatches.forChat(book, question,
           limit: 5, model: () async => model, encode: (m, q) async => [1, 0]);
       expect(result.mode, 'hybrid');
+      final link = result.matches.nameMatch;
+      if (link != null) {
+        expect(result.matches.passages[1].text, contains(link));
+        expect(result.matches.passages[0].chapterId,
+            result.matches.passages[1].chapterId);
+      }
       return result.matches.passages
           .map((p) => p.text.split('\n').last)
           .toList();
@@ -314,6 +432,20 @@ void main() {
     const pronoun = '她没有退钱，窗口早已关闭。';
     expect(await search([other, intro, event]), [event, intro, other]);
     expect(await search([other, pronoun, intro]), [pronoun, intro, other]);
+    expect(await search([other, intro, event], question: '最后沈乔为什么退票？'),
+        [event, intro, other]);
+    const conflict = 'Shane refused to leave the cabin.';
+    const intro2 = 'Sane was the new captain.';
+    const event2 = 'The captain had to stay on duty.';
+    expect(
+        await search([conflict, intro2, event2],
+            question: 'Why did Sane stay?'),
+        [event2, intro2, conflict]);
+    expect(
+        (await search(['Saner left town.', intro2, event2],
+                question: 'Why did Sane stay?'))
+            .first,
+        'Saner left town.');
     expect((await search([other, intro, event], split: true)).first, other);
     const rival = 'Nora left for the coast this morning.';
     const clerk = 'Noel was the clerk at the entrance.';
@@ -349,12 +481,13 @@ void main() {
     ('adjacent_unseen', 12, 0, 12),
     ('adjacent_confirmation', 9, 1, 10),
     ('adjacent_blind', 8, 1, 10),
-    ('adjacent_audit', 6, 3, 9),
+    ('adjacent_audit', 8, 1, 10),
+    ('adjacent_followup', 9, 1, 9),
   ]) {
     test(
         'automatic search links identity and event with both models ($fixture)',
         () async {
-      final rows = _writeAdjacentBook(book.fileFullPath, fixture: fixture);
+      final rows = writeAdjacentBook(book.fileFullPath, fixture: fixture);
       final installer = ModelInstall(supportDirectory: () async => dir);
       for (final model in LocalModel.values) {
         final path = '$root/${model.name}';
@@ -425,43 +558,4 @@ void main() {
       skip: root == null
           ? 'Set ANX_TEST_MODELS to a local model directory'
           : false);
-}
-
-void _writeEpub(String path, String content, {String toc = ''}) {
-  final archive = Archive();
-  for (final entry in {
-    'META-INF/container.xml': '<container><rootfiles>'
-        '<rootfile full-path="package.opf"/></rootfiles></container>',
-    'package.opf': '''
-      <package><metadata/><manifest>
-        <item id="part" href="part.xhtml" media-type="application/xhtml+xml"/>
-        <item id="nav" href="toc.xhtml" properties="nav"/>
-      </manifest><spine><itemref idref="part"/></spine></package>
-    ''',
-    if (toc.isNotEmpty)
-      'toc.xhtml': '<html><body><nav>$toc</nav></body></html>',
-    'part.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml">'
-        '<head><title>文档标题</title></head><body>$content</body></html>',
-  }.entries) {
-    archive.addFile(ArchiveFile.string(entry.key, entry.value));
-  }
-  File(path).writeAsBytesSync(ZipEncoder().encode(archive));
-}
-
-List<List<String>> _writeAdjacentBook(String path,
-    {String fixture = 'adjacent'}) {
-  final rows = File('test/fixtures/embedding_bench/$fixture.tsv')
-      .readAsLinesSync()
-      .skip(1)
-      .map((s) => s.split('\t'))
-      .toList();
-  final body = StringBuffer(), toc = StringBuffer();
-  for (final (i, row) in rows.indexed) {
-    final (first, last) = i.isEven ? (row[2], row[3]) : (row[3], row[2]);
-    body.write('<h1 id="a$i">记录</h1><p>$first</p><h2>附录</h2><p>$last</p>'
-        '<h1 id="b$i">记录</h1><p>${row[4]}</p>');
-    toc.write('<a href="part.xhtml#a$i">记录</a><a href="part.xhtml#b$i">记录</a>');
-  }
-  _writeEpub(path, body.toString(), toc: toc.toString());
-  return rows;
 }

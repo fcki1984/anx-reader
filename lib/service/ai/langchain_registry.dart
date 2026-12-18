@@ -274,6 +274,12 @@ class LangchainAiRegistry {
       role,
       if (customInstructions.isNotEmpty) customInstructions,
       if (sources?.bookId != null) 'Attached bookId ${sources!.bookId}.',
+      if (sources?.bookId != null &&
+          SessionTools(sessionId).enabled.contains('book_content_search'))
+        'For missing book facts call book_content_search. For a character, look up ONLY their exact name with context. '
+            '“林安为什么买画？” → {"keyword":"林安","mode":"keyword","includeContext":true}. '
+            '“Why did Ada leave?” → {"keyword":"Ada","mode":"keyword","includeContext":true}. '
+            'If empty, retry with a shorter phrase or auto. Verify names and negation. Cite both identity and event with their own numbers.',
       if (book != null &&
           book.id == sources?.bookId &&
           !SessionTools(sessionId).allOff &&

@@ -27,6 +27,7 @@ class BookContentSearchRepository {
   BookContentSearchRepository({
     required this.ref,
     this.sources,
+    this.readerQuery,
     BooksRepository? booksRepository,
     Duration? searchTimeout,
     Duration? sessionIdleTimeout,
@@ -36,6 +37,7 @@ class BookContentSearchRepository {
 
   final WidgetRef ref;
   final ChatBookSources? sources;
+  final String? readerQuery;
   final BooksRepository _booksRepository;
   final Duration _searchTimeout;
   final Duration _sessionIdleTimeout;
@@ -60,19 +62,24 @@ class BookContentSearchRepository {
     if (splitsPair(start)) start++;
     if (splitsPair(end)) end--;
     final number = sources?.add(book.id, hit, start, end);
-    return {
-      if (number != null) 'source': number,
-      ..._SearchResult(
-          chapterTitle: hit.chapter,
-          chapterCfi: hit.locator,
-          matches: [
-            _SearchMatch(
-                cfi: hit.locator,
-                pre: '',
-                match: hit.text.substring(start, end),
-                post: '')
-          ]).toMap(),
-    };
+    final excerpt = hit.text.substring(start, end);
+    // Numbered citations keep their full locator and offsets in ChatBookSources.
+    // Avoid sending two copies of a potentially long EPUB CFI to the model.
+    if (number != null) {
+      return {
+        'source': number,
+        'chapterTitle': hit.chapter,
+        'matches': [
+          {'match': excerpt}
+        ],
+      };
+    }
+    return _SearchResult(
+        chapterTitle: hit.chapter,
+        chapterCfi: hit.locator,
+        matches: [
+          _SearchMatch(cfi: hit.locator, pre: '', match: excerpt, post: '')
+        ]).toMap();
   }
 
   Future<Map<String, dynamic>> search(
@@ -100,6 +107,7 @@ class BookContentSearchRepository {
                         semantic
                             ? ReaderSearchMode.semantic
                             : ReaderSearchMode.keyword,
+                        question: input.includeContext ? readerQuery : null,
                         limit: limit)
                     .timeout(_searchTimeout),
                 mode: semantic ? 'semantic' : 'keyword'
@@ -116,6 +124,47 @@ class BookContentSearchRepository {
         if (cancelToken?.isCancelled == true) throw StateError('Cancelled');
         final limited = found.hasMore ||
             (result.mode != 'keyword' && found.passages.length == limit);
+        final link = found.nameMatch;
+        final results = [
+          for (final (i, hit) in found.passages.indexed)
+            _indexedMatch(book, hit, i == 1 && link != null ? link : keyword,
+                semantic, input.resolvedMaxCharacters()),
+        ];
+        final adjacent = [
+          for (final entry in context ?? const <PassageContext>[])
+            {
+              'resultNumber': entry.result,
+              if (results[entry.result - 1]['source'] case final int source)
+                'adjacentToSource': source,
+              'position': entry.before ? 'before' : 'after',
+              ..._indexedMatch(book, entry.passage, '', true,
+                  input.resolvedMaxCharacters(max: 300) ?? 300,
+                  fromEnd: entry.before),
+            }
+        ];
+        // With many mentions of one name, the related passages can be
+        // separated by several unrelated chapters in the serialized response.
+        // Keep each numbered pair together; do not duplicate any book text.
+        final groupContext = results.length > 1 &&
+            input.mode == 'keyword' &&
+            found.hasMore &&
+            adjacent.isNotEmpty &&
+            readerQuery != null &&
+            adjacent.every(
+                (e) => e['source'] != null && e['adjacentToSource'] != null);
+        if (groupContext) {
+          for (final entry in adjacent) {
+            final hit = results[(entry['resultNumber'] as int) - 1];
+            hit[entry['position'] as String] = {
+              'source': entry['source'],
+              'matches': entry['matches'],
+            };
+          }
+        }
+        // Only refer to excerpts actually returned in this call. Source numbers
+        // belong to the whole turn, including earlier tool invocations.
+        final firstSource = results.firstOrNull?['source'] as int?;
+        final adjacentSource = adjacent.firstOrNull?['source'] as int?;
         return {
           'bookId': book.id,
           'bookTitle': book.title,
@@ -124,26 +173,35 @@ class BookContentSearchRepository {
           'searchDurationMs': timer.elapsedMilliseconds,
           'completed': !limited,
           'status': limited ? 'result_limit_reached' : 'completed',
-          'results': [
-            for (final hit in found.passages)
-              _indexedMatch(
-                  book, hit, keyword, semantic, input.resolvedMaxCharacters()),
-          ],
-          if (input.includeContext &&
-              found.passages.isNotEmpty &&
-              context == null)
+          if (link != null && firstSource != null)
+            'nameCheck': {
+              'spelling': link,
+              if (results.length > 1 && results[1]['source'] != null)
+                'exactNameSource': results[1]['source'],
+              'sameChapterNeighborSource': firstSource,
+              'hint': results.length > 1
+                  ? 'Check whether the neighboring passage refers to this person. Different spellings may refer to other people.'
+                  : 'Identity omitted by result limit. Check the exact name in keyword mode with includeContext=true.',
+            },
+          'results': results,
+          if (results.isEmpty && input.mode == 'keyword')
+            'hint':
+                'No literal match. If useful, retry once with mode=auto and the original question, or use the known spelling in the book. Never guess a translation or cite an empty result.',
+          if (results.isEmpty && input.mode != 'keyword')
+            'hint': 'No matches. Check spelling before citing.',
+          if (firstSource != null &&
+              adjacentSource != null &&
+              adjacent.first['adjacentToSource'] == firstSource &&
+              adjacent
+                      .where((c) => c['adjacentToSource'] == firstSource)
+                      .length ==
+                  1)
+            'hint': results.length == 1
+                ? 'Verify the link in context. If your answer uses both excerpts, cite [$firstSource][$adjacentSource] together.'
+                : 'Read [$firstSource] and its neighbor [$adjacentSource] together first. Check if a name and a role or pronoun refer to the same person. If so, cite both [$firstSource][$adjacentSource].',
+          if (input.includeContext && results.isNotEmpty && context == null)
             'contextUnavailable': true,
-          if (input.includeContext)
-            'context': [
-              for (final entry in context ?? const <PassageContext>[])
-                {
-                  'resultNumber': entry.result,
-                  'position': entry.before ? 'before' : 'after',
-                  ..._indexedMatch(book, entry.passage, '', true,
-                      input.resolvedMaxCharacters(max: 300) ?? 300,
-                      fromEnd: entry.before),
-                }
-            ],
+          if (input.includeContext && !groupContext) 'context': adjacent,
         };
       } catch (e) {
         if (cancelToken?.isCancelled == true) rethrow;

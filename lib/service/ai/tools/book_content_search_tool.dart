@@ -13,7 +13,7 @@ class BookContentSearchTool
       : super(
           name: 'book_content_search',
           description:
-              'Search this book locally. For follow-ups, restate the subject and action from the conversation. Start with auto using the whole question. Verify similar names, titles, pronouns and negation against the text. If a translated name is missing, try the original spelling if known. Use keyword with the name alone and includeContext. Cite the returned source numbers for both identity and event. State what is unknown.',
+              'Search the book locally. For a named character, first use mode=keyword with ONLY the exact name and includeContext=true. For other questions use auto with subject and action, resolving pronouns from history. If inconclusive, retry with a shorter phrase or the original spelling if known. Never merge similar names without evidence. Cite [n] for both identity and event using source numbers. State gaps.',
           inputJsonSchema: const {
             'type': 'object',
             'properties': {
@@ -25,13 +25,13 @@ class BookContentSearchTool
               'keyword': {
                 'type': 'string',
                 'description':
-                    'Required. A short question or phrase for auto or semantic, the exact text for keyword.',
+                    'One exact literal for keyword (e.g. 张三, never 张三 车站). A short question for auto or semantic.',
               },
               'mode': {
                 'type': 'string',
                 'enum': ['auto', 'keyword', 'semantic'],
                 'description':
-                    'Auto combines local keyword and semantic evidence when indexed. Keyword and semantic request only that method.',
+                    'keyword for exact names or quotes. auto combines lexical and semantic search when indexed. semantic for meaning alone.',
               },
               'includeContext': {
                 'type': 'boolean',
@@ -40,13 +40,12 @@ class BookContentSearchTool
               },
               'maxResults': {
                 'type': 'integer',
-                'description':
-                    'Optional. Caps how many chapter-level matches are returned (range 1-10, default set by backend).',
+                'description': 'Limit results to 1-10 passages or chapters.',
               },
               'maxSnippets': {
                 'type': 'integer',
                 'description':
-                    'Optional. Max number of snippet excerpts per chapter (range 1-10). Lower this when you only need a quick preview.',
+                    'Reader fallback only: snippets per chapter (1-10).',
               },
               'maxCharacters': {
                 'type': 'integer',

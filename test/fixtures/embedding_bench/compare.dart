@@ -11,7 +11,7 @@ import 'package:onnxruntime_v2/onnxruntime_v2.dart';
 
 // LocalEncoder fixes E5's width at 384. Keep the model experiment separate
 // while using the app's tokenizer, ONNX settings, pooling and passage store.
-List<double> _embed(
+List<double> embed(
     OrtSession session, LocalTokenizer tokenizer, int width, String text,
     {required bool query}) {
   final ids = tokenizer.encode(text, query: query).single;
@@ -89,7 +89,7 @@ void main() {
     addTearDown(options.release);
     final session = OrtSession.fromFile(File('$dir/model.onnx'), options);
     addTearDown(session.release);
-    _embed(session, tokenizer, width, '图书馆几点开门？', query: true);
+    embed(session, tokenizer, width, '图书馆几点开门？', query: true);
     results['first_query_us'] = clock.elapsedMicroseconds;
     results['ort'] = OrtEnv.version;
     clock.reset();
@@ -104,7 +104,7 @@ void main() {
         if (batch.isEmpty) break;
         db.saveVectors(key, model, batch, [
           for (final p in batch)
-            _embed(session, tokenizer, width, p.text, query: false),
+            embed(session, tokenizer, width, p.text, query: false),
         ]);
       }
     }
@@ -123,8 +123,7 @@ void main() {
       final ranks = <String, int>{};
       for (final row in cases) {
         clock.reset();
-        final probe =
-            _embed(session, tokenizer, width, row[query], query: true);
+        final probe = embed(session, tokenizer, width, row[query], query: true);
         final hits = db.semantic('$lang:synthetic', model, probe, 3);
         timings.add(clock.elapsedMicroseconds);
         final rank = hits.indexWhere((p) => p.locator == row.first) + 1;

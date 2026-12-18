@@ -51,7 +51,10 @@ class AiToolContext {
   late final BooksRepository booksRepository = BooksRepository();
   late final BookContentSearchRepository bookContentSearchRepository =
       BookContentSearchRepository(
-          booksRepository: booksRepository, ref: ref, sources: sources);
+          booksRepository: booksRepository,
+          ref: ref,
+          sources: sources,
+          readerQuery: readerQuery);
   late final GroupsRepository groupsRepository = GroupsRepository();
   late final ReadingHistoryRepository readingHistoryRepository =
       ReadingHistoryRepository();

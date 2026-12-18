@@ -15,7 +15,11 @@ class SemanticUnavailable implements Exception {
 /// remaining literal matches so a common word in a long book stays cheap.
 class ReaderMatches {
   ReaderMatches._(this.key, this.passages, this._remaining,
-      [this._joined = const {}]);
+      [this._joined = const {}, this.nameMatch]);
+
+  /// When present, the first two hits are a possible reference and the
+  /// literal name, respectively. A result limit of one omits the latter.
+  final String? nameMatch;
   final String key;
   final List<BookPassage> passages;
   final List<int> _remaining;
@@ -43,10 +47,17 @@ class ReaderMatches {
     return stats.done > 0 && stats.done == stats.total;
   }
 
+  static Future<List<BookPassage>> _inResultOrder(
+      String key, List<int> ids, Set<int> joined) async {
+    final hits = await BookIndex.instance.byIds(key, ids, joined: joined);
+    final byId = {for (final p in hits) p.id: p};
+    return [for (final id in ids) byId[id]!];
+  }
+
   Future<void> more() async {
     final ids = _remaining.take(20).toList();
     if (ids.isEmpty) return;
-    final page = await BookIndex.instance.byIds(key, ids, joined: _joined);
+    final page = await _inResultOrder(key, ids, _joined);
     _remaining.removeRange(0, ids.length);
     passages.addAll(page);
   }
@@ -74,7 +85,11 @@ class ReaderMatches {
 
   static Iterable<String> _subjects(String query) sync* {
     for (final m in _nameStart.allMatches(query)) {
-      final word = _han.matchAsPrefix(query, m.end)![0]!;
+      // Consume leading question/time markers before taking a short name.
+      // Looking at the first four characters alone can cut the name in half.
+      final rest = query.substring(m.end).replaceFirst(_leadingWords, '');
+      final word = _han.matchAsPrefix(rest)?[0];
+      if (word == null) continue;
       // Question words, prepositions and pronouns can occur in many unrelated
       // passages. In particular, "有人" and "有些" are not competing names.
       if (_leadingWords.hasMatch(word) || _nonSubject.hasMatch(word)) {
@@ -97,10 +112,23 @@ class ReaderMatches {
         ? _alternative.allMatches(text).map((m) => m[1]!)
         : _latinName.allMatches(text).map((m) => m[0]!);
     for (final word in alternatives) {
+      if (!chinese && word.length != subject.length) {
+        // Only a single internal insertion/deletion with the same initial.
+        // A shared prefix on its own is too weak.
+        final (short, long) =
+            word.length < subject.length ? (word, subject) : (subject, word);
+        if (long.length == short.length + 1 &&
+            long[0] == short[0] &&
+            !long.startsWith(short)) {
+          var i = 1;
+          while (long[i] == short[i]) {
+            i++;
+          }
+          if (long.substring(i + 1) == short.substring(i)) return true;
+        }
+        continue;
+      }
       if (word.length < subject.length) continue;
-      // Latin names are whole words. A spelling collision can involve
-      // more than one letter, but require a shared stem and equal length.
-      if (!chinese && word.length != subject.length) continue;
       var differences = 0;
       for (var i = 0; i < subject.length; i++) {
         if (subject[i] != word[i]) differences++;
@@ -118,10 +146,10 @@ class ReaderMatches {
 
   /// A spelling conflict alone is not evidence. Require an
   /// unambiguous subject and a local reference within the same chapter.
-  static Future<List<BookPassage>> _linkEvidence(
-      String key, String query, List<BookPassage> ranked) async {
+  static Future<({String name, BookPassage identity, BookPassage neighbor})?>
+      _linkEvidence(String key, String query, List<BookPassage> ranked) async {
     if (ranked.length < 3 || query.length > 200 || query.length < 4) {
-      return ranked;
+      return null;
     }
     final first = ranked.first;
     final candidates = <String, BookPassage>{};
@@ -137,16 +165,16 @@ class ReaderMatches {
       if (matches.length != 1 || !_hasAlternative(name, first.text)) continue;
       candidates[name] = matches.single;
     }
-    if (candidates.length != 1) return ranked;
+    if (candidates.length != 1) return null;
     final subject = candidates.keys.single;
     final intro = candidates.values.single;
-    if (intro.chapterId == null) return ranked;
+    if (intro.chapterId == null) return null;
     final action = query
         .substring(query.indexOf(subject) + subject.length)
         .replaceFirst(_leadingWords, '')
         .replaceFirst(RegExp(r'[吗呢?？]+$'), '')
         .trim();
-    if (action.length >= 2 && intro.text.contains(action)) return ranked;
+    if (action.length >= 2 && intro.text.contains(action)) return null;
 
     bool linked(BookPassage p) {
       if ((p.id! - intro.id!).abs() != 1 || p.chapterId != intro.chapterId) {
@@ -173,19 +201,41 @@ class ReaderMatches {
             await BookIndex.instance.adjacent(key, [intro], const {});
         neighbours = adjacent.map((entry) => entry.passage);
       } catch (_) {
-        return ranked;
+        return null;
       }
     }
     final hits = neighbours.where(linked);
-    if (hits.length != 1) return ranked;
+    if (hits.length != 1) return null;
     final event = hits.single;
-    if (event.id == ranked.first.id) return ranked;
-    return [
-      event,
-      intro,
-      for (final p in ranked)
-        if (p.id != event.id && p != intro) p,
-    ];
+    if (event.id == ranked.first.id) return null;
+    return (name: subject, identity: intro, neighbor: event);
+  }
+
+  static Future<ReaderMatches> _chatPage(ReaderMatches exact, String query,
+      List<BookPassage> ranked, int limit) async {
+    final link = exact.passages.isEmpty
+        ? await _linkEvidence(exact.key, query, ranked)
+        : null;
+    final merged = <String, BookPassage>{};
+    // A joined quote has a different locator from either indexed half.
+    // Substitute the complete quote before deduplicating the results.
+    final literal = <int, BookPassage>{};
+    for (final p in exact.passages) {
+      final id = p.id!;
+      literal[id] = p;
+      if (exact._joined.contains(id)) literal[id + 1] = p;
+    }
+    for (final p in [
+      ...exact.passages.take(1),
+      if (link != null) ...[link.neighbor, link.identity],
+      ...ranked,
+      ...exact.passages
+    ]) {
+      final hit = literal[p.id] ?? p;
+      merged[hit.locator] = hit;
+    }
+    return ReaderMatches._(exact.key, merged.values.take(limit).toList(), [],
+        exact._joined, link?.name);
   }
 
   /// In a conversation, preserve exact matches (even across two chunks)
@@ -209,27 +259,7 @@ class ReaderMatches {
             exact.key, input.trim(), local.key, vector,
             limit: limit < 8 ? 8 : limit + 1,
             preferSemantic: exact.passages.isEmpty);
-        final merged = <String, BookPassage>{};
-        // A joined quote has a different locator from either indexed half.
-        // Substitute the complete quote before deduplicating the results.
-        final literal = <int, BookPassage>{};
-        for (final p in exact.passages) {
-          final id = p.id!;
-          literal[id] = p;
-          if (exact._joined.contains(id)) literal[id + 1] = p;
-        }
-        for (final p in [
-          ...exact.passages.take(1),
-          ...exact.passages.isEmpty
-              ? await _linkEvidence(exact.key, input.trim(), ranked)
-              : ranked,
-          ...exact.passages
-        ]) {
-          final hit = literal[p.id] ?? p;
-          merged[hit.locator] = hit;
-        }
-        final page = ReaderMatches._(
-            exact.key, merged.values.take(limit).toList(), [], exact._joined);
+        final page = await _chatPage(exact, input.trim(), ranked, limit);
         return (matches: page, mode: 'hybrid');
       }
     } catch (_) {
@@ -237,9 +267,8 @@ class ReaderMatches {
     }
     if (exact.passages.isNotEmpty) return (matches: exact, mode: 'keyword');
     final words = await index.search(book, input, limit: limit);
-    final linked = await _linkEvidence(exact.key, input.trim(), words);
     return (
-      matches: ReaderMatches._(exact.key, linked.take(limit).toList(), []),
+      matches: await _chatPage(exact, input.trim(), words, limit),
       mode: 'lexical'
     );
   }
@@ -247,6 +276,7 @@ class ReaderMatches {
   static Future<ReaderMatches> find(
       Book book, String input, ReaderSearchMode mode,
       {int limit = 20,
+      String? question,
       Future<LocalModel?> Function() model = selectedLocalModel,
       Future<List<double>> Function(LocalModel, String)? encode}) async {
     final query = input.trim();
@@ -254,13 +284,11 @@ class ReaderMatches {
     final index = BookIndex.instance;
     final key = await index.ensure(book);
     if (mode == ReaderSearchMode.keyword) {
-      final result = await index.literal(key, query);
+      final result = await index.literal(key, query, question: question);
+      final ids = result.ids.take(limit).toList();
+      final hits = await _inResultOrder(key, ids, result.joined);
       return ReaderMatches._(
-          key,
-          await index.byIds(key, result.ids.take(limit).toList(),
-              joined: result.joined),
-          result.ids.skip(limit).toList(),
-          result.joined);
+          key, hits, result.ids.skip(limit).toList(), result.joined);
     }
     final local = await model();
     if (local == null || !await _complete(key, local)) {
