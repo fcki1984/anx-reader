@@ -1,6 +1,44 @@
 # Anx Reader 2.0 发布与验收
 
-当前正式版为 [2.0.5 修订版](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.5-0fac2ee)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+当前正式版为 [2.0.6](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.6-0aac7c9)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+
+## 2.0.6 发布前复核
+
+[正式下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.6-0aac7c9) · [第 80 次构建与 Android 模拟器](https://github.com/fcki1984/anx-reader/actions/runs/50278865262) · [应用提交](https://github.com/fcki1984/anx-reader/commit/0aac7c92f5f01b9b507d2d744fbed75b4a826f74) · 构建号 6831
+
+对照[本版计划](reading-2.0.6-plan.md)、[最初的漫画和同步需求](reading-2.0.3-feedback.md)及读者确认的委派、权限和冲突处理方式复核。升级后如需 AI 查书或联网，请在「设置 → AI → AI 工具」中分别指定子模型。普通本机查找照常可用。
+
+| 功能 | 交付与验证 |
+| --- | --- |
+| 书内检索 | 主模型决定何时委派，未配置时不回退直搜。脚本对真实测试 EPUB 做四轮追问，六次查找，每轮选回一条原文。核对了错书、伪造结果、出处定位和进度不变。 |
+| 联网搜索 | 单独选模型，地球按钮只控制本会话联网。用模拟接口检查 Tavily 补查、撤权中止、选中网页片段和来源回传。 |
+| 隔离和追问 | 子代理不带记忆、角色、压缩摘要或通用工具。检查越权请求、切换模型和过期清理。只临时复用最近四个成功检索词，空闲 15 分钟失效。 |
+| 漫画切白边 | 默认关闭。像素测试覆盖边缘对白和深色图，模拟器重开 CBZ 后原件校验值未变。 |
+| 漫画跨页拆分 | 测试左右读序、奇数宽度、倒翻、切换模式与本机重开。跨端进度保存原图页码，半页位置仅在本机保存。 |
+| 漫画双页 | 测试封面、末页、横图、坏图及指定页跳转。Android 模拟器核对双页重开。 |
+| 自定义角色、技能 | 分别测试两端已有记录及离线编辑。角色选择保留在本机，新收到的技能默认关闭。 |
+| 分章、替换规则 | 分别测试同步及冲突。保留本机目录选择和启用状态，新收到的替换规则默认关闭。 |
+| OCR 校正 | 同步已校正的文字和位置，按文件指纹和原页码匹配。测试超过 2 MB 的校正重开。 |
+| 个人记忆 | 单独确认，验证取消、账号切换和启用状态。以上六项按设备和账号分别授权，默认关闭，WebDAV 文件为明文。 |
+| 冲突与重试 | 两端改同一条或一删一改时保留两个版本。验证报告对照选择、断网重试和最终一致。模拟 503 后关闭开关，确认停止重试。 |
+| 朗读 | [第 79 次构建](https://github.com/fcki1984/anx-reader/actions/runs/50272628148)发现暂停后完成数变化，6830 未发布。本机复现迟到的播放完成事件导致位置前进，修复后复测。第 80 次 Android 模拟器使用真实播放器和离线音频，两个接口暂停都未再推进，点一次恢复，背景播放分别完成 28 段和 29 段。 |
+
+本机 Flutter 801 项、Windows 73 项、Android 模拟器 18 项通过。8 条签名升级路径均保留书架并成功重开，包括 2.0.5 修订版从 6829 升至 6831。四种语言的 34 条新增文案齐全。静态分析无错误，旧分析器插件及第三方 WebDAV 客户端的两条既有警告仍在。
+
+按读者确认的离线范围验证。未追加付费请求，商业模型自主委派、选材质量和上下文节省比例未实测。同步使用两套本地数据和本机 WebDAV 服务。真机上的长时间锁屏朗读和实际跨设备体验由读者反馈。
+
+### 2.0.6 下载校验
+
+发布前核对了草稿附件的名称、字节数、SHA-256 和提交。四个 APK 版本为 `2.0.6+6831`，均通过原证书 v2 签名校验。Windows x64 安装包沿用 AppId，便携版包含 PDFium、Flutter 和 ONNX，两个包均无 Authenticode 签名。发布后再次核对正式标签和最新版本，从公开链接重新下载全部附件，逐个比对构建文件。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| [Anx-Reader-android-2.0.6-arm64-v8a.apk](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.6-0aac7c9/Anx-Reader-android-2.0.6-arm64-v8a.apk) | 43437627 | `6f9816e284a519a16ffe8f067439bda0001a25908ac7cb7085f12f79f973418b` |
+| [Anx-Reader-android-2.0.6-armeabi-v7a.apk](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.6-0aac7c9/Anx-Reader-android-2.0.6-armeabi-v7a.apk) | 43080127 | `35355fff4d600e3d77a967c10c63f0985d9d54c2c819401f550fedd85dd25ac6` |
+| [Anx-Reader-android-2.0.6-universal.apk](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.6-0aac7c9/Anx-Reader-android-2.0.6-universal.apk) | 99937579 | `2a2a6ed58f37fab3580f0431457eb9728ae9ec144ed1dee956736098e44565ce` |
+| [Anx-Reader-android-2.0.6-x86_64.apk](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.6-0aac7c9/Anx-Reader-android-2.0.6-x86_64.apk) | 45225851 | `3bf0afe463821657c3bc4b42a58b0a58457f8be062905615038f2d50b665bafc` |
+| [Anx-Reader-windows-2.0.6.exe](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.6-0aac7c9/Anx-Reader-windows-2.0.6.exe) | 35351953 | `8427d53a77015e880c4790edb019f220323d49ff77a3754ff4585d274068335f` |
+| [Anx-Reader-windows-2.0.6.zip](https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.6-0aac7c9/Anx-Reader-windows-2.0.6.zip) | 45016018 | `e4d4595244b1f2928ad4df1b80efdb92973eda071bc360f3efe3ed19884108ab` |
 
 ## 2.0.5 修订版验收
 
