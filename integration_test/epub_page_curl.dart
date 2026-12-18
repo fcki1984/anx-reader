@@ -38,6 +38,10 @@ void _registerFixture(String name, String fixture,
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: InAppWebView(
+          // The focus fixture supplies its own bridge in both reader frames.
+          // Android's document-start bridge must not replace its callbacks.
+          initialSettings:
+              InAppWebViewSettings(javaScriptBridgeEnabled: !captureFocus),
           initialData: InAppWebViewInitialData(
             data: html,
             baseUrl: WebUri(

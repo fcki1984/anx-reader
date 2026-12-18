@@ -326,27 +326,49 @@ void registerMarkdownTest(Book Function() testBook) {
     final l = L10n.of(tester.element(card));
     final editor = tester.widget<TextField>(find.byType(TextField)).controller!;
     editor.text = 'My draft';
+    // TestWidgetsFlutterBinding clears lifecycleState after each test. The
+    // viewer only handles drafts in a foreground app. Ask Android to produce
+    // real pause and resume events before opening the offline view.
+    debugPrint('ANX_VIEW_HOME initial=${tester.binding.lifecycleState}');
+    for (final state in [AppLifecycleState.paused, AppLifecycleState.resumed]) {
+      // Flutter does not deliver frames while the app is in the background.
+      final timer = Stopwatch()..start();
+      while (tester.binding.lifecycleState != state &&
+          timer.elapsed < const Duration(seconds: 20)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(tester.binding.lifecycleState, state);
+    }
+    debugPrint('ANX_VIEW_RESUMED');
     final open = find.text(l.aiVisualizationOpen);
     await tester.ensureVisible(open);
     await tester.pumpAndSettle();
     await tester.tap(open);
     final surface = find.byKey(const ValueKey('visualization-surface'));
-    await _waitFor(
-        tester,
-        () =>
-            surface.evaluate().isNotEmpty &&
-            find.byType(LinearProgressIndicator).evaluate().isEmpty,
-        'the embedded offline visualization');
+    await _waitFor(tester, () {
+      if (find.text(l.aiVisualizationFallback).evaluate().isNotEmpty) {
+        fail('The offline viewer entered its fallback state');
+      }
+      return surface.evaluate().isNotEmpty &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty;
+    }, 'the embedded offline visualization');
     await _capture(tester, 'visualization');
 
     // Use Android input to exercise a real, trusted click inside the WebView.
     for (final accept in [false, true]) {
       final center = tester.getCenter(surface) * tester.view.devicePixelRatio;
-      debugPrint('ANX_VIEW_TAP ${center.dx.round()} ${center.dy.round()}');
-      await _waitFor(
-          tester,
-          () => find.text(l.aiVisualizationDraft).evaluate().isNotEmpty,
-          'native confirmation');
+      // LiveTestWidgetsFlutterBinding normally drops real device taps.
+      final previous = tester.binding.shouldPropagateDevicePointerEvents;
+      tester.binding.shouldPropagateDevicePointerEvents = true;
+      try {
+        debugPrint('ANX_VIEW_TAP ${center.dx.round()} ${center.dy.round()}');
+        await _waitFor(
+            tester,
+            () => find.text(l.aiVisualizationDraft).evaluate().isNotEmpty,
+            'native confirmation');
+      } finally {
+        tester.binding.shouldPropagateDevicePointerEvents = previous;
+      }
       await tester.pumpAndSettle();
       expect(find.text('What if rates rise?'), findsOneWidget);
       expect(editor.text, 'My draft');
@@ -357,6 +379,7 @@ void registerMarkdownTest(Book Function() testBook) {
       expect(
           editor.text, accept ? 'My draft\nWhat if rates rise?' : 'My draft');
     }
+    debugPrint('Android visualization: PASS cancel, append and no send');
     expect(card, findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });

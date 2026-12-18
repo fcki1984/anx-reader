@@ -2,7 +2,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>body { margin:0 } iframe { display:block; border:0; width:100vw; height:100vh }</style>
-<body><iframe title="Reader"></iframe></body>
+<body></body>
 <script type="module">
 // Exercise the production page and its own UA-based loader. Giving foliate-view
 // a fixture-specific pixel height masks failures in the app's layout.
@@ -63,7 +63,7 @@ function epub() {
   return URL.createObjectURL(new Blob([...body, ...directory, end], { type:'application/epub+zip' }))
 }
 
-const frame = document.querySelector('iframe')
+const readerUrl = new URL('../assets/foliate-js/index.html', location.href)
 const url = epub()
 const labels = { paragraph:'逐段', sentence:'逐句', close:'退出聚焦阅读' }
 const ink = '#23372fff', darkInk = '#dde7dfff'
@@ -88,25 +88,34 @@ async function exercise(dark) {
   const params = { importing:false, url, initialCfi:'', style,
     readingRules:{ convertChineseMode:'none', bionicReadingMode:false, replaceText:true } }
   const query = new URLSearchParams(Object.entries(params).map(([k,v]) => [k, JSON.stringify(v)]))
-  let closed = 0
-  await new Promise(resolve => {
-    frame.onload = () => {
-      frame.contentWindow.flutter_inappwebview = { callHandler:async (name, data) => {
-        if (name === 'replaceChapterText') {
-          const i = data.indexOf('Follow the river to the village.')
-          return i < 0 ? [] : [[i, 'Follow the stream to the village.', [[11,16,11,17]]]]
-        }
-        if (name === 'onReadingFocusClosed') closed++
-        if (name === 'translateParallel') return data.map(t => '译 ' + t)
-      }}
-      resolve()
-    }
-    frame.src = '../assets/foliate-js/index.html?' + query
-  })
+  // The reader can open a cached chapter before the outer frame's load event.
+  // Install the fixture bridge before executing the unmodified reader HTML.
+  const response = await fetch(readerUrl)
+  check(response.ok, 'reader HTML unavailable')
+  const html = await response.text()
+  const frame = document.createElement('iframe')
+  frame.title = 'Reader'
+  document.body.append(frame)
   const win = frame.contentWindow
+  let closed = 0, replacements = 0
+  win.document.open()
+  win.history.replaceState(null, '', readerUrl.href + '?' + query)
+  win.flutter_inappwebview = { callHandler:async (name, data) => {
+    if (name === 'replaceChapterText') {
+      const i = data.indexOf('Follow the river to the village.')
+      if (i < 0) return []
+      replacements++
+      return [[i, 'Follow the stream to the village.', [[11,16,11,17]]]]
+    }
+    if (name === 'onReadingFocusClosed') closed++
+    if (name === 'translateParallel') return data.map(t => '译 ' + t)
+  }}
+  win.document.write(html)
+  win.document.close()
   await until(() => win.reader?.view?.lastLocation?.cfi, 'EPUB startup')
   const view = win.reader.view
   await until(() => view.renderer.getContents()[0]?.doc?.body?.textContent?.includes('Chapter One.'), 'chapter loaded')
+  check(replacements > 0, 'replacement bridge not called, dark=' + dark)
   check(view.renderer.getContents()[0].doc.body.textContent.includes('Follow the stream'),
     'display replacement missing')
   check(win.cleanupSample().includes('Follow the river to the village.'), 'cleanup preview source')
@@ -214,7 +223,7 @@ async function exercise(dark) {
     win.changeStyle({ fontName:'system', fontPath:'' })
     check(!(await win.document.fonts.load('20px ' + style.fontName)).length, 'stale font after style change')
   }
-  frame.style.cssText = ''
+  frame.remove()
 }
 try {
   await exercise(false)

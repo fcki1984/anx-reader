@@ -292,8 +292,8 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
     --dart-define="EPUB_SENTENCE_TEST=$(base64 < test/epub_sentence_test.html | tr -d '\r\n')" |
     while IFS= read -r line; do
       printf '%s\n' "$line"
-      if [[ "$line" == *ANX_TTS_HOME* || "$line" == *ANX_TTS_SLEEP* ]]; then
-        if [[ "$line" == *ANX_TTS_HOME* ]]; then
+      if [[ "$line" == *ANX_TTS_HOME* || "$line" == *ANX_TTS_SLEEP* || "$line" == *ANX_VIEW_HOME* ]]; then
+        if [[ "$line" != *ANX_TTS_SLEEP* ]]; then
           adb shell input keyevent KEYCODE_HOME </dev/null
         else
           adb shell input keyevent KEYCODE_SLEEP </dev/null
