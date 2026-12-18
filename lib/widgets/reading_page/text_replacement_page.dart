@@ -1,3 +1,4 @@
+import 'package:uuid/uuid.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/book_player/text_replacement.dart';
 import 'package:flutter/material.dart';
@@ -247,6 +248,7 @@ class _ReplacementEditorState extends State<ReplacementEditor> {
       error = false;
     });
     final rule = TextReplacement(find.text, value.text,
+        id: widget.initial?.id ?? const Uuid().v4(),
         book: global ? null : widget.bookKey,
         regex: regex,
         translation: translation);

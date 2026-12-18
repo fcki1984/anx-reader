@@ -3,6 +3,7 @@ import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/sync/v2/sync_book_change.dart';
+import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:flutter/material.dart';
@@ -85,6 +86,11 @@ class SyncReportView extends StatelessWidget {
       SyncV2Module.aiHistory: t.syncV2ReportAi,
       SyncV2Module.vectors: t.vectorCloud,
       SyncV2Module.settings: t.syncV2ReportSettings,
+      for (final kind in ReadingData.values)
+        if (report.modules[kind.module] != null &&
+            report.modules[kind.module] != SyncV2Status.disabled &&
+            report.modules[kind.module] != SyncV2Status.skipped)
+          kind.module: kind.label(t),
       SyncV2Module.calibre: 'Calibre',
       SyncV2Module.manifest: t.syncV2ReportManifest,
     };

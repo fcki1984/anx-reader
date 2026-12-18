@@ -1,4 +1,6 @@
 import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
+import 'package:anx_reader/page/settings_page/reading_sync.dart';
+import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -241,6 +243,15 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                   Prefs().syncAppearanceSettings = value;
                 });
               },
+            ),
+            SettingsTile.navigation(
+              title: Text(L10n.of(context).syncReadingData),
+              description: Text(L10n.of(context).syncReadingAbout),
+              leading: const Icon(Icons.library_books_outlined),
+              enabled: ReadingData.account != null,
+              onPressed: (context) => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                      builder: (_) => const ReadingSyncPage())),
             ),
             SettingsTile.navigation(
               title: Text(L10n.of(context).syncV2DiagnosticsTitle),

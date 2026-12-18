@@ -7,6 +7,7 @@ import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// Independent local SQLite store (`sync_meta.db`) that holds all Sync v2
@@ -18,6 +19,15 @@ class SyncMetaStore {
 
   final String? _dbPathOverride;
   Database? _db;
+
+  // OCR corrections can exceed Android's cursor window. Keep these private
+  // conflict copies outside both SQLite and the exported database folder.
+  Future<Directory> get readingDataDirectory async {
+    final path = _dbPathOverride;
+    if (path != null) return Directory('$path.reading');
+    final support = await getApplicationSupportDirectory();
+    return Directory(p.join(support.path, 'reading_sync_v1'));
+  }
 
   Future<Database> _open() async {
     if (_db != null && _db!.isOpen) {

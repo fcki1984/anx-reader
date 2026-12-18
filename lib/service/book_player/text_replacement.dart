@@ -3,24 +3,30 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:crypto/crypto.dart';
 
 /// Local display preferences. The book file, index and cached translations
 /// remain unmodified. An explicit null book applies to all EPUBs on this device.
 class TextReplacement {
   const TextReplacement(this.find, this.replacement,
       {required this.book,
+      this.id,
       this.regex = false,
       this.translation = false,
       this.enabled = true});
 
   final String find, replacement;
-  final String? book;
+  final String? book, id;
   final bool regex, translation, enabled;
 
   bool appliesTo(String key) => book == null || book == key;
 
   TextReplacement toggle() => TextReplacement(find, replacement,
-      book: book, regex: regex, translation: translation, enabled: !enabled);
+      id: id,
+      book: book,
+      regex: regex,
+      translation: translation,
+      enabled: !enabled);
 
   Map<String, dynamic> toJson() => {
         'find': find,
@@ -32,18 +38,39 @@ class TextReplacement {
       };
 
   static const _key = 'epub_display_replacements_v1';
-  static List<TextReplacement> load() {
+  static List<TextReplacement> load({bool strict = false}) {
+    final counts = <String, int>{};
     final rules = <TextReplacement>[];
     for (final item in Prefs().prefs.getStringList(_key) ?? const <String>[]) {
       try {
         final v = jsonDecode(item) as Map;
-        if (!v.containsKey('book') || (v['find'] as String).isEmpty) continue;
+        if (!v.containsKey('book') || (v['find'] as String).isEmpty) {
+          throw const FormatException();
+        }
+        // Pre-2.0.6 copies of the same rule get the same identity even after
+        // sorting. Preserve intentional duplicates and ignore local toggles.
+        String legacyId() {
+          final key = sha256
+              .convert(utf8.encode(jsonEncode([
+                v['book'],
+                v['find'],
+                v['replacement'],
+                v['regex'],
+                v['translation']
+              ])))
+              .toString();
+          final n = counts.update(key, (n) => n + 1, ifAbsent: () => 0);
+          return '${key}_$n';
+        }
+
         rules.add(TextReplacement(v['find'], v['replacement'],
+            id: v['id'] as String? ?? legacyId(),
             book: v['book'],
             regex: v['regex'],
             translation: v['translation'],
             enabled: v['enabled']));
       } catch (_) {
+        if (strict) rethrow;
         // A broken preference must not block opening the book.
       }
     }
@@ -51,7 +78,10 @@ class TextReplacement {
   }
 
   static Future<bool> save(List<TextReplacement> rules) =>
-      Prefs().prefs.setStringList(_key, rules.map(jsonEncode).toList());
+      Prefs().prefs.setStringList(_key, [
+        for (final rule in rules)
+          jsonEncode({...rule.toJson(), if (rule.id != null) 'id': rule.id})
+      ]);
 }
 
 /// Sparse updates keyed by text node index. Each pass records the UTF-16

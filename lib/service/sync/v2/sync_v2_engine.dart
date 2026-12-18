@@ -5,6 +5,8 @@ import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/calibre_db_bridge.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
+import 'package:anx_reader/service/sync/v2/reading_data.dart';
+import 'package:anx_reader/service/sync/v2/reading_data_sync.dart';
 import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
 import 'package:anx_reader/service/sync/v2/sync_book_change.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
@@ -20,6 +22,8 @@ class SyncV2Options {
   const SyncV2Options({
     this.enableCalibreBridge = true,
     this.syncAiHistory = false,
+    this.readingData = const {},
+    this.readingAccount,
     this.syncGeneralSettings = false,
     this.syncAiApiKeys = false,
     this.syncAppearanceSettings = false,
@@ -29,6 +33,8 @@ class SyncV2Options {
 
   final bool enableCalibreBridge;
   final bool syncAiHistory;
+  final Set<ReadingData> readingData;
+  final String? readingAccount;
   final bool syncGeneralSettings;
   final bool syncAiApiKeys;
   final bool syncAppearanceSettings;
@@ -41,6 +47,8 @@ class SyncV2Options {
     return {
       SyncV2Module.library: SyncV2Status.skipped,
       SyncV2Module.aiHistory: optional(syncAiHistory),
+      for (final kind in ReadingData.values)
+        kind.module: optional(readingData.contains(kind)),
       SyncV2Module.settings:
           optional(syncGeneralSettings || syncAppearanceSettings),
       SyncV2Module.calibre: optional(enableCalibreBridge),
@@ -149,7 +157,10 @@ class SyncV2Engine {
     Future<void> failed(SyncV2Module module, Object error) async {
       modules[module] = SyncV2Status.failed;
       errors[module] = SyncFailure.classify(error);
-      errorMessage ??= error.toString();
+      // A malformed definition or OCR page can contain private text.
+      errorMessage ??= ReadingData.values.any((kind) => kind.module == module)
+          ? '${module.name}: ${error.runtimeType}'
+          : error.toString();
       final summary = 'Sync v2 ${module.name} failed (${error.runtimeType})';
       AnxLog.warning(summary);
       await metaStore.appendLog(level: 'warning', summary: summary);
@@ -375,6 +386,23 @@ class SyncV2Engine {
         } catch (e) {
           settingsHash = previousManifest?.settingsHash;
           await failed(SyncV2Module.settings, e);
+        }
+      }
+
+      final reading = ReadingDataSync(metaStore);
+      for (final kind in options.readingData) {
+        try {
+          await reading.sync(
+              account: options.readingAccount!,
+              kind: kind,
+              client: client,
+              device: deviceId,
+              peers: remoteDeviceIds,
+              onUploaded: () => uploaded.add(kind.module),
+              onApplied: () => appliedModules.add(kind.module));
+          modules[kind.module] = SyncV2Status.completed;
+        } catch (e) {
+          await failed(kind.module, e);
         }
       }
 

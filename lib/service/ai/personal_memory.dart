@@ -4,7 +4,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:flutter/foundation.dart';
 
-/// Local to this installation. Only the active text is shared with chat.
+/// Sharing across devices and use in conversations are separate choices.
 class PersonalMemory {
   const PersonalMemory(this.id, this.text, this.tags, this.enabled, this.source,
       {this.originals = const [], this.automatic = false});
@@ -55,7 +55,7 @@ class PersonalMemory {
         ]);
   }
 
-  static List<PersonalMemory> all() {
+  static List<PersonalMemory> all({bool strict = false}) {
     final prefs = Prefs().prefs;
     final result = <PersonalMemory>[];
     for (final key in prefs.getKeys().where((k) => k.startsWith(_prefix))) {
@@ -65,6 +65,7 @@ class PersonalMemory {
         result
             .add(PersonalMemory._decode(id, jsonDecode(prefs.getString(key)!)));
       } catch (_) {
+        if (strict) rethrow;
         // A corrupt item must not prevent chat or hide other entries.
       }
     }

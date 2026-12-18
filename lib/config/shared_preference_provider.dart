@@ -75,6 +75,7 @@ bool _localOnly(String key) =>
     key.startsWith(localChatSummaryPrefix) ||
     key.startsWith(localChatBudgetPrefix) ||
     key.startsWith('localVectorCloud.') ||
+    key.startsWith('localReadingSync.') ||
     key.startsWith('localComicFiles.') ||
     key.startsWith('localReadingImage.') ||
     key.startsWith('localBookGlossary.') ||
@@ -421,12 +422,23 @@ class Prefs extends ChangeNotifier {
   }
 
   // Keep the opt-in on this device. Password rotation doesn't change accounts.
-  String? _comicFilesKey(Map<String, dynamic> config) {
+  String? webdavAccountId(Map<String, dynamic> config) {
     final url = config['url'];
     final username = config['username'];
     if (url is! String || url.isEmpty || username is! String) return null;
     final account = sha256.convert(utf8.encode(jsonEncode([url, username])));
-    return 'localComicFiles.$account';
+    return account.toString();
+  }
+
+  Future<bool> setReadingDataSyncEnabled(String key, bool enabled) async {
+    final saved = await prefs.setBool(key, enabled);
+    notifyListeners();
+    return saved;
+  }
+
+  String? _comicFilesKey(Map<String, dynamic> config) {
+    final account = webdavAccountId(config);
+    return account == null ? null : 'localComicFiles.$account';
   }
 
   String? get comicFileSyncScope {
@@ -909,7 +921,9 @@ class Prefs extends ChangeNotifier {
     return ReadingRules.fromJson(rulesJson);
   }
 
-  List<ChapterSplitRule> get chapterSplitCustomRules {
+  List<ChapterSplitRule> get chapterSplitCustomRules => readChapterRules();
+
+  List<ChapterSplitRule> readChapterRules({bool strict = false}) {
     final raw = prefs.getString(_chapterSplitCustomRulesKey);
     if (raw == null || raw.isEmpty) {
       return const [];
@@ -927,6 +941,7 @@ class Prefs extends ChangeNotifier {
         throw const FormatException('Invalid chapter split rule entry');
       }).toList();
     } catch (e) {
+      if (strict) rethrow;
       AnxLog.warning('Prefs: Failed to decode custom chapter split rules. $e');
 
       return const [];
@@ -936,6 +951,14 @@ class Prefs extends ChangeNotifier {
   set chapterSplitCustomRules(List<ChapterSplitRule> rules) {
     final encoded = jsonEncode(rules.map((rule) => rule.toMap()).toList());
     prefs.setString(_chapterSplitCustomRulesKey, encoded);
+    notifyListeners();
+  }
+
+  Future<void> applyChapterRules(List<ChapterSplitRule> rules) async {
+    final encoded = jsonEncode(rules.map((rule) => rule.toMap()).toList());
+    if (!await prefs.setString(_chapterSplitCustomRulesKey, encoded)) {
+      throw StateError('Chapter rule write failed');
+    }
     notifyListeners();
   }
 

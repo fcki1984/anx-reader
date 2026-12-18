@@ -16,6 +16,8 @@ import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:anx_reader/service/sync/v2/reading_data.dart';
+import 'package:anx_reader/service/sync/v2/reading_data_sync.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
 import 'package:anx_reader/service/book_index/vector_jobs.dart';
@@ -48,6 +50,12 @@ part 'sync.g.dart';
 
 final syncV2ReportProvider = FutureProvider<SyncV2Report?>((ref) {
   return SyncV2Report.load(Sync()._metaStore);
+});
+
+final readingConflictsProvider =
+    FutureProvider.autoDispose<List<ReadingConflict>>((ref) {
+  ref.watch(syncV2ReportProvider);
+  return ReadingDataSync(Sync()._metaStore).pending();
 });
 
 final providerSyncCountsProvider =
@@ -154,6 +162,13 @@ class Sync extends _$Sync {
 
   Future<void> setLocalDeviceName(String name) async {
     await _metaStore.setDeviceName(name);
+  }
+
+  Future<void> chooseReadingVersion(
+      ReadingConflict conflict, String? chosen) async {
+    await ReadingDataSync(_metaStore).resolve(conflict, chosen);
+    ref.invalidate(readingConflictsProvider);
+    SyncDirtyTracker.instance.markCoreDirty(scheduleDebouncedSync: true);
   }
 
   Future<void> clearSyncV2History() async {
@@ -803,6 +818,8 @@ class Sync extends _$Sync {
     final options = SyncV2Options(
       enableCalibreBridge: Prefs().syncCalibreBridgeEnabled,
       syncAiHistory: Prefs().syncAiHistory,
+      readingData: ReadingData.enabled,
+      readingAccount: ReadingData.account,
       syncGeneralSettings: Prefs().syncGeneralSettings,
       syncAiApiKeys: Prefs().syncAiApiKeys,
       syncAppearanceSettings: Prefs().syncAppearanceSettings,

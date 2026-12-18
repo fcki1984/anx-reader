@@ -362,7 +362,12 @@ class WebdavClient extends SyncClientBase {
     Future<T> Function(CancelToken?) action, [
     CancelToken? cancelToken,
   ]) async {
-    if (!comic) return _retryTransient(() => action(cancelToken));
+    if (!comic) {
+      return _retryTransient(() {
+        if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
+        return action(cancelToken);
+      });
+    }
     final token = cancelToken ?? CancelToken();
     final prefs = Prefs();
     void checkPermission() {

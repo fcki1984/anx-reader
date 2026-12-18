@@ -290,9 +290,9 @@ jobs:
           echo '90e7e5144e75288def4659f359ffd0db2d28cf6519b0d943c9afd4ea4966de8a  stable204.apk' | sha256sum --check
 
           curl --fail --location --retry 3 --silent --show-error \
-            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.5-05adad3/Anx-Reader-android-2.0.5-x86_64.apk \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.5-0fac2ee/Anx-Reader-android-2.0.5-x86_64.apk \
             --output stable205.apk
-          echo 'f6b84eb08e9dbf040ea98c873d80d6fcf5ed1461ed741c54b8cb86f36b58f36a  stable205.apk' | sha256sum --check
+          echo '07e80997b8f7021c3cb5694962b285ff38522032e81e7bac600bbd21bbe42486  stable205.apk' | sha256sum --check
 
       - name: Enable KVM group permissions
         run: |
@@ -374,7 +374,7 @@ jobs:
       - name: Check reading panels and library upgrades on Windows
         shell: pwsh
         run: |
-          flutter test --no-pub -r expanded test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_sync_test.dart test/service/comic_webdav_test.dart
+          flutter test --no-pub -r expanded test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_sync_test.dart test/service/comic_webdav_test.dart test/widgets/comic_reader_test.dart test/service/reading_data_sync_test.dart test/widgets/sync_center_test.dart test/service/search_delegate_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'Book file integrity'
 

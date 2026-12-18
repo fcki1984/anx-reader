@@ -32,6 +32,8 @@ import 'dart:typed_data';
   final top = edge(0, width, 1, width, height);
   final bottom = edge(width * (height - 1), -width, 1, width, height);
   if ([left, right, top, bottom].contains(-1) ||
-      left + right + top + bottom == 0) return null;
+      left + right + top + bottom == 0) {
+    return null;
+  }
   return (left: left, top: top, right: right, bottom: bottom);
 }

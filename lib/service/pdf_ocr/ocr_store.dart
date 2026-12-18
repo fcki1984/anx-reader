@@ -31,7 +31,7 @@ class OcrPage {
   final bool partial;
 }
 
-/// Device-only data, outside the library, WebDAV and preference backups.
+/// Only manually corrected pages can opt into separate WebDAV sync.
 /// Corrections live separately so that even a late OCR result or concurrent
 /// cache eviction can never replace a user's edits.
 class OcrStore {
@@ -233,19 +233,21 @@ class OcrStore {
       final label = File(p.join(file.parent.path, 'title.json'));
       if (!await label.exists()) await _write(label, {'title': bookTitle});
     }
-    await _write(file, {
-      if (partial) 'partial': true,
-      'lines': [
-        for (final line in lines)
-          {
-            'text': line.text,
-            'box': _box(line.box),
-            if (line.charBoxes.isNotEmpty)
-              'charBoxes': line.charBoxes.map(_box).toList(),
-          },
-      ],
-    });
+    await _write(file, _encode(lines, partial));
   }
+
+  static Map<String, dynamic> _encode(List<OcrLine> lines, bool partial) => {
+        if (partial) 'partial': true,
+        'lines': [
+          for (final line in lines)
+            {
+              'text': line.text,
+              'box': _box(line.box),
+              if (line.charBoxes.isNotEmpty)
+                'charBoxes': line.charBoxes.map(_box).toList(),
+            },
+        ],
+      };
 
   /// A crop does not count as a complete page in a later batch. Keep
   /// previously recognized lines outside the box and never replace edits.
@@ -283,29 +285,88 @@ class OcrStore {
       try {
         final data = await _read(file);
         if (data == null) continue;
-        final lines = <OcrLine>[];
-        if (data['lines'] is! List) throw const FormatException();
-        for (final line in data['lines'] as List) {
-          if (line case {'text': String text, 'box': final box}) {
-            final chars = line['charBoxes'];
-            lines.add(OcrLine(
-              text: text,
-              box: _rect(box),
-              charBoxes: chars is List ? chars.map(_rect).toList() : const [],
-            ));
-          } else {
-            throw const FormatException('Invalid OCR line');
-          }
-        }
-        return OcrPage(
-            lines: lines,
-            corrected: corrected,
-            partial: data['partial'] == true);
+        return _decode(data, corrected);
       } on FormatException {
         // Only a machine result can be regenerated without loss.
         if (corrected) rethrow;
       }
     }
     return null;
+  }
+
+  static OcrPage _decode(Map<String, dynamic> data, bool corrected) {
+    final lines = <OcrLine>[];
+    if (data['lines'] is! List) throw const FormatException();
+    for (final line in data['lines'] as List) {
+      if (line case {'text': String text, 'box': final box}) {
+        final chars = line['charBoxes'];
+        lines.add(OcrLine(
+          text: text,
+          box: _rect(box),
+          charBoxes: chars is List ? chars.map(_rect).toList() : const [],
+        ));
+      } else {
+        throw const FormatException('Invalid OCR line');
+      }
+    }
+    return OcrPage(
+        lines: lines, corrected: corrected, partial: data['partial'] == true);
+  }
+
+  static final _idPattern = RegExp(r'^[a-f0-9]{64}/[1-9][0-9]{0,8}$');
+  static String canonicalEdit(String id, String raw) {
+    if (!_idPattern.hasMatch(id)) {
+      throw const FormatException('Invalid PDF or page');
+    }
+    final page = _decode(jsonDecode(raw), true);
+    return jsonEncode(_encode(page.lines, page.partial));
+  }
+
+  /// Read only the edits directory. Never enumerate provider files or jobs.
+  static Future<Map<String, String>> edits(
+      {Future<Directory> Function() support =
+          getApplicationSupportDirectory}) async {
+    final root = Directory(await _root(support));
+    final result = <String, String>{};
+    await for (final book in root.list(followLinks: false)) {
+      if (book is! Directory ||
+          !RegExp(r'^[a-f0-9]{64}$').hasMatch(p.basename(book.path))) {
+        continue;
+      }
+      final dir = Directory(p.join(book.path, 'edits'));
+      if (await FileSystemEntity.type(dir.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        continue;
+      }
+      await for (final file in dir.list(followLinks: false)) {
+        if (file is! File || !file.path.endsWith('.json')) continue;
+        final id =
+            '${p.basename(book.path)}/${p.basenameWithoutExtension(file.path)}';
+        result[id] = canonicalEdit(id, await file.readAsString());
+      }
+    }
+    return result;
+  }
+
+  static Future<void> applyEdit(String id, String? raw,
+      {Future<Directory> Function() support =
+          getApplicationSupportDirectory}) async {
+    if (!_idPattern.hasMatch(id)) {
+      throw const FormatException('Invalid PDF or page');
+    }
+    final parts = id.split('/');
+    final root = await _root(support);
+    final dir = p.join(root, parts.first, 'edits');
+    final file = File(p.join(dir, '${parts.last}.json'));
+    for (final path in [p.join(root, parts.first), dir, file.path]) {
+      if (await FileSystemEntity.isLink(path)) {
+        throw const FormatException('Unexpected OCR link');
+      }
+    }
+    if (raw == null) {
+      if (await file.exists()) await file.delete();
+    } else {
+      await _write(file, jsonDecode(canonicalEdit(id, raw)));
+    }
   }
 }

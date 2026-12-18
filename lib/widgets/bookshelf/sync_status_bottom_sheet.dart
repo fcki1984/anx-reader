@@ -17,6 +17,7 @@ import 'package:anx_reader/widgets/bookshelf/book_sync_status_icon.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_diagnostics_sheet.dart';
 import 'package:anx_reader/widgets/linear_proportion_bar.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_report_view.dart';
+import 'package:anx_reader/widgets/bookshelf/reading_review.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -77,6 +78,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     final report = latest?.valueOrNull;
     final pending = v2 ? ref.watch(pendingThoughtsProvider) : null;
     final reviews = pending?.valueOrNull ?? const [];
+    final reading = v2 ? ref.watch(readingConflictsProvider) : null;
     final index = v2 ? tab : 0;
     final labels = [
       l10n.syncV2Recent,
@@ -127,9 +129,14 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                 children: [
                   if (v2 && syncState.isSyncing)
                     _buildSyncingIndicator(syncState, theme, l10n),
+                  if (v2 && index != 2)
+                    for (final conflict in reading?.valueOrNull ?? const [])
+                      ReadingReview(conflict: conflict),
                   if (v2 && index != 2 && reviews.isNotEmpty)
                     ThoughtReviewList(reviews: reviews),
-                  if (v2 && index != 2 && pending?.hasError == true)
+                  if (v2 &&
+                      index != 2 &&
+                      (pending?.hasError == true || reading?.hasError == true))
                     Text(l10n.syncV2ReadError),
                   if (v2 && index == 0) const IndexTaskCard(inSyncCenter: true),
                   if (index == 2)
@@ -140,7 +147,9 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                     const LinearProgressIndicator()
                   else if (index == 1 &&
                       (report == null || report.success)) ...[
-                    if (reviews.isEmpty && pending?.hasValue == true)
+                    if (reviews.isEmpty &&
+                        pending?.hasValue == true &&
+                        reading?.valueOrNull?.isEmpty == true)
                       Padding(
                           padding: const EdgeInsets.symmetric(vertical: 24),
                           child: Text(l10n.syncV2NoPending))

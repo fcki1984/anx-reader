@@ -16,6 +16,12 @@ enum SyncV2Module {
   settings,
   calibre,
   manifest,
+  roles,
+  skills,
+  chapters,
+  replacements,
+  corrections,
+  memories,
   files
 }
 

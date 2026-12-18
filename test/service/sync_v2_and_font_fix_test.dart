@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:anx_reader/service/sync/v2/reading_data.dart';
+import 'package:anx_reader/service/ai/companion_catalog.dart';
+import 'package:anx_reader/service/ai/personal_memory.dart';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
@@ -628,6 +631,87 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       SyncDirtyTracker.instance.resetForTesting();
       if (await tempRoot.exists()) {
         await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test(
+        'optional reading documents survive legacy sync, failed PUT and per-module retry',
+        () async {
+      final db = await _openTempAnxDb(p.join(tempRoot.path, 'reading.db'));
+      final meta = SyncMetaStore(
+          dbPathOverride: p.join(tempRoot.path, 'reading-meta.db'));
+      try {
+        final engine = SyncV2Engine(metaStore: meta);
+        final prefs = Prefs();
+        prefs.setSyncInfo(SyncProtocol.webdav, server.config);
+        prefs.saveWebdavStatus(true);
+        final account = ReadingData.account!;
+        await ReadingData.roles.enable(account, true);
+        await ReadingData.memories.enable(account, true);
+        await CompanionCatalog.save(
+            skill: false, draft: (name: 'local', body: 'private text'));
+        await const PersonalMemory('42', 'private memory', [], true, null)
+            .save();
+        Future<SyncV2RunResult> run({bool legacy = false}) =>
+            engine.runMetadataSync(
+                client: server,
+                localDb: db,
+                options: SyncV2Options(
+                    enableCalibreBridge: false,
+                    computeMissingMd5: false,
+                    readingData: legacy ? {} : ReadingData.enabled,
+                    readingAccount: account));
+        server.failWrites.add('reading-memories.json');
+        final first = await run();
+        expect(first.report.failedModules, {SyncV2Module.memories});
+        expect(
+            first.report.modules[SyncV2Module.roles], SyncV2Status.completed);
+        expect(
+            first.report.modules[SyncV2Module.skills], SyncV2Status.disabled);
+        expect(first.report.uploaded, contains(SyncV2Module.roles));
+        expect(first.report.published, isTrue);
+        server.failWrites.clear();
+        final retry = await run();
+        expect(retry.report.uploaded, {SyncV2Module.memories});
+        await retry.report.save(meta);
+        expect(
+            (await SyncV2Report.load(meta))!.uploaded, {SyncV2Module.memories});
+        expect(await meta.getKv(SyncMetaStore.latestReportKey),
+            isNot(contains('private')));
+        final before = Map.of(server.files);
+        expect(before.keys.where((s) => s.contains('/reading-')), hasLength(2));
+        final old = await run(legacy: true);
+        expect(old.success, isTrue);
+        expect(server.files, equals(before));
+        expect((await run()).report.uploaded, isEmpty);
+        final peer = SyncMetaStore(
+            dbPathOverride: p.join(tempRoot.path, 'reading-meta-b.db'));
+        final dbB = await _openTempAnxDb(p.join(tempRoot.path, 'reading-b.db'));
+        try {
+          SharedPreferences.setMockInitialValues({});
+          await Prefs().initPrefs();
+          prefs.setSyncInfo(SyncProtocol.webdav, server.config);
+          prefs.saveWebdavStatus(true);
+          await ReadingData.roles.enable(account, true);
+          final download = await SyncV2Engine(metaStore: peer).runMetadataSync(
+              client: server,
+              localDb: dbB,
+              options: SyncV2Options(
+                  readingData: ReadingData.enabled,
+                  readingAccount: account,
+                  enableCalibreBridge: false,
+                  computeMissingMd5: false));
+          expect(download.report.applied, contains(SyncV2Module.roles));
+          expect(
+              CompanionCatalog.items(skill: false).single.body, 'private text');
+          expect(PersonalMemory.all(), isEmpty);
+        } finally {
+          await dbB.close();
+          await peer.close();
+        }
+      } finally {
+        await db.close();
+        await meta.close();
       }
     });
 

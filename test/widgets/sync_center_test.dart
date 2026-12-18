@@ -1,3 +1,9 @@
+import 'package:anx_reader/enums/sync_protocol.dart';
+import 'package:anx_reader/page/settings_page/reading_sync.dart';
+import 'package:anx_reader/service/sync/v2/hlc.dart';
+import 'package:anx_reader/service/sync/v2/reading_data.dart';
+import 'package:anx_reader/service/sync/v2/reading_data_sync.dart';
+import 'package:anx_reader/service/sync/v2/thought_versions.dart';
 import 'package:anx_reader/widgets/book_notes/thought_review.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
@@ -17,6 +23,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _LocalSync extends Notifier<SyncStateModel> implements Sync {
+  final choices = <String?>[];
+  @override
+  Future<void> chooseReadingVersion(
+      ReadingConflict conflict, String? chosen) async {
+    choices.add(chosen);
+    ref.invalidate(readingConflictsProvider);
+  }
+
   int retries = 0;
   int clears = 0;
 
@@ -144,5 +158,119 @@ void main() {
     await tap('Pending');
     expect(find.text('Sync again'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+  testWidgets(
+      'enable only chosen categories, confirm memory and isolate the new destination',
+      (t) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = Prefs();
+    await prefs.initPrefs();
+    const account = {'url': 'https://example.test/reader', 'username': 'A'};
+    prefs.setSyncInfo(SyncProtocol.webdav, account);
+    prefs.saveWebdavStatus(true);
+    t.view.physicalSize = const Size(340, 740);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(ProviderScope(
+        child: MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      home: const ReadingSyncPage(),
+    )));
+    Future<void> tap(String label) async {
+      final item = find.text(label).last;
+      await t.ensureVisible(item);
+      await t.pumpAndSettle();
+      await t.tap(item);
+      await t.pumpAndSettle();
+    }
+
+    await t.pumpAndSettle();
+    expect(ReadingData.enabled, isEmpty);
+    await tap('Custom roles');
+    expect(ReadingData.enabled, {ReadingData.roles});
+    await tap('Personal memories');
+    await tap('Cancel');
+    expect(ReadingData.enabled, {ReadingData.roles});
+    await tap('Personal memories');
+    await tap('Enable sync');
+    expect(ReadingData.enabled, {ReadingData.roles, ReadingData.memories});
+    await tap('Personal memories');
+    expect(ReadingData.enabled, {ReadingData.roles});
+    prefs.setSyncInfo(SyncProtocol.webdav, {...account, 'username': 'B'});
+    await t.pumpAndSettle();
+    expect(ReadingData.enabled, isEmpty);
+    expect(t.widgetList<Switch>(find.byType(Switch)).every((s) => !s.value),
+        isTrue);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+      'pending tab compares local and remote versions and accepts only an explicit selection',
+      (t) async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    Prefs().setSyncInfo(SyncProtocol.webdav,
+        {'url': 'https://example.test/reader', 'username': 'A'});
+    Prefs().saveWebdavStatus(true);
+    final scope = ReadingData.account!;
+    const kind = ReadingData.roles;
+    await kind.enable(scope, true);
+    const local = '{"name":"Fiction","body":"Local copy"}';
+    const peer = '{"name":"Fiction","body":"Peer copy"}';
+    final versions =
+        ThoughtVersions.initial(HlcClock(nodeId: 'A').tick(), local)
+            .merge(ThoughtVersions.initial(HlcClock(nodeId: 'B').tick(), peer));
+    final conflict = (
+      account: scope,
+      kind: kind,
+      id: 'role',
+      versions: versions,
+      local: local
+    );
+    final sync = _LocalSync();
+    t.view.physicalSize = const Size(320, 680);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(ProviderScope(
+        overrides: [
+          syncProvider.overrideWith(() => sync),
+          syncStatusProvider.overrideWith(_LocalFiles.new),
+          pendingThoughtsProvider.overrideWith((ref) async => []),
+          readingConflictsProvider.overrideWith(
+              (ref) async => sync.choices.isEmpty ? [conflict] : []),
+          syncV2ReportProvider.overrideWith((ref) async => SyncV2Report(
+              completedAt: DateTime.now(),
+              modules: const {SyncV2Module.roles: SyncV2Status.completed})),
+        ],
+        child: MaterialApp(
+            locale: const Locale('en'),
+            theme: ThemeData.dark(),
+            supportedLocales: L10n.supportedLocales,
+            localizationsDelegates: L10n.localizationsDelegates,
+            home: const Scaffold(
+                body: SyncStatusBottomSheet(dbPath: '/not-used')))));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Pending'));
+    await t.pumpAndSettle();
+    final title = find.text('Custom roles · Pending');
+    await t.tap(title);
+    await t.pumpAndSettle();
+    expect(find.textContaining('Peer copy'), findsOneWidget);
+    expect(find.textContaining('Local copy'), findsWidgets);
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(sync.choices, isEmpty);
+    await t.tap(title);
+    await t.pumpAndSettle();
+    final choice = find.text('Use this version').last;
+    await t.ensureVisible(choice);
+    await t.pumpAndSettle();
+    await t.tap(choice);
+    await t.pumpAndSettle();
+    expect(sync.choices, [peer]);
+    expect(title, findsNothing);
+    expect(t.takeException(), isNull);
   });
 }

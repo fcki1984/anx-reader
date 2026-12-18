@@ -186,6 +186,7 @@ abstract class SyncClientBase {
         data,
         cancelToken: cancelToken,
       );
+      if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
       final moved = await moveFile(tmpPath, cleanPath, overwrite: true);
       if (moved) {
         return meta;
@@ -199,6 +200,7 @@ abstract class SyncClientBase {
         await remove(tmpPath);
       } catch (_) {}
     }
+    if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
     return await writeBytes(
       cleanPath,
       data,

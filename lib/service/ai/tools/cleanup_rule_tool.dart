@@ -66,7 +66,7 @@ class CleanupRuleTool extends RepositoryTool<JsonMap, JsonMap> {
   Future<JsonMap> run(JsonMap input) async {
     final current = session();
     final rules = TextReplacement.load();
-    // Storage is ordered and has no IDs. Do not reuse a position after an edit.
+    // Bind the tool handle to this revision and order, not the stable sync ID.
     String ruleId(int i) => readingDigest([i, rules[i]]).substring(0, 16);
     final local = {
       for (final (i, rule) in rules.indexed)

@@ -390,8 +390,9 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
     if (_reported == (page, fraction)) return;
     _reported = (page, fraction);
     widget.onProgress(page, _images!.length, fraction);
-    if (!_strip && _target(1) <= _images!.length)
+    if (!_strip && _target(1) <= _images!.length) {
       _images!.request(_target(1) - 1);
+    }
   }
 
   bool _turnWithinPage(int delta) => _wide && _second == (delta < 0);
@@ -834,8 +835,9 @@ class _ComicViewportState extends State<_ComicViewport> {
 
   Widget _paged() {
     final other = _other;
-    if (other == null || !other.portrait || !_first.portrait)
+    if (other == null || !other.portrait || !_first.portrait) {
       return _picture(_index, _first);
+    }
     final leftFirst = (_index + 1 < widget.partner!) != widget.rtl;
     final frames = leftFirst ? [_first, other] : [other, _first];
     return SizedBox(

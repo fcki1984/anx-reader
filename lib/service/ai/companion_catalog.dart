@@ -89,13 +89,13 @@ class CatalogItem {
       CompanionCatalog.save(skill: skill, draft: previous!, original: this);
 }
 
-/// Custom items are device-local. The existing built-in persona setting stays
+/// Selection and activation remain local. The built-in persona setting stays
 /// intact so removing a selected custom role falls back to the reader’s choice.
 abstract final class CompanionCatalog {
   static const _prefix = 'localReadingSkill.catalog.';
   static const _selection = 'localReadingSkill.selectedRole';
 
-  static List<CatalogItem> items({required bool skill}) {
+  static List<CatalogItem> items({required bool skill, bool strict = false}) {
     final prefs = Prefs().prefs;
     final result = <CatalogItem>[];
     for (final key in prefs.getKeys().where((k) => k.startsWith(_prefix))) {
@@ -111,10 +111,32 @@ abstract final class CompanionCatalog {
           previous == null ? null : draft(previous['name'], previous['body']),
         ));
       } catch (_) {
+        if (strict) rethrow;
         // A single unreadable entry must not block chat or hide other entries.
       }
     }
     return result..sort((a, b) => a.name.compareTo(b.name));
+  }
+
+  // A downloaded skill never opts the reader into running new instructions.
+  static Future<void> applyDefinition(
+      String id, bool skill, CatalogDraft? content) async {
+    final prefs = Prefs().prefs;
+    final old = items(skill: skill, strict: true)
+        .where((item) => item.id == id)
+        .firstOrNull;
+    if (old == null && prefs.containsKey(_prefix + id)) {
+      throw StateError('Wrong catalog type');
+    }
+    if (content == null) {
+      if (old != null) await delete(old);
+      return;
+    }
+    final item =
+        CatalogItem._(id, skill, content, old?.enabled ?? false, old?.current);
+    if (!await prefs.setString(_prefix + id, item._encoded)) {
+      throw StateError('Catalog write failed');
+    }
   }
 
   static CatalogDraft draft(Object? name, Object? body) {

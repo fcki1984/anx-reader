@@ -1,3 +1,11 @@
+## 2.0.6
+- Select separate models for book and web searches under AI tools. Both start off, including after an upgrade. The globe only grants this chat permission to go online. In-book search remains available offline.
+- Read CBZ pages in pairs, split wide scans or trim white borders without changing the original files.
+- Choose which custom roles, skills, chapter rules, replacement rules, OCR corrections and personal memories to sync. Review conflicting versions in the sync report.
+- 在「AI 工具」中分别设置书内检索与联网搜索子代理。升级后两项默认关闭。地球按钮仅允许本会话联网。阅读器本机查找仍可离线使用。
+- CBZ 漫画支持双页、跨页图拆分与切白边，保留原图和原页码。
+- 在「同步 → 可选同步」按需开启自定义角色、技能、分章规则、替换规则、OCR 校正和个人记忆。两端改动冲突时，请到同步报告的「待处理」中对照选择。
+
 ## 2.0.5
 - This revision adds optional interactive views in AI tools. Open a view to interact locally. Suggested follow-ups stay in your draft until you send them.
 - Ask again for the original passage in the same chat. Preview book and note sources without moving your reading position. Unavailable references are flagged.

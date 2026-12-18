@@ -42,7 +42,10 @@ class _SyncButtonState extends ConsumerState<SyncButton>
     final report = prefs.syncV2Enabled && prefs.webdavStatus
         ? ref.watch(syncV2ReportProvider).valueOrNull
         : null;
-    final pending = report?.failedModules.length ?? 0;
+    final reviews = prefs.syncV2Enabled && prefs.webdavStatus
+        ? ref.watch(readingConflictsProvider).valueOrNull?.length ?? 0
+        : 0;
+    final pending = (report?.failedModules.length ?? 0) + reviews;
     final rotate = isSyncing &&
         !prefs.eInkMode &&
         !MediaQuery.disableAnimationsOf(context);
