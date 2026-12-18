@@ -15,14 +15,26 @@ void main() {
   });
   test('book lookup guidance follows the current book and session permissions',
       () async {
-    String system(int? bookId) => LangchainAiRegistry(null,
+    String system(int? bookId, [String? question]) => LangchainAiRegistry(null,
             sessionId: 'one',
+            readerQuery: question,
             sources: bookId == null ? null : ChatBookSources(bookId))
         .buildAgentSystemMessageForTest(isReading: true)
         .contentAsString;
     const search = 'book_content_search';
     expect(system(null), isNot(contains(search)));
     expect(system(1), contains(search));
+    const titles = 'current_book_toc';
+    const titleQuestion = '这本书第二章叫什么？';
+    expect(system(1, titleQuestion), contains(titles));
+    expect(system(1, titleQuestion), isNot(contains('FIRST call $search')));
+    expect(system(1, '第二章为什么要改渡船规定？'), contains('FIRST call $search'));
+    expect(system(1, '例外呢？'), isNot(contains(titles)));
+    await SessionTools('one').setEnabled(titles, false);
+    expect(system(1, titleQuestion), isNot(contains(titles)));
+    expect(system(1), contains('notes_search'));
+    await SessionTools('one').setEnabled('notes_search', false);
+    expect(system(1), isNot(contains('notes_search')));
     await SessionTools('one').setEnabled(search, false);
     expect(system(1), isNot(contains(search)));
     await SessionTools('one').followGlobal();

@@ -1,11 +1,15 @@
 ## 2.0.5
+- This revision adds optional interactive views in AI tools. Open a view to interact locally. Suggested follow-ups stay in your draft until you send them.
+- Ask again for the original passage in the same chat. Preview book and note sources without moving your reading position. Unavailable references are flagged.
 - Enter now inserts a line in chats and thoughts. Use Shift + Enter or the send button to submit, or enable Send with Enter in AI settings.
 - Stabilize the reader menu as index progress loads. Keep background narration independent of on-screen highlighting and improve pause and resume between clips.
-- 会话和想法默认回车换行，Shift + 回车或点按钮发送。可在 AI 设置开启「回车发送」。
-- 修复语义索引进度加载时阅读菜单突然变宽。后台朗读不再逐句等待画面高亮，改善锁屏续播和段落间暂停恢复。
 - Edit formatted Markdown or source in chats and thoughts. Both modes send the same formatted message.
 - Use your current chat to organize notes, discuss images, compare sources, explore mind maps and flip flashcards. Four separate model settings have been retired.
 - Fixed book filters for notes and reading history. Search can include adjacent passages. Reading private thoughts requires your permission for that turn.
+- 修订版新增「交互展示」，可在 AI 工具中开启。点开演示后可在本机操作，演示提出的追问经你确认后只加入草稿。
+- 在原会话中可以继续追问出处。预览原文或笔记时保留阅读进度，无法核对的编号会提示失效。
+- 会话和想法默认回车换行，Shift + 回车或点按钮发送。可在 AI 设置开启「回车发送」。
+- 修复语义索引进度加载时阅读菜单突然变宽。后台朗读不再逐句等待画面高亮，改善锁屏续播和段落间暂停恢复。
 - AI 会话和写想法都能直接编辑排版后的文字，一键切换 Markdown 源码。两种模式发送后均显示排版结果。
 - 直接在会话中整理笔记、讨论图片、对照出处、展开导图和翻卡。移除四个重复的模型设置。
 - 修复检索笔记和阅读记录时混入其他书籍的问题。正文可按需查找相邻段落。检索私人想法须经本轮授权。

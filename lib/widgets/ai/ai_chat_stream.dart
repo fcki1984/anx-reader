@@ -1685,6 +1685,14 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
     final usedMemoryIds = ref.read(aiChatProvider.notifier).usedMemories;
     final parsed = _parsedReplies[message] ??= parseReasoningContent(content);
+    final citedNumbers = <int>{
+      if (!isStreaming && (evidence != null || saved?.bookId != null))
+        for (final entry in parsed.answerTimeline)
+          if (entry.text case final text?) ...replyCitationNumbers(text),
+    };
+    final missingNumbers = citedNumbers.difference({
+      for (final c in evidence?.citations ?? const <BookCitation>[]) c.number
+    });
     final suggestions = !isLastAssistant || isStreaming
         ? const <String>[]
         : getAiRoute(AiScenario.followUp) == null
@@ -1722,14 +1730,15 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                     children: [
                       _buildAssistantTimeline(
                           parsed, isStreaming, evidence, resolveBook),
+                      if (missingNumbers.isNotEmpty)
+                        Text(
+                          '${missingNumbers.map((n) => '[$n]').join(' ')} ${l10n.aiReplySourceMissing}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
                       if (evidence != null)
                         BookEvidenceView(
                             evidence: evidence,
-                            citedNumbers: {
-                              for (final entry in parsed.answerTimeline)
-                                if (entry.text case final text?)
-                                  ...replyCitationNumbers(text),
-                            },
+                            citedNumbers: citedNumbers,
                             book: resolveBook,
                             onOpen: widget.onOpenPassage),
                       if (!isStreaming) ...[
@@ -1898,11 +1907,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     );
     final sources = {
       for (final c in evidence?.citations ?? const <BookCitation>[])
-        if (c.source == null || c.isNote) c.number: c,
+        c.number: c,
     };
     void preview(int number) {
       final source = sources[number];
-      if (source != null) {
+      if (source != null && !source.isNote && source.source != null) {
+        TopicCitationButton.preview(context, ref, source);
+      } else if (source != null) {
         BookEvidenceView.preview(context, source,
             book: resolveBook, onOpen: widget.onOpenPassage);
       }

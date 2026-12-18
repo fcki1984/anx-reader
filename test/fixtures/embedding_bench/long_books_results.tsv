@@ -1,0 +1,84 @@
+set	book	id	query	required	lexical	semantic	previous	mixed	neighbors	hit5	hitWithNeighbors
+A	lit	1	How does Mary distinguish pride from vanity?	122	121,259,817,140,1248	121,259,122,817,140	121,259,122,817,140	121,259,122,817,140	120,258	1	1
+A	lit	2	夏洛特对婚姻能否幸福的看法是什么？	132	-	132,127,560,1288,1185	132,127,560,1288,1185	132,127,560,1288,1185	131,133	1	1
+A	lit	3	Why does Elizabeth say Darcy's pride is hard to forgive?	121	121,1408,1308,1245,259	45,1190,384,1000,1354	45,1190,259,349,384	45,1190,259,349,384	44,46	0	0
+A	lit	4	伊丽莎白为什么承认自己一直不了解自己？	818	-	817,458,1066,600,557	817,458,1066,600,557	817,458,1066,600,557	816,818	0	1
+A	lit	5	What did Charlotte actually want from accepting Mr. Collins, rather than romance?	520	7,462,11,628,12	520,518,522,509,628	520,518,522,509,628	520,518,522,509,628	519,521	1	1
+A	lit	6	从夏洛特谈简的婚姻到接受柯林斯，她的婚姻观有何一致之处？	132,520	-	1185,521,1056,1086,453	1185,521,1056,1086,453	1185,521,1056,1086,453	1184,1186	0	0
+A	phil	1	Why can pressure from society be harder to escape than oppression by the state?	71	2,71,3,368,5	71,346,431,458,348	71,346,368,45,431	71,346,368,45,431	70,72	1	1
+A	phil	2	为什么自由原则不直接适用于年幼的孩子？	98	-	327,111,557,577,575	327,111,557,577,575	327,111,557,577,575	326,328	0	0
+A	phil	3	How can an undisputed true belief become a lifeless doctrine?	211	156,239,137,234,264	159,251,213,421,253	159,251,213,253,222	159,251,213,253,222	158,160	0	0
+A	phil	4	同一句指责粮商的话，登报和面对聚在粮商门前的激动人群，为什么处理不同？	322	-	461,262,451,430,610	461,262,451,430,610	461,262,451,430,610	460,462	0	0
+A	phil	5	Is it a violation of freedom to pull someone back from a dangerous bridge when there is no time for a warning?	528	1,528,4,493,5	528,135,379,537,420	528,493,135,379,537	528,493,135,379,537	527,529	1	1
+A	phil	6	为了阻止消费而给刺激品加税，与为了财政收入征税，作者的态度有何不同？	551,554	-	552,465,553,551,529	552,465,553,551,529	552,465,553,551,529	464,466	0	0
+A	science	1	What pulls liquid fuel through the cotton of the wick?	75	90,78,76,54,93	48,54,58,73,85	48,54,58,76,85	48,54,58,76,85	47,49	0	0
+A	science	2	把点燃的蜡烛倒过来，火为什么会灭？	76	-	76,108,54,65,62	76,108,54,65,62	76,108,54,65,62	75,77	1	1
+A	science	3	Why must the lecturer act quickly to relight the candle through the trail of vapour?	78	104,102,75,77,146	78,77,106,104,58	78,77,104,106,146	78,77,104,106,146	79,76	1	1
+A	science	4	火焰总是朝上的吗？能不能改变气流让它往下？	88	-	21,88,19,313,101	21,88,19,313,101	21,88,19,313,101	20,87	1	1
+A	science	5	Why does blowing on a bright gas flame turn it blue instead of luminous?	142	21,1,142,2,141	142,141,456,123,140	142,141,123,140,126	142,141,123,140,126	143	1	1
+A	science	6	石灰水接触蜡烛燃烧后的气体会发生什么变化？与普通空气有何不同？	316	-	376,224,180,167,62	376,224,180,167,62	376,224,180,167,62	375,377	0	0
+A	history	1	How did arranging to pay for his own meals help him buy books?	116	897,99,378,68,116	116,273,294,103,377	116,273,378,294,379	116,273,378,294,379	115,117	1	1
+A	history	2	富兰克林用什么理由说服自己重新吃鱼？	208	-	208,87,404,137,207	208,87,404,137,207	208,87,404,137,207	209,86	1	1
+A	history	3	What rules kept club debates from turning into competitions to win an argument?	321	326,320,477,543,608	321,477,320,223,479	321,320,477,494,223	321,320,477,494,223	322,319	1	1
+A	history	4	为什么富兰克林把路灯设计成四块平玻璃，排烟和维修有什么好处？	600	-	600,177,750,498,838	600,177,750,498,838	600,177,750,498,838	599,601	1	1
+A	history	5	How much did the boy overpay for his whistle, and why was he miserable afterwards?	838	837,838,839,841,840	840,838,839,837,841	840,838,839,837,841	840,838,839,837,841	-	1	1
+A	history	6	用来检查品德的小本子上，每一列代表什么，黑点又代表什么？	407,408	-	408,349,409,750,417	408,349,409,750,417	408,349,409,750,417	407,350	0	1
+A	psych	1	What happens to a very faint after-image when the observer moves the eyes and then stops?	36	36,145,199,174,1237	36,145,175,38,204	36,145,175,38,194	36,145,175,38,194	35,37	1	1
+A	psych	2	阅读时眼睛有节奏的停顿有什么意义？	49	-	2592,76,210,59,1130	2592,76,210,59,1130	2592,76,210,59,1130	2591,2593	0	0
+A	psych	3	Why was a pendulum taken out of a metronome for the color disc experiment?	748	748,875,1419,838,843	748,829,790,843,798	748,829,790,843,875	748,829,790,843,875	747,749	1	1
+A	psych	4	在视觉记忆实验中，物体展示了多久，接下来多长时间内要回想？	1177	-	1046,1053,1130,2592,827	1046,1053,1130,2592,827	1046,1053,1130,2592,827	1045,1047	0	0
+A	psych	5	What made the stroke intensity difficult to keep constant from day to day?	468	468,2453,1312,521,1326	468,469,1680,1780,539	468,1680,1780,1312,538	468,1680,1780,1312,538	467,469	1	1
+A	psych	6	为什么移动眼睛时微弱的后像会消失和眼球运动能使消失的后像恢复这两种观察不矛盾？	36,38	-	2592,98,195,36,28	2592,98,195,36,28	2592,98,195,36,28	2591,2593	0	0
+B	lit	1	How deep in mud did the sisters claim Elizabeth's petticoat was?	178	178,347,389,983,179	178,179,1130,882,161	178,179,986,963,1463	178,179,986,963,1463	177,180	1	1
+B	lit	2	晚饭后柯林斯拒绝读小说，最后挑了哪本书念给女士们听？	299	-	453,867,249,61,449	453,867,249,61,449	453,867,249,61,449	452,454	0	0
+B	lit	3	What did Darcy's fellow guests learn of his income within minutes of his arrival?	86	659,346,86,678,432	1012,1410,909,136,716	1012,1436,716,1000,1410	1012,1436,716,1000,1410	1011,1013	0	0
+B	lit	4	柯林斯是怎样让事先想好的恭维话显得自然的？	298	-	373,453,693,519,1020	373,453,693,519,1020	373,453,693,519,1020	372,374	0	0
+B	phil	1	Why would Mill not outlaw the sale of poisons even though someone could commit murder with them?	527	527,525,24,530,524	527,530,525,534,50	527,530,525,50,450	527,530,525,50,450	526,528	1	1
+B	phil	2	作者举例说，一个人签了自愿卖身为奴的契约，法律应当怎样对待？	561	-	313,96,475,440,180	313,96,475,440,180	313,96,475,440,180	312,314	0	0
+B	phil	3	Which two charges were used to condemn Socrates?	164	165,163,197,641,188	165,197,311,280,59	165,197,163,311,158	165,197,163,311,158	164,166	0	1
+B	phil	4	作者为他所说的野蛮社会接受专制统治附加了什么实际条件？	99	-	313,610,96,72,593	313,610,96,72,593	313,610,96,72,593	312,314	0	0
+B	science	1	Why does a hand stick to the receiver as the air is pumped out from underneath?	296	2,296,12,297,13	296,306,59,299,303	296,299,303,297,266	296,299,303,297,266	298,300	1	1
+B	science	2	把玻璃杯上绷紧的膜下面的空气抽走，薄膜会怎样？为什么？	297	-	224,324,101,167,21	224,324,101,167,21	224,324,101,167,21	223,225	0	0
+B	science	3	What gas environment makes the burning phosphorus glow so brilliantly, and what produces this light?	263	1,263,13,353,14	263,134,353,280,366	263,134,353,280,366	263,134,353,280,366	262,264	1	1
+B	science	4	讲者为什么把玻璃罐里的水染成蓝色？	185	-	224,167,63,333,318	224,167,63,333,318	224,167,63,333,318	223,225	0	0
+B	history	1	What change in Franklin's way of arguing followed his discovery of the Socratic method?	119	119,211,44,62,45	119,456,33,224,447	119,456,211,33,224	119,456,211,33,224	118,120	1	1
+B	history	2	为什么那个顾客宁可留下有斑点的斧头，也不愿继续把它磨亮？	420	-	838,132,87,319,595	838,132,87,319,595	838,132,87,319,595	837,839	0	0
+B	history	3	What did the experiment of pooling books in one room inspire Franklin to establish?	377	376,31,370,92,377	33,741,447,27,47	33,741,744,749,377	33,741,744,749,377	32,34	1	1
+B	history	4	富兰克林十几岁时，谁写的书让他开始吃素？	115	-	408,50,442,115,750	408,50,442,115,750	408,50,442,115,750	407,409	1	1
+B	psych	1	Why did the investigator let the observer learn the rhythm of the pendulum before judging the after-images?	137	2341,137,949,163,794	137,669,186,182,72	137,669,186,182,72	137,669,186,182,72	136,138	1	1
+B	psych	2	为什么发现触觉错觉一般比发现视错觉要多做许多次实验？	227	-	609,2592,531,326,1934	609,2592,531,326,1934	609,2592,531,326,1934	608,610	0	0
+B	psych	3	What replaced the metronome rod in the stroboscope to obtain higher speeds?	875	875,874,673,837,895	875,838,748,887,895	875,838,748,895,776	875,838,748,895,776	876,837	1	1
+B	psych	4	作者认为过去为什么心理学界较少研究触觉错觉？	226	-	452,2592,609,326,2705	452,2592,609,326,2705	452,2592,609,326,2705	451,2591	0	0
+translated	lit	1	What is Charlotte's opinion on whether marriage can be happy?	132	1,522,2,549,4	132,127,520,594,509	-	132,594,127,522,554	131,133	1	1
+translated	lit	2	Why did Elizabeth admit that she has always not understood herself?	818	242,7,718,1086,1050	1331,458,745,832,594	-	1331,458,745,832,594	1330,1332	0	0
+translated	lit	3	What consistent aspects of Elizabeth Bennet's marriage views are evident from Charlotte's acceptance of Collins' proposal in Pride and Prejudice?	132,520	350,1457,632,522,1	520,521,522,463,465	-	520,521,522,465,464	519	0	0
+translated	lit	4	After dinner, Collins refused to read a novel, and finally chose which book did he read aloud to the ladies?	299	299,249,290,670,632	299,449,442,670,310	-	299,670,449,310,1377	298,300	1	1
+translated	lit	5	How did Collins make his pre-planned compliments sound natural?	298	133,102,461,33,38	38,441,681,460,324	-	38,681,441,33,460	37,39	0	0
+translated	phil	1	Why doesn't the principle of freedom directly apply to young children?	98	98,557,579,53,563	557,571,563,575,420	-	557,571,563,575,98	556,558	1	1
+translated	phil	2	Why is the response to the same accusation against grain merchants different when it is published in a newspaper versus when it is addressed to an excited crowd gathered outside the grain merchant's shop?	322	238,406,382,322,10	274,135,220,139,149	-	274,374,322,135,220	273,275	1	1
+translated	phil	3	What is the difference in the author's attitude between taxing stimulants to discourage consumption and taxing for fiscal revenue?	551,554	552,554,553,307,139	552,551,554,553,491	-	552,551,554,553,491	550	1	1
+translated	phil	4	The author gives an example: what should the law do regarding a person who has signed a voluntary contract to sell themselves into slavery?	561	532,561,623,565,569	561,562,532,548,533	-	561,562,532,533,417	560,563	1	1
+translated	phil	5	What actual conditions did the author add for his claim that a barbarous society accepts authoritarian rule?	99	622,87,278,418,353	87,192,36,467,44	-	87,192,278,83,345	86,88	0	0
+translated	science	1	What happens to the flame when a candle is inverted, and why does the fire go out?	76	35,243,37,470,41	132,58,76,369,83	-	132,58,54,62,76	131,133	1	1
+translated	science	2	Does fire always go upward? Can we change the airflow to make it go downward?	88	35,88,37,308,41	88,86,111,369,304	-	88,86,111,83,316	87,89	1	1
+translated	science	3	What happens when lime water is exposed to the gas produced by a burning candle? How is it different from ordinary air?	316	2,256,6,348,8	316,130,317,318,201	-	316,130,318,317,312	315,129	1	1
+translated	science	4	What happens to the membrane on a glass cup when the air underneath it is removed? Why?	297	1,297,2,57,5	297,59,64,73,304	-	64,63,297,59,308	65,62	1	1
+translated	science	5	Why did the speaker turn the water in the glass jar blue?	185	185,304,170,227,233	227,333,185,70,73	-	227,185,70,170,194	226,228	1	1
+translated	history	1	What reason did Franklin give himself to convince himself to eat fish again?	208	208,207,21,19,539	208,207,19,18,47	-	208,207,19,27,21	209,206	1	1
+translated	history	2	Why did Franklin design streetlamps with four flat panes of glass, and what advantages did this provide for smoke exhaust and maintenance?	600	600,527,847,582,43	600,599,601,731,330	-	600,599,824,528,734	601,598	1	1
+translated	history	3	What does each column represent on a small notebook used to check moral character, and what does a black dot represent?	407,408	1,408,2,407,4	408,392,449,414,409	-	408,449,407,414,392	409,448	1	1
+translated	history	4	Why would that customer prefer to keep the axe with spots on it rather than continue polishing it?	420	1,484,2,409,4	420,409,330,707,594	-	420,409,132,761,712	419,421	1	1
+translated	history	5	Who wrote a book that made Franklin start eating vegetables when he was in his teens?	115	2,896,43,1,854	40,847,33,21,46	-	40,847,43,849,36	39,41	0	0
+translated	psych	1	What is the significance of eyes making rhythmic pauses while reading?	49	49,1461,1807,2553,1226	49,1821,761,1037,1437	-	49,1821,1037,1252,199	48,50	1	1
+translated	psych	2	In a visual memory experiment, how long were the objects displayed, and for how long afterward were they required to be recalled?	1177	24,1,989,2,899	1177,1176,972,989,899	-	1177,1176,989,972,899	1178,1175	1	1
+translated	psych	3	Why don't these two observations contradict each other: the weak afterimage disappears when moving the eyes, and eye movements can restore the vanished afterimage?	36,38	701,70,125,439,990	38,66,98,110,204	-	38,204,70,66,98	37,39	0	0
+translated	psych	4	Why do tactile illusions generally require many more experiments to be discovered than visual illusions?	227	1,226,2,227,4	327,226,326,332,186	-	327,226,227,326,325	328	1	1
+translated	psych	5	Why does the author think that the psychological community studied tactile illusions less in the past?	226	395,763,403,221,445	226,345,229,868,237	-	226,229,403,434,230	227,228	1	1
+part	lit	1	What did Charlotte think determined happiness in marriage when discussing Jane?	132	132,521,474,556,621	132,370,1324,594,1320	-	132,594,520,370,1324	131,133	1	1
+part	lit	2	What was Charlotte looking for when she accepted Collins?	520	522,670,383,673,374	518,522,628,509,520	-	518,522,628,509,1457	517,519	0	0
+part	phil	1	What does Mill think of taxing stimulants to discourage their consumption?	551	552,32,551,35,30	552,551,554,19,35	-	552,551,554,35,19	553,550	1	1
+part	phil	2	Which goods does Mill think should be taxed to raise state revenue?	554	1,19,2,554,3	30,554,19,36,44	-	30,554,19,12,552	29,31	1	1
+part	history	1	What do the columns in Franklin’s virtue notebook stand for?	407	408,407,449,846,448	449,33,448,395,447	-	449,448,447,407,408	-	1	1
+part	history	2	What do the black spots in Franklin’s virtue notebook indicate?	408	409,408,636,410,428	449,447,409,13,408	-	449,447,409,408,448	446	1	1
+part	psych	1	What effect does a movement of the eye have on a faint after-image?	36	1,36,2,867,4	38,36,58,179,98	-	38,36,58,37,145	39,35	1	1
+part	psych	2	Can moving the eyes bring an after-image back after it has disappeared?	38	179,38,36,131,2061	38,39,98,36,1235	-	38,39,36,98,204	37,40	1	1

@@ -856,17 +856,19 @@ class PassageStore {
       ''', [...short, key, phrase, candidateLimit]);
       addRanks(hits.map((r) => r['id'] as int));
     }
-    int? closest;
+    final semanticRank = <int, int>{};
     if (model != null && vector != null) {
       final probe = _normalized(vector);
       if (probe != null) {
         final neighbors = _semantic(key, model, probe, eligible: eligible);
         if (preferSemantic && neighbors.isNotEmpty) {
-          closest = neighbors.first.$1;
           // With no exact phrase, preserve the actual similarity gaps.
           // A lexical match can break a near tie (at most 1/61), without
           // promoting a distant passage above a strong semantic result.
           for (final (id, cosine) in neighbors.take(candidateLimit)) {
+            if (semanticRank.length < limit) {
+              semanticRank[id] = semanticRank.length;
+            }
             scores[id] = cosine + (scores[id] ?? 0);
           }
         } else {
@@ -881,14 +883,50 @@ class PassageStore {
       });
     // For a paraphrase with no literal match, reserve one result for the
     // closest passage, even if common words dominate lexical ranking.
-    if (closest != null && ranked.remove(closest)) ranked.insert(0, closest);
+    if (semanticRank.isNotEmpty) {
+      final closest = semanticRank.keys.first;
+      ranked.remove(closest);
+      ranked.insert(0, closest);
+    }
     final ids = ranked.take(limit).toList();
     if (ids.isEmpty) return [];
+    // A definition or qualification can sit between two mentions of the
+    // search term. Restore a stronger semantic hit before the second mention
+    // only when all three passages belong to the same chapter and section.
+    final gaps = <int, int>{};
+    if (semanticRank.isNotEmpty) {
+      final seen = <int>{};
+      for (final (rank, id) in ids.indexed) {
+        for (final middle in [id - 1, id + 1]) {
+          if (seen.contains(2 * middle - id) &&
+              !seen.contains(middle) &&
+              (semanticRank[middle] ?? limit) < rank) {
+            gaps[id] = middle;
+          }
+        }
+        seen.add(id);
+      }
+    }
+    final candidates = {...ids, ...gaps.values};
     final rows = _db.select('''
-      SELECT * FROM passages WHERE book_key = ? AND id IN (${ids.join(',')})
+      SELECT * FROM passages WHERE book_key = ? AND id IN (${candidates.join(',')})
     ''', [key]);
     final byId = {for (final row in rows) row['id']: _passage(row)};
-    return ids.map((id) => byId[id]).whereType<BookPassage>().toList();
+    final result = <int>{};
+    for (final id in ids) {
+      final middle = gaps[id];
+      if (middle != null && byId[middle]?.chapterId != null) {
+        final center = byId[middle]!;
+        if ([byId[middle - 1], byId[middle + 1]].every((p) =>
+            p != null &&
+            p.chapterId == center.chapterId &&
+            _section(p.locator) == _section(center.locator))) {
+          result.add(middle);
+        }
+      }
+      result.add(id);
+    }
+    return result.take(limit).map((id) => byId[id]!).toList();
   }
 
   static final _words = RegExp(

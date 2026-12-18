@@ -276,6 +276,61 @@ void main() {
     }
   });
 
+  test(
+      'cross-book results keep the edition, even for identical extracts and titles',
+      () async {
+    final other = Book.mock()
+      ..id = book.id + 1
+      ..title = '同名书'
+      ..filePath = 'other.epub';
+    book.title = other.title;
+    const shared = '<h1>开头</h1><p>订阅费由各村分担。</p>';
+    writeEpub(book.fileFullPath, '$shared<h1>明细</h1><p>甲本。</p>');
+    writeEpub(other.fileFullPath, '$shared<h1>明细</h1><p>乙本。</p>');
+    final index = BookIndex.instance;
+    for (final attached in [book.id, null]) {
+      final sources = ChatBookSources(attached);
+      Future<int> lookup(Book target) async {
+        final tool = BookContentSearchTool(BookContentSearchRepository(
+            ref: _NoPlayer(),
+            booksRepository: _LocalBooks(target),
+            sources: sources));
+        final result = await tool.run(tool.parseInput(
+            {'bookId': target.id, 'keyword': '各村分担', 'mode': 'keyword'}));
+        return (result['results'] as List).single['source'] as int;
+      }
+
+      expect(await lookup(book), 1);
+      expect(await lookup(other), 2);
+      expect(await lookup(other), 2);
+      final saved = BookEvidence.fromJson(sources.evidence!.toJson());
+      final first = saved.citations.first, second = saved.citations.last;
+      expect(first.digest, second.digest);
+      expect(first.locator, second.locator);
+      expect(
+          first.source, attached == null ? await noteSourceBook(book) : null);
+      expect(second.source, await noteSourceBook(other));
+      expect(second.source, isNot(first.source));
+      expect(saved.toJson().toString(), isNot(contains('订阅费')));
+      final p = await index.resolve(other, second.locator, second.digest);
+      expect(second.quote(p!), contains('各村分担'));
+      expect(
+          sources.add(other.id, p, 0, 1,
+              indexKey: await index.fileKey(book), title: other.title),
+          isNull);
+      final restricted = BookContentSearchTool(
+          BookContentSearchRepository(
+              ref: _NoPlayer(),
+              booksRepository: _LocalBooks(other),
+              sources: sources),
+          onlyBookId: book.id);
+      await expectLater(
+          restricted.run(
+              restricted.parseInput({'bookId': other.id, 'keyword': '各村分担'})),
+          throwsArgumentError);
+    }
+  });
+
   test('body search requires a known unambiguous book, including follow-ups',
       () {
     final tool = BookContentSearchTool(BookContentSearchRepository(

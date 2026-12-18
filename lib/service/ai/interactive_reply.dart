@@ -19,10 +19,55 @@ class ReplyBlock {
 
 final _fence = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
 final _listItem = RegExp(r'^( *)- +(.+)$');
-final _citation = RegExp(r'\[([1-9]\d{0,5})\](?!\()');
+final _citation = RegExp(
+  r'(?<![!\\])\[\s*(?:(sources?|来源|來源|出处|出處)(?:\s*[:：]\s*|\s+))?'
+  r'([1-9][^\[\]\n]*)\](?!\(|:)',
+  caseSensitive: false,
+);
+final _citationTitle = RegExp(r'[（(][^()（）]{1,128}[）)]');
+final _citationList = RegExp(r'^[1-9]\d{0,5}(?:\s*[,，、]\s*[1-9]\d{0,5})*$');
+final _citationSeparator = RegExp(r'\s*[,，、]\s*');
+final _inlineCode = RegExp(r'(`+)[^`]*?\1');
 
-Iterable<int> replyCitationNumbers(String text) =>
-    _citation.allMatches(text).map((match) => int.parse(match[1]!)).toSet();
+/// Grouped citations are common in prose. Do not treat Markdown links,
+/// examples or code as proof a passage was cited.
+Set<int> replyCitationNumbers(String text) {
+  final numbers = <int>{};
+  if (!text.contains('[')) return numbers;
+  String? fence;
+  var interactive = false;
+  for (final line in text.split('\n')) {
+    final marker = _fence.firstMatch(line);
+    if (fence != null) {
+      if (marker != null &&
+          marker[1]!.startsWith(fence) &&
+          marker[2]!.trim().isEmpty) {
+        fence = null;
+        continue;
+      }
+      if (!interactive) continue;
+    } else if (marker != null) {
+      fence = marker[1]!;
+      interactive = fence == '```' &&
+          const {'pick', 'compare', 'mindmap', 'cards'}
+              .contains(marker[2]!.trim());
+      continue;
+    }
+    for (final match
+        in _citation.allMatches(line.replaceAll(_inlineCode, ' '))) {
+      // Some models append chapter titles, which may contain commas or
+      // numbers. Only accept those with an explicit source label.
+      final body = match[2]!;
+      final ids =
+          (match[1] == null ? body : body.replaceAll(_citationTitle, ' '))
+              .trim();
+      if (_citationList.hasMatch(ids)) {
+        numbers.addAll(ids.split(_citationSeparator).map(int.parse));
+      }
+    }
+  }
+  return numbers;
+}
 
 /// Skip ordinary fenced code as a unit, including examples inside longer fences.
 /// Malformed blocks remain readable, and never yield a partial set of actions.

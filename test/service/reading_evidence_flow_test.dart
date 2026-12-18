@@ -165,7 +165,7 @@ class _ReadingModel {
     }
     final opinion = (note['readerNote'] as String).split('，').first;
     return answer('你写的是“$opinion” [${note['citation']}]。'
-        '原文是“${excerpt(subject)}” [${subject['source']}]。$statement [${adjacent['source']}]');
+        '原文是“${excerpt(subject)}” [${subject['source']}]。$statement [${adjacent['source']}][99]');
   }
 }
 
@@ -327,7 +327,8 @@ void main() {
     expect(saved.bookId, book.id);
     expect(saved.toJson().toString(), isNot(contains(thought)));
     final answer = ChatCitation.answer(saved.messages.last as AIChatMessage);
-    expect(answer, '你写的是“林舟已签收” [4]。原文是“$subject” [2]。$denial [3]');
+    expect(answer, '你写的是“林舟已签收” [4]。原文是“$subject” [2]。$denial [3][99]');
+    expect(find.text('[99] 来源已失效'), findsOneWidget);
     expect(answer, isNot(contains('[1]')));
     Finder rendered(String text) => find
         .byWidgetPredicate((w) => w is StyledMarkdown && w.data.trim() == text);

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:html/parser.dart' as html;
+
 import '../session_tools.dart';
 import 'ai_tool_registry.dart';
 import 'base_tool.dart';
@@ -15,13 +17,14 @@ class VisualizationTool extends RepositoryTool<JsonMap, JsonMap> {
       : super(
           name: id,
           description:
-              'Offer a self-contained interactive view when it helps understanding, '
-              'even without a request for a diagram. Skip for simple facts. '
-              'Use only established facts. Also answer in normal text with citations. '
-              'Offline HTML, CSS, SVG, optional classic inline JS at the end. '
+              'Call this tool before explaining when the reader wants to vary inputs, '
+              'explore a relationship or try an interactive example. Skip simple facts. '
+              'Use established facts. Include a short text answer outside the view. '
+              'Keep it small. Use plain offline HTML and one classic inline script at the end. '
+              'For a calculator, a labeled input and live output suffice. '
               'Use getElementById/querySelector, addEventListener, textContent, '
               'value, checked, style, classList, setAttribute or canvas 2D. '
-              'No innerHTML, on* attributes, forms, links, libraries or network. '
+              'No innerHTML, onclick, onload, forms, links, libraries, CDN or network. '
               'A button may call openwebui.sendMessage(text) to suggest a draft '
               'for reader confirmation. Never claim it was sent.',
           inputJsonSchema: const {
@@ -78,6 +81,22 @@ class VisualizationTool extends RepositoryTool<JsonMap, JsonMap> {
       throw StateError('Visualization disabled.');
     }
     validate(input);
+    // The isolated viewer drops these dependencies. Tell the model while
+    // it can still correct its work, before accepting a dead control.
+    final document = html.parse(input['html'] as String);
+    for (final element in document.querySelectorAll('*')) {
+      if ((element.localName == 'script' &&
+              (element.attributes.containsKey('src') ||
+                  element.attributes.containsKey('href') ||
+                  element.attributes['type'] == 'module')) ||
+          element.attributes.keys.any(
+              (key) => key is String && key.toLowerCase().startsWith('on'))) {
+        throw const FormatException(
+            'Offline view cannot use external scripts, modules or inline event attributes. '
+            'Use a plain input and output with addEventListener in a final inline script. '
+            'Omit third-party charts.');
+      }
+    }
     return const {'accepted': true};
   }
 }

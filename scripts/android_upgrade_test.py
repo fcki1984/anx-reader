@@ -15,6 +15,14 @@ def adb(*args):
     return subprocess.check_output(["adb", *args], timeout=90)
 
 
+def installed_build():
+    package_info = adb("shell", "dumpsys", "package", PACKAGE)
+    match = re.search(rb"\bversionCode=(\d+)", package_info)
+    if not match:
+        raise RuntimeError("Cannot verify installed versionCode")
+    return int(match.group(1))
+
+
 def start():
     adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity")
     time.sleep(4)
@@ -69,6 +77,7 @@ def main(old, new, version):
 
     # Test the direct upgrade separately from the preview chain. Each
     # fixture starts from a clean install on this disposable emulator.
+    upgrade_path("stable205", "stable205.apk", [(new, version)], previous="2.0.5")
     upgrade_path("stable204", "stable204.apk", [(new, version)], previous="2.0.4")
     upgrade_path("stable203", "stable203.apk", [(new, version)], previous="2.0.3")
     upgrade_path("stable202", "stable202.apk", [(new, version)], previous="2.0.2")
@@ -93,7 +102,12 @@ def upgrade_path(name, old, upgrades, previous="1.19.5"):
     # The bundled version in reading.16 omitted the preview suffix.
     for apk, version in upgrades:
         adb("shell", "am", "force-stop", PACKAGE)
+        old_build = installed_build()
         adb("install", "-r", apk)
+        new_build = installed_build()
+        if new_build <= old_build:
+            raise RuntimeError(f"{name} did not upgrade from {old_build} to {new_build}")
+        print(f"Android {name} versionCode: {old_build} -> {new_build}")
         start()
         notes = wait_screen(
             f"{name}-{version}-notes", f"Updated from {previous}",

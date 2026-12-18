@@ -24,7 +24,7 @@ class NotesSearchTool extends RepositoryTool<NotesSearchInput, JsonMap> {
               'all for annotations plus their posts, discussion only to review replies explicitly. '
               'Cite only returned citation numbers. AI replies are not reader opinions. For a requested full review, use limit 50 and continue at resumeOffset with unchanged filters as needed. '
               'State covered/total, skipped or shortened material and the first unread position. Never claim a full review when complete is false or the requested scope differs. Never retry denied access.',
-          inputJsonSchema: const {
+          inputJsonSchema: {
             'type': 'object',
             'additionalProperties': false,
             'properties': {
@@ -47,11 +47,13 @@ class NotesSearchTool extends RepositoryTool<NotesSearchInput, JsonMap> {
                   'discussion'
                 ]
               },
-              'thread_note_id': {
-                'type': 'integer',
-                'description':
-                    'Open the root and replies of one discussion by returned noteId. No other filters except book and paging.'
-              },
+              if (_canReview(readerIntent(context?.readerQuery)))
+                'thread_note_id': {
+                  'type': 'integer',
+                  'minimum': 1,
+                  'description':
+                      'Open the root and replies of one discussion by returned noteId. No other filters except book and paging.'
+                },
             },
           },
         );
@@ -73,6 +75,11 @@ class NotesSearchTool extends RepositoryTool<NotesSearchInput, JsonMap> {
   static final _excludeAi = RegExp(
       r'(?:不|排除|忽略|不要|跳[过過]).{0,8}(?:ai|(?:回[复覆]|答[复覆]|AI.{0,3}回答)|[讨討][论論])|只(?:看|要|查|用)我|\b(?:exclude|without|ignore|no) (?:ai|replies)\b',
       caseSensitive: false);
+  // Expose an ID filter only for an explicitly requested discussion.
+  // Invented placeholders such as zero must never widen a note lookup.
+  static bool _canReview(String query) =>
+      _review.hasMatch(query) && !_excludeAi.hasMatch(query);
+
   static final _digest = RegExp(
       r'(?:整理|[总總][结結]|[汇彙][总總]|[综綜]述).{0,12}(?:[笔筆][记記]|[标標]注|划[线線]|想法)|'
       r'(?:[笔筆][记記]|[标標]注|划[线線]|想法).{0,8}(?:整理|[总總][结結]|[汇彙][总總]|[综綜]述)|'
@@ -107,8 +114,7 @@ class NotesSearchTool extends RepositoryTool<NotesSearchInput, JsonMap> {
         discussion: context?.discussion ?? false,
         readerQuery: context?.readerQuery);
     var kind = input.kind;
-    if (kind == NoteSearchKind.discussion &&
-        (!_review.hasMatch(query) || _excludeAi.hasMatch(query))) {
+    if (kind == NoteSearchKind.discussion && !_canReview(query)) {
       throw StateError(
           'Discussion replies require an explicit review request.');
     }

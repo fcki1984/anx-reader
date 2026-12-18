@@ -241,6 +241,9 @@ void main() {
 
     final n = notes(context(a, query: '第三章我的观点'), confirm: allow);
     final args = {'kind': 'all', 'chapter': '第三章'};
+    expect(n.inputJsonSchema['properties'], isNot(contains('thread_note_id')));
+    expect(() => n.parseInput({'kind': 'thoughts', 'thread_note_id': 0}),
+        throwsFormatException);
     final response =
         await n.tool.invoke(n.tool.getInputFromJson(args)) as String;
     final data = jsonDecode(response)['data'];
@@ -274,6 +277,7 @@ void main() {
     await expectLater(
         n.run(n.parseInput({'kind': 'discussion'})), throwsStateError);
     final review = notes(context(a, query: '复盘这段讨论和 AI 回复'), confirm: allow);
+    expect(review.inputJsonSchema['properties'], contains('thread_note_id'));
     final thread =
         await review.run(review.parseInput({'thread_note_id': ai.id}));
     expect(thread['results'].map((r) => r['noteId']),

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
@@ -56,6 +58,53 @@ Future<void> showReply(WidgetTester tester, Widget content) async {
 }
 
 void main() {
+  test('follow-up citations resolve against this turn’s returned passages', () {
+    for (final run in ['results', 'recheck']) {
+      final rows = File('test/fixtures/embedding_bench/reading_retry_$run.tsv')
+          .readAsLinesSync()
+          .skip(1)
+          .map((row) => row.split('\t'))
+          .toList();
+      expect(rows, hasLength(8));
+      for (final turn in [3, 6, 8]) {
+        final row = rows[turn - 1];
+        final returned = row[4].split(',');
+        final cited = replyCitationNumbers(row[6].replaceAll(r'\n', '\n'));
+        expect(returned, containsAll(row[5].split(',')), reason: row[2]);
+        if (run == 'recheck' && turn == 3) {
+          // A tool-call-shaped string is not a citation. The retrieved
+          // passage remains available in the list of consulted sources.
+          expect(cited, isEmpty);
+        } else {
+          expect(cited.map((n) => returned[n - 1]),
+              unorderedEquals(row[5].split(',')),
+              reason: row[2]);
+        }
+      }
+    }
+  });
+
+  test('evidence numbers retain order and skip links and code', () {
+    expect(
+        replyCitationNumbers(
+                '原文 [source:1] [Source 2] [来源：1] [來源：3] [出处: 4] [出處 5]')
+            .toList(),
+        [1, 2, 3, 4, 5]);
+    expect(
+        replyCitationNumbers('章节 [来源：一、河岸] [来源：1](url) [source:0] [source:2x]'),
+        isEmpty);
+    expect(replyCitationNumbers('查证 [4, 1][3， 6、1] 和 [2]。').toList(),
+        [4, 1, 3, 6, 2]);
+    expect(replyCitationNumbers('见 [来源：1（一、河岸）、2（第10章，议事）]'), {1, 2});
+    expect(replyCitationNumbers('见 [1（页码）] [来源：1（节）2] [来源：1，2](url)'), isEmpty);
+    expect(replyCitationNumbers(r'见 [1](url) ![4](url) \[5] `a[2]` [8]'), {8});
+    expect(
+        replyCitationNumbers('~~~dart\nx[2]\n~~~\n[1]\n```js\n[5]\n```\n[6]'),
+        {1, 6});
+    expect(replyCitationNumbers('```compare\n- A [1]\n- B [4]\n```\n[2]'),
+        {1, 4, 2});
+  });
+
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();

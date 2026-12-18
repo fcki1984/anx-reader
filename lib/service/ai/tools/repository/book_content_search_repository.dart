@@ -46,7 +46,7 @@ class BookContentSearchRepository {
 
   Map<String, dynamic> _indexedMatch(
       Book book, BookPassage hit, String keyword, bool semantic, int? budget,
-      {bool fromEnd = false}) {
+      {required String indexKey, bool fromEnd = false}) {
     final length = (budget ?? hit.text.length).clamp(1, hit.text.length);
     final offset =
         semantic ? 0 : hit.text.toLowerCase().indexOf(keyword.toLowerCase());
@@ -61,7 +61,8 @@ class BookContentSearchRepository {
         (hit.text.codeUnitAt(at) & 0xfc00) == 0xdc00;
     if (splitsPair(start)) start++;
     if (splitsPair(end)) end--;
-    final number = sources?.add(book.id, hit, start, end);
+    final number = sources?.add(book.id, hit, start, end,
+        indexKey: indexKey, title: book.title);
     final excerpt = hit.text.substring(start, end);
     // Numbered citations keep their full locator and offsets in ChatBookSources.
     // Avoid sending two copies of a potentially long EPUB CFI to the model.
@@ -128,7 +129,8 @@ class BookContentSearchRepository {
         final results = [
           for (final (i, hit) in found.passages.indexed)
             _indexedMatch(book, hit, i == 1 && link != null ? link : keyword,
-                semantic, input.resolvedMaxCharacters()),
+                semantic, input.resolvedMaxCharacters(),
+                indexKey: found.key),
         ];
         final adjacent = [
           for (final entry in context ?? const <PassageContext>[])
@@ -139,7 +141,7 @@ class BookContentSearchRepository {
               'position': entry.before ? 'before' : 'after',
               ..._indexedMatch(book, entry.passage, '', true,
                   input.resolvedMaxCharacters(max: 300) ?? 300,
-                  fromEnd: entry.before),
+                  indexKey: found.key, fromEnd: entry.before),
             }
         ];
         // With many mentions of one name, the related passages can be

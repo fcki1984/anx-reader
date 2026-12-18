@@ -53,6 +53,30 @@ void main() {
     expect(() => tool.run(_view), throwsStateError);
   });
 
+  test(
+      'report stripped scripts and event handlers before showing a dead control',
+      () async {
+    final tool = VisualizationTool(_session);
+    for (final markup in [
+      '<button onclick="calculate()">Price</button>',
+      '<script SRC="https://example.org/library.js"></script>',
+      '<script type="module">import x from "./rates.js"</script>',
+    ]) {
+      final result = await tool.tool.invoke({..._view, 'html': markup});
+      final error = jsonDecode(result as String);
+      expect(error['status'], 'error');
+      expect(error['message'], contains('addEventListener'));
+      expect(error['message'], isNot(contains('example.org')));
+    }
+    expect(
+        tool.run({
+          ..._view,
+          'html': '<button id="b">Price</button>'
+              '<script>document.getElementById("b").addEventListener("click", () => {});</script>',
+        }),
+        {'accepted': true});
+  });
+
   test('reject malformed, oversized UTF-8 input or extra actions', () {
     for (final input in [
       {..._view, 'html': ' '},

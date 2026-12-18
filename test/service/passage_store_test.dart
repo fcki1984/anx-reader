@@ -258,6 +258,52 @@ void main() {
         store.search(key, 'train', vector: [0, 0], model: model), hasLength(2));
   });
 
+  test(
+      'chat restores a definition between mentions only in the same chapter and section',
+      () {
+    for (final (chapter, section) in [('a', 2), ('b', 2), ('a', 4)]) {
+      store.replace(key, [
+        const BookPassage(
+            text: 'storm reported',
+            chapter: 'Log',
+            chapterId: 'a',
+            locator: 'epubcfi(/6/2!/4/2)'),
+        BookPassage(
+            text: 'The wind exceeded 60 mph.',
+            chapter: 'Log',
+            chapterId: chapter,
+            locator: 'epubcfi(/6/$section!/4/4)'),
+        const BookPassage(
+            text: 'storm ended',
+            chapter: 'Log',
+            chapterId: 'a',
+            locator: 'epubcfi(/6/2!/4/6)'),
+        const BookPassage(
+            text: 'Radar report',
+            chapter: 'Other',
+            chapterId: 'c',
+            locator: 'epubcfi(/6/6!/4/8)'),
+      ]);
+      store.saveVectors(key, model, store.missingVectors(key, model), [
+        [1, .10],
+        [1, .04],
+        [1, .12],
+        [1, 0],
+      ]);
+      final result = store.search(key, 'storm threshold',
+          model: model, vector: [1, 0], preferSemantic: true, limit: 3);
+      expect(result.map((p) => p.text), [
+        'Radar report',
+        'storm reported',
+        if (chapter == 'a' && section == 2)
+          'The wind exceeded 60 mph.'
+        else
+          'storm ended'
+      ]);
+      expect(store.literal(key, 'storm').ids, hasLength(2));
+    }
+  });
+
   test('chat uses lexical evidence to break close semantic ties only', () {
     store.replace(key, [
       _passage('The ferry returned at dawn.'),

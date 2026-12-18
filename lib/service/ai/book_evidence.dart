@@ -192,16 +192,31 @@ class ChatBookSources {
     return number;
   }
 
-  int? add(int id, BookPassage passage, int start, int end) {
-    if (bookId != id ||
-        start < 0 ||
-        end <= start ||
-        end > passage.text.length) {
+  /// A search outside the attached book must identify the exact indexed
+  /// edition. Never use a title, a model-provided hash or a stale DB digest.
+  int? add(int id, BookPassage passage, int start, int end,
+      {String? indexKey, String? title}) {
+    CitationBook? source;
+    if (bookId != id) {
+      final prefix = '$id:';
+      if (id <= 0 ||
+          indexKey == null ||
+          !indexKey.startsWith(prefix) ||
+          title == null ||
+          title.trim().isEmpty) {
+        return null;
+      }
+      final digest = indexKey.substring(prefix.length);
+      if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(digest)) return null;
+      source = (fingerprint: digest, title: title);
+    }
+    if (start < 0 || end <= start || end > passage.text.length) {
       return null;
     }
     final hash = BookCitation.hash(passage);
     for (final item in _items) {
-      if (item.locator == passage.locator &&
+      if (item.source == source &&
+          item.locator == passage.locator &&
           item.digest == hash &&
           item.start == start &&
           item.end == end) {
@@ -212,6 +227,7 @@ class ChatBookSources {
     final number = _items.length + 1;
     _items.add(BookCitation(
         number: number,
+        source: source,
         locator: passage.locator,
         digest: hash,
         chapter: passage.chapter,

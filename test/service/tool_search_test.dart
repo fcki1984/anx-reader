@@ -345,6 +345,9 @@ void main() {
     }
     for (final pair in {
       '总结第三章': 'chapter_content_by_href',
+      '书中第二章叫什么？': 'current_book_toc',
+      '第八章的標題是什麼？': 'current_book_toc',
+      'What is chapter 3 called?': 'current_book_toc',
       '帮我写笔记': 'create_book_note',
       '我上周读了多久': 'reading_history',
       '本书作者是谁': 'current_reading_metadata',

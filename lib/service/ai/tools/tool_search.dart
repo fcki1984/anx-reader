@@ -111,6 +111,16 @@ class ToolSearch {
     r'不要|无需|不必|不用|禁止|别帮|别再|不(?:要|许)?(?:联网|上网|记录|记住)|别(?:联网|上网|记住|修改|删除)|只用本书|'
     r"\b(?:do not|don't|never|without|offline|no web|no internet)\b",
   );
+  static final _chapterTitles = RegExp(
+      r'[章回卷篇节節](?:的?(?:叫什[么麼]|[标標][题題]|名)|有哪[些几幾])|共[几幾]章|'
+      r'\b(?:chapter titles?|(?:title|name) of (?:the )?chapter|chapter \d+.{0,12}(?:called|title[d]?)|how many chapters)\b',
+      caseSensitive: false);
+
+  static bool asksForContents(String query) =>
+      _chapterTitles.hasMatch(query) ||
+      RegExp(r'目[录錄]|\b(?:toc|table of contents)\b', caseSensitive: false)
+          .hasMatch(query);
+
   static final _direct = {
     'calculator': RegExp(r'\d\s*[+*/×÷^−-]\s*\d'),
     'current_time': RegExp(r'当前时间|现在时间|\b(?:date|time) (?:is it|today|now)\b'),
@@ -118,6 +128,7 @@ class ToolSearch {
         RegExp(r'这一章|這一章|\b(?:the current|this) chapter\b'),
     'reading_history': RegExp(
         r'\b(?:reading (?:time|history)|(?:hours|minutes).{0,32}(?:read|novels|books))\b'),
+    'current_book_toc': _chapterTitles,
     'chapter_content_by_href':
         RegExp(r'第[零一二三四五六七八九十百千两\d]+[章节回]|\bchapter \d+\b'),
   };

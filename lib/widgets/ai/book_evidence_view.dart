@@ -234,6 +234,19 @@ class TopicCitationButton extends ConsumerWidget {
   const TopicCitationButton({super.key, required this.citation});
   final BookCitation citation;
 
+  static Future<void> preview(
+      BuildContext context, WidgetRef ref, BookCitation citation) async {
+    final found = resolveTopicBook(citation.source!);
+    await BookEvidenceView.preview(context, citation,
+        book: () => found,
+        onOpen: (p) async {
+          final book = await found;
+          if (context.mounted && book != null) {
+            await pushToReadingPage(ref, context, book, cfi: p.locator);
+          }
+        });
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final source = citation.source!;
@@ -242,17 +255,7 @@ class TopicCitationButton extends ConsumerWidget {
       icon: const Icon(Icons.format_quote_outlined, size: 17),
       label: Text('[${citation.number}] ${source.title} · ${citation.chapter}',
           maxLines: 2, overflow: TextOverflow.ellipsis),
-      onPressed: () async {
-        final found = resolveTopicBook(source);
-        await BookEvidenceView.preview(context, citation,
-            book: () => found,
-            onOpen: (p) async {
-              final book = await found;
-              if (context.mounted && book != null) {
-                await pushToReadingPage(ref, context, book, cfi: p.locator);
-              }
-            });
-      },
+      onPressed: () => preview(context, ref, citation),
     );
   }
 }

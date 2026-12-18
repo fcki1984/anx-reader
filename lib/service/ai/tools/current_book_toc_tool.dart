@@ -14,7 +14,7 @@ class CurrentBookTocTool extends RepositoryTool<JsonMap, Map<String, dynamic>> {
       : super(
           name: 'current_book_toc',
           description:
-              'Gather the table of contents for the book the user is reading right now, including their current position. Use this when you need chapter structure or to navigate to a different section. Returns an isReading flag, the current location details, and the full hierarchical TOC with percentages.',
+              'Gather the table of contents for the book the user is reading right now, including their current position. Use this when you need chapter structure or to navigate to a different section. Titles and IDs are navigation only. Check the actual text before making claims. Never treat TOC IDs as citations.',
           inputJsonSchema: const {
             'type': 'object',
             'properties': <String, dynamic>{},
@@ -53,6 +53,8 @@ class CurrentBookTocTool extends RepositoryTool<JsonMap, Map<String, dynamic>> {
 
     return {
       'isReading': true,
+      'notice':
+          'Navigation only. No passages or citation numbers here. Read the relevant text before answering questions about content.',
       'currentLocation': currentLocation,
       'toc': tocItems.map(_serializeTocItem).toList(),
     };

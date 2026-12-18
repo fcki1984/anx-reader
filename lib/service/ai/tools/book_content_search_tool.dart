@@ -13,7 +13,7 @@ class BookContentSearchTool
       : super(
           name: 'book_content_search',
           description:
-              'Search the book locally. For a named character, first use mode=keyword with ONLY the exact name and includeContext=true. For other questions use auto with subject and action, resolving pronouns from history. If inconclusive, retry with a shorter phrase or the original spelling if known. Never merge similar names without evidence. Cite [n] for both identity and event using source numbers. State gaps.',
+              'Look up evidence in the book. Default to auto for questions. For a known exact name or quote use keyword with that single phrase and includeContext=true. Check spelling and negation. If missing, retry with a different term or auto. Cite each fact using its own returned source numbers.',
           inputJsonSchema: const {
             'type': 'object',
             'properties': {
@@ -25,7 +25,7 @@ class BookContentSearchTool
               'keyword': {
                 'type': 'string',
                 'description':
-                    'One exact literal for keyword (e.g. 张三, never 张三 车站). A short question for auto or semantic.',
+                    'A short standalone question in the language of the book, preserving the original meaning. For keyword, one verbatim phrase, never a list of words.',
               },
               'mode': {
                 'type': 'string',
