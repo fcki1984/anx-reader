@@ -62,8 +62,7 @@ void registerReaderResumeTest(Book Function() pdfBook) {
         lastReadPosition: PdfLocator.encodePageCfi(1), readingPercentage: 0);
     await bookDao.updateBook(pdf);
 
-    late WidgetRef shelf;
-    late BuildContext context;
+    WidgetRef? mountedShelf;
     await t.pumpWidget(ProviderScope(
         child: provider.ChangeNotifierProvider<Prefs>.value(
             value: Prefs(),
@@ -75,8 +74,7 @@ void registerReaderResumeTest(Book Function() pdfBook) {
               supportedLocales: L10n.supportedLocales,
               locale: const Locale('en'),
               home: Consumer(builder: (ctx, ref, _) {
-                context = ctx;
-                shelf = ref;
+                mountedShelf = ref;
                 AnxToast.init(ctx);
                 return const Scaffold(body: Text('Test shelf'));
               }),
@@ -89,9 +87,18 @@ void registerReaderResumeTest(Book Function() pdfBook) {
       fail('Timed out waiting for $label');
     }
 
+    // MaterialApp loads the deferred locale before mounting its home route.
+    // A pumpWidget alone can return while the first frame is still empty.
+    await wait(
+        'mounted shelf',
+        () =>
+            mountedShelf != null &&
+            find.text('Test shelf').evaluate().isNotEmpty);
+    final shelf = mountedShelf!;
+
     Future<void> open(Book book) async {
       final current = await bookDao.selectBookById(book.id);
-      unawaited(pushToReadingPage(shelf, context, current));
+      unawaited(pushToReadingPage(shelf, shelf.context, current));
       await wait(
           'open ${book.title}',
           () => book.isPdf
@@ -116,6 +123,7 @@ void registerReaderResumeTest(Book Function() pdfBook) {
       final button = find.text(label).first;
       await t.pump(const Duration(milliseconds: 500));
       await t.ensureVisible(button);
+      await wait(label, () => button.hitTestable().evaluate().isNotEmpty);
       await t.tap(button);
       await t.pump(const Duration(milliseconds: 500));
     }
@@ -132,7 +140,13 @@ void registerReaderResumeTest(Book Function() pdfBook) {
           context: navigatorKey.currentContext!,
           builder: (_) =>
               SafeArea(child: TopicCitationButton(citation: citation))));
-      await t.pump();
+      await wait(
+          'citation button',
+          () => find
+              .byType(TopicCitationButton)
+              .hitTestable()
+              .evaluate()
+              .isNotEmpty);
       await t.pump(const Duration(milliseconds: 600));
       await t.tap(find.byType(TopicCitationButton));
       if (chapter) {
@@ -192,6 +206,10 @@ void registerReaderResumeTest(Book Function() pdfBook) {
     }
 
     await wait('EPUB second chapter', secondChapter);
+    await wait('EPUB saved at citation', () async {
+      final saved = (await bookDao.selectBookById(epub.id)).lastReadPosition;
+      return saved.isNotEmpty && saved != original;
+    });
     await close();
     expect((await bookDao.selectBookById(epub.id)).lastReadPosition,
         isNot(original));
