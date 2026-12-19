@@ -3,6 +3,11 @@ import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/dao/book_note.dart';
+import 'package:anx_reader/page/home_page/notes_page.dart';
+import 'package:anx_reader/page/search/library_results.dart';
+import 'package:anx_reader/service/book_index/library_search.dart';
+import 'package:anx_reader/widgets/ai/book_lookup.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/book.dart';
@@ -107,14 +112,17 @@ void registerReaderResumeTest(Book Function() pdfBook) {
               : epubPlayerKey.currentState?.ready == true);
     }
 
-    Future<void> close() async {
-      await navigatorKey.currentState!.maybePop();
+    Future<void> close({bool temporary = false}) async {
+      final navigator = navigatorKey.currentState!;
+      await navigator.maybePop();
       await wait(
-          'return to shelf',
+          'close reader',
           () =>
-              find.text('Test shelf').evaluate().isNotEmpty &&
               epubPlayerKey.currentState == null &&
               find.byType(PdfReadingPage).evaluate().isEmpty);
+      if (temporary) await navigator.maybePop();
+      await wait('return to shelf',
+          () => find.text('Test shelf').evaluate().isNotEmpty);
       await t.pump(const Duration(milliseconds: 400));
     }
 
@@ -200,8 +208,9 @@ void registerReaderResumeTest(Book Function() pdfBook) {
       final state = epubPlayerKey.currentState;
       return state != null &&
           state.ready &&
+          state.cfi.startsWith('epubcfi(/6/4') &&
           await state.webViewController.evaluate(
-                  'reader.view.renderer.getContents()[0].index === 1') ==
+                  'reader.view.renderer.getContents()[0]?.index === 1') ==
               true;
     }
 
@@ -219,6 +228,114 @@ void registerReaderResumeTest(Book Function() pdfBook) {
     await close();
     debugPrint(
         'Android reader: PASS PDF to EPUB chapter preview, resume and reopen');
+
+    // Start from a saved position in the second chapter / page 2. A note or
+    // library hit opens there temporarily. Only the explicit in-book search
+    // result moves the saved position back to the first chapter / page 1.
+    Future<void> checkTemporary(Book book, {required bool notes}) async {
+      final source = book.isPdf ? 'LEFT_COL_SECOND_LINE' : 'midnight';
+      final target = book.isPdf ? 'E2E_SEARCH_TOKEN' : 'sealed';
+      final job = LibrarySearch(source);
+      await job.run(() {});
+      final hit =
+          job.results.singleWhere((r) => r.book.id == book.id).shown.first;
+      final before = (await bookDao.selectBookById(book.id)).lastReadPosition;
+      final note = notes
+          ? await bookNoteDao.addThought(
+              bookId: book.id,
+              cfi: hit.passage.locator,
+              content: hit.passage.text,
+              chapter: hit.passage.chapter,
+              text: 'Check the first page')
+          : null;
+      unawaited(navigatorKey.currentState!.push<void>(MaterialPageRoute(
+        builder: (_) => Scaffold(
+            body: notes
+                ? const NotesPage()
+                : LibraryResults(
+                    job: job,
+                    semantic: false,
+                    onSemantic: (_) {},
+                    onSubmit: null,
+                    onStop: () {})),
+      )));
+      final entry = notes
+          ? find.byTooltip('Open passage').first
+          : find.textContaining(source, findRichText: true).first;
+      await wait('temporary source', () => entry.evaluate().isNotEmpty);
+      await t.pump(const Duration(milliseconds: 600));
+      await t.ensureVisible(entry);
+      await t.tap(entry);
+      if (book.isPdf) {
+        await wait(
+            'temporary page 2',
+            () =>
+                find.byType(PdfReadingPage).evaluate().isNotEmpty &&
+                shelf.read(currentReadingProvider).chapterCurrentPage == 2);
+        await t.pump(const Duration(milliseconds: 500));
+        await t.tapAt(t.getCenter(find.byType(PdfReadingPage)));
+        final search = find.byTooltip('Find in book');
+        await wait(
+            'PDF search', () => search.hitTestable().evaluate().isNotEmpty);
+        await t.pump(const Duration(milliseconds: 500));
+        await t.tap(search);
+      } else {
+        await wait('temporary second chapter', secondChapter);
+        unawaited(readingPageKey.currentState!.findInBook());
+      }
+      final lookup = find.byType(BookLookup);
+      await wait('in-book search', () => lookup.evaluate().isNotEmpty);
+      await t.pump(const Duration(milliseconds: 600));
+      final field =
+          find.descendant(of: lookup, matching: find.byType(TextField));
+      t.widget<TextField>(field).controller!.text = target;
+      final submit =
+          find.descendant(of: lookup, matching: find.byIcon(Icons.search));
+      await t.tap(submit);
+      final match =
+          find.descendant(of: lookup, matching: find.byType(ListTile));
+      await wait('in-book match', () => match.evaluate().isNotEmpty);
+      await t.ensureVisible(match.first);
+      await t.tap(match.first);
+      final resume = find.text('Continue reading here');
+      await wait('in-book preview', () => resume.evaluate().isNotEmpty);
+      expect((await bookDao.selectBookById(book.id)).lastReadPosition, before);
+      await t.pump(const Duration(milliseconds: 500));
+      await t.ensureVisible(resume);
+      await t.tap(resume);
+      // Do not wait for a save timer. Close as soon as the target is visible.
+      Future<bool> firstPage() async {
+        if (book.isPdf)
+          return shelf.read(currentReadingProvider).chapterCurrentPage == 1;
+        final state = epubPlayerKey.currentState;
+        return state != null &&
+            state.ready &&
+            state.cfi.startsWith('epubcfi(/6/2') &&
+            await state.webViewController.evaluate(
+                    'reader.view.renderer.getContents()[0]?.index === 0') ==
+                true;
+      }
+
+      await wait('first page visible', firstPage);
+      await close(temporary: true);
+      await wait('new saved position', () async {
+        final saved = (await bookDao.selectBookById(book.id)).lastReadPosition;
+        return saved.isNotEmpty && saved != before;
+      });
+      await open(book);
+      await wait('reopen on first page', firstPage);
+      await close();
+      if (note != null) await bookNoteDao.changeThought(note, null);
+      debugPrint(
+          'Android reader: PASS ${notes ? "notes" : "library search"} to ${book.isPdf ? "PDF" : "EPUB"} search and immediate reopen');
+    }
+
+    for (final book in [pdf, epub]) {
+      final saved = await bookDao.selectBookById(book.id);
+      await checkTemporary(book, notes: true);
+      await bookDao.updateBook(saved);
+      await checkTemporary(book, notes: false);
+    }
     await t.pumpWidget(const SizedBox.shrink());
   });
 }

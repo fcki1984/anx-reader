@@ -38,7 +38,6 @@ class PdfDrawer extends ConsumerStatefulWidget {
     required this.onGoToPage,
     required this.onGoToHref,
     required this.onGoToSearchMatch,
-    required this.onResumeAtSearchMatch,
     required this.onStartSearch,
     required this.onCancelSearch,
     required this.onClearSearch,
@@ -59,7 +58,6 @@ class PdfDrawer extends ConsumerStatefulWidget {
   final Future<void> Function(int pageNumber) onGoToPage;
   final Future<void> Function(String href) onGoToHref;
   final Future<bool> Function(int matchIndex) onGoToSearchMatch;
-  final Future<bool> Function(int pageNumber) onResumeAtSearchMatch;
   final void Function(String query) onStartSearch;
   final VoidCallback onCancelSearch;
   final VoidCallback onClearSearch;
@@ -332,17 +330,6 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
       }
     }
 
-    final cfiToMatchIndex = <String, int>{};
-    for (int i = 0; i < session.matches.length; i++) {
-      final m = session.matches[i];
-      final key = PdfLocator.encodeSelectionAnchor(
-        startPage: m.pageNumber,
-        startOffset: m.start,
-        endOffset: m.end,
-      );
-      cfiToMatchIndex.putIfAbsent(key, () => i);
-    }
-
     return ListView.builder(
       itemCount: groupedResults.length,
       itemBuilder: (context, groupIndex) {
@@ -363,31 +350,24 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
                 InkWell(
                   borderRadius: BorderRadius.circular(8),
                   onTap: () async {
+                    final generation = session.searchSession;
                     final go =
                         await previewReaderMatch(context, group.label, sub);
-                    if (go != true || !mounted) return;
-                    final matchIdx = cfiToMatchIndex[sub.cfi];
-                    int? page;
-                    bool navigated;
-                    if (matchIdx != null) {
-                      page = PdfLocator.extractPageNumber(
-                        sub.cfi,
-                        maxPage: widget.totalPages,
-                      );
-                      navigated = await widget.onGoToSearchMatch(matchIdx);
-                    } else {
-                      page = PdfLocator.extractPageNumber(
-                        sub.cfi,
-                        maxPage: widget.totalPages,
-                      );
-                      if (page != null) {
-                        await widget.onGoToPage(page);
-                        navigated = await widget.onResumeAtSearchMatch(page);
-                      } else {
-                        navigated = false;
-                      }
-                    }
-                    if (navigated) widget.onCloseDrawer();
+                    if (go != true ||
+                        !mounted ||
+                        generation != session.searchSession) return;
+                    // Results can change while the preview is open. Resolve
+                    // the exact hit again, never fall back to a page-only jump.
+                    final matchIdx = session.matches.indexWhere((m) =>
+                        PdfLocator.encodeSelectionAnchor(
+                          startPage: m.pageNumber,
+                          startOffset: m.start,
+                          endOffset: m.end,
+                        ) ==
+                        sub.cfi);
+                    if (matchIdx < 0) return;
+                    final navigated = await widget.onGoToSearchMatch(matchIdx);
+                    if (mounted && navigated) widget.onCloseDrawer();
                   },
                   child: Padding(
                     padding: const EdgeInsets.symmetric(

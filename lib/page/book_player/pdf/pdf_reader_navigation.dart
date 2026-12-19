@@ -145,6 +145,7 @@ class TrackingPdfTextSearchSession extends PdfTextSearchSession {
     super.controller, {
     super.contextLength,
     super.useCompactText,
+    super.onNavigateToMatch,
   });
 
   int _observedSessionId = -1;

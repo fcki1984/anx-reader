@@ -225,6 +225,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       _pdfController,
       contextLength: 60,
       useCompactText: true,
+      onNavigateToMatch: (controller, match) => controller.ensureVisible(
+        controller.calcRectForRectInsidePage(
+            pageNumber: match.pageNumber, rect: match.bounds),
+        margin: 50,
+        duration: Duration.zero,
+      ),
     );
     _searchSession.addListener(_onSearchSessionChanged);
 
@@ -526,17 +532,13 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               null ||
           PdfLocator.decodeRegionAnchor(rawTarget, maxPage: _totalPages) !=
               null) {
-        final resolved = await _jumpToSelectionLocation(
+        await _jumpToSelectionLocation(
           rawTarget,
           recordHistory: false,
           promoteReading: widget.resumeAtCfi,
           passageText: widget.targetText,
         );
         if (!mounted) return;
-        if (resolved && widget.resumeAtCfi) {
-          _progressGuard.promoteTarget(explicitlyRequested: true);
-          _scheduleProgressSave();
-        }
       } else if (widget.resumeAtCfi &&
           widget.targetText == null &&
           PdfLocator.extractPageNumber(rawTarget, maxPage: _totalPages) !=
@@ -1571,15 +1573,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   Future<void> _openBookSource(BookPassage passage) async {
     _toggleChrome(false);
-    final resolved = await _jumpToSelectionLocation(
+    await _jumpToSelectionLocation(
       passage.locator,
       recordHistory: true,
       passageText: passage.text,
       promoteReading: true,
     );
-    if (!mounted || !resolved) return;
-    _progressGuard.promoteTarget(explicitlyRequested: true);
-    _scheduleProgressSave();
   }
 
   List<Widget> _buildPdfAiChatTrailing(BuildContext context) {
@@ -2285,16 +2284,27 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       if (recordHistory && (resolution.pageNumber! - _currentPage).abs() > 1) {
         _pushHistory(_currentPage);
       }
-      _progressGuard.onPageChanged(
-        resolution.pageNumber!,
-        explicitUserAction: recordHistory || promoteReading,
-      );
       await _pdfController.goToRectInsidePage(
         pageNumber: resolution.pageNumber!,
         rect: resolution.rects.first,
         anchor: PdfPageAnchor.center,
+        // A visible page can be closed before an animated jump completes.
+        // Resume in a single frame, without publishing intermediate pages.
+        duration:
+            promoteReading ? Duration.zero : const Duration(milliseconds: 200),
       );
-      if (mounted && passageText != null) {
+      if (!mounted ||
+          !_pdfController.isReady ||
+          _pdfController.pageNumber != resolution.pageNumber) return false;
+      _progressGuard.onPageChanged(
+        resolution.pageNumber!,
+        explicitUserAction: recordHistory || promoteReading,
+      );
+      if (promoteReading) {
+        _progressGuard.promoteTarget(explicitlyRequested: true);
+        _scheduleProgressSave();
+      }
+      if (passageText != null) {
         _annotationManager.showPassage(resolution);
       }
       return true;
@@ -2814,22 +2824,18 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                 if (idx < 0 || idx >= _searchSession.matches.length)
                   return false;
                 _pushHistory(_currentPage);
+                final match = _searchSession.matches[idx];
                 final selected = await _searchSession.goToMatchOfIndex(idx);
-                if (selected < 0) return false;
-                final targetPage = _searchSession.matches[selected].pageNumber;
+                if (!mounted ||
+                    !_pdfController.isReady ||
+                    selected < 0 ||
+                    selected >= _searchSession.matches.length ||
+                    !identical(match, _searchSession.matches[selected]))
+                  return false;
+                final targetPage = match.pageNumber;
                 if (_pdfController.pageNumber != targetPage) return false;
                 _progressGuard.onPageChanged(
                   targetPage,
-                  explicitUserAction: true,
-                );
-                _progressGuard.promoteTarget(explicitlyRequested: true);
-                _scheduleProgressSave();
-                return true;
-              },
-              onResumeAtSearchMatch: (page) async {
-                if (_pdfController.pageNumber != page) return false;
-                _progressGuard.onPageChanged(
-                  page,
                   explicitUserAction: true,
                 );
                 _progressGuard.promoteTarget(explicitlyRequested: true);
