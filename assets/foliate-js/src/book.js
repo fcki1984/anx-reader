@@ -1135,7 +1135,10 @@ class Reader {
   constructor() {
     this.#footnoteHandler.addEventListener('close', e => {
       const { view } = e.detail
-      if (footnoteDialog.contains(view)) footnoteDialog.querySelector('main').replaceChildren()
+      if (footnoteDialog.contains(view)) {
+        globalThis.footnoteSelection = null
+        footnoteDialog.querySelector('main').replaceChildren()
+      }
     })
     this.#footnoteHandler.addEventListener('before-render', e => {
       const { view } = e.detail
@@ -1966,7 +1969,7 @@ const onSelectionEnd = (selection) => {
 
 window.showContextMenu = () => {
   if (window.isFootNoteOpen()) {
-    footnoteSelection()
+    globalThis.footnoteSelection?.()
   } else {
     reader.showContextMenu()
   }

@@ -319,6 +319,12 @@ void registerReaderResumeTest(Book Function() pdfBook) {
       final web = reader.webViewController;
       await wait('first EPUB section', () => reader.cfi.isNotEmpty);
       final original = reader.cfi;
+      await web.execute('''
+        window.__footnoteResizeErrors = 0;
+        window.addEventListener("error", event => {
+          if (event.message?.includes("ResizeObserver")) window.__footnoteResizeErrors++;
+        });
+      ''');
       await web.execute(
           'reader.view.renderer.getContents()[0].doc.querySelector("a").click()');
       await wait(
@@ -340,6 +346,11 @@ void registerReaderResumeTest(Book Function() pdfBook) {
         return !await reader.isFootNoteOpen() &&
             route.popDisposition == RoutePopDisposition.pop;
       });
+      // Check several layout frames after the detached document has gone.
+      await t.pump(const Duration(seconds: 2));
+      expect(await web.evaluate('window.__footnoteResizeErrors'), 0);
+      expect(await web.evaluate('window.footnoteSelection == null'), isTrue);
+      expect(await reader.isFootNoteOpen(), isFalse);
       expect(reader.cfi, original);
       expect(epubPlayerKey.currentState, same(reader));
       debugPrint(

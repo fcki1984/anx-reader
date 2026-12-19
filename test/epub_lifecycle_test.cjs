@@ -50,6 +50,16 @@ async function main() {
       document.body.append(dialog);
       const handler = new FootnoteHandler();
       let closeCallbacks = 0;
+      let detachedRenders = 0;
+      let resizeErrors = 0;
+      const onError = (event) => {
+        if (event.message?.includes("ResizeObserver")) resizeErrors++;
+      };
+      window.addEventListener("error", onError);
+      const waitForLayout = () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        );
       const closeDialog = () => {
         if (dialog.style.display !== "block") return;
         dialog.style.display = "none";
@@ -131,7 +141,14 @@ async function main() {
         ) {
           throw new Error(`footnote ${index} content did not load`);
         }
-        displayed.renderer.getContents()[0].doc.body.click();
+        const renderer = displayed.renderer;
+        const render = renderer.render.bind(renderer);
+        renderer.render = (...args) => {
+          if (!renderer.isConnected) detachedRenders++;
+          return render(...args);
+        };
+        await waitForLayout();
+        renderer.getContents()[0].doc.body.click();
         if (dialog.style.display !== "block")
           throw new Error("click inside note dismissed dialog");
         if (releases !== index || reclaimed !== index) {
@@ -147,6 +164,12 @@ async function main() {
         throw new Error("closing twice released resources more than once");
       closeDialog();
       closeDialog();
+      await waitForLayout();
+      window.removeEventListener("error", onError);
+      if (detachedRenders || resizeErrors)
+        throw new Error(
+          `closed footnote rendered ${detachedRenders} times, resize errors: ${resizeErrors}`,
+        );
       if (closeCallbacks !== 1)
         throw new Error(`duplicate close callback: ${closeCallbacks}`);
 
@@ -218,6 +241,24 @@ async function main() {
       let resolveOld;
       const oldTarget = new Promise(resolve => { resolveOld = resolve });
       const link = (href) => new CustomEvent("link", { detail: { a: anchor, href } });
+      // Text replacement may still be awaiting the app when Back closes the
+      // iframe. Completing that request must not relayout the detached page.
+      let finishReplacement;
+      const previousReplace = window.replaceChapterText;
+      window.replaceChapterText = () =>
+        new Promise((resolve) => { finishReplacement = resolve; });
+      const replacing = handler.handle(book, link("0"));
+      for (let attempt = 0; attempt < 100 && !finishReplacement; attempt++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      if (!finishReplacement) throw new Error("text replacement never started");
+      closeDialog();
+      finishReplacement();
+      await replacing;
+      await waitForLayout();
+      window.replaceChapterText = previousReplace;
+      if (main.querySelector("foliate-view") || dialog.style.display === "block")
+        throw new Error("late text replacement reopened a footnote");
+
       const old = handler.handle({ ...book, resolveHref: () => oldTarget }, link("0"));
       await handler.handle(book, link("1"));
       const current = main.querySelector("foliate-view");
@@ -240,8 +281,11 @@ async function main() {
         priorURLRevokes: 2,
         repeatedCloseUnloads: 1,
         backdropCloseCallbacks: 1,
+        detachedRenders,
+        resizeErrors,
         delayedCloseSettled: settled,
         delayedLoadUnloads: slowReleases,
+        lateReplacementIgnored: true,
         lateHrefIgnored: true,
       };
     });

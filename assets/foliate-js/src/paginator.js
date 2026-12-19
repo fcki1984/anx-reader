@@ -196,6 +196,7 @@ const setStylesImportant = (el, styles) => {
 
 class View {
   #observer = new ResizeObserver(() => this.expand())
+  #destroyed = false
   #element = document.createElement('div')
   #iframe = document.createElement('iframe')
   #contentRange = document.createRange()
@@ -245,12 +246,14 @@ class View {
     if (typeof src !== 'string') throw new Error(`${src} is not string`)
     return new Promise(resolve => {
       this.#iframe.addEventListener('load', async () => {
+        if (this.#destroyed) return resolve()
         const doc = this.document
         // Finish display edits before pagination and CFI restoration.
         if (window.replaceChapterText) {
           try { await window.replaceChapterText(doc) }
           catch { console.warn('Using unmodified chapter text') }
         }
+        if (this.#destroyed) return resolve()
         afterLoad?.(doc)
 
         // it needs to be visible for Firefox to get computed style
@@ -382,6 +385,7 @@ class View {
     }
   }
   expand() {
+    if (this.#destroyed) return
     const { documentElement } = this.document
     if (this.#column) {
       const side = this.#vertical ? 'height' : 'width'
@@ -442,7 +446,9 @@ class View {
     return this.#writingMode
   }
   destroy() {
-    if (this.document) this.#observer.unobserve(this.document.body)
+    this.#destroyed = true
+    // The iframe may have been detached before the parent view is closed.
+    this.#observer.disconnect()
   }
 }
 
@@ -1414,7 +1420,7 @@ export class Paginator extends HTMLElement {
       }
       const beforeRender = this.#beforeRender.bind(this)
       await view.load(src, afterLoad, beforeRender)
-      if (this.#destroyed) return
+      if (this.#destroyed || this.#view !== view) return
       this.dispatchEvent(new CustomEvent('create-overlayer', {
         detail: {
           doc: view.document, index,
@@ -1548,7 +1554,8 @@ export class Paginator extends HTMLElement {
     this.#applyBackground()
 
     // needed because the resize observer doesn't work in Firefox
-    this.#view?.document?.fonts?.ready?.then(() => this.#view.expand())
+    const view = this.#view
+    view?.document?.fonts?.ready?.then(() => view.expand())
   }
   get writingMode() {
     return this.#view?.writingMode
@@ -1557,7 +1564,7 @@ export class Paginator extends HTMLElement {
     if (this.#destroyed) return
     this.#destroyed = true
     this.#clearCurl()
-    this.#observer.unobserve(this)
+    this.#observer.disconnect()
     this.#view?.destroy()
     this.#view = null
     this.sections[this.#index]?.unload?.()
