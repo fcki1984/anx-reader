@@ -11,6 +11,7 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/network/certificate_trust.dart';
 import 'package:webdav_client/webdav_client.dart';
 
 class WebdavClient extends SyncClientBase {
@@ -76,20 +77,13 @@ class WebdavClient extends SyncClientBase {
       })
       ..setConnectTimeout(8000);
 
-    // Apply opt-in custom CA / self-signed trust to the WebDAV Dio client.
-    // HttpOverrides covers most HttpClient usage; set adapter explicitly too.
-    if (Prefs().trustUserCertificates) {
-      _client.c.httpClientAdapter = IOHttpClientAdapter(
-        createHttpClient: () {
-          final client = io.HttpClient();
-          final configured = Uri.parse(_config['url'] as String);
-          client.badCertificateCallback = (io.X509Certificate cert, String host,
-                  int port) =>
-              host.toLowerCase() == configured.host && port == configured.port;
-          return client;
-        },
-      );
-    }
+    // WebDAV gets its own service-scoped exception callback. A global legacy
+    // preference must never authorize this dedicated client.
+    _client.c.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () {
+        return CertificateTrustService.createClient('webdav');
+      },
+    );
   }
 
   @override

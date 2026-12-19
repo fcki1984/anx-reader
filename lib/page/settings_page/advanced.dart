@@ -3,13 +3,13 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/md5_statistics.dart';
 import 'package:anx_reader/page/settings_page/search_engines.dart';
+import 'package:anx_reader/page/settings_page/certificate_trust_page.dart';
 import 'package:anx_reader/page/settings_page/subpage/chapter_split_rules_page.dart';
 import 'package:anx_reader/page/settings_page/subpage/log_page.dart';
 import 'package:anx_reader/page/changelog_screen.dart';
 import 'package:anx_reader/page/onboarding_screen.dart';
 import 'package:anx_reader/service/md5_service.dart';
 import 'package:anx_reader/service/network/http_proxy_overrides.dart';
-import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/utils/app_version.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
@@ -181,16 +181,14 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
                 setState(() {});
               },
             ),
-            SettingsTile.switchTile(
-              title: Text(L10n.of(context).settingsAdvancedTrustUserCertificates),
-              description: Text(
-                  L10n.of(context).settingsAdvancedTrustUserCertificatesDesc),
+            SettingsTile.navigation(
+              title: Text(L10n.of(context).certificateTrustTitle),
+              description: Text(L10n.of(context).certificateTrustDescription),
               leading: const Icon(Icons.security),
-              initialValue: Prefs().trustUserCertificates,
-              onToggle: (value) {
-                Prefs().trustUserCertificates = value;
-                SyncClientFactory.initializeCurrentClient();
-                setState(() {});
+              onPressed: (_) {
+                Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const CertificateTrustPage(),
+                ));
               },
             ),
             SettingsTile.navigation(

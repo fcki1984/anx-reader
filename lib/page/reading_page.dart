@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/widgets/reading_page/semantic_index.dart';
 import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:anx_reader/widgets/reading_page/progress_notice.dart';
@@ -54,11 +55,15 @@ class ReadingPage extends ConsumerStatefulWidget {
     super.key,
     required this.book,
     this.cfi,
+    this.resumeAtCfi = false,
+    this.targetText,
     required this.initialThemes,
   });
 
   final Book book;
   final String? cfi;
+  final bool resumeAtCfi;
+  final String? targetText;
   final List<ReadTheme> initialThemes;
 
   @override
@@ -167,10 +172,11 @@ class ReadingPageState extends ConsumerState<ReadingPage>
         AnxToast.show(L10n.of(context).readerReferenceMissing);
         return;
       }
-      Navigator.pop(
-          context,
-          current.copyWith(
-              lastReadPosition: at, readingPercentage: pane.percentage));
+      Navigator.pop<ReaderDestination>(context, (
+        book: current.copyWith(
+            lastReadPosition: at, readingPercentage: pane.percentage),
+        passage: null,
+      ));
     } catch (_) {
       if (mounted) AnxToast.show(L10n.of(context).readerReferenceMissing);
     } finally {
@@ -836,7 +842,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
 
   Future<void> _openBookSource(BookPassage passage) async {
     hideBottomBar();
-    final found = await epubPlayerKey.currentState?.showBookPassage(passage);
+    final found = await epubPlayerKey.currentState
+        ?.goToCfiVerified(passage.locator, passage.text);
     if (mounted && found != true) {
       AnxToast.show(L10n.of(context).bookPassageUnavailable);
     }
@@ -1203,6 +1210,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                           key: epubPlayerKey,
                           book: _book,
                           cfi: widget.cfi,
+                          resumeAtCfi: widget.resumeAtCfi,
+                          initialTargetText: widget.targetText,
                           showOrHideAppBarAndBottomBar:
                               showOrHideAppBarAndBottomBar,
                           onLoadEnd: onLoadEnd,

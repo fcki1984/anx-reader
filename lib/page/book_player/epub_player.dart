@@ -41,6 +41,7 @@ import 'package:anx_reader/service/book_player/local_book_chapter.dart';
 import 'package:anx_reader/service/convert_to_epub/txt/txt_outline.dart';
 import 'package:anx_reader/service/book_player/epub_outline.dart';
 import 'package:anx_reader/providers/toc_search.dart';
+import 'package:anx_reader/utils/epub_js.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/epub_narration.dart';
@@ -74,6 +75,8 @@ import 'minute_clock.dart';
 class EpubPlayer extends ConsumerStatefulWidget {
   final Book book;
   final bool reference;
+  final bool resumeAtCfi;
+  final String? initialTargetText;
   final ValueChanged<String>? onReferenceMoved;
   final String? cfi;
   final Function showOrHideAppBarAndBottomBar;
@@ -86,6 +89,8 @@ class EpubPlayer extends ConsumerStatefulWidget {
       required this.showOrHideAppBarAndBottomBar,
       required this.book,
       this.reference = false,
+      this.resumeAtCfi = false,
+      this.initialTargetText,
       this.onReferenceMoved,
       this.cfi,
       required this.onLoadEnd,
@@ -218,6 +223,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   WritingModeEnum writingMode = WritingModeEnum.horizontalTb;
   String? _lastSelectionContextText;
   bool _selectionClearLocked = false;
+  bool _resumeTargetAccepted = false;
+  bool _checkingPassage = false;
   RegisteredBookHandle? _registeredBookHandle;
 
   // Scroll wheel debounce
@@ -438,7 +445,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         bgimgBlur: ${Prefs().bgimg.blur},
         bgimgOpacity: ${Prefs().bgimg.opacity},
         bgimgFit: '${Prefs().bgimgFit.code}',
-        customCSS: `${Prefs().customCSS.replaceAll('`', '\\`')}`,
+        customCSS: ${encodeEpubJsValue(Prefs().customCSS)},
         customCSSEnabled: ${Prefs().customCSSEnabled},
         useBookStyles: ${Prefs().useBookStyles},
         headingFontSize: ${style.headingFontSize},
@@ -512,6 +519,42 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   void goToCfi(String cfi) =>
       webViewController.execute('goToCfi(${jsonEncode(cfi)})');
 
+  Future<bool> _resumeVerifiedTarget(dynamic result) async {
+    if (!mounted || result is! Map || result['resolved'] != true) return false;
+    final targetCfi = result['cfi'];
+    final fraction = double.tryParse(result['fraction'].toString());
+    if (targetCfi is! String ||
+        targetCfi.isEmpty ||
+        fraction == null ||
+        !fraction.isFinite) return false;
+    _resumeTargetAccepted = true;
+    cfi = targetCfi;
+    percentage = fraction.clamp(0.0, 1.0);
+    await saveReadingProgress(cacheChapter: false);
+    return true;
+  }
+
+  Future<bool> goToCfiVerified(String targetCfi, String match) async {
+    if (_checkingPassage) return false;
+    _checkingPassage = true;
+    final controller = webViewController;
+    final dynamic target;
+    try {
+      final result = await controller.callAsyncJavaScript(
+        functionBody:
+            'return window.goToCfiVerified(${jsonEncode(targetCfi)}, ${jsonEncode(match)})',
+      );
+      target = result.value;
+    } catch (_) {
+      // The WebView may already have been closed while resolving a chapter.
+      return false;
+    } finally {
+      _checkingPassage = false;
+    }
+    if (!mounted || controller != webViewController) return false;
+    return _resumeVerifiedTarget(target);
+  }
+
   Future<bool> showBookPassage(BookPassage passage) async {
     try {
       final result = await webViewController.callAsyncJavaScript(
@@ -532,15 +575,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   }
 
   void addBookmark(BookmarkModel bookmark) {
-    webViewController.execute('''
-      addAnnotation({
-        id: ${bookmark.id},
-        type: 'bookmark',
-        value: '${bookmark.cfi}',
-        color: '#000000',
-        note: 'None',
-      })
-      ''');
+    webViewController.execute(addBookmarkAnnotationCommand(
+      id: bookmark.id,
+      cfi: bookmark.cfi,
+    ));
   }
 
   void addBookmarkHere() {
@@ -549,8 +587,9 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       ''');
   }
 
-  void removeAnnotation(String cfi) {
-    final command = 'removeAnnotation(${jsonEncode(cfi)})';
+  void removeAnnotation(String cfi, {Object? id, String? type}) {
+    final command =
+        'removeAnnotation(${jsonEncode(cfi)}, ${jsonEncode(id)}, ${jsonEncode(type)})';
     webViewController.execute(command);
     if (cfi != bookmarkCfi)
       readingPageKey.currentState?.mirrorMark(this, command);
@@ -567,24 +606,14 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       clearSearch();
       return;
     }
-    _clearSearchHighlights();
-    ref.read(tocSearchProvider.notifier).start(sanitized);
-    webViewController.execute('''
-      search('$sanitized', {
-        'scope': 'book',
-        'matchCase': false,
-        'matchDiacritics': false,
-        'matchWholeWords': false,
-      })
-    ''');
+    unawaited(_searchBook(sanitized));
   }
 
-  Future<void> runAiBookSearch(String keyword) async {
+  Future<void> runAiBookSearch(String keyword) => _searchBook(keyword);
+
+  Future<void> _searchBook(String keyword) async {
     ref.read(tocSearchProvider.notifier).start(keyword);
-    final escaped = jsonEncode(keyword);
-    await webViewController.execute('clearSearch()');
-    await webViewController.execute(
-        'search($escaped, {"scope":"book","matchCase":false,"matchDiacritics":false,"matchWholeWords":false})');
+    await webViewController.execute(epubSearchCommand(keyword));
   }
 
   void _clearSearchHighlights() {
@@ -967,6 +996,15 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   }
 
   Future<void> setHandler(EpubWebViewController controller) async {
+    controller.addJavaScriptHandler(
+        handlerName: 'onInitialTargetResult',
+        callback: (args) async {
+          if (!mounted ||
+              controller != webViewController ||
+              !widget.resumeAtCfi ||
+              args.isEmpty) return;
+          await _resumeVerifiedTarget(args.first);
+        });
     controller.addJavaScriptHandler(
         handlerName: 'onReadingFocusClosed',
         callback: (_) {
@@ -1397,7 +1435,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   }
 
   Future<void> saveReadingProgress({bool cacheChapter = true}) async {
-    if (widget.reference || cfi == '' || widget.cfi != null) return;
+    if (widget.reference ||
+        _checkingPassage ||
+        cfi == '' ||
+        (widget.cfi != null && !_resumeTargetAccepted)) return;
     Book book = widget.book;
     book.lastReadPosition = cfi;
     book.readingPercentage = percentage;
@@ -1659,6 +1700,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     final generatedUrl = generateUrl(
       url,
       initialCfi,
+      initialTargetText:
+          _displayRevision == 0 ? widget.initialTargetText : null,
       replaceText: _rules.any((r) => !r.translation),
       backgroundColor: backgroundColor,
       textColor: textColor,

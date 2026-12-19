@@ -55,6 +55,28 @@ class OnlineTts extends BaseTts {
   bool _isPlayerRunning = false;
   Completer<void>? _playerCompleter;
   Completer<void>? _playbackCompleter;
+  Future<void> _nativeControl = Future.value();
+
+  // A native pause may still be in flight when the media session resumes.
+  // Read the latest intent *after* prior commands finish, for this clip only.
+  Future<void> _syncPlayback({bool start = false}) {
+    final clip = _playbackCompleter;
+    final player = _player;
+    if (clip == null || clip.isCompleted || player == null) {
+      return Future.value();
+    }
+    final command = _nativeControl.then((_) async {
+      if (_shouldStop || clip.isCompleted || _playbackCompleter != clip) return;
+      if (isPlaying) {
+        if (start || player.state != PlayerState.playing) await player.resume();
+      } else if (player.state == PlayerState.playing) {
+        await player.pause();
+      }
+    });
+    // Report failures to this command's caller without poisoning the queue.
+    _nativeControl = command.catchError((Object _) {});
+    return command;
+  }
 
   // ============ Lifecycle ============
   late Function getHereFunction;
@@ -63,6 +85,7 @@ class OnlineTts extends BaseTts {
   bool isInit = false;
   bool _shouldStop = false;
   bool _reachedEndOfBook = false;
+  bool _retryFromCursor = false;
 
   // ============ Backend ============
   TtsServiceProvider? _currentBackend;
@@ -391,21 +414,22 @@ class OnlineTts extends BaseTts {
         }
 
         if (bytes.isEmpty) {
-          segment.isSilent = true;
+          segment.error = Exception('Speech service returned empty audio');
         } else {
           segment.audio = bytes;
         }
         return; // Success, exit retry loop
       } on OpenAiTtsException catch (error) {
-        // Leave the failed sentence in order so playback stops at that point.
-        if (segment.fetchVersion == targetVersion) segment.error = error;
-        return;
+        AnxLog.severe('Speech request failed (attempt ${attempt + 1})');
+        if (attempt == _maxRetries && segment.fetchVersion == targetVersion) {
+          segment.error = error;
+        }
       } on TimeoutException {
         AnxLog.severe('Fetch timeout (attempt ${attempt + 1}/$_maxRetries)');
         if (attempt == _maxRetries) {
           // Check version before marking as silent
           if (segment.fetchVersion == targetVersion) {
-            segment.isSilent = true;
+            segment.error = TimeoutException('Speech request timed out');
           }
         }
       } catch (e) {
@@ -413,7 +437,8 @@ class OnlineTts extends BaseTts {
         if (attempt == _maxRetries) {
           // Check version before marking as silent
           if (segment.fetchVersion == targetVersion) {
-            segment.isSilent = true;
+            segment.error =
+                e is Exception ? e : Exception('Speech request failed');
           }
         }
       }
@@ -426,7 +451,7 @@ class OnlineTts extends BaseTts {
     _isPlayerRunning = true;
     _playerCompleter = Completer<void>();
 
-    OpenAiTtsException? failure;
+    Exception? failure;
     try {
       while (!_shouldStop) {
         // Wait for buffer to have a segment
@@ -444,7 +469,7 @@ class OnlineTts extends BaseTts {
         }
         if (_shouldStop) break;
 
-        if (segment.error case OpenAiTtsException error) {
+        if (segment.error case Exception error) {
           failure = error;
           break;
         }
@@ -472,15 +497,12 @@ class OnlineTts extends BaseTts {
             }
             if (_shouldStop) break;
             _playbackCompleter = Completer<void>();
-            await audioPlayer.resume();
-            if (!isPlaying && !_shouldStop) await audioPlayer.pause();
+            await _syncPlayback(start: true);
             await _playbackCompleter!.future;
           } catch (e) {
-            if (backend is OpenAiTtsProvider) {
-              failure = const OpenAiTtsException.audio();
-              break;
-            }
             AnxLog.severe('Playback error: $e');
+            failure = e is Exception ? e : Exception('Audio playback failed');
+            break;
           } finally {
             _playbackCompleter = null;
           }
@@ -510,7 +532,10 @@ class OnlineTts extends BaseTts {
       final endedNaturally = _reachedEndOfBook;
       if (failure != null) {
         _shouldStop = true;
-        OpenAiTtsProvider().cancelPending();
+        // The reader cursor has already advanced to the failed sentence while
+        // prefetching. Preserve it so the next play action retries this item.
+        _retryFromCursor = true;
+        if (backend is OpenAiTtsProvider) OpenAiTtsProvider().cancelPending();
         await _prefetcherCompleter?.future;
       }
       _isPlayerRunning = false;
@@ -520,14 +545,24 @@ class OnlineTts extends BaseTts {
       _playerCompleter = null;
       if (endedNaturally || failure != null) {
         _shouldStop = true;
+        if (endedNaturally) _retryFromCursor = false;
         updateTtsState(TtsStateEnum.stopped);
         _resetBuffer();
         try {
-          TtsHandler().notifyPlaybackEnded();
+          if (failure == null) {
+            TtsHandler().notifyPlaybackEnded();
+          } else {
+            TtsHandler().notifyPlaybackFailed();
+          }
         } catch (_) {}
         final context = navigatorKey.currentContext;
-        if (failure != null && context != null && context.mounted) {
+        if (failure is OpenAiTtsException &&
+            context != null &&
+            context.mounted) {
           AnxToast.show(failure.message(L10n.of(context)), duration: 5000);
+        } else if (failure != null && context != null && context.mounted) {
+          AnxToast.show(L10n.of(context).onlineTtsRetrySentence,
+              duration: 5000);
         }
       }
     }
@@ -551,7 +586,11 @@ class OnlineTts extends BaseTts {
 
   // ============ Public API ============
   @override
-  Future<void> speak({String? content}) => _playFromCursor(locate: true);
+  Future<void> speak({String? content}) {
+    final locate = !_retryFromCursor;
+    _retryFromCursor = false;
+    return _playFromCursor(locate: locate);
+  }
 
   Future<void> _playFromCursor({required bool locate}) async {
     _shouldStop = false;
@@ -576,6 +615,7 @@ class OnlineTts extends BaseTts {
   Future<void> stop() async {
     _shouldStop = true;
     _reachedEndOfBook = false;
+    _retryFromCursor = false;
     updateTtsState(TtsStateEnum.stopped);
 
     // Complete any pending playback
@@ -591,6 +631,7 @@ class OnlineTts extends BaseTts {
     await _playerCompleter?.future;
 
     // Cleanup
+    await _nativeControl;
     await _disposePlayer();
     _resetBuffer();
   }
@@ -598,12 +639,7 @@ class OnlineTts extends BaseTts {
   @override
   Future<void> pause() async {
     updateTtsState(TtsStateEnum.paused);
-    // Between clips the player still holds the completed source at offset
-    // zero. Pausing it here makes resume replay that source.
-    if (_playbackCompleter?.isCompleted == false &&
-        _player?.state == PlayerState.playing) {
-      await _player?.pause();
-    }
+    await _syncPlayback();
   }
 
   @override
@@ -612,11 +648,9 @@ class OnlineTts extends BaseTts {
     if (!_isPlayerRunning && !_isPrefetcherRunning) {
       return speak();
     }
-    if (_playbackCompleter?.isCompleted == false &&
-        _player?.state == PlayerState.paused) {
-      await _player?.resume();
-    }
+    if (_shouldStop) return;
     updateTtsState(TtsStateEnum.playing);
+    await _syncPlayback();
   }
 
   @override

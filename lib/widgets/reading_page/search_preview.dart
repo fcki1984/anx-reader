@@ -34,3 +34,13 @@ Future<bool?> previewReaderMatch(
             ]))),
   );
 }
+
+Future<void> previewReaderMatchAndResume(
+  BuildContext context,
+  String chapter,
+  SearchResultSubitemModel match, {
+  required Future<bool> Function() onResume,
+}) async {
+  final resume = await previewReaderMatch(context, chapter, match);
+  if (resume == true && context.mounted) await onResume();
+}

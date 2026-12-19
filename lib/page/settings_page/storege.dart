@@ -35,6 +35,7 @@ class _StorageSettingsState extends ConsumerState<StorageSettings>
   int _migrationProgress = 0;
   int _migrationTotal = 6;
   String? _currentStoragePath;
+  bool _clearingCache = false;
 
   @override
   void initState() {
@@ -50,6 +51,18 @@ class _StorageSettingsState extends ConsumerState<StorageSettings>
         _currentStoragePath = path;
       });
     }
+  }
+
+  String _formatSize(int bytes) {
+    if (bytes <= 0) return '0 B';
+    const suffixes = ['B', 'KB', 'MB', 'GB', 'TB'];
+    var index = 0;
+    var size = bytes.toDouble();
+    while (size >= 1024 && index < suffixes.length - 1) {
+      size /= 1024;
+      index++;
+    }
+    return '${size.toStringAsFixed(2)} ${suffixes[index]}';
   }
 
   @override
@@ -177,11 +190,34 @@ class _StorageSettingsState extends ConsumerState<StorageSettings>
         return const CircularProgressIndicator.adaptive();
       }
       return ElevatedButton(
-        onPressed: () async {
-          await ref.read(storageInfoProvider.notifier).clearCache();
-          ref.invalidate(storageInfoProvider);
-        },
-        child: Text('${L10n.of(context).storageClearCache} $size'),
+        onPressed: _clearingCache || size == '0 B'
+            ? null
+            : () async {
+                setState(() => _clearingCache = true);
+                final messenger = ScaffoldMessenger.of(context);
+                final l10n = L10n.of(context);
+                final errorColor = Theme.of(context).colorScheme.error;
+                int? freed;
+                try {
+                  freed =
+                      await ref.read(storageInfoProvider.notifier).clearCache();
+                } finally {
+                  if (mounted) {
+                    setState(() => _clearingCache = false);
+                    ref.invalidate(storageInfoProvider);
+                  }
+                }
+                if (!mounted) return;
+                messenger.showSnackBar(SnackBar(
+                  content: Text(freed == null
+                      ? l10n.storageTemporaryFailed
+                      : l10n.storageTemporaryReleased(_formatSize(freed))),
+                  backgroundColor: freed == null ? errorColor : null,
+                ));
+              },
+        child: Text(_clearingCache
+            ? L10n.of(context).storageTemporaryClearing
+            : L10n.of(context).storageTemporaryClear(size)),
       );
     }
 
@@ -207,9 +243,10 @@ class _StorageSettingsState extends ConsumerState<StorageSettings>
                   trailing: fileSizeTriling(storageInfoAsync.value?.logSizeStr),
                 ),
                 ListTile(
-                  title: Text(L10n.of(context).storageCacheFile),
-                  trailing:
-                      cacheSizeTriling(storageInfoAsync.value?.cacheSizeStr),
+                  title: Text(L10n.of(context).storageTemporaryTitle),
+                  subtitle: Text(L10n.of(context).storageTemporaryHint),
+                  trailing: cacheSizeTriling(
+                      storageInfoAsync.value?.clearableCacheSizeStr),
                 ),
                 Column(
                   children: [

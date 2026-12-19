@@ -4,7 +4,7 @@ import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 ///
 /// Guarantees:
 /// 1. Targeted opens (`widget.cfi != null`, e.g. jumping to a note or search hit)
-///    NEVER overwrite `book.lastReadPosition`.
+///    preserve progress until a verified, explicit request to resume.
 /// 2. Password cancellation or document open failure NEVER overwrites progress.
 /// 3. If a non-empty legacy `lastReadPosition` fails to parse OR points beyond
 ///    the document's actual page count, display falls back / clamps to a valid
@@ -16,8 +16,7 @@ class PdfProgressSaveGuard {
   PdfProgressSaveGuard({
     required String rawLastReadPosition,
     String? targetedCfi,
-  }) : _isTargetedOpen =
-            targetedCfi != null && targetedCfi.trim().isNotEmpty {
+  }) : _isTargetedOpen = targetedCfi != null && targetedCfi.trim().isNotEmpty {
     if (_isTargetedOpen) {
       _parsedInitialPage = PdfLocator.extractPageNumber(targetedCfi!.trim());
       _initialParseFailed = false;
@@ -38,10 +37,10 @@ class PdfProgressSaveGuard {
     _currentPage = _initialPageNumber;
   }
 
-  final bool _isTargetedOpen;
-  late final int? _parsedInitialPage;
-  late final bool _initialParseFailed;
-  late final int _initialPageNumber;
+  bool _isTargetedOpen;
+  late int? _parsedInitialPage;
+  late bool _initialParseFailed;
+  late int _initialPageNumber;
 
   bool _documentReady = false;
   bool _passwordCancelled = false;
@@ -54,6 +53,21 @@ class PdfProgressSaveGuard {
   int? _lastSavedPage;
 
   bool get isTargetedOpen => _isTargetedOpen;
+
+  /// Explicitly turn a validated targeted open into the active reading session.
+  /// Call only after the target has resolved in the ready document.
+  void promoteTarget({required bool explicitlyRequested}) {
+    if (explicitlyRequested && _documentReady && !_passwordCancelled) {
+      _isTargetedOpen = false;
+      _parsedInitialPage = _currentPage;
+      _initialPageNumber = _currentPage;
+      _initialDisplayPage = _currentPage;
+      _initialOutOfBounds = false;
+      _initialParseFailed = false;
+      _hasUserNavigated = true;
+    }
+  }
+
   bool get isDocumentReady => _documentReady;
   bool get isPasswordCancelled => _passwordCancelled;
   int get initialPageNumber => _initialPageNumber;
@@ -80,7 +94,8 @@ class PdfProgressSaveGuard {
 
   /// Whether there is an unsaved or failed-to-save progress update pending.
   bool get needsPersistence =>
-      shouldPersistProgress && (_hasPendingRetry || _lastSavedPage != _currentPage);
+      shouldPersistProgress &&
+      (_hasPendingRetry || _lastSavedPage != _currentPage);
 
   double get readingPercentage =>
       _totalPages > 0 ? (_currentPage / _totalPages).clamp(0.0, 1.0) : 0.0;
@@ -96,9 +111,10 @@ class PdfProgressSaveGuard {
       return 1;
     }
 
+    final parsedInitialPage = _parsedInitialPage;
     _initialOutOfBounds = !_isTargetedOpen &&
-        _parsedInitialPage != null &&
-        (_parsedInitialPage < 1 || _parsedInitialPage > totalPages);
+        parsedInitialPage != null &&
+        (parsedInitialPage < 1 || parsedInitialPage > totalPages);
 
     _initialDisplayPage = _initialPageNumber.clamp(1, totalPages);
     _currentPage = _initialDisplayPage;

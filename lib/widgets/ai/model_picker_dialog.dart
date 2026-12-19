@@ -55,6 +55,7 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
     });
     try {
       final models = await fetchAiModels(
+        serviceId: 'ai-provider:${provider.id}',
         protocol: provider.protocol,
         url: provider.url,
         apiKey: key,

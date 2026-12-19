@@ -334,7 +334,24 @@ class SyncMetaStore {
     return out;
   }
 
+  static const _clearedKey = 'reading_time_cleared_v1';
+  static const _handledKey = 'reading_time_handled_v1';
+
+  Future<Map<String, Map<String, int>>> loadReadingTimeCleared() async {
+    final raw = await getKv(_clearedKey);
+    if (raw == null) return {};
+    return (jsonDecode(raw) as Map<String, dynamic>).map(
+        (key, cells) => MapEntry(key, Map<String, int>.from(cells as Map)));
+  }
+
+  Future<Set<String>> handledTimeDeletes() async {
+    final raw = await getKv(_handledKey);
+    return raw == null ? {} : (jsonDecode(raw) as List).cast<String>().toSet();
+  }
+
   Future<void> saveReadingTimeState({
+    Map<String, Map<String, int>> cleared = const {},
+    Iterable<String> handled = const [],
     required Map<String, Map<String, int>> countersByDevice,
     required Map<String, int> appliedTotals,
   }) async {
@@ -343,6 +360,11 @@ class SyncMetaStore {
       await txn.delete('reading_time_counters');
       await txn.delete('reading_time_applied');
       final batch = txn.batch();
+      for (final entry
+          in {_clearedKey: cleared, _handledKey: handled.toList()}.entries) {
+        batch.insert('kv', {'k': entry.key, 'v': jsonEncode(entry.value)},
+            conflictAlgorithm: ConflictAlgorithm.replace);
+      }
       for (final devEntry in countersByDevice.entries) {
         final devId = devEntry.key;
         for (final cell in devEntry.value.entries) {

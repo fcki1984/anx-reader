@@ -64,6 +64,8 @@ function hideOriginal(element) {
       const style = node.getAttribute('style')
       restore.push(() => style == null ? node.removeAttribute('style') : node.setAttribute('style', style))
       node.setAttribute('style', 'display: none !important')
+      node.setAttribute('data-anx-hidden-source', '')
+      restore.push(() => node.removeAttribute('data-anx-hidden-source'))
     } else if (node.nodeType === Node.TEXT_NODE) {
       const text = node.data
       restore.push(() => { node.data = text })
@@ -169,8 +171,12 @@ export class Translator {
       if (hasText(result)) state.paragraph = state[key]
       const lines = Array.isArray(result) ? result : [result]
       const wrappers = lines.map(line => translationSpan(element.ownerDocument, line, bySentence))
+      for (const wrapper of wrappers) wrapper.setAttribute('data-anx-translation-position', '')
       const restore = mode === TranslationMode.TRANSLATION_ONLY ? hideOriginal(element) : null
       if (!restore) for (const wrapper of wrappers) {
+        // Only extra bilingual lines are excluded from source ranges. A
+        // translation-only wrapper is the text to select and narrate.
+        wrapper.setAttribute('data-anx-bilingual', '')
         // The variables live on the book root, so a paper change recolors
         // visible translations without another translation request.
         const style = wrapper.style

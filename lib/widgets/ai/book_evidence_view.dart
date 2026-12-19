@@ -1,3 +1,4 @@
+import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:anx_reader/service/ai/topic_record.dart';
@@ -242,7 +243,14 @@ class TopicCitationButton extends ConsumerWidget {
         onOpen: (p) async {
           final book = await found;
           if (context.mounted && book != null) {
-            await pushToReadingPage(ref, context, book, cfi: p.locator);
+            final resume =
+                ref.read(currentReadingProvider.notifier).resumeCitation;
+            if (resume != null) {
+              resume(book, p);
+              return;
+            }
+            await pushToReadingPage(ref, context, book,
+                cfi: p.locator, resumeAtCfi: true, targetText: p.text);
           }
         });
   }

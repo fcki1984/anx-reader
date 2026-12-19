@@ -89,10 +89,10 @@ class Bookmark extends _$Bookmark {
       state = AsyncData(newState);
       final activeReader = ActiveReaderRegistry.current;
       if (activeReader != null && cfi != null) {
-        activeReader.removeAnnotation(cfi);
+        activeReader.removeAnnotation(cfi, id: id, type: 'bookmark');
       } else {
         final key = epubPlayerKey.currentState;
-        key?.removeAnnotation(cfi!);
+        key?.removeAnnotation(cfi!, id: id, type: 'bookmark');
       }
     } catch (e) {
       AnxLog.info('Bookmark already removed: $e');

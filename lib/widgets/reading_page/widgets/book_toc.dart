@@ -46,6 +46,8 @@ class _BookTocState extends ConsumerState<BookToc> {
   String? _pendingScrollKey;
   bool _pendingScrollAnimated = false;
   bool _hasRestoredScrollPosition = false;
+  bool _titleFilterMode = false;
+  String _titleFilterQuery = '';
 
   @override
   void initState() {
@@ -210,7 +212,8 @@ class _BookTocState extends ConsumerState<BookToc> {
     _expandedItemKeys.removeWhere((key) => !validKeys.contains(key));
   }
 
-  List<_VisibleTocEntry> _buildVisibleItems(List<TocItem> items) {
+  List<_VisibleTocEntry> _buildVisibleItems(List<TocItem> items,
+      {bool includeCollapsed = false}) {
     final entries = <_VisibleTocEntry>[];
 
     void visit(List<TocItem> nodes, List<TocItem> ancestors) {
@@ -225,7 +228,7 @@ class _BookTocState extends ConsumerState<BookToc> {
             isExpanded: isExpanded,
           ),
         );
-        if (node.subitems.isNotEmpty && isExpanded) {
+        if (node.subitems.isNotEmpty && (isExpanded || includeCollapsed)) {
           visit(node.subitems, [...ancestors, node]);
         }
       }
@@ -281,13 +284,21 @@ class _BookTocState extends ConsumerState<BookToc> {
     _fulfillPendingScrollIfPossible();
     final tocSearchState = ref.watch(tocSearchProvider);
     final currentQuery = tocSearchState.query ?? '';
-    if (searchBarController.text != currentQuery) {
+    if (!_titleFilterMode && searchBarController.text != currentQuery) {
       searchBarController.value = TextEditingValue(
         text: currentQuery,
         selection: TextSelection.collapsed(offset: currentQuery.length),
       );
     }
     final isSearchActive = tocSearchState.isActive;
+    final titleFilter = _titleFilterQuery.trim().toLowerCase();
+    final titleEntries = _titleFilterMode
+        ? _buildVisibleItems(tocItems, includeCollapsed: titleFilter.isNotEmpty)
+            .where((entry) =>
+                titleFilter.isEmpty ||
+                entry.item.label.toLowerCase().contains(titleFilter))
+            .toList()
+        : _visibleItems;
     final searchResults = tocSearchState.results;
     final showSearchProgress = tocSearchState.isSearching;
     final progressValue = tocSearchState.progress <= 0.0
@@ -360,6 +371,32 @@ class _BookTocState extends ConsumerState<BookToc> {
       },
     );
 
+    final l10n = L10n.of(context);
+    final modeLabel =
+        _titleFilterMode ? l10n.tocFilterModeTitles : l10n.tocFilterModeBody;
+    final modeSwitch = PopupMenuButton<bool>(
+      tooltip: modeLabel,
+      onSelected: (titles) {
+        setState(() {
+          _titleFilterMode = titles;
+          final value = titles
+              ? _titleFilterQuery
+              : (ref.read(tocSearchProvider).query ?? '');
+          searchBarController.value = TextEditingValue(
+            text: value,
+            selection: TextSelection.collapsed(offset: value.length),
+          );
+        });
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(value: false, child: Text(l10n.tocFilterModeBody)),
+        PopupMenuItem(value: true, child: Text(l10n.tocFilterModeTitles)),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Text(modeLabel),
+      ),
+    );
     var searchBox = SizedBox(
       height: 35,
       child: SearchBar(
@@ -369,17 +406,31 @@ class _BookTocState extends ConsumerState<BookToc> {
             EdgeInsets.symmetric(horizontal: 16.0)),
         leading: const Icon(Icons.search),
         trailing: [
-          isSearchActive
+          (_titleFilterMode ? _titleFilterQuery.isNotEmpty : isSearchActive)
               ? IconButton(
                   icon: const Icon(Icons.close),
                   onPressed: () {
                     searchBarController.clear();
-                    widget.epubPlayerKey.currentState?.clearSearch();
+                    if (_titleFilterMode) {
+                      setState(() {
+                        _titleFilterQuery = '';
+                        if (isSearchActive) _titleFilterMode = false;
+                      });
+                    } else {
+                      widget.epubPlayerKey.currentState?.clearSearch();
+                    }
                   },
                 )
               : const SizedBox(),
         ],
+        onChanged: _titleFilterMode
+            ? (value) => setState(() => _titleFilterQuery = value)
+            : null,
         onSubmitted: (value) {
+          if (_titleFilterMode) {
+            setState(() => _titleFilterQuery = value);
+            return;
+          }
           final trimmed = value.trim();
           if (trimmed.isEmpty) {
             searchBarController.clear();
@@ -419,6 +470,7 @@ class _BookTocState extends ConsumerState<BookToc> {
     final columnChildren = <Widget>[
       Row(
         children: [
+          modeSwitch,
           Expanded(child: searchBox),
           if (!isSearchActive && currentState?.txtOutline != null)
             IconButton(
@@ -438,15 +490,15 @@ class _BookTocState extends ConsumerState<BookToc> {
     ];
 
     columnChildren.add(
-      isSearchActive
+      !_titleFilterMode && isSearchActive
           ? searchResult
           : Expanded(
               child: ScrollablePositionedList.builder(
                 itemScrollController: _itemScrollController,
                 itemPositionsListener: _itemPositionsListener,
-                itemCount: _visibleItems.length,
+                itemCount: titleEntries.length,
                 itemBuilder: (context, index) {
-                  final entry = _visibleItems[index];
+                  final entry = titleEntries[index];
                   final tocItem = entry.item;
                   final key = entry.key;
                   final isSelected = selectedKeys.contains(key);
@@ -534,12 +586,20 @@ Widget searchResultWidget({
                 radius: 10,
                 child: InkWell(
                   onTap: () async {
-                    final go = await previewReaderMatch(
-                        context, searchResult.label, subItem);
-                    if (go != true || !context.mounted) return;
-                    hideAppBarAndBottomBar(false);
-                    epubPlayerKey.currentState?.goToCfi(subItem.cfi);
-                    closeDrawer();
+                    await previewReaderMatchAndResume(
+                      context,
+                      searchResult.label,
+                      subItem,
+                      onResume: () async {
+                        hideAppBarAndBottomBar(false);
+                        final navigated = await epubPlayerKey.currentState
+                                ?.goToCfiVerified(subItem.cfi, subItem.match) ??
+                            false;
+                        if (!navigated || !context.mounted) return false;
+                        closeDrawer();
+                        return true;
+                      },
+                    );
                   },
                   child: RichText(
                     text: TextSpan(

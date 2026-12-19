@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/langchain_ai_config.dart';
+import 'package:anx_reader/service/network/certificate_trust.dart';
 import 'package:http/http.dart' as http;
 
 /// Fetch IDs from the same API base used for generation. A gateway can expose
@@ -10,6 +11,7 @@ Future<List<String>> fetchAiModels({
   required String url,
   required String apiKey,
   AiProtocol protocol = AiProtocol.openai,
+  String serviceId = 'ai-model-catalog',
   Duration timeout = const Duration(seconds: 10),
 }) async {
   final base = Uri.parse(aiBaseUrl(url) ?? '');
@@ -33,7 +35,7 @@ Future<List<String>> fetchAiModels({
 
   final ids = <String>{};
   final seenTokens = <String>{};
-  final client = http.Client();
+  final client = CertificateTrustService.client(serviceId);
   var next = endpoint;
   try {
     while (true) {

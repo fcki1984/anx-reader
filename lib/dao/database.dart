@@ -273,6 +273,14 @@ class DBHelper {
       // Ensure the snapshot has a clean header (Legacy mode)
       // This guarantees the uploaded file is compatible with all platforms
       await fixDatabaseHeader(snapshotPath);
+      // A local delete intent belongs to this device's last Sync v2 baseline.
+      // Backups and Calibre mirrors must carry only the resulting visible rows.
+      final copy = await openDatabase(snapshotPath, singleInstance: false);
+      try {
+        await copy.execute('DROP TABLE IF EXISTS anx_pending_time_delete');
+      } finally {
+        await copy.close();
+      }
 
       return snapshotPath;
     } catch (e) {

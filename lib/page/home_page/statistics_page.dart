@@ -1,3 +1,10 @@
+import 'package:anx_reader/providers/reading_streak_provider.dart';
+import 'package:anx_reader/providers/reading_duration_trend_provider.dart';
+import 'package:anx_reader/providers/total_reading_time.dart';
+import 'package:anx_reader/providers/statictics_summary_value.dart';
+import 'package:anx_reader/dao/reading_time_edit.dart';
+import 'package:anx_reader/providers/heatmap_data.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/reading_time.dart';
 import 'package:anx_reader/enums/chart_mode.dart';
@@ -114,89 +121,84 @@ class DateBooks extends ConsumerStatefulWidget {
 }
 
 class _DateBooksState extends ConsumerState<DateBooks> {
-  List<int> deleteBookIds = [];
+  final _undo = <ReadingTimeEdit, String>{};
+  bool _saving = false;
 
-  @override
-  void dispose() {
-    super.dispose();
-    if (deleteBookIds.isNotEmpty) {
-      readingTimeDao.deleteReadingTimeByBookId(deleteBookIds);
+  Future<void> _change(Future<void> Function() action) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await action();
+      SyncDirtyTracker.instance.markCoreDirty(scheduleDebouncedSync: true);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(L10n.of(context).statisticDeletedRecordsTips)));
+      }
+    } finally {
+      if (mounted) {
+        ref.invalidate(heatmapDataProvider);
+        ref.invalidate(totalReadingTimeProvider);
+        ref.invalidate(readingStreakProvider);
+        ref.invalidate(readingDurationTrendProvider);
+        ref.invalidate(
+            StaticticsSummaryValueProvider(StatisticType.totalDates));
+        ref.invalidate(
+            StaticticsSummaryValueProvider(StatisticType.totalBooks));
+        final current = ref.read(statisticDataProvider).valueOrNull;
+        try {
+          if (current != null) {
+            await ref
+                .read(statisticDataProvider.notifier)
+                .setDate(current.date);
+          }
+        } catch (_) {
+          if (mounted) ref.invalidate(statisticDataProvider);
+        } finally {
+          if (mounted) setState(() => _saving = false);
+        }
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final statisticData = ref.watch(statisticDataProvider);
+    final strings = L10n.of(context);
 
-    Widget dragToDelete(Widget child, int bookId) {
-      return StatefulBuilder(builder: (context, localSetState) {
-        if (deleteBookIds.contains(bookId)) {
-          return OutlinedContainer(
-            margin: const EdgeInsets.only(bottom: 10),
-            constraints: const BoxConstraints(minHeight: 146),
-            padding: const EdgeInsets.all(8.0),
-            child: Column(
-              children: [
-                const SizedBox(height: 20),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                        child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.delete_outline),
-                        Text(
-                          L10n.of(context).statisticDeletedRecords,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                      ],
-                    )),
-                    FilledButton(
-                        onPressed: () {
-                          localSetState(() {
-                            deleteBookIds.remove(bookId);
-                          });
-                        },
-                        child: Text(L10n.of(context).commonUndo)),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                const Divider(),
-                Row(
-                  children: [
-                    Icon(Icons.info_outline, size: 18),
-                    Expanded(
-                        child:
-                            Text(L10n.of(context).statisticDeletedRecordsTips)),
-                  ],
-                ),
-              ],
-            ),
-          );
-        }
-        ActionPane actionPane = ActionPane(
-          motion: const StretchMotion(),
-          children: [
-            SlidableAction(
-              onPressed: (context) {
-                localSetState(() {
-                  deleteBookIds.add(bookId);
-                });
-              },
-              icon: Icons.delete,
-              label: L10n.of(context).commonDelete,
-              backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-            ),
-          ],
-        );
-        return Slidable(
-          key: ValueKey(bookId),
-          startActionPane: actionPane,
-          endActionPane: actionPane,
-          child: child,
-        );
-      });
+    Widget dragToDelete(Book book, int seconds, ReadingPeriod period) {
+      final range = period.dates.isEmpty
+          ? strings.statisticAllTime
+          : period.dates.toSet().join(' – ');
+      final label =
+          '${book.title} · ${strings.commonSecondsFull(seconds)}\n$range';
+      final pane = ActionPane(
+        motion: const StretchMotion(),
+        children: [
+          SlidableAction(
+            onPressed: _saving
+                ? null
+                : (_) => _change(() async {
+                      final edit = await ReadingTimeEdit.delete(
+                          await readingTimeDao.database,
+                          bookId: book.id,
+                          period: period,
+                          expectedSeconds: seconds);
+                      _undo[edit] = label;
+                    }),
+            icon: Icons.delete_outline,
+            label: strings.commonDelete,
+            backgroundColor: Theme.of(context).colorScheme.errorContainer,
+            foregroundColor: Theme.of(context).colorScheme.onErrorContainer,
+          ),
+        ],
+      );
+      return Slidable(
+        key: ValueKey((book.id, range)),
+        startActionPane: pane,
+        endActionPane: pane,
+        child: BookStatisticItem(bookId: book.id, readingTime: seconds),
+      );
     }
 
     return statisticData.when(
@@ -212,6 +214,8 @@ class _DateBooksState extends ConsumerState<DateBooks> {
                         : L10n.of(context).statisticAllTime;
 
         final books = data.bookReadingTime;
+        final period =
+            ReadingPeriod(data.date, data.mode, day: data.isSelectingDay);
         return Column(
           children: [
             Padding(
@@ -224,6 +228,30 @@ class _DateBooksState extends ConsumerState<DateBooks> {
                     overflow: TextOverflow.ellipsis),
               ),
             ),
+            for (final item in _undo.entries.toList().reversed)
+              OutlinedContainer(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(12),
+                child: Row(children: [
+                  Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                        Text(strings.statisticDeletedRecords,
+                            style: Theme.of(context).textTheme.labelLarge),
+                        Text(item.value),
+                      ])),
+                  TextButton(
+                      onPressed: _saving
+                          ? null
+                          : () => _change(() async {
+                                await item.key
+                                    .undo(await readingTimeDao.database);
+                                _undo.remove(item.key);
+                              }),
+                      child: Text(strings.commonUndo)),
+                ]),
+              ),
             if (books.isEmpty)
               const Padding(
                 padding: EdgeInsets.only(top: 50),
@@ -241,13 +269,7 @@ class _DateBooksState extends ConsumerState<DateBooks> {
                   ...books.map((bookMap) {
                     final book = bookMap.keys.first;
                     final readingTime = bookMap.values.first;
-                    return dragToDelete(
-                      BookStatisticItem(
-                        bookId: book.id,
-                        readingTime: readingTime,
-                      ),
-                      book.id,
-                    );
+                    return dragToDelete(book, readingTime, period);
                   })
                 ],
               ),

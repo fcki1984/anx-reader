@@ -17,6 +17,7 @@ void main() {
     requestCount = 0;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     model = ChatCompletionsUsageModel(
+      serviceId: 'ai-provider:usage-test',
       apiKey: null,
       baseUrl: 'http://127.0.0.1:${server.port}/v1',
       defaultOptions: const ChatOpenAIOptions(model: 'usage-test'),

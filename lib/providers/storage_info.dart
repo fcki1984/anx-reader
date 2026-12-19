@@ -18,53 +18,77 @@ part 'storage_info.g.dart';
 class StorageInfo extends _$StorageInfo {
   @override
   Future<StorageInfoModel> build() async {
+    final cacheDir = await getAnxCacheDir();
+    final cacheSize = await calculatePathSize(cacheDir, recursive: true);
     return StorageInfoModel(
       databaseSize: await calculatePathSize(await getAnxDataBasesDir()),
       booksSize: await calculatePathSize(getFileDir()),
       fontSize: await calculatePathSize(getFontDir()),
-      cacheSize: await calculatePathSize(
-        await getAnxCacheDir(),
-        recursive: true,
-      ),
+      cacheSize: cacheSize,
+      clearableCacheSize: await calculateClearableCacheSize(cacheDir),
       logSize: await calsulateFileSize(await getLogFile()),
       coverSize: await calculatePathSize(getCoverDir()),
     );
   }
 
-  Future<bool> clearCache() async {
+  Future<int?> clearCache() async {
     try {
       final cacheDir = await getAnxCacheDir();
       if (!cacheDir.existsSync()) {
-        return true;
+        return 0;
       }
 
+      final before = await calculateClearableCacheSize(cacheDir);
+      // Import legacy conversations and their attached images before removing
+      // cache files. On any migration error, leave the original cache intact.
       await AiHistoryStore.ensureMigrated();
-      // Keep SQLite's live connection intact when clearing the whole cache.
-      final reading = p.join(cacheDir.path, ReadingCache.fileName);
-      if (await File(reading).exists()) {
-        await ReadingCache.instance.clear();
-      }
-      final entities = await cacheDir.list(recursive: true).toList();
-      for (var entity in entities) {
-        if (entity.path == reading || entity.path.startsWith('$reading-')) {
+      // Remove only files counted as temporary. Never recursively delete a
+      // directory containing an old attachment, or follow a link out of cache.
+      await for (final entity
+          in cacheDir.list(recursive: true, followLinks: false)) {
+        if (entity is! File || _isExcludedFromClearableSize(cacheDir, entity))
           continue;
-        }
-        if (entity.existsSync()) {
-          if (entity is File) {
-            entity.deleteSync();
-          } else if (entity is Directory) {
-            entity.deleteSync(recursive: true);
-          }
+        try {
+          await entity.delete();
+        } on PathNotFoundException {
+          // A temporary file may already have expired.
         }
       }
 
       state = AsyncData(await build());
-
-      return true;
+      final after = await calculateClearableCacheSize(cacheDir);
+      return before > after ? before - after : 0;
     } catch (e) {
       AnxLog.severe('StorageInfo clearCache error: $e');
-      return false;
+      return null;
     }
+  }
+
+  bool _isReadingCacheFile(Directory cacheDir, FileSystemEntity entity) {
+    if (entity is! File) return false;
+    final reading = p.join(cacheDir.path, ReadingCache.fileName);
+    return entity.path == reading || entity.path.startsWith('$reading-');
+  }
+
+  bool _isExcludedFromClearableSize(
+      Directory cacheDir, FileSystemEntity entity) {
+    if (_isReadingCacheFile(cacheDir, entity)) return true;
+    final legacyHistory = p.join(cacheDir.path, AiHistoryStore.historyFileName);
+    final legacyImages =
+        p.join(cacheDir.path, AiHistoryStore.imageCacheDirName);
+    return entity.path == legacyHistory ||
+        p.isWithin(legacyImages, entity.path);
+  }
+
+  Future<int> calculateClearableCacheSize(Directory dir) async {
+    if (!dir.existsSync()) return 0;
+    var total = 0;
+    await for (final entity in dir.list(recursive: true, followLinks: false)) {
+      if (entity is File && !_isExcludedFromClearableSize(dir, entity)) {
+        total += await entity.length();
+      }
+    }
+    return total;
   }
 
   Future<int> calculatePathSize(Directory dir, {bool recursive = false}) async {
@@ -73,7 +97,8 @@ class StorageInfo extends _$StorageInfo {
     }
 
     int totalSize = 0;
-    final entities = await dir.list(recursive: recursive).toList();
+    final entities =
+        await dir.list(recursive: recursive, followLinks: false).toList();
     for (var entity in entities) {
       if (entity is File) {
         totalSize += await entity.length();

@@ -179,9 +179,11 @@ class BookNotesList extends ConsumerWidget {
                 for (final note in notesToDelete) {
                   if (note.cfi.isNotEmpty && !note.isThought) {
                     if (activeReader != null) {
-                      activeReader.removeAnnotation(note.cfi);
+                      activeReader.removeAnnotation(note.cfi,
+                          id: note.id, type: note.type);
                     } else {
-                      player?.removeAnnotation(note.cfi);
+                      player?.removeAnnotation(note.cfi,
+                          id: note.id, type: note.type);
                     }
                   }
                 }

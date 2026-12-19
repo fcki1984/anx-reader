@@ -1,3 +1,5 @@
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/models/current_reading_state.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -11,7 +13,13 @@ class CurrentReading extends _$CurrentReading {
     return const CurrentReadingState();
   }
 
-  void start(CurrentReadingState newState) {
+  void Function(Book, BookPassage)? _resumeCitation;
+
+  void Function(Book, BookPassage)? get resumeCitation => _resumeCitation;
+
+  void start(CurrentReadingState newState,
+      {void Function(Book, BookPassage)? resumeCitation}) {
+    _resumeCitation = resumeCitation;
     state = newState.copyWith(isReading: true);
   }
 
@@ -37,6 +45,7 @@ class CurrentReading extends _$CurrentReading {
   }
 
   void finish() {
+    _resumeCitation = null;
     state = state.copyWith(isReading: false);
     AnxLog.info('CurrentReading: finish reading ${state.book?.title}');
   }

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/network/certificate_trust.dart';
 
 import '../search/delegated_search_tool.dart';
 import '../search/search_settings.dart';
@@ -147,7 +148,8 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
       throw const FormatException('Use short, public search terms.');
     }
 
-    final client = _active = HttpClient();
+    final client =
+        _active = CertificateTrustService.createClient('tavily-search');
     try {
       final pages = await _search(client, text.trim())
           .timeout(const Duration(seconds: 15));

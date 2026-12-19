@@ -62,6 +62,7 @@ const String _removedTranslations = 'localRemovedTranslationServices';
 const String removedProviderKeys = 'localRemovedProviderKeys';
 
 bool _localOnly(String key) =>
+    _isLocalCertificatePreference(key) ||
     key == 'lastAppVersion' ||
     key == 'customStoragePath' ||
     key == removedProviderKeys ||
@@ -96,6 +97,30 @@ const Set<String> _prefsImportSkipKeys = {
   'iapPurchaseStatus',
   'iapLastCheckTime',
 };
+
+// These values describe a service connection and can contain credentials at
+// any nesting level. Keep them out of ZIP backups and leave the destination's
+// own connection untouched when importing either current or legacy archives.
+bool _isBackupConnectionKey(String key) =>
+    key == 'aiProviders' ||
+    key.startsWith('aiConfig_') ||
+    key.startsWith('translateServiceConfig_') ||
+    key.startsWith('onlineTtsConfig_') ||
+    key.toLowerCase().contains('ocr') && key.toLowerCase().contains('config') ||
+    key == 'searchEngines' ||
+    const {
+      'webdavInfo',
+      'ftpInfo',
+      's3Info',
+      'googleDriveInfo',
+      'oneDriveInfo',
+      'dropboxInfo',
+    }.contains(key);
+
+bool _isLocalCertificatePreference(String key) =>
+    key == 'trustUserCertificates' ||
+    key.startsWith('trustedCertificate.') ||
+    key.startsWith('localTrustedCertificate.');
 
 class Prefs extends ChangeNotifier {
   late SharedPreferences prefs;
@@ -179,6 +204,16 @@ class Prefs extends ChangeNotifier {
     return backup;
   }
 
+  /// ZIP-only preference export. WebDAV settings sync intentionally continues
+  /// to use [buildPrefsBackupMap] so its existing, separately controlled rules
+  /// are unaffected by local backup redaction.
+  Future<Map<String, dynamic>> buildLibraryBackupPrefsMap() async {
+    final backup = await buildPrefsBackupMap();
+    backup.removeWhere((key, _) =>
+        _isLocalCertificatePreference(key) || _isBackupConnectionKey(key));
+    return backup;
+  }
+
   Future<void> applyPrefsBackupMap(Map<String, dynamic> backup) async {
     for (final MapEntry<String, dynamic> entry in backup.entries) {
       final String key = entry.key;
@@ -217,6 +252,15 @@ class Prefs extends ChangeNotifier {
       }
     }
     notifyListeners();
+  }
+
+  /// Restores regular ZIP preferences while retaining the destination device's
+  /// service connections. This also protects imports from pre-redaction ZIPs.
+  Future<void> applyLibraryBackupPrefsMap(Map<String, dynamic> backup) async {
+    final safe = Map<String, dynamic>.from(backup)
+      ..removeWhere((key, _) =>
+          _isLocalCertificatePreference(key) || _isBackupConnectionKey(key));
+    await applyPrefsBackupMap(safe);
   }
 
   // Keep the existing ARGB preference readable by older clients.

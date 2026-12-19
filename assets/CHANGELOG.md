@@ -1,3 +1,13 @@
+## 2.0.9
+- Swipe to delete only the reading time shown for that book and period. Undo on the statistics page. Update both devices to see the corrected time after syncing.
+- Clearing temporary files keeps translations, audio and chat images. Local backups omit service connections. Confirm self-signed certificates for each supported service in Advanced settings.
+- Check sources before resuming EPUB or PDF reading. Filter chapter titles without losing text search results. Improve translated text, annotations, footnotes and fixed-layout spreads.
+- Retry narration from the failed sentence. Reach all comic defaults on small screens and open CBZ folders such as Re:Zero.
+- 统计页滑动只删除这本书在所选时段的阅读时长，可在本页撤销。请将两端都升级后再核对同步时长。
+- 清理临时文件保留译文、朗读音频和会话图片。本地备份排除服务连接配置。使用自签证书时，请到高级设置按服务确认。
+- 从出处接读前核对 EPUB 和 PDF 定位。筛选目录标题后可返回原有正文查找结果。修复译文、标记、脚注和定版双页定位。
+- 朗读失败后可从原句重试。小屏设备能滚动修改漫画默认设置，支持含 Re:Zero 等目录名的 CBZ。
+
 ## 2.0.8
 - Stop sync if the library cannot be read. Review unconfirmed deletions in the sync center and compare a backup before restoring it.
 - Keep this device's sync identity after a restore. Avoid counting mirrored reading time twice. Review conflicting annotation edits separately.

@@ -9,6 +9,7 @@ import 'package:anx_reader/utils/js/convert_dart_color_to_js.dart';
 String generateUrl(
   String url,
   String cfi, {
+  String? initialTargetText,
   BookStyle? bookStyle,
   int? textIndent,
   String? textColor,
@@ -109,6 +110,7 @@ String generateUrl(
     'importing': importing,
     'url': url,
     'initialCfi': cfi,
+    'initialTargetText': initialTargetText,
     'style': style,
     'readingRules': readingRules,
   };

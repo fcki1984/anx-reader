@@ -4,6 +4,8 @@
 
 | 阶段 | 重点 | 怎么验收 |
 | --- | --- | --- |
+| 2.0.9 构建验证 | 保护时长、缓存和凭据，修复 EPUB、PDF 接读与定位、朗读和漫画。Sync v2 增加可选时长删除记录，WebDAV 整体重构继续暂停 | [16 项开发与验收计划](reading-2.0.9-plan.md) |
+| 2.0.8 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.8-8701869) · 书库同步、恢复、时长合并与导入保护 | [本版计划](reading-2.0.8-plan.md) · [发布复核和下载校验](reading-2.0-release.md#208-发布前复核) |
 | 2.0.7 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.7-6dc4746) · 后台朗读、漫画与 EPUB 续读、混合导入 | [本版计划](reading-2.0.7-plan.md) · [发布复核和下载校验](reading-2.0-release.md#207-发布前复核) |
 | 2.0.6 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.6-0aac7c9) · 书内检索与联网子代理、漫画切白边、跨页拆分与双页阅读、六类可选同步和朗读暂停修复 | [本版计划](reading-2.0.6-plan.md) · [发布复核和下载校验](reading-2.0-release.md#206-发布前复核) |
 | 2.0.5 修订版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.5-0fac2ee) · 交互展示、检索追问、跨书出处及笔记覆盖范围 | [九项复核](reading-2.0-release.md) · [检索实测](reading-2.0.5-retrieval-review.md) |
@@ -15,6 +17,10 @@
 | 2.0.0 正式版 | [已发布 Android 和 Windows 安装包](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.0-3ae0af1) | [验收记录](reading-2.0-release.md)包含两条覆盖升级路径和 WebDAV 并发上传修复。继续跟进实体设备上的跨端续读 |
 | 2.0.x | 在 Android 和 Windows 上修复书籍与漫画的缺陷，优化体验，完善阅读功能 | 同一本书或漫画能在两端稳定打开、阅读、退出和续读。断网重试后不丢进度和想法 |
 | 2.1.x | 增加并持续完善 Web 阅读端，保留 Android 和 Windows 两端 | 浏览器能独立阅读，刷新或重新打开能续读，并能与原有两端接续阅读 |
+
+### 已确认，暂不执行
+
+- **WebDAV 同步重构**已纳入后续开发，复审结束后仍保持暂停。Q30 工具权限隔离随该项处理。沿用 Sync v2，统一同步中心，分清书库记录、文件与向量、个人资料、偏好和密钥。补齐单书偏好及朗读、联网搜索、翻译、阅读与标注、书架与统计、笔记与导出、漫画与 PDF、AI 工作偏好。新增选择按本机与账号默认关闭，朗读和搜索密钥单独授权。保留原有选择，不扩大权限，保留冲突双方供读者决定。区分关闭同步、释放本机空间、删除书库记录、清理云端与备份恢复。此处只登记计划，不计入 2.0.8 已有功能。
 
 ### 编译前与发布前的计划验收
 

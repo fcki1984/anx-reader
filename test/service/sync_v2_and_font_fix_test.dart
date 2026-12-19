@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:anx_reader/dao/reading_time_edit.dart';
+import 'package:anx_reader/enums/chart_mode.dart';
 import 'package:anx_reader/dao/reading_time.dart';
 import 'package:anx_reader/dao/tag.dart';
 import 'package:anx_reader/models/bookmark.dart';

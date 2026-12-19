@@ -9,7 +9,7 @@ abstract class ActiveReaderBridge {
   String get chapterTitle;
 
   void goToLocation(String location);
-  void removeAnnotation(String location);
+  void removeAnnotation(String location, {Object? id, String? type});
 
   Future<void> initTts({String? fromLocation});
   void ttsStop();

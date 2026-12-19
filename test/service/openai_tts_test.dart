@@ -9,6 +9,7 @@ import 'package:anx_reader/page/settings_page/narrate.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
 import 'package:anx_reader/service/tts/online_tts.dart';
+import 'package:anx_reader/service/tts/azure_tts_backend.dart';
 import 'package:anx_reader/service/tts/openai_tts_backend.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -229,9 +230,58 @@ void main() {
       );
       expect(tts.ttsStateNotifier.value, TtsStateEnum.stopped);
       expect(reader.advanced, 0);
-      expect(requests, 1);
+      expect(requests, 3);
     });
   }
+
+  test('empty synthesis audio retries and stops before advancing', () async {
+    provider.saveConfig({'url': _speech});
+    final reader = _Reader();
+    ActiveReaderRegistry.attach(reader);
+    addTearDown(() => ActiveReaderRegistry.detach(reader));
+    final tts = OnlineTts();
+    addTearDown(tts.dispose);
+    await tts.init(() async {}, reader.ttsNext, () async {});
+    var requests = 0;
+    await http.runWithClient(
+      () => tts.speak().timeout(const Duration(seconds: 2)),
+      () => MockClient((_) async {
+        requests++;
+        return http.Response.bytes([], 200,
+            headers: {'content-type': 'audio/mpeg'});
+      }),
+    );
+    expect(tts.ttsStateNotifier.value, TtsStateEnum.stopped);
+    expect(reader.advanced, 0);
+    expect(requests, 3);
+  });
+
+  test('Azure service error retries and stops before advancing', () async {
+    SharedPreferences.setMockInitialValues(
+        {'ttsService': 'azure', 'localReadingCache.audio': 0});
+    await Prefs().initPrefs();
+    Prefs().ttsService = 'azure';
+    Prefs().setTtsVoiceModel('azure', 'en-US-Test');
+    AzureTtsProvider().saveConfig({'key': 'offline-test', 'region': 'westus'});
+    final reader = _Reader();
+    ActiveReaderRegistry.attach(reader);
+    addTearDown(() => ActiveReaderRegistry.detach(reader));
+    final tts = OnlineTts();
+    addTearDown(tts.dispose);
+    expect(tts.backend.service.toString(), 'TtsService.azure');
+    await tts.init(() async {}, reader.ttsNext, () async {});
+    var requests = 0;
+    await http.runWithClient(
+      () => tts.speak().timeout(const Duration(seconds: 2)),
+      () => MockClient((_) async {
+        requests++;
+        return http.Response('offline failure', 503);
+      }),
+    );
+    expect(tts.ttsStateNotifier.value, TtsStateEnum.stopped);
+    expect(reader.advanced, 0);
+    expect(requests, 3);
+  });
 
   testWidgets('custom voice can be tested without loading the OpenAI list',
       (tester) async {

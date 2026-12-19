@@ -39,6 +39,15 @@ async function exercise(fixed) {
   await view.goTo(0)
   const locator = 'epubcfi(/6/4!/4,/2/1:1,/6/1:1)'
   const text = '😀乙\n丙'
+  const first = await view.init({ lastLocation: locator, expectedText: text })
+  check(first.resolved && first.cfi === view.lastLocation.cfi && view.resolveCFI(first.cfi).index === 1 &&
+    Number.isFinite(first.fraction), 'reopen validated citation at its exact text')
+  check(!(await view.init({ lastLocation: locator, expectedText: 'wrong-version text' })).resolved,
+    'reject a locator whose passage no longer matches')
+  check(!(await view.init({ lastLocation: 'epubcfi(/6/999999)', expectedText: text })).resolved,
+    'reject an invalid saved target instead of treating fallback as success')
+  check((await view.init({ lastLocation: locator, expectedText: text })).resolved,
+    'reopen exact target after the failed target cases')
   check(await view.showBookPassage(locator, text), 'cross-section passage')
   check(positions.length && positions.every(p => Number.isFinite(p.fraction)),
     'never publish an unmeasured position')

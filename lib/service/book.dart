@@ -523,6 +523,8 @@ Future<void> pushToReadingPage(
   BuildContext context,
   Book book, {
   String? cfi,
+  bool resumeAtCfi = false,
+  String? targetText,
   String? heroTag,
 }) async {
   if (book.isDeleted) {
@@ -615,8 +617,7 @@ Future<void> pushToReadingPage(
 
   while (true) {
     chat.clear();
-    currentReading.start(CurrentReadingState(book: book, cfi: cfi));
-    final route = ReaderRoute<Book>(
+    final route = ReaderRoute<ReaderDestination>(
         cover: animate && heroTag != null
             ? Hero(
                 tag: heroTag,
@@ -625,12 +626,21 @@ Future<void> pushToReadingPage(
                     child: BookCover(book: book)))
             : null,
         builder: (c) => book.isPdf
-            ? PdfReadingPage(book: book, cfi: cfi, initialThemes: initialThemes)
+            ? PdfReadingPage(
+                book: book,
+                cfi: cfi,
+                resumeAtCfi: resumeAtCfi,
+                targetText: targetText,
+                initialThemes: initialThemes)
             : ReadingPage(
                 key: readingPageKey,
                 book: book,
                 cfi: cfi,
+                resumeAtCfi: resumeAtCfi,
+                targetText: targetText,
                 initialThemes: initialThemes));
+    currentReading.start(CurrentReadingState(book: book, cfi: cfi),
+        resumeCitation: route.resumeCitation);
     final next = await Navigator.push(navigatorKey.currentContext!, route);
     currentReading.finish();
     chapterContentBridge.state = null;
@@ -639,8 +649,10 @@ Future<void> pushToReadingPage(
     // The reference was explicitly promoted. Wait for the old platform view
     // and its reader key to detach before starting a new reading session.
     await route.completed;
-    book = next;
-    cfi = null;
+    book = next.book;
+    cfi = next.passage?.locator;
+    targetText = next.passage?.text;
+    resumeAtCfi = next.passage != null;
     heroTag = null;
   }
 }

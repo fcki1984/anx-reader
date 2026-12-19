@@ -74,7 +74,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               {
                 "title": L10n.of(context).comicReadingDefaults,
                 "icon": Icons.view_carousel_outlined,
-                "sections": const ComicSettings(),
+                "sections": const ComicDefaultsPage(),
                 "subtitles": [
                   L10n.of(context).comicReadStrip,
                   L10n.of(context).comicWidth,

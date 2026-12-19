@@ -4,10 +4,10 @@ const abbreviation = /(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|fig|no|e\.g|i\.e)|\b
 // Keep a selection that spans original sentences consistent with its CFI.
 // A selection entirely inside one translated sentence still returns its text.
 export function selectionText(range) {
-  if (!range.commonAncestorContainer.querySelector?.('[data-translation-mark="sentence"]'))
+  if (!range.commonAncestorContainer.querySelector?.('[data-anx-bilingual],[data-anx-hidden-source]'))
     return range.toString()
   const fragment = range.cloneContents()
-  for (const el of fragment.querySelectorAll('[data-translation-mark="sentence"]')) el.remove()
+  for (const el of fragment.querySelectorAll('[data-anx-bilingual],[data-anx-hidden-source]')) el.remove()
   return fragment.textContent
 }
 

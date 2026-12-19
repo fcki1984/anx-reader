@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:langchain/langchain.dart';
 import 'package:langchain_openai/langchain_openai.dart';
 
+import 'package:anx_reader/service/network/certificate_trust.dart';
 import 'langchain_ai_config.dart';
 
 typedef _Json = Map<String, dynamic>;
@@ -59,7 +60,9 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
     required bool streaming,
   }) {
     return Stream.multi((controller) async {
-      final client = HttpClient();
+      final client = CertificateTrustService.createClient(
+        'ai-provider:${_config.identifier}',
+      );
       _clients.add(client);
       void dispose() {
         if (_clients.remove(client)) client.close(force: true);

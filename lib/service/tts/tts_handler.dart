@@ -225,6 +225,18 @@ class TtsHandler extends BaseAudioHandler
     epubPlayerKey.currentState?.ttsStop();
   }
 
+  /// Stops the media session after a synthesis failure while preserving the
+  /// reader cursor so the next play action can retry the failed sentence.
+  void notifyPlaybackFailed() {
+    playbackState.add(playbackState.value.copyWith(
+      controls: [],
+      queueIndex: null,
+      processingState: AudioProcessingState.idle,
+      playing: false,
+    ));
+    tts.updateTtsState(TtsStateEnum.stopped);
+  }
+
   @override
   Future<void> skipToNext() async {
     await playNext();

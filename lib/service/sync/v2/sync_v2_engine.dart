@@ -236,13 +236,12 @@ class SyncV2Engine {
 
       // 5. Deterministic pure CRDT-lite + field-level HLC merge.
       final restored = await metaStore.getKv('library_restored') == '1';
-      final appliedTotals = await metaStore.loadAppliedReadingTotals();
       final outcome = SyncV2Merger.merge(
         localDeviceId: deviceId,
         localState: localState,
         knownReadingCountersByDevice: knownCounters,
         remoteStates: remoteSnapshots,
-        currentAppliedReadingTotals: appliedTotals,
+        currentAppliedReadingTotals: localRawBefore.readingTotals,
         restoredReadingTotals:
             restored ? localRawBefore.readingTotals : const {},
       );
@@ -273,8 +272,13 @@ class SyncV2Engine {
         booksMerged =
             changes.where((e) => e.update != null || e.to != null).length;
         notesMerged = changes.fold(0, (total, change) => total + change.notes);
-        readingTimeCellsUpdated = localRawAfter.readingTotals.entries
-            .where((e) => (localRawBefore.readingTotals[e.key] ?? 0) != e.value)
+        readingTimeCellsUpdated = {
+          ...localRawBefore.readingTotals.keys,
+          ...localRawAfter.readingTotals.keys
+        }
+            .where((key) =>
+                localRawBefore.readingTotals[key] !=
+                localRawAfter.readingTotals[key])
             .length;
         if (changes.isNotEmpty || readingTimeCellsUpdated > 0) {
           appliedModules.add(SyncV2Module.library);
@@ -296,7 +300,19 @@ class SyncV2Engine {
       await metaStore.saveReadingTimeState(
         countersByDevice: outcome.readingTimeByDevice,
         appliedTotals: outcome.mergedReadingTotals,
+        cleared: outcome.readingTimeCleared,
+        handled: localRawBefore.pendingTimeDeletes.keys,
       );
+      // A retry after saving metadata but before draining SQLite will skip
+      // these tokens. A newer delete of the same day has a different token.
+      if (localRawBefore.pendingTimeDeletes.isNotEmpty) {
+        final batch = localDb.batch();
+        for (final token in localRawBefore.pendingTimeDeletes.keys) {
+          batch.delete('anx_pending_time_delete',
+              where: 'token=?', whereArgs: [token]);
+        }
+        await batch.commit(noResult: true);
+      }
       await metaStore.saveClock(clock);
       await DeletionReview.clear(metaStore);
       if (restored) await metaStore.setKv('library_restored', null);
@@ -319,6 +335,7 @@ class SyncV2Engine {
         themes: outcome.themes,
         ownReadingTime: ownCounters,
         externalReadingTime: extCounters,
+        readingTimeCleared: outcome.readingTimeCleared,
       );
 
       final ownStateHash = finalOwnSnapshot.computeSemanticHash();

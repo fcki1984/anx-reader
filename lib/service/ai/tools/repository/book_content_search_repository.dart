@@ -1,7 +1,6 @@
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/reader_search.dart';
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/models/book.dart';
@@ -15,6 +14,7 @@ import 'package:anx_reader/service/ai/tools/input/book_content_search_input.dart
 import 'package:anx_reader/service/ai/tools/repository/books_repository.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/pdf/pdf_background_search_service.dart';
+import 'package:anx_reader/utils/epub_js.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/webView/gererate_url.dart';
 import 'package:anx_reader/utils/webView/anx_headless_webview.dart';
@@ -558,16 +558,12 @@ class _HeadlessSearchSession {
       );
       _activeSearch = search;
 
-      final escapedKeyword = jsonEncode(trimmedKeyword);
-
       final stopwatch = Stopwatch()..start();
       search.stopwatch = stopwatch;
 
       try {
         await controller.execute('clearSearch()');
-        await controller.execute(
-          'search($escapedKeyword, {"scope":"book","matchCase":false,"matchDiacritics":false,"matchWholeWords":false})',
-        );
+        await controller.execute(epubSearchCommand(trimmedKeyword));
       } on Object {
         _activeSearch = null;
         rethrow;

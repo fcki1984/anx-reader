@@ -33,9 +33,14 @@ export class FixedLayout extends HTMLElement {
     static observedAttributes = ['flow', 'max-column-count', 'gap']
 
     #root = this.attachShadow({ mode: 'closed' })
-    #observer = new ResizeObserver(() => this.#render())
+    #pendingLocation = false
+    #observer = new ResizeObserver(() => {
+        this.#render()
+        if (this.#pendingLocation) this.#reportLocation('page')
+    })
     #spreads
     #index = -1
+    #locationIndex = -1
     defaultViewport
     spread
     #portrait = false
@@ -339,9 +344,10 @@ export class FixedLayout extends HTMLElement {
     }
     // rebuild the current layout after a change that affects it
     #applyLayout() {
-        const index = this.#index < 0
-            ? 0
-            : Math.min(this.#index, this.#spreads.length - 1)
+        const section = this.book.sections[this.#locationIndex] ?? this.book.sections[0]
+        const target = section && this.getSpreadOf(section)
+        const index = target?.index ?? 0
+        const side = target?.side ?? 'center'
         this.#destroyScroller()
         this.#clearFrames()
         if (this.#flow === 'scrolled') {
@@ -350,7 +356,7 @@ export class FixedLayout extends HTMLElement {
         } else {
             // force `goToSpread` to create the frames again
             this.#index = -1
-            this.goToSpread(index, 'center')
+            this.goToSpread(index, side)
         }
     }
     #clearFrames() {
@@ -387,12 +393,30 @@ export class FixedLayout extends HTMLElement {
             (scroller.scrollTop + offset) * (next / previous) - offset
     }
     get index() {
+        if (this.#flow === 'scrolled') return this.#locationIndex
         const spread = this.#spreads[this.#index]
-        const section = spread?.center ?? (this.side === 'left'
+        if (!spread) return -1
+        const section = spread.center ?? (this.#side === 'left'
             ? spread.left ?? spread.right : spread.right ?? spread.left)
         return this.book.sections.indexOf(section)
     }
     #reportLocation(reason) {
+        const index = this.index
+        if (index < 0) return
+        this.#locationIndex = index
+        if (!this.clientWidth || !this.clientHeight) {
+            // A collapse and restore within one frame can be coalesced by
+            // ResizeObserver. Retry once, then wait for a real resize.
+            if (!this.#pendingLocation) requestAnimationFrame(() => {
+                if (this.#pendingLocation && this.clientWidth && this.clientHeight) {
+                    this.#render()
+                    this.#reportLocation(reason)
+                }
+            })
+            this.#pendingLocation = true
+            return
+        }
+        this.#pendingLocation = false
         this.dispatchEvent(new CustomEvent('relocate', { detail:
             { reason, range: null, index: this.index, fraction: 0, size: 1 } }))
     }
@@ -407,6 +431,11 @@ export class FixedLayout extends HTMLElement {
     }
     async goToSpread(index, side, reason) {
         if (index < 0 || index > this.#spreads.length - 1) return
+        const requestedSpread = this.#spreads[index]
+        const requestedSection = requestedSpread?.center ?? requestedSpread?.[side]
+            ?? requestedSpread?.left ?? requestedSpread?.right
+        const requestedSectionIndex = this.book.sections.indexOf(requestedSection)
+        if (requestedSectionIndex >= 0) this.#locationIndex = requestedSectionIndex
         if (this.#flow === 'scrolled') {
             this.#index = index
             this.#lastReportedIndex = index
@@ -415,7 +444,11 @@ export class FixedLayout extends HTMLElement {
             return
         }
         if (index === this.#index) {
-            this.#render(side)
+            // Moving within a spread changes the reading position even when
+            // both frames are already visible.
+            this.#side = this.getSpreadOf(requestedSection)?.side ?? side
+            this.#render()
+            this.#reportLocation(reason)
             return
         }
         this.#index = index
@@ -469,6 +502,7 @@ export class FixedLayout extends HTMLElement {
         if (index === this.#lastReportedIndex) return
         this.#lastReportedIndex = index
         this.#index = index
+        this.#locationIndex = row.index
         this.#reportLocation('scroll')
     }
     #onScroll = () => {
@@ -818,6 +852,7 @@ export class FixedLayout extends HTMLElement {
         }))
     }
     destroy() {
+        this.#pendingLocation = false
         this.#observer.unobserve(this)
         this.#destroyScroller()
     }

@@ -1,3 +1,5 @@
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +8,21 @@ bool animateBookOpening(BuildContext context) =>
     Prefs().openBookAnimation &&
     !Prefs().eInkMode &&
     !MediaQuery.disableAnimationsOf(context);
+
+/// A reference pane already has a resolved position. Citations still need
+/// text verification in the destination reader before progress can be saved.
+typedef ReaderDestination = ({Book book, BookPassage? passage});
+
+extension ReaderHandoff on ReaderRoute<ReaderDestination> {
+  void resumeCitation(Book book, BookPassage passage) {
+    final nav = navigator;
+    if (nav == null || !isActive) return;
+    // Close the chat sheet and any remaining source list before detaching
+    // the reader. Its owner waits for completed before reusing the WebView key.
+    nav.popUntil((route) => route == this);
+    if (isCurrent) nav.pop<ReaderDestination>((book: book, passage: passage));
+  }
+}
 
 /// Only a lightweight cover participates in the transition. Mounting a
 /// platform view during a Hero flight can move or recreate the native view.

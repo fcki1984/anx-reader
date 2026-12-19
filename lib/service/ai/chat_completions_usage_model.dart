@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:anx_reader/service/network/certificate_trust.dart';
 import 'package:langchain/langchain.dart';
 import 'package:langchain_openai/langchain_openai.dart';
 
@@ -101,10 +102,13 @@ class ChatCompletionsUsageModel extends ChatOpenAI {
   factory ChatCompletionsUsageModel({
     required String? apiKey,
     required String baseUrl,
+    required String serviceId,
     Map<String, String>? headers,
     required ChatOpenAIOptions defaultOptions,
   }) {
-    final client = ChatCompletionsUsageClient();
+    final client = ChatCompletionsUsageClient(
+      inner: CertificateTrustService.client(serviceId),
+    );
     return ChatCompletionsUsageModel._(
       client,
       apiKey: apiKey,

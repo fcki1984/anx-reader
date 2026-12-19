@@ -178,7 +178,7 @@ class ExcerptMenuState extends State<ExcerptMenu> {
           return;
         }
         if (!mounted || !player.mounted) return;
-        player.removeAnnotation(widget.annoCfi);
+        player.removeAnnotation(widget.annoCfi, id: widget.id);
       }
       widget.onClose();
     } else {

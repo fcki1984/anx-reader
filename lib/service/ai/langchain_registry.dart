@@ -126,6 +126,7 @@ class LangchainAiRegistry {
     return ChatCompletionsUsageModel(
       apiKey: config.apiKey.isEmpty ? null : config.apiKey,
       baseUrl: config.baseUrl ?? 'https://api.openai.com/v1',
+      serviceId: 'ai-provider:${config.identifier}',
       headers: config.headers.isEmpty ? null : config.headers,
       defaultOptions: config.toOpenAIOptions(),
     );

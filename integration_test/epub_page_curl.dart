@@ -11,6 +11,9 @@ import 'package:flutter_test/flutter_test.dart';
 void registerPageCurlTest() {
   _registerFixture(
       'page turns', const String.fromEnvironment('EPUB_CURL_TEST'));
+  _registerFixture('translation annotations',
+      const String.fromEnvironment('EPUB_ANNOTATION_TEST'),
+      ownBridge: true);
   _registerFixture('sentence translation',
       const String.fromEnvironment('EPUB_SENTENCE_TEST'));
   _registerFixture(
@@ -23,7 +26,7 @@ void registerPageCurlTest() {
 }
 
 void _registerFixture(String name, String fixture,
-    {bool captureFocus = false}) {
+    {bool captureFocus = false, bool ownBridge = false}) {
   if (fixture.isEmpty) return;
   testWidgets('EPUB $name in Android WebView', (tester) async {
     final server = Server();
@@ -40,8 +43,8 @@ void _registerFixture(String name, String fixture,
         body: InAppWebView(
           // The focus fixture supplies its own bridge in both reader frames.
           // Android's document-start bridge must not replace its callbacks.
-          initialSettings:
-              InAppWebViewSettings(javaScriptBridgeEnabled: !captureFocus),
+          initialSettings: InAppWebViewSettings(
+              javaScriptBridgeEnabled: !captureFocus && !ownBridge),
           initialData: InAppWebViewInitialData(
             data: html,
             baseUrl: WebUri(

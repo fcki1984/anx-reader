@@ -347,6 +347,12 @@ trailer
       expect(guard.onDocumentReady(120), 80);
       guard.onPageChanged(85, explicitUserAction: true);
       expect(guard.shouldPersistProgress, isFalse);
+
+      guard.promoteTarget(explicitlyRequested: false);
+      expect(guard.shouldPersistProgress, isFalse);
+      guard.promoteTarget(explicitlyRequested: true);
+      expect(guard.shouldPersistProgress, isTrue);
+      expect(guard.currentPage, 85);
     });
 
     test('never overwrites progress after password cancel and tracks retries',
@@ -761,7 +767,8 @@ trailer
       Prefs().pdfConfig = globalDefault;
 
       expect(Prefs().hasCustomPdfConfigForBook(101), isFalse);
-      expect(Prefs().pdfConfigForBook(101).viewMode, PdfViewMode.verticalScroll);
+      expect(
+          Prefs().pdfConfigForBook(101).viewMode, PdfViewMode.verticalScroll);
 
       const paperConfig = PdfConfig(
         viewMode: PdfViewMode.facingPages,
@@ -780,11 +787,13 @@ trailer
       );
       expect(Prefs().pdfConfigForBook(101).rotationQuarterTurns, 1);
       // Other book still inherits global default untouched.
-      expect(Prefs().pdfConfigForBook(202).viewMode, PdfViewMode.verticalScroll);
+      expect(
+          Prefs().pdfConfigForBook(202).viewMode, PdfViewMode.verticalScroll);
 
       Prefs().resetPdfConfigForBook(101);
       expect(Prefs().hasCustomPdfConfigForBook(101), isFalse);
-      expect(Prefs().pdfConfigForBook(101).viewMode, PdfViewMode.verticalScroll);
+      expect(
+          Prefs().pdfConfigForBook(101).viewMode, PdfViewMode.verticalScroll);
     });
   });
 
@@ -1292,6 +1301,40 @@ trailer
       expect(updatedDeleted, isFalse);
     });
 
+    test('immediate PDF exit flushes a promoted targeted position', () async {
+      final readerBook = await seedBookInLocalDb(
+        lastReadPosition: PdfLocator.encodePageCfi(3),
+        readingPercentage: 0.03,
+      );
+      final coordinator = PdfPersistenceCoordinator(
+        retryDelay: Duration.zero,
+        insertReadingTime: (_, __, ___) async {},
+      );
+      final sessionToken = Object();
+      coordinator.registerActiveSession(
+        sessionToken,
+        () => PdfActiveSessionSnapshot(
+          progress: PendingPdfProgress(
+            book: readerBook,
+            pageNumber: 12,
+            lastReadPosition: PdfLocator.encodePageCfi(12),
+            readingPercentage: 0.12,
+            updateTime: DateTime(2026, 1, 2),
+          ),
+        ),
+      );
+
+      // Mirrors route exit: capture synchronously, detach, then await the
+      // coordinator's SQLite flush before the caller reopens the book.
+      coordinator.captureActiveSessionSnapshot();
+      coordinator.unregisterActiveSession(sessionToken);
+      final result = await coordinator.flushAll();
+      expect(result.allSucceeded, isTrue);
+      final reopened = await bookDao.selectBookById(readerBook.id);
+      expect(reopened.lastReadPosition, PdfLocator.encodePageCfi(12));
+      expect(reopened.readingPercentage, closeTo(0.12, 0.0001));
+    });
+
     test(
         'real Sync.syncData: follow-up upload within <5s after Round 1 uploads Page 55 snapshot',
         () async {
@@ -1327,7 +1370,8 @@ trailer
       );
       final flushRes = await PdfPersistenceCoordinator.instance.flushAll();
       expect(flushRes.allSucceeded, isTrue);
-      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+      expect(
+          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
 
       await syncNotifier.syncData(
         SyncDirection.upload,
@@ -1448,7 +1492,8 @@ trailer
         ),
       );
       await PdfPersistenceCoordinator.instance.flushAll();
-      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+      expect(
+          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
 
       // 3. Hold sync busy via standalone file download so both requests enqueue.
       final gateStarted = Completer<void>();
@@ -1522,7 +1567,8 @@ trailer
         ),
       );
       await PdfPersistenceCoordinator.instance.flushAll();
-      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+      expect(
+          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
 
       // 3. Device B updates remote DB within 2 seconds (< 5s!) with a DIFFERENT ETag.
       final remoteDbKey = 'anx/database$currentDbVersion.db';
@@ -1619,7 +1665,8 @@ trailer
         ),
       );
       await PdfPersistenceCoordinator.instance.flushAll();
-      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+      expect(
+          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
 
       // 3. Intercept right before DB PUT (AFTER determineSyncDirection already
       //    confirmed round1Etag) and let Device B write Page 88 with a new ETag!
@@ -1658,7 +1705,8 @@ trailer
         await fakeClient.readBookPositionFromRemoteDb(remoteDbKey),
         PdfLocator.encodePageCfi(88),
       );
-      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+      expect(
+          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
     });
 
     test(
@@ -1677,11 +1725,13 @@ trailer
         ),
       );
       await PdfPersistenceCoordinator.instance.flushAll();
-      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+      expect(
+          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
 
       // Simulate transient WebDAV 503 on readProps (NOT 404!).
       fakeClient.readPropsError = DioException(
-        requestOptions: RequestOptions(path: 'anx/database$currentDbVersion.db'),
+        requestOptions:
+            RequestOptions(path: 'anx/database$currentDbVersion.db'),
         response: Response(
           requestOptions:
               RequestOptions(path: 'anx/database$currentDbVersion.db'),
@@ -1705,7 +1755,8 @@ trailer
       expect(fakeClient.removedPaths, isEmpty);
       expect(fakeClient.uploadedDbPositions, isEmpty);
       expect(fakeClient.uploadedAllPaths, isEmpty);
-      expect(PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
+      expect(
+          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
     });
 
     test(
@@ -1745,8 +1796,10 @@ trailer
     });
   });
 
-  group('Scanned PDF region anchors & PdfAnnotationManager region hit-test', () {
-    test('encodes, decodes, validates, and sorts pdf-rect:v1 region anchors', () {
+  group('Scanned PDF region anchors & PdfAnnotationManager region hit-test',
+      () {
+    test('encodes, decodes, validates, and sorts pdf-rect:v1 region anchors',
+        () {
       final encoded = PdfLocator.encodeRegionAnchor(
         pageNumber: 7,
         left: 0.1234,
@@ -1789,7 +1842,8 @@ trailer
       expect(PdfLocator.compareReadingOrder(upper, lower), lessThan(0));
     });
 
-    test('hits, updates, and deletes scanned-PDF region notes without text layer',
+    test(
+        'hits, updates, and deletes scanned-PDF region notes without text layer',
         () {
       final manager = PdfAnnotationManager();
       addTearDown(manager.dispose);
@@ -1880,7 +1934,8 @@ trailer
       expect(placement.top!, closeTo(120.0, 1.0));
     });
 
-    test('clamps horizontally inside viewport edges and respects keyboard inset',
+    test(
+        'clamps horizontally inside viewport edges and respects keyboard inset',
         () {
       final leftEdge = PdfContextMenuPlacement.resolve(
         selectionTopCenter: const Offset(10, 400),
@@ -1910,8 +1965,18 @@ trailer
   group('Multimodal Vision AI message parsing', () {
     test('extracts display text without leaking base64 image payloads', () {
       final pngSample = Uint8List.fromList([
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-        0x00, 0x00, 0x00, 0x0D,
+        0x89,
+        0x50,
+        0x4E,
+        0x47,
+        0x0D,
+        0x0A,
+        0x1A,
+        0x0A,
+        0x00,
+        0x00,
+        0x00,
+        0x0D,
       ]);
       final encoded = base64Encode(pngSample);
       final msg = ChatMessage.human(
@@ -2059,14 +2124,14 @@ trailer
         await AiHistoryStore.upsertEntry(entry);
 
         // ai_history.json stores compact anx-img-cache:// reference, NOT base64.
-        final jsonFile =
-            File(p.join(testDocumentsPathOverride!, AiHistoryStore.historyFileName));
+        final jsonFile = File(
+            p.join(testDocumentsPathOverride!, AiHistoryStore.historyFileName));
         final jsonText = await jsonFile.readAsString();
         expect(jsonText, contains(AiHistoryStore.imageCacheScheme));
         expect(jsonText, isNot(contains(pngB64)));
 
-        final imgDir =
-            Directory(p.join(testDocumentsPathOverride!, AiHistoryStore.imageCacheDirName));
+        final imgDir = Directory(p.join(
+            testDocumentsPathOverride!, AiHistoryStore.imageCacheDirName));
         final cachedFiles = imgDir.listSync().whereType<File>().toList();
         expect(cachedFiles.length, 1);
         expect(cachedFiles.first.path, endsWith('.jpg'));
@@ -2387,7 +2452,8 @@ class _InMemorySyncClient extends SyncClientBase {
         options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
       );
       try {
-        final rows = await db.query('tb_books', columns: ['last_read_position']);
+        final rows =
+            await db.query('tb_books', columns: ['last_read_position']);
         if (rows.isNotEmpty) {
           uploadedDbPositions.add(rows.first['last_read_position'] as String);
         }

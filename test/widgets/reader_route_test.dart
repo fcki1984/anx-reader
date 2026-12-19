@@ -1,3 +1,8 @@
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/current_reading_state.dart';
+import 'package:anx_reader/providers/current_reading.dart';
+import 'package:anx_reader/service/book_index/book_passage.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
@@ -26,6 +31,56 @@ void main() {
     ));
     await tester.pumpAndSettle();
     return tester.element(find.text('Shelf'));
+  }
+
+  for (final sheet in [false, true]) {
+    testWidgets('cross-book reading detaches the old reader, sheet=$sheet',
+        (tester) async {
+      final context = await shelf(tester);
+      final scope = ProviderContainer();
+      addTearDown(scope.dispose);
+      final current = scope.read(currentReadingProvider.notifier);
+      final a = Book.mock().copyWith(lastReadPosition: 'source-p3');
+      final b = Book.mock().copyWith(id: 2, lastReadPosition: 'destination-p8');
+      final key = GlobalKey();
+      final nav = Navigator.of(context);
+      final route = ReaderRoute<ReaderDestination>(
+          cover: const Hero(tag: 'cover', child: FlutterLogo()),
+          builder: (_) => Scaffold(key: key, body: const Text('A')));
+      current.start(CurrentReadingState(book: a),
+          resumeCitation: route.resumeCitation);
+      final next = nav.push(route);
+      await tester.pumpAndSettle();
+      if (sheet) {
+        showModalBottomSheet<void>(
+            context: key.currentContext!,
+            builder: (_) => const Text('Conversation'));
+        await tester.pumpAndSettle();
+      }
+      const passage = BookPassage(
+          text: 'actual quote', chapter: 'Two', locator: 'destination-p12');
+      current.resumeCitation!(b, passage);
+      await tester.pumpAndSettle();
+      final change = await next;
+      current.finish();
+      expect(current.resumeCitation, isNull);
+      await route.completed;
+      expect(key.currentState, isNull);
+      expect(find.text('Conversation'), findsNothing);
+      expect(a.lastReadPosition, 'source-p3');
+      expect(change!.book.id, b.id);
+      expect(change.book.lastReadPosition, 'destination-p8');
+      expect(change.passage, same(passage));
+      nav.push(ReaderRoute<ReaderDestination>(
+          cover: null,
+          builder: (_) => Scaffold(key: key, body: const Text('B'))));
+      await tester.pumpAndSettle();
+      expect(find.text('B'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      nav.pop();
+      await tester.pumpAndSettle();
+      expect(find.text('Shelf'), findsOneWidget);
+    });
   }
 
   testWidgets('Only the cover flies, then the reader mounts exactly once',

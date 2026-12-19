@@ -64,6 +64,23 @@ void main() {
     expect(root.listSync(), hasLength(1));
   });
 
+  test('allows ordinary colon names and rejects rooted or traversing paths',
+      () async {
+    await write({
+      'Re:Zero/001.jpg': jpg,
+      '/absolute/002.png': png,
+      r'C:\drive\003.png': png,
+      '../004.png': png,
+      'folder/../../005.png': png,
+      'safe/006.png': png,
+    });
+    final archive = await ComicArchive.open(comic.path);
+    addTearDown(archive.close);
+    expect(archive.names, ['Re:Zero/001.jpg', 'safe/006.png']);
+    expect(archive.length, 2);
+    expect(await archive.page(0), jpg);
+  });
+
   test('cover skips bad pages, preserves aspect and returns a small JPEG',
       () async {
     final large = img.Image(width: 900, height: 1800)

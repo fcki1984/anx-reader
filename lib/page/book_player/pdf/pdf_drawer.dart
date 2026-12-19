@@ -38,6 +38,7 @@ class PdfDrawer extends ConsumerStatefulWidget {
     required this.onGoToPage,
     required this.onGoToHref,
     required this.onGoToSearchMatch,
+    required this.onResumeAtSearchMatch,
     required this.onStartSearch,
     required this.onCancelSearch,
     required this.onClearSearch,
@@ -57,7 +58,8 @@ class PdfDrawer extends ConsumerStatefulWidget {
   final String? searchErrorMessage;
   final Future<void> Function(int pageNumber) onGoToPage;
   final Future<void> Function(String href) onGoToHref;
-  final Future<void> Function(int matchIndex) onGoToSearchMatch;
+  final Future<bool> Function(int matchIndex) onGoToSearchMatch;
+  final Future<bool> Function(int pageNumber) onResumeAtSearchMatch;
   final void Function(String query) onStartSearch;
   final VoidCallback onCancelSearch;
   final VoidCallback onClearSearch;
@@ -361,19 +363,31 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
                 InkWell(
                   borderRadius: BorderRadius.circular(8),
                   onTap: () async {
-                    final go = await previewReaderMatch(context, group.label, sub);
+                    final go =
+                        await previewReaderMatch(context, group.label, sub);
                     if (go != true || !mounted) return;
                     final matchIdx = cfiToMatchIndex[sub.cfi];
+                    int? page;
+                    bool navigated;
                     if (matchIdx != null) {
-                      await widget.onGoToSearchMatch(matchIdx);
-                    } else {
-                      final page = PdfLocator.extractPageNumber(
+                      page = PdfLocator.extractPageNumber(
                         sub.cfi,
                         maxPage: widget.totalPages,
                       );
-                      if (page != null) await widget.onGoToPage(page);
+                      navigated = await widget.onGoToSearchMatch(matchIdx);
+                    } else {
+                      page = PdfLocator.extractPageNumber(
+                        sub.cfi,
+                        maxPage: widget.totalPages,
+                      );
+                      if (page != null) {
+                        await widget.onGoToPage(page);
+                        navigated = await widget.onResumeAtSearchMatch(page);
+                      } else {
+                        navigated = false;
+                      }
                     }
-                    widget.onCloseDrawer();
+                    if (navigated) widget.onCloseDrawer();
                   },
                   child: Padding(
                     padding: const EdgeInsets.symmetric(

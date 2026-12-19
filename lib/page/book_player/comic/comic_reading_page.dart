@@ -34,6 +34,18 @@ _Layout _layout(String key) {
       _Layout.single;
 }
 
+/// SettingsPageBody supplies a Cupertino scaffold on phones. The in-reader
+/// sheet already supplies both Material and a scrollable viewport.
+class ComicDefaultsPage extends StatelessWidget {
+  const ComicDefaultsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => const Material(
+        type: MaterialType.transparency,
+        child: SingleChildScrollView(child: ComicSettings()),
+      );
+}
+
 /// A null book edits the defaults. Existing per-volume mode keys from 2.0.0
 /// remain in place and each override is independent.
 class ComicSettings extends StatefulWidget {

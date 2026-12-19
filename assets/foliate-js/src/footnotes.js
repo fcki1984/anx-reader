@@ -48,11 +48,36 @@ const extractFootnote = (doc, anchor) => {
 
 export class FootnoteHandler extends EventTarget {
     detectFootnotes = true
+    #currentView
+    #request = 0
+    #cancelPending
+    close() {
+        ++this.#request
+        this.#cancelPending?.()
+        this.#cancelPending = null
+        const view = this.#currentView
+        this.#currentView = null
+        if (view) {
+            this.dispatchEvent(new CustomEvent('close', { detail: { view } }))
+            view.close?.()
+        }
+    }
     #showFragment(book, { index, anchor }, href) {
+        ++this.#request
+        this.close()
+        const currentRequest = this.#request
         const view = document.createElement('foliate-view')
+        this.#currentView = view
         return new Promise((resolve, reject) => {
+            const cancel = () => resolve()
+            this.#cancelPending = cancel
+            const finish = () => {
+                if (this.#cancelPending === cancel) this.#cancelPending = null
+                resolve()
+            }
             view.addEventListener('load', e => {
                 try {
+                    if (currentRequest !== this.#request) return finish()
                     const { doc } = e.detail
                     const el = anchor(doc)
                     const type = getReferencedType(el)
@@ -69,15 +94,28 @@ export class FootnoteHandler extends EventTarget {
                     }
                     const detail = { view, href, type, hidden, target: el }
                     this.dispatchEvent(new CustomEvent('render', { detail }))
-                    resolve()
+                    finish()
                 } catch (e) {
                     reject(e)
                 }
             })
             view.open(book)
-                .then(() => this.dispatchEvent(new CustomEvent('before-render', { detail: { view } })))
-                .then(() => view.goTo(index))
-                .catch(reject)
+                .then(() => {
+                    if (currentRequest !== this.#request) {
+                        view.close?.()
+                        return false
+                    }
+                    this.dispatchEvent(new CustomEvent('before-render', { detail: { view } }))
+                    return true
+                })
+                .then(active => active && view.goTo(index))
+                .catch(error => {
+                    if (currentRequest === this.#request) {
+                        if (this.#cancelPending === cancel) this.#cancelPending = null
+                        reject(error)
+                    }
+                    else finish()
+                })
         })
     }
     handle(book, e) {

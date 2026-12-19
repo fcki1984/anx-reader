@@ -549,6 +549,35 @@ void main() {
     expect(events, [(1, 1, 0.0)]);
   });
 
+  testWidgets('a Re:Zero single-image CBZ opens and restores its only page',
+      (t) async {
+    final archive = Archive()
+      ..addFile(ArchiveFile.bytes(
+          'Re:Zero/001.png', img.encodePng(img.Image(width: 50, height: 100))));
+    File(book.fileFullPath).writeAsBytesSync(ZipEncoder().encodeBytes(archive));
+    await open(t);
+    await waitFor(t, () => events.isNotEmpty);
+    await tap(t, const Offset(200, 320));
+    expect(find.text('1 / 1'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    events.clear();
+    await open(t, page: 1);
+    expect(events, [(1, 1, 0.0)]);
+    expect(find.text('1 / 1'), findsNothing);
+    expect(find.byType(RawImage), findsOneWidget);
+  });
+
+  testWidgets('reopening a mixed CBZ at its saved page keeps that page',
+      (t) async {
+    await open(t, page: 5);
+    expect(events.single, (5, 6, 0.0));
+    await t.pumpWidget(const SizedBox());
+    events.clear();
+    await open(t, page: 5);
+    expect(events.single, (5, 6, 0.0));
+    expect(find.byType(RawImage), findsOneWidget);
+  });
+
   testWidgets('unreadable file keeps the old position', (t) async {
     File(book.fileFullPath).writeAsBytesSync([1, 2, 3]);
     await open(t, page: 3);

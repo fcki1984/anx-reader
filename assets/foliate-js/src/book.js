@@ -1063,11 +1063,16 @@ const readingFeaturesDocHandler = (doc) => {
 
 const footnoteDialog = document.getElementById('footnote-dialog')
 footnoteDialog.style.display = 'none'
-footnoteDialog.addEventListener('click', () => {
-  // display none
+const closeFootnote = () => {
+  if (!window.isFootNoteOpen()) return
   footnoteDialog.style.display = 'none'
+  reader?.closeFootnote?.()
   callFlutter("onFootnoteClose")
+}
+footnoteDialog.addEventListener('click', e => {
+  if (e.target === footnoteDialog) closeFootnote()
 })
+footnoteDialog.querySelector('main').addEventListener('click', e => e.stopPropagation())
 
 const replaceFootnote = (view) => {
   clearSelection()
@@ -1080,35 +1085,6 @@ const replaceFootnote = (view) => {
     // convertChineseHandler(convertChineseMode, doc)
     readingFeaturesDocHandler(doc)
     doc.__isFootNote = true
-
-
-    setTimeout(() => {
-      const dialog = document.getElementById('footnote-dialog')
-      const content = document.querySelector("#footnote-dialog > main > foliate-view")
-        .shadowRoot.querySelector("foliate-paginator")
-        .shadowRoot.querySelector("#container > div > iframe")
-
-      dialog.style.display = 'block'
-
-      // dialog.style.width = 'auto'
-      // dialog.style.height = 'auto'
-
-      // const contentWidth = content.clientWidth
-      // const contentHeight = content.clientHeight
-
-      // const squareSize = contentWidth * contentHeight
-
-      // dialog.style.height = 100 + 'px'
-      // dialog.style.width = squareSize / 100 + 'px'
-
-      // if (squareSize > window.innerWidth * 100 * 0.8) {
-      //   dialog.style.width = window.innerWidth * 0.8 + 'px'
-      //   dialog.style.height = squareSize / (window.innerWidth * 3.0) + 'px'
-      // }
-
-      //dialog.style.width = `${Math.min(Math.max(contentWidth, 200), window.innerWidth * 0.8)}px`
-      //dialog.style.height = `${Math.min(Math.max(contentHeight, 100), window.innerHeight * 0.8)}px`
-    }, 0)
   })
 
   const { renderer } = view
@@ -1139,9 +1115,6 @@ const replaceFootnote = (view) => {
   // if #rrggbbaa, replace aa to ee
   footnoteDialog.style.backgroundColor = style.backgroundColor.slice(0, 7) + '33'
 }
-footnoteDialog.addEventListener('click', e =>
-  e.target === footnoteDialog ? footnoteDialog.close() : null)
-
 class Reader {
   annotations = new Map()
   annotationsByValue = new Map()
@@ -1158,6 +1131,10 @@ class Reader {
   }
   #ignoreBookmarkGesture = false
   constructor() {
+    this.#footnoteHandler.addEventListener('close', e => {
+      const { view } = e.detail
+      if (footnoteDialog.contains(view)) footnoteDialog.querySelector('main').replaceChildren()
+    })
     this.#footnoteHandler.addEventListener('before-render', e => {
       const { view } = e.detail
       this.setView(view)
@@ -1165,11 +1142,14 @@ class Reader {
     })
     this.#footnoteHandler.addEventListener('render', e => {
       const { view } = e.detail
-      footnoteDialog.showModal()
+      if (footnoteDialog.contains(view)) footnoteDialog.style.display = 'block'
     })
     this.#originalContent = null
   }
-  async open(file, cfi) {
+  closeFootnote() {
+    this.#footnoteHandler.close()
+  }
+  async open(file, cfi, expectedText) {
     this.view = await getView(file, cfi)
 
     if (importing) return
@@ -1186,10 +1166,9 @@ class Reader {
     if (!cfi)
       this.view.renderer.next()
     this.setView(this.view)
-    await this.view.init({ lastLocation: cfi })
-
-    // set html bg color to grey 
+    const targetResolved = await this.view.init({ lastLocation: cfi, expectedText })
     document.documentElement.style.backgroundColor = 'grey'
+    return targetResolved
   }
 
   setView(view) {
@@ -1276,15 +1255,31 @@ class Reader {
     return handleSelection(this.view, this.#doc, this.#index)
   }
 
+  #annotationKey(value, id, type) {
+    return id == null ? value : `${value}\u0000${type ?? ''}\u0000${id}`
+  }
+
   addAnnotation(annotation) {
     const { value } = annotation
-    const spineCode = (value.split('/')[2].split('!')[0] - 2) / 2
+    const spineCode = this.view.resolveNavigation(value)?.index
+    if (!Number.isInteger(spineCode) || spineCode < 0) return
 
     const list = this.annotations.get(spineCode)
+    const existingIndex = list?.findIndex(item => item.id != null &&
+      item.id === annotation.id && item.type === annotation.type) ?? -1
+    if (existingIndex >= 0) {
+      const previous = list[existingIndex]
+      list[existingIndex] = annotation
+      this.annotationsByValue.set(this.#annotationKey(value, annotation.id, annotation.type), annotation)
+      if (previous.type !== 'bookmark') this.view.addAnnotation(previous, true)
+      if (annotation.type !== 'bookmark') this.view.addAnnotation(annotation)
+      this.#checkCurrentPageBookmark()
+      return
+    }
     if (list) list.push(annotation)
     else this.annotations.set(spineCode, [annotation])
 
-    this.annotationsByValue.set(value, annotation)
+    this.annotationsByValue.set(this.#annotationKey(value, annotation.id, annotation.type), annotation)
 
     if (annotation.type === 'bookmark') {
       if (this.#checkBookmark(annotation)) {
@@ -1343,19 +1338,21 @@ class Reader {
     }
   }
 
-  removeAnnotation(cfi) {
-    const annotation = this.annotationsByValue.get(cfi)
+  removeAnnotation(cfi, id, type) {
+    const annotation = Array.from(this.annotations.values()).flat().reverse().find(a =>
+      a.value === cfi && (id == null || a.id === id) && (type == null || a.type === type))
     if (!annotation) return
     const { value } = annotation
-    const spineCode = (value.split('/')[2].split('!')[0] - 2) / 2
+    const spineCode = this.view.resolveNavigation(value)?.index
+    if (!Number.isInteger(spineCode) || spineCode < 0) return
 
     const list = this.annotations.get(spineCode)
     if (list) {
-      const index = list.findIndex(a => a.id === annotation.id)
+      const index = list.findIndex(a => a.id === annotation.id && a.type === annotation.type)
       if (index !== -1) list.splice(index, 1)
     }
 
-    this.annotationsByValue.delete(value)
+    this.annotationsByValue.delete(this.#annotationKey(value, annotation.id, annotation.type))
 
     this.view.addAnnotation(annotation, true)
 
@@ -1691,10 +1688,10 @@ class Reader {
 }
 
 
-const open = async (file, cfi) => {
+const open = async (file, cfi, expectedText) => {
   const reader = new Reader()
   globalThis.reader = reader
-  await reader.open(file, cfi)
+  const targetResolved = await reader.open(file, cfi, expectedText)
   
   // Initialize code highlighting if theme is set
   if (style.codeHighlightTheme && style.codeHighlightTheme !== 'off') {
@@ -1702,6 +1699,7 @@ const open = async (file, cfi) => {
   }
   
   if (!importing) {
+    if (cfi) callFlutter('onInitialTargetResult', targetResolved)
     callFlutter('onLoadEnd')
     onSetToc()
     callFlutter('renderAnnotations')
@@ -1904,6 +1902,20 @@ window.changeStyle = (newStyle) => {
 window.goToHref = href => reader.view.goTo(href)
 
 window.goToCfi = cfi => reader.view.goTo(cfi)
+window.goToCfiVerified = async (cfi, match) => {
+  if (!match) return null
+  const view = reader.view
+  const pages = view.renderer.getContents()
+  const page = pages.length === 1 ? pages[0].index : null
+  const origin = await view.verifiedLocation(page)
+  const previous = origin.resolved ? origin.cfi : page
+  if (await view.showBookPassage(cfi, match)) {
+    const target = await view.verifiedLocation(view.resolveNavigation(cfi)?.index)
+    if (target.resolved) return target
+  }
+  if (previous != null) await view.goTo(previous)
+  return null
+}
 
 window.showBookPassage = (cfi, text) => reader.view.showBookPassage(cfi, text)
 
@@ -1970,7 +1982,7 @@ window.addAnnotation = (annotation) => reader.addAnnotation(annotation)
 
 window.addBookmarkHere = () => reader.handleBookmark(false)
 
-window.removeAnnotation = (cfi) => reader.removeAnnotation(cfi)
+window.removeAnnotation = (cfi, id, type) => reader.removeAnnotation(cfi, id, type)
 
 // fixed layout renderers have no chapters, so these are no-ops for them
 window.prevSection = () => reader.view.renderer.prevSection?.()
@@ -2086,9 +2098,15 @@ window.ttsPrev = async () => {
 
 window.ttsPrepare = () => reader.view.tts?.prepare() ?? ''
 
-window.clearSearch = () => reader.view.clearSearch()
+let activeSearchId = 0
+window.clearSearch = () => {
+  activeSearchId++
+  reader.view.clearSearch()
+}
 
 window.search = async (text, opts) => {
+  const searchId = ++activeSearchId
+  reader.view.clearSearch()
   opts == null && (opts = {
     'scope': 'book',
     'matchCase': false,
@@ -2101,6 +2119,7 @@ window.search = async (text, opts) => {
   const index = opts.scope === 'section' ? reader.index : null
 
   for await (const result of reader.view.search({ ...opts, query, index })) {
+    if (searchId !== activeSearchId) return
     if (result === 'done') {
       callFlutter('onSearch', { process: 1.0 })
     }
@@ -2129,13 +2148,8 @@ window.getChapterContentByHref = async (href, opts) =>
 
 // window.bionicReading = (enable) => reader.bionicReading(enable)
 
-window.isFootNoteOpen = () => footnoteDialog.getAttribute('style').includes('display: block')
-
-window.closeFootNote = () => {
-  // set zindex to 0
-  footnoteDialog.style.display = 'none'
-  callFlutter("onFootnoteClose")
-}
+window.isFootNoteOpen = () => footnoteDialog.style.display === 'block'
+window.closeFootNote = closeFootnote
 
 window.readingFeatures = (rules) => {
   readingRules = { ...readingRules, ...rules }
@@ -2520,6 +2534,7 @@ var urlParams = new URLSearchParams(window.location.search)
 var importing = JSON.parse(urlParams.get('importing'))
 var url = JSON.parse(urlParams.get('url'))
 var initialCfi = JSON.parse(urlParams.get('initialCfi'))
+var initialTargetText = JSON.parse(urlParams.get('initialTargetText') || 'null')
 var style = JSON.parse(urlParams.get('style'))
 var readingRules = JSON.parse(urlParams.get('readingRules'))
 if (readingRules?.replaceText) {
@@ -2530,5 +2545,5 @@ window.cleanupSample = () => originalTexts(reader.view.renderer.getContents()[0]
 
 fetch(url)
   .then(res => res.blob())
-  .then(blob => open(new File([blob], new URL(url, window.location.origin).pathname), initialCfi))
+  .then(blob => open(new File([blob], new URL(url, window.location.origin).pathname), initialCfi, initialTargetText))
   .catch(e => console.error(e))

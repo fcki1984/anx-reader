@@ -11,6 +11,7 @@ class SyncV2MergeOutcome {
     required this.bookTags,
     required this.themes,
     required this.readingTimeByDevice,
+    this.readingTimeCleared = const {},
     required this.mergedReadingTotals,
     required this.progressNotices,
     required this.localDbChanged,
@@ -28,6 +29,8 @@ class SyncV2MergeOutcome {
 
   /// `Map<deviceId, Map<'bookKey|date', seconds>>`
   final Map<String, Map<String, int>> readingTimeByDevice;
+
+  final Map<String, Map<String, int>> readingTimeCleared;
 
   /// Final summed reading seconds per `'bookKey|date'` to write into `tb_reading_time`.
   final Map<String, int> mergedReadingTotals;
@@ -182,6 +185,19 @@ class SyncV2Merger {
       }
     }
 
+    // A clear covers only the prefix the deleting reader actually saw.
+    // Keep gross counters monotonic so old clients can still contribute.
+    final cleared = <String, Map<String, int>>{};
+    for (final state in [localState, ...remoteStates]) {
+      for (final writer in state.readingTimeCleared.entries) {
+        final marks = cleared.putIfAbsent(writer.key, () => {});
+        for (final cell in writer.value.entries) {
+          if (cell.value <= 0) continue;
+          marks[cell.key] = max(marks[cell.key] ?? 0, cell.value);
+        }
+      }
+    }
+
     // Compute final summed reading totals across all devices.
     final mergedTotals = <String, int>{};
     for (final devMap in countersByDevice.values) {
@@ -200,6 +216,14 @@ class SyncV2Merger {
       mergedTotals[entry.key] = entry.value;
     }
 
+    for (final writer in cleared.entries) {
+      for (final cell in writer.value.entries) {
+        final gross = countersByDevice[writer.key]?[cell.key] ?? 0;
+        if (gross <= 0) continue;
+        mergedTotals[cell.key] =
+            mergedTotals[cell.key]! - min(gross, cell.value);
+      }
+    }
     var readingTimeCellsUpdated = 0;
     for (final entry in mergedTotals.entries) {
       if ((currentAppliedReadingTotals[entry.key] ?? 0) != entry.value) {
@@ -254,6 +278,7 @@ class SyncV2Merger {
       bookTags: bookTags,
       themes: themes,
       readingTimeByDevice: countersByDevice,
+      readingTimeCleared: cleared,
       mergedReadingTotals: mergedTotals,
       progressNotices: notices,
       localDbChanged: localDbChanged,

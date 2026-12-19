@@ -119,6 +119,14 @@ export class View extends HTMLElement {
       await import('./paginator.js')
       this.renderer = document.createElement('foliate-paginator')
     }
+    this.renderer.addEventListener('click', e => {
+      if (typeof e.button === 'number' && e.button !== 0) return
+      let { clientX, clientY } = e
+      while (window.innerWidth > 0 && clientX > window.innerWidth) {
+        clientX -= window.innerWidth
+      }
+      this.#emit('click-view', { x: clientX, y: clientY })
+    })
     this.renderer.setAttribute('exportparts', 'head,foot,filter')
     this.renderer.addEventListener('load', e => this.#onLoad(e.detail))
     this.renderer.addEventListener('relocate', e => this.#onRelocate(e.detail))
@@ -134,14 +142,17 @@ export class View extends HTMLElement {
       let lastActive
       this.mediaOverlay.addEventListener('highlight', e => {
         const resolved = this.resolveNavigation(e.detail.text)
+        if (!resolved || !Number.isInteger(resolved.index) || !resolved.anchor) return
         this.renderer.goTo(resolved)
           .then(() => {
-            const { doc } = this.renderer.getContents()
-              .find(x => x.index = resolved.index)
-            const el = resolved.anchor(doc)
+            const content = this.renderer.getContents()
+              .find(x => x.index === resolved.index)
+            if (!content?.doc) return
+            const el = resolved.anchor(content.doc)
+            if (!el) return
             el.classList.add(activeClass)
             lastActive = new WeakRef(el)
-          })
+          }).catch(err => console.warn('Could not highlight media overlay text', err))
       })
       this.mediaOverlay.addEventListener('unhighlight', () => {
         lastActive?.deref()?.classList?.remove(activeClass)
@@ -173,17 +184,36 @@ export class View extends HTMLElement {
       ?.find(m => m.type.includes('bodymatter') || m.type.includes('text'))
       ?.href ?? this.book.sections.findIndex(s => s.linear !== 'no'))
   }
-  async init({ lastLocation, showTextStart }) {
+  async init({ lastLocation, showTextStart, expectedText }) {
+    if (lastLocation && expectedText != null) {
+      // A citation must use the same text check and visible selection as
+      // an in-book jump. Never persist the fallback page after a failed match.
+      const resolved = await this.showBookPassage(lastLocation, expectedText)
+      if (resolved) return this.verifiedLocation(this.resolveNavigation(lastLocation)?.index)
+      if (!this.lastLocation) await this.goTo(0)
+      return { resolved: false }
+    }
     const resolved = lastLocation ? this.resolveNavigation(lastLocation) : null
     if (resolved) {
       await this.renderer.goTo(resolved)
       this.history.pushState(lastLocation)
+      return this.verifiedLocation()
     }
     else if (showTextStart) await this.goToTextStart()
     else {
       this.history.pushState(0)
       await this.next()
     }
+    return { resolved: false }
+  }
+  async verifiedLocation(expectedIndex) {
+    // The iframe can already be displaying the target while relocate still
+    // describes the previous chapter. Never save that stale location.
+    for (let frame = 0; frame < 8 && expectedIndex != null && this.#index !== expectedIndex; frame++)
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    if (expectedIndex != null && this.#index !== expectedIndex) return { resolved: false }
+    const { cfi, fraction } = this.lastLocation ?? {}
+    return { resolved: !!cfi && Number.isFinite(fraction), cfi, fraction }
   }
   #emit(name, detail, cancelable) {
     return this.dispatchEvent(new CustomEvent(name, { detail, cancelable }))
@@ -376,14 +406,7 @@ export class View extends HTMLElement {
       if (this.#parallel?.stacked) clientY *= this.clientHeight / this.renderer.clientHeight
       this.#emit('click-view', { x: clientX, y: clientY })
     })
-    this.renderer.addEventListener('click', e => {
-      if (typeof e.button === 'number' && e.button !== 0) return
-      const { clientX, clientY } = e
-      while (clientX > window.innerWidth) {
-        clientX -= window.innerWidth
-      }
-      this.#emit('click-view', { x: clientX, y: clientY })
-    })
+
   }
   async addAnnotation(annotation, remove) {
     const { value } = annotation
@@ -402,14 +425,16 @@ export class View extends HTMLElement {
       }
       return
     }
+    const key = annotation.id == null
+      ? value : `${value}\u0000${annotation.type ?? ''}\u0000${annotation.id}`
     const { index, anchor } = await this.resolveNavigation(value)
     const obj = this.#getOverlayer(index)
     if (obj) {
       const { overlayer, doc } = obj
-      overlayer.remove(value)
+      overlayer.remove(key)
       if (!remove) {
         const range = doc ? anchor(doc) : anchor
-        const draw = (func, opts) => overlayer.add(value, range, func, opts)
+        const draw = (func, opts) => overlayer.add(key, range, func, opts)
         this.#emit('draw-annotation', { draw, annotation, doc, range })
       }
     }
@@ -497,11 +522,17 @@ export class View extends HTMLElement {
     if (!target?.anchor || request !== this.#passageRequest) return false
     const content = this.renderer.getContents().find(x => x.index === target.index)
     if (!content?.doc) return false
-    const range = target.anchor(content.doc)
+    let range
+    try {
+      range = target.anchor(content.doc)
+    } catch {
+      // Malformed or obsolete CFI offsets must not abort the reader startup.
+      return false
+    }
     if (!range || range.collapsed) return false
     // The local index skips hidden elements between the two CFI endpoints.
     const fragment = range.cloneContents()
-    for (const el of fragment.querySelectorAll('[data-translation-mark="sentence"]')) el.remove()
+    for (const el of fragment.querySelectorAll('[data-anx-bilingual]')) el.remove()
     for (const el of fragment.querySelectorAll('script, style, template, noscript, nav, [hidden], [style]'))
       if (el.matches('script, style, template, noscript, nav, [hidden]')
         || el.style?.display === 'none' || el.style?.visibility === 'hidden') el.remove()

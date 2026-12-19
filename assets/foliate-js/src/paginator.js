@@ -60,7 +60,8 @@ const getVisibleRange = (doc, start, end, mapRect) => {
     // ignore all scripts, styles, and their children
     if (name === 'script' || name === 'style') return FILTER_REJECT
     if (node.nodeType === 1) {
-      if (node.getAttribute('data-translation-mark') === 'sentence') return FILTER_REJECT
+      if (doc.defaultView.getComputedStyle(node).display === 'none') return FILTER_REJECT
+      if (node.hasAttribute('data-anx-translation-position')) return FILTER_REJECT
       const { left, right } = mapRect(node.getBoundingClientRect())
       // no need to check child nodes if it's completely out of view
       if (right < start || left > end) return FILTER_REJECT
@@ -71,6 +72,7 @@ const getVisibleRange = (doc, start, end, mapRect) => {
       // because they can exceed the whole viewport in both directions
       // especially in scrolled mode
     } else {
+      if (doc.defaultView.getComputedStyle(node.parentElement).display === 'none') return FILTER_REJECT
       // ignore empty text nodes
       if (!node.nodeValue?.trim()) return FILTER_REJECT
       // create range to get rect
@@ -87,6 +89,19 @@ const getVisibleRange = (doc, start, end, mapRect) => {
   const nodes = []
   for (let node = walker.nextNode(); node; node = walker.nextNode())
     nodes.push(node)
+
+  // A page can contain only translated text. Keep its owning source paragraph
+  // as the progress anchor so hiding translations later restores the same
+  // passage instead of falling back to the start of the chapter.
+  if (!nodes.length) {
+    const translated = Array.from(doc.querySelectorAll('[data-anx-translation-position]'))
+      .find(node => {
+        const { left, right } = mapRect(node.getBoundingClientRect())
+        return right >= start && left <= end
+      })
+    const owner = translated?.parentElement
+    if (owner) nodes.push(owner)
+  }
 
   // we're only interested in the first and last visible nodes
   const from = nodes[0] ?? doc.body
@@ -467,6 +482,7 @@ export class Paginator extends HTMLElement {
   #loadingPrev = false
   #pendingRelocate = null
   #isSnapping = false
+  #destroyed = false
   #curl
   constructor() {
     super()
@@ -1379,6 +1395,10 @@ export class Paginator extends HTMLElement {
   }
   async #display(promise) {
     const { index, src, anchor, onLoad, select } = await promise
+    if (this.#destroyed) {
+      if (src) this.sections[index]?.unload?.()
+      return
+    }
     this.#index = index
     if (src) {
       const view = this.#createView()
@@ -1394,6 +1414,7 @@ export class Paginator extends HTMLElement {
       }
       const beforeRender = this.#beforeRender.bind(this)
       await view.load(src, afterLoad, beforeRender)
+      if (this.#destroyed) return
       this.dispatchEvent(new CustomEvent('create-overlayer', {
         detail: {
           doc: view.document, index,
@@ -1533,9 +1554,11 @@ export class Paginator extends HTMLElement {
     return this.#view?.writingMode
   }
   destroy() {
+    if (this.#destroyed) return
+    this.#destroyed = true
     this.#clearCurl()
     this.#observer.unobserve(this)
-    this.#view.destroy()
+    this.#view?.destroy()
     this.#view = null
     this.sections[this.#index]?.unload?.()
     this.#mediaQuery.removeEventListener('change', this.#mediaQueryListener)

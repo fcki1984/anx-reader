@@ -696,6 +696,7 @@ class DeviceStateSnapshot {
     required this.themes,
     required this.ownReadingTime,
     this.externalReadingTime = const {},
+    this.readingTimeCleared = const {},
   });
 
   final int schemaVersion;
@@ -718,6 +719,10 @@ class DeviceStateSnapshot {
   /// KOReader bridge), keyed by `bookKey|date`.
   final Map<String, int> externalReadingTime;
 
+  /// Per original writer and book/day, the cumulative seconds observed when
+  /// clearing a row. Concurrent deletes of the same prefix count only once.
+  final Map<String, Map<String, int>> readingTimeCleared;
+
   /// Computes a deterministic SHA-256 hash of the semantic payload (excluding
   /// volatile `generatedAtIso`) so unchanged states are never re-uploaded.
   String computeSemanticHash() {
@@ -732,6 +737,8 @@ class DeviceStateSnapshot {
       'themes': _sortedMapJson(themes, (v) => v.toJson()),
       'ownReadingTime': _sortedIntMap(ownReadingTime),
       'externalReadingTime': _sortedIntMap(externalReadingTime),
+      if (readingTimeCleared.isNotEmpty)
+        'readingTimeCleared': _sortedMapJson(readingTimeCleared, _sortedIntMap),
     };
     return sha256.convert(utf8.encode(jsonEncode(canonical))).toString();
   }
@@ -750,6 +757,9 @@ class DeviceStateSnapshot {
         'themes': _sortedMapJson(themes, (v) => v.toJson()),
         'ownReadingTime': _sortedIntMap(ownReadingTime),
         'externalReadingTime': _sortedIntMap(externalReadingTime),
+        if (readingTimeCleared.isNotEmpty)
+          'readingTimeCleared':
+              _sortedMapJson(readingTimeCleared, _sortedIntMap),
       };
 
   factory DeviceStateSnapshot.fromJson(Map<String, dynamic> json) {
@@ -799,6 +809,7 @@ class DeviceStateSnapshot {
       themes: parseMap(json['themes'], SyncThemeRecord.fromJson),
       ownReadingTime: parseIntMap(json['ownReadingTime']),
       externalReadingTime: parseIntMap(json['externalReadingTime']),
+      readingTimeCleared: parseMap(json['readingTimeCleared'], parseIntMap),
     );
   }
 

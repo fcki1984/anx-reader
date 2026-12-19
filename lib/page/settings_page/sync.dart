@@ -421,7 +421,8 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
 /// The worker only needs these specific files, never another Prefs instance.
 Future<String> createLibraryBackup(Directory job) async {
   final prefs = File(path.join(job.path, _prefsBackupFileName));
-  await prefs.writeAsString(jsonEncode(await Prefs().buildPrefsBackupMap()));
+  await prefs
+      .writeAsString(jsonEncode(await Prefs().buildLibraryBackupPrefsMap()));
   final snapshot = File(await DBHelper.prepareUploadSnapshot());
   try {
     return await compute(_createZipFile, (
@@ -491,7 +492,7 @@ Future<bool> _restorePrefsFromBackup(String extractPath) async {
   try {
     final dynamic decoded = jsonDecode(await backupFile.readAsString());
     if (decoded is Map<String, dynamic>) {
-      await Prefs().applyPrefsBackupMap(decoded);
+      await Prefs().applyLibraryBackupPrefsMap(decoded);
       return true;
     }
     AnxLog.info('importData: prefs backup has unexpected format');

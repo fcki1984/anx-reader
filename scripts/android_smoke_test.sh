@@ -295,6 +295,7 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
     --dart-define="EPUB_PASSAGE_TEST=$(base64 < test/epub_passage_test.html | tr -d '\r\n')" \
     --dart-define="EPUB_OUTLINE_TEST=$(base64 < test/epub_outline_test.html | tr -d '\r\n')" \
     --dart-define="EPUB_FOCUS_TEST=$(base64 < test/epub_focus_test.html | tr -d '\r\n')" \
+    --dart-define="EPUB_ANNOTATION_TEST=$(base64 < test/epub_annotation_translation_test.html | tr -d '\r\n')" \
     --dart-define="EPUB_SENTENCE_TEST=$(base64 < test/epub_sentence_test.html | tr -d '\r\n')" |
     while IFS= read -r line; do
       printf '%s\n' "$line"

@@ -569,8 +569,17 @@ class CalibreDbBridge {
     final snapshotPath = await DBHelper.prepareUploadSnapshot();
     try {
       final counters = await metaStore.loadAllReadingTimeCounters();
-      await _writeProjection(
-          snapshotPath, localAfterMerge, nativeTotals(counters));
+      // Project the net total less the gross external counter. This can
+      // be negative when the user has cleared imported seconds.
+      final native = nativeTotals(counters);
+      for (final writer in (await metaStore.loadReadingTimeCleared()).entries) {
+        for (final cell in writer.value.entries) {
+          final seen = counters[writer.key]?[cell.key] ?? 0;
+          native[cell.key] =
+              (native[cell.key] ?? 0) - cell.value.clamp(0, seen).toInt();
+        }
+      }
+      await _writeProjection(snapshotPath, localAfterMerge, native);
       final bytes = await File(snapshotPath).readAsBytes();
       final uploadedSha = sha256.convert(bytes).toString();
       final rawEtag = pullResult.remoteRawEtag?.trim();

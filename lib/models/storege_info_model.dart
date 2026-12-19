@@ -5,6 +5,7 @@ class StorageInfoModel {
   late int booksSize;
   late int fontSize;
   late int cacheSize;
+  late int clearableCacheSize;
   late int logSize;
   late int coverSize;
 
@@ -13,14 +14,16 @@ class StorageInfoModel {
     required this.booksSize,
     required this.fontSize,
     required this.cacheSize,
+    int? clearableCacheSize,
     required this.logSize,
     required this.coverSize,
-  });
+  }) : clearableCacheSize = clearableCacheSize ?? cacheSize;
 
   String get databaseSizeStr => formatSize(databaseSize);
   String get booksSizeStr => formatSize(booksSize);
   String get fontSizeStr => formatSize(fontSize);
   String get cacheSizeStr => formatSize(cacheSize);
+  String get clearableCacheSizeStr => formatSize(clearableCacheSize);
   String get logSizeStr => formatSize(logSize);
   String get coverSizeStr => formatSize(coverSize);
 

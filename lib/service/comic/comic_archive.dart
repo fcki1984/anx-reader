@@ -76,11 +76,14 @@ List<ZipFileHeader> _index(String path) {
         throw const FormatException('CBZ directory too large');
       }
       final name = entry.filename.replaceAll('\\', '/');
-      final parts = name.split('/').where((part) => part != '.');
+      final rawParts = name.split('/');
+      final parts = rawParts.where((part) => part != '.');
       final mode = (entry.externalFileAttributes >> 16) & 0xf000;
       if (!_extension.hasMatch(name) ||
           name.contains('\x00') ||
-          name.contains(':') ||
+          name.startsWith('/') ||
+          RegExp(r'^[A-Za-z]:').hasMatch(name) ||
+          rawParts.any((part) => part == '..') ||
           parts.any((part) =>
               part.isEmpty ||
               part.startsWith('.') ||

@@ -124,12 +124,19 @@ class AzureTtsProvider extends TtsServiceProvider {
 <speak version='1.0' xml:lang='en-US'>
 <voice xml:lang='en-US' xml:gender='Female' name='$voice'>
 <prosody rate='$rateStr' pitch='$pitchStr'>
-$text
+${_escapeXml(text)}
 </prosody>
 </voice>
 </speak>
 ''';
   }
+
+  String _escapeXml(String text) => text
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&apos;');
 
   @override
   Future<List<TtsVoice>> getVoices() async {

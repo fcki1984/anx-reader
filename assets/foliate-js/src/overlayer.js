@@ -44,7 +44,7 @@ export class Overlayer {
         // A source highlight can cross several interleaved translations.
         return (splitRanges.length ? splitRanges : [range]).flatMap(part => {
             const root = part.commonAncestorContainer
-            const marks = root.querySelectorAll?.('[data-translation-mark="sentence"]') ?? []
+            const marks = root.querySelectorAll?.('[data-anx-bilingual]') ?? []
             if (!marks.length) return [part]
             const pieces = []
             const rest = part.cloneRange()

@@ -1,0 +1,108 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{margin:0} iframe{display:block;border:0;width:720px;height:820px}</style>
+<body>LOADING</body>
+<script type="module">
+const check = (condition, message) => { if (!condition) throw Error(message) }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+async function until(test, message) {
+  for (let i = 0; i < 160; i++) { if (test()) return; await wait(50) }
+  throw Error(message)
+}
+function epub() {
+  const files = {
+    mimetype:'application/epub+zip',
+    'META-INF/container.xml':'<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    'book.opf':'<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>',
+    'a.xhtml':'<html xmlns="http://www.w3.org/1999/xhtml"><body><p>第一段。第二段。</p><p style="break-before:column">第三段。</p><p>原文定位段。</p></body></html>'
+  }
+  const header = (size, magic) => { const d = new DataView(new ArrayBuffer(size)); d.setUint32(0, magic, true); return d }
+  const body = [], directory = []
+  for (const [name, text] of Object.entries(files)) {
+    const bytes = new TextEncoder().encode(text); let crc = -1
+    for (const byte of bytes) { crc ^= byte; for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0) }
+    const local = header(30, 0x04034b50), record = header(46, 0x02014b50)
+    local.setUint16(4, 20, true); local.setUint32(14, ~crc, true); local.setUint32(18, bytes.length, true); local.setUint32(22, bytes.length, true); local.setUint16(26, name.length, true)
+    new Uint8Array(record.buffer).set(new Uint8Array(local.buffer, 4), 6); record.setUint32(42, new Blob(body).size, true)
+    body.push(local, name, bytes); directory.push(record, name)
+  }
+  const end = header(22, 0x06054b50); end.setUint16(8, directory.length / 2, true); end.setUint16(10, directory.length / 2, true)
+  end.setUint32(12, new Blob(directory).size, true); end.setUint32(16, new Blob(body).size, true)
+  return URL.createObjectURL(new Blob([...body, ...directory, end], {type:'application/epub+zip'}))
+}
+try {
+  const readerUrl = new URL('../assets/foliate-js/index.html', location.href)
+  const style = {fontSize:1.2,fontName:'system',fontPath:'',fontWeight:400,letterSpacing:0,spacing:1.6,paragraphSpacing:1,textIndent:0,fontColor:'#111111ff',backgroundColor:'#ffffffff',topMargin:20,bottomMargin:20,sideMargin:10,justify:false,hyphenate:false,pageTurnStyle:'slide',maxColumnCount:1,columnThreshold:720,writingMode:'horizontal-tb',textAlign:'left',backgroundImage:'none',bgimgBlur:0,bgimgOpacity:1,bgimgFit:'cover',allowScript:false,customCSS:'',customCSSEnabled:false,useBookStyles:false,headingFontSize:1,codeHighlightTheme:'off'}
+  const params = {importing:false,url:epub(),initialCfi:'',style,readingRules:{convertChineseMode:'none',bionicReadingMode:false,replaceText:true}}
+  const query = new URLSearchParams(Object.entries(params).map(([k,v])=>[k,JSON.stringify(v)]))
+  const html = await fetch(readerUrl).then(r=>r.text())
+  const frame = document.createElement('iframe'); frame.style.cssText='width:360px;height:240px'; document.body.append(frame)
+  const win = frame.contentWindow; win.document.open(); win.history.replaceState(null,'',readerUrl.href+'?'+query)
+  const translationCalls=[]
+  win.flutter_inappwebview = {callHandler:async name => { translationCalls.push(name); return name === 'translateText' ? '译文很长。'.repeat(2500) : undefined }}
+  win.document.write(html); win.document.close()
+  await until(()=>win.reader?.view?.lastLocation?.cfi,'reader startup')
+  const reader = win.reader, view = reader.view
+  await until(()=>view.renderer.getContents()[0]?.doc?.querySelector('p'),'chapter loaded')
+  const doc = view.renderer.getContents()[0].doc
+  const p = doc.querySelector('p'), text = p.firstChild
+  const selected = doc.createRange(); selected.setStart(text,0); selected.setEnd(text,3)
+  const cfi = view.getCFI(0,selected)
+  const first = {id:55,type:'highlight',value:cfi,color:'#ff0000'}
+  const second = {id:55,type:'bookmark',value:cfi,color:'#00ff00'}
+  win.addAnnotation(first); win.addAnnotation(second)
+  check(reader.annotations.get(0)?.length === 2,'same CFI annotations coexist')
+  check(Array.from(reader.annotationsByValue.values()).filter(a=>a.value===cfi).length === 2,'same CFI lookup retains both annotations')
+  win.addAnnotation({...first,color:'#0000ff'})
+  check(reader.annotations.get(0)?.length === 2 && reader.annotations.get(0).find(a=>a.id===first.id && a.type===first.type).color==='#0000ff','edit one same-position annotation')
+  for (let i=0;i<4;i++) {
+    await view.setTranslationMode(i%2 ? 'off' : 'bilingual')
+    await until(()=>p.querySelector('.translated-text') || i%2===1,'translation settled')
+    win.renderAnnotations(Array.from(reader.annotationsByValue.values()))
+    check(reader.annotations.get(0)?.length === 2,'translation toggle keeps chapter count')
+  }
+  win.removeAnnotation(cfi,55,'highlight')
+  check(reader.annotations.get(0)?.length === 1 && reader.annotations.get(0)[0].id === second.id,'remove highlight preserves same-position bookmark')
+  win.addAnnotation(first)
+  win.removeAnnotation(cfi)
+  check(reader.annotations.get(0)?.length === 1 && reader.annotations.get(0)[0].type==='bookmark','legacy CFI removal removes one item only')
+  win.removeAnnotation(cfi,55,'bookmark')
+  check(reader.annotations.get(0)?.length === 0,'remove remaining bookmark')
+  const locateTranslation = async mode => {
+    const sourceParagraph = doc.querySelectorAll('p')[0]
+    const openingRange=doc.createRange();openingRange.selectNodeContents(sourceParagraph)
+    const originalLocation = view.getCFI(0,openingRange)
+    await view.goTo(originalLocation)
+    await until(()=>view.renderer.getContents()[0]?.doc?.querySelector('p')===sourceParagraph,'source chapter displayed')
+    await view.setTranslationMode(mode)
+    await wait(250)
+    const translated = sourceParagraph.querySelector('.translated-text')
+    await until(()=>translated?.firstChild?.length > 1000,'long translation')
+    const node = translated.firstChild
+    const target = doc.createRange(); target.setStart(node,node.length-40); target.setEnd(node,node.length-10)
+    await view.renderer.scrollToAnchor(target)
+    await wait(120)
+    const cfi = view.lastLocation?.cfi
+    check(cfi,'translation position was not saved: '+mode)
+    const page = view.renderer.page
+    await view.setTranslationMode('off')
+    await view.goTo(cfi)
+    const resolved = view.resolveCFI(cfi).anchor(doc)
+    const owner = resolved.startContainer.nodeType === Node.ELEMENT_NODE
+      ? resolved.startContainer.closest('p') : resolved.startContainer.parentElement?.closest('p')
+    check(owner === sourceParagraph,mode+' progress reopens on its source paragraph')
+    check(page > 1,mode+' test did not reach a later translated page')
+  }
+  await locateTranslation('bilingual')
+  await locateTranslation('translation-only')
+  await view.setTranslationMode('off')
+  const cross = doc.createRange(); cross.setStart(p.firstChild,0); cross.setEnd(doc.querySelectorAll('p')[1].firstChild,3)
+  const crossCFI = view.getCFI(0,cross)
+  win.addAnnotation({id:'cross-paragraph',type:'highlight',value:crossCFI,color:'#ff0000'})
+  await until(()=>view.renderer.getContents()[0].overlayer.element.querySelectorAll('rect').length >= 2,'cross-paragraph highlight')
+  check(await view.showBookPassage(crossCFI,cross.toString()),'cross-paragraph source citation check')
+  document.body.innerText = 'PASS EPUB translation annotations'
+  frame.remove()
+} catch (error) { document.body.innerText = 'FAIL ' + error.stack }
+</script>

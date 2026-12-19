@@ -15,6 +15,165 @@ void _safetyCases(Directory Function() root,
           options: const SyncV2Options(
               enableCalibreBridge: false, computeMissingMd5: false));
 
+  test('209 time deletion after peer adds 30 offline', () async {
+    final a = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
+    final b = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
+    final ma = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
+    final mb = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
+    addTearDown(() async {
+      await a.close();
+      await b.close();
+      await ma.close();
+      await mb.close();
+    });
+    final id = await _insertBookRow(a,
+        title: 'History', filePath: 'file/demo.epub', md5: 'book1');
+    expect((await pass(a, ma)).success, true);
+    await a.insert('tb_reading_time',
+        {'book_id': id, 'date': '2026-12-10', 'reading_time': 100});
+    expect((await pass(a, ma)).success, true);
+    expect((await pass(b, mb)).success, true);
+    expect((await pass(a, ma)).success, true);
+    await b
+        .rawUpdate('UPDATE tb_reading_time SET reading_time=reading_time+30');
+    final edit = await ReadingTimeEdit.delete(a,
+        bookId: id,
+        period: ReadingPeriod(DateTime(2026, 12, 10), ChartMode.week),
+        expectedSeconds: 100);
+    server.failWrites.add('state.json');
+    expect((await pass(a, ma)).success, false);
+    server.failWrites.clear();
+    await ma.close();
+    for (final (db, meta) in [(a, ma), (b, mb), (a, ma), (b, mb)]) {
+      final result = await pass(db, meta);
+      expect(result.success, true, reason: result.errorMessage);
+    }
+    for (final db in [a, b]) {
+      expect((await db.query('tb_reading_time')).single['reading_time'], 30);
+    }
+    await edit.undo(a);
+    await edit.undo(a);
+    for (final (db, meta) in [(a, ma), (b, mb), (a, ma)]) {
+      expect((await pass(db, meta)).success, true);
+      expect((await db.query('tb_reading_time')).single['reading_time'], 130);
+    }
+  });
+
+  test(
+      '209 periods isolate dates and books, stale rows and failed writes stay intact',
+      () async {
+    final db = await _openTempAnxDb(p.join(tempRoot.path, 'period.db'));
+    addTearDown(db.close);
+    final id =
+        await _insertBookRow(db, title: 'A', filePath: 'a.epub', md5: 'A');
+    final other =
+        await _insertBookRow(db, title: 'B', filePath: 'b.epub', md5: 'B');
+    Future<void> read(int book, String date, int seconds) async {
+      await db.insert('tb_reading_time',
+          {'book_id': book, 'date': date, 'reading_time': seconds});
+    }
+
+    Future<int> sum(int book) async => (await db.rawQuery(
+            'SELECT COALESCE(SUM(reading_time),0) AS s FROM tb_reading_time WHERE book_id=?',
+            [book]))
+        .single['s'] as int;
+    final date = DateTime(2026, 1, 1);
+    final week = ReadingPeriod(date, ChartMode.week);
+    expect(week.dates, ['2025-12-29', '2026-01-04']);
+    await read(id, '2025-12-28', 90 * 60);
+    await read(id, '2025-12-29', 5 * 60);
+    await read(id, '2026-01-01 09:00:00', 15 * 60);
+    await read(other, '2026-01-01', 10 * 60);
+    Future<ReadingTimeEdit> remove(ReadingPeriod period, int minutes) =>
+        ReadingTimeEdit.delete(db,
+            bookId: id, period: period, expectedSeconds: minutes * 60);
+    await expectLater(remove(week, 19), throwsStateError);
+    await db.execute(
+        "CREATE TRIGGER reject_delete BEFORE DELETE ON tb_reading_time BEGIN SELECT RAISE(ABORT,'write failure'); END");
+    await expectLater(remove(week, 20), throwsA(isA<DatabaseException>()));
+    expect(await sum(id), 110 * 60);
+    expect(
+        (await SqliteSnapshotCodec.extractRawSnapshot(db)).pendingTimeDeletes,
+        isEmpty);
+    await db.execute('DROP TRIGGER reject_delete');
+    final edit = await remove(week, 20);
+    expect(await sum(id), 90 * 60);
+    expect(await sum(other), 10 * 60);
+    await read(id, '2026-01-01 09:00:00', 3 * 60);
+    await edit.undo(db);
+    expect(await sum(id), 113 * 60);
+    await read(id, '2026-01-31', 60);
+    await read(id, '2026-12-31', 2 * 60);
+    await remove(ReadingPeriod(date, ChartMode.month, day: true), 18);
+    await remove(ReadingPeriod(date, ChartMode.month), 1);
+    await remove(ReadingPeriod(date, ChartMode.year), 2);
+    await remove(ReadingPeriod(date, ChartMode.heatmap), 95);
+    expect(await sum(id), 0);
+    expect(await sum(other), 10 * 60);
+  });
+
+  test(
+      '209 concurrent clears do not double subtract, legacy gross counters remain readable',
+      () async {
+    final a = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
+    final b = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
+    final ma = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
+    final mb = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
+    addTearDown(() async {
+      await a.close();
+      await b.close();
+      await ma.close();
+      await mb.close();
+    });
+    final id = await _insertBookRow(a,
+        title: 'History', filePath: 'a.epub', md5: 'ABC');
+    Future<void> read(Database db, int id, int seconds) async {
+      await db.insert('tb_reading_time',
+          {'book_id': id, 'date': '2026-01-01', 'reading_time': seconds});
+    }
+
+    await read(
+        a, id, 100); // Pre-v2 time belongs to the shared external counter.
+    expect((await pass(a, ma)).success, true);
+    expect((await pass(b, mb)).success, true);
+    final bId = (await b.query('tb_reading_time')).single['book_id'] as int;
+    final period = ReadingPeriod(DateTime(2026), ChartMode.year);
+    await ReadingTimeEdit.delete(a,
+        bookId: id, period: period, expectedSeconds: 100);
+    await ReadingTimeEdit.delete(b,
+        bookId: bId, period: period, expectedSeconds: 100);
+    await read(b, bId, 30);
+    for (final (d, m) in [(a, ma), (b, mb), (a, ma)]) {
+      expect((await pass(d, m)).success, true);
+    }
+    final key = 'anx/sync_v2/devices/${await mb.getOrCreateDeviceId()}';
+    final state = jsonDecode(utf8.decode(server.files['$key/state.json']!))
+        as Map<String, dynamic>;
+    expect(state.remove('readingTimeCleared'), isNotEmpty);
+    final legacy = DeviceStateSnapshot.fromJson(state);
+    expect(legacy.toJson().containsKey('readingTimeCleared'), isFalse);
+    final manifest =
+        jsonDecode(utf8.decode(server.files['$key/manifest.json']!))
+            as Map<String, dynamic>;
+    manifest['stateHash'] = legacy.computeSemanticHash();
+    server.files['$key/state.json'] =
+        Uint8List.fromList(utf8.encode(jsonEncode(state)));
+    server.files['$key/manifest.json'] =
+        Uint8List.fromList(utf8.encode(jsonEncode(manifest)));
+    await ma.close();
+    expect((await pass(a, ma)).success, true);
+    for (final db in [a, b]) {
+      expect((await db.query('tb_reading_time')).single['reading_time'], 30);
+    }
+    await ReadingTimeEdit.delete(a,
+        bookId: id, period: period, expectedSeconds: 30);
+    expect((await pass(a, ma)).success, true);
+    final result = await pass(b, mb);
+    expect(result.success, true);
+    expect(result.readingTimeCellsUpdated, 1);
+    expect(await b.query('tb_reading_time'), isEmpty);
+  });
+
   test('only a pre-v7 library may omit groups, no missing core tables',
       () async {
     final a = await _openTempAnxDb(p.join(tempRoot.path, 'legacy.db'));
@@ -192,94 +351,102 @@ void _safetyCases(Directory Function() root,
 
   for (final enabled in [true, false]) {
     for (final legacy in [false, true]) {
-      test('reading bridge=$enabled legacy=$legacy', () async {
-        final totals = <int>[];
-        for (final name in [
-          'A',
-          'B',
-          'A',
-          'B',
-          'A',
-          'B',
-          'A',
-          'B',
-          'A',
-          'B',
-          'A',
-          'B'
-        ]) {
-          await DBHelper.close();
-          testDocumentsPathOverride = p.join(tempRoot.path, name);
-          Directory(p.join(testDocumentsPathOverride!, 'databases'))
-              .createSync(recursive: true);
-          documentPath = testDocumentsPathOverride!;
-          final db = await DBHelper().initDB();
-          final meta = SyncMetaStore(
-            dbPathOverride: p.join(tempRoot.path, '$name-meta.db'),
-          );
-          final i = totals.length;
-          if (i == 0) {
-            await _insertBookRow(
-              db,
-              title: 'Audit',
-              filePath: 'file/demo.epub',
-              md5: 'book1',
+      for (final clear in [true, false]) {
+        test('reading bridge=$enabled legacy=$legacy clear=$clear', () async {
+          final totals = <int>[];
+          for (final name in [
+            'A',
+            'B',
+            'A',
+            'B',
+            'A',
+            'B',
+            'A',
+            'B',
+            'A',
+            'B',
+            'A',
+            'B'
+          ]) {
+            await DBHelper.close();
+            testDocumentsPathOverride = p.join(tempRoot.path, name);
+            Directory(p.join(testDocumentsPathOverride!, 'databases'))
+                .createSync(recursive: true);
+            documentPath = testDocumentsPathOverride!;
+            final db = await DBHelper().initDB();
+            final meta = SyncMetaStore(
+              dbPathOverride: p.join(tempRoot.path, '$name-meta.db'),
             );
+            final i = totals.length;
+            if (i == 0) {
+              await _insertBookRow(
+                db,
+                title: 'Audit',
+                filePath: 'file/demo.epub',
+                md5: 'book1',
+              );
+            }
+            if (name == 'A' && i == (legacy ? 0 : 2)) {
+              await db.insert('tb_reading_time', {
+                'book_id': 1,
+                'date': '2026-12-10',
+                'reading_time': 100,
+              });
+            }
+            if (i == 7) {
+              await db.rawUpdate(
+                  'UPDATE tb_reading_time SET reading_time=reading_time+30');
+            }
+            if (i == 9 && enabled) {
+              final path = p.join(tempRoot.path, 'external.db');
+              final remote = CalibreDbBridge.remoteDbPath;
+              await File(path).writeAsBytes(server.files[remote]!);
+              final other = await _openTempAnxDb(path);
+              await other.rawUpdate(
+                  'UPDATE tb_reading_time SET reading_time=reading_time+20');
+              await other.close();
+              await server.writeBytesAtomic(
+                  remote, await File(path).readAsBytes());
+              await db.rawUpdate(
+                  'UPDATE tb_reading_time SET reading_time=reading_time+10');
+            }
+            if (i == 6 && clear) {
+              await ReadingTimeEdit.delete(db,
+                  bookId: 1,
+                  period: ReadingPeriod(DateTime(2026, 12), ChartMode.month),
+                  expectedSeconds: 100);
+            }
+            final result = await SyncV2Engine(metaStore: meta).runMetadataSync(
+              client: server,
+              localDb: db,
+              options: SyncV2Options(
+                enableCalibreBridge: enabled,
+                computeMissingMd5: false,
+              ),
+            );
+            expect(result.success, true, reason: result.errorMessage);
+            totals.add(
+              (await db.rawQuery(
+                'select coalesce(sum(reading_time),0) as s from tb_reading_time',
+              ))
+                  .single['s'] as int,
+            );
+            await meta.close();
           }
-          if (name == 'A' && i == (legacy ? 0 : 2)) {
-            await db.insert('tb_reading_time', {
-              'book_id': 1,
-              'date': '2026-12-10',
-              'reading_time': 100,
-            });
-          }
-          if (i == 7) {
-            await db.rawUpdate(
-                'UPDATE tb_reading_time SET reading_time=reading_time+30');
-          }
-          if (i == 9 && enabled) {
-            final path = p.join(tempRoot.path, 'external.db');
-            final remote = CalibreDbBridge.remoteDbPath;
-            await File(path).writeAsBytes(server.files[remote]!);
-            final other = await _openTempAnxDb(path);
-            await other.rawUpdate(
-                'UPDATE tb_reading_time SET reading_time=reading_time+20');
-            await other.close();
-            await server.writeBytesAtomic(
-                remote, await File(path).readAsBytes());
-            await db.rawUpdate(
-                'UPDATE tb_reading_time SET reading_time=reading_time+10');
-          }
-          final result = await SyncV2Engine(metaStore: meta).runMetadataSync(
-            client: server,
-            localDb: db,
-            options: SyncV2Options(
-              enableCalibreBridge: enabled,
-              computeMissingMd5: false,
-            ),
-          );
-          expect(result.success, true, reason: result.errorMessage);
-          totals.add(
-            (await db.rawQuery(
-              'select coalesce(sum(reading_time),0) as s from tb_reading_time',
-            ))
-                .single['s'] as int,
-          );
-          await meta.close();
-        }
-        expect(totals, [
-          legacy ? 100 : 0,
-          legacy ? 100 : 0,
-          100,
-          100,
-          100,
-          100,
-          100,
-          130,
-          130,
-          ...List.filled(3, enabled ? 160 : 130)
-        ]);
-      });
+          expect(totals, [
+            legacy ? 100 : 0,
+            legacy ? 100 : 0,
+            100,
+            100,
+            100,
+            100,
+            clear ? 0 : 100,
+            clear ? 30 : 130,
+            clear ? 30 : 130,
+            ...List.filled(3, (enabled ? 160 : 130) - (clear ? 100 : 0))
+          ]);
+        });
+      }
     }
   }
   for (final edit in ['Hello', 'Rewrite', '']) {
@@ -443,6 +610,24 @@ void _safetyCases(Directory Function() root,
 
   test('complete backup from the worker restores books without device identity',
       () async {
+    final prefs = Prefs();
+    await prefs.prefs.setString('webdavInfo',
+        '{"url":"https://backup.invalid","username":"probe-user","password":"probe-password"}');
+    await prefs.prefs.setString('aiConfig_openai',
+        '{"endpoint":"https://ai.invalid","api_key":"probe-ai-key","auth":{"token":"probe-nested-token"}}');
+    await prefs.prefs.setString(
+        'translateServiceConfig_google', '{"key":"probe-translation-key"}');
+    await prefs.prefs.setString('onlineTtsConfig_example',
+        '{"url":"https://tts.invalid","secret":"probe-tts-secret"}');
+    await prefs.prefs.setString('searchEngines',
+        '[{"name":"local","url":"https://search.invalid","apiKey":"probe-search-key"}]');
+    await prefs.prefs.setString(
+        'ocrProviderConfig', '{"provider":{"authorization":"probe-ocr-auth"}}');
+    await prefs.prefs.setBool('trustUserCertificates', true);
+    await prefs.prefs.setString('localTavily', '{"key":"probe-tavily-token"}');
+    await prefs.prefs.setString('localTrustedCertificate.v1',
+        '{"webdav":{"host":"probe-pinned-fingerprint"}}');
+    await prefs.prefs.setString('readStyle', '{"fontSize":19}');
     Directory(p.join(documentPath, 'databases')).createSync(recursive: true);
     final db = await DBHelper().initDB();
     await _insertBookRow(db,
@@ -457,6 +642,32 @@ void _safetyCases(Directory Function() root,
     final zip = await createLibraryBackup(job);
     final extracted = await tempRoot.createTemp('extract-');
     await extractZipSafely(zipFilePath: zip, destinationPath: extracted.path);
+    final archivePrefs = jsonDecode(
+        File(p.join(extracted.path, 'anx_shared_prefs.json'))
+            .readAsStringSync()) as Map<String, dynamic>;
+    final archiveText = await extracted
+        .list(recursive: true)
+        .where((entry) => entry is File)
+        .cast<File>()
+        .asyncMap((file) async =>
+            utf8.decode(await file.readAsBytes(), allowMalformed: true))
+        .join('\n');
+    for (final secret in [
+      'probe-user',
+      'probe-password',
+      'probe-ai-key',
+      'probe-nested-token',
+      'probe-translation-key',
+      'probe-tts-secret',
+      'probe-search-key',
+      'probe-ocr-auth',
+      'probe-tavily-token',
+      'probe-pinned-fingerprint',
+    ]) {
+      expect(archiveText, isNot(contains(secret)));
+    }
+    expect(archivePrefs, isNot(contains('trustUserCertificates')));
+    expect(archivePrefs, contains('readStyle'));
     expect(File(p.join(extracted.path, 'anx_shared_prefs.json')).existsSync(),
         true);
     expect(

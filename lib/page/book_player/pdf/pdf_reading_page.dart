@@ -98,12 +98,16 @@ class PdfReadingPage extends ConsumerStatefulWidget {
     super.key,
     required this.book,
     this.cfi,
+    this.resumeAtCfi = false,
+    this.targetText,
     required this.initialThemes,
     this.heroTag,
   });
 
   final Book book;
   final String? cfi;
+  final bool resumeAtCfi;
+  final String? targetText;
   final List<ReadTheme> initialThemes;
   final String? heroTag;
 
@@ -180,7 +184,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   // AI chat panel state
   Widget? _aiChat;
-  final GlobalKey<AiChatStreamState> _aiChatKey = GlobalKey<AiChatStreamState>();
+  final GlobalKey<AiChatStreamState> _aiChatKey =
+      GlobalKey<AiChatStreamState>();
   static const double _aiChatMinWidth = 240;
   static const double _aiChatMinHeight = 200;
   late double _aiChatWidth;
@@ -232,7 +237,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       onGoToPage: (page) async {
         if (!_pdfController.isReady) return;
         _progressGuard.onPageChanged(page, explicitUserAction: true);
-        await _pdfController.goToPage(pageNumber: page, duration: Duration.zero);
+        await _pdfController.goToPage(
+            pageNumber: page, duration: Duration.zero);
       },
       onEnsureRectVisible: (page, rect) async {
         if (!_pdfController.isReady) return;
@@ -251,7 +257,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       _capturePersistenceSnapshot,
     );
     if (pendingProgress != null ||
-        PdfPersistenceCoordinator.instance.pendingReadingTimeForBook(_book.id) !=
+        PdfPersistenceCoordinator.instance
+                .pendingReadingTimeForBook(_book.id) !=
             null) {
       // Retry any cross-page pending SQLite writes retained from a previous exit.
       unawaited(PdfPersistenceCoordinator.instance.flushAll());
@@ -281,7 +288,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       final notice = await Sync().takeProgressNoticeForBook(_book);
       if (!mounted || notice == null) return;
       _progressNotice.show(context, notice, (position) {
-        final page = PdfLocator.extractPageNumber(position, maxPage: _totalPages);
+        final page =
+            PdfLocator.extractPageNumber(position, maxPage: _totalPages);
         if (page != null) _goToPageInternal(page);
       });
     } catch (_) {}
@@ -518,11 +526,27 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               null ||
           PdfLocator.decodeRegionAnchor(rawTarget, maxPage: _totalPages) !=
               null) {
-        await _jumpToSelectionLocation(rawTarget, recordHistory: false);
+        final resolved = await _jumpToSelectionLocation(
+          rawTarget,
+          recordHistory: false,
+          promoteReading: widget.resumeAtCfi,
+          passageText: widget.targetText,
+        );
+        if (!mounted) return;
+        if (resolved && widget.resumeAtCfi) {
+          _progressGuard.promoteTarget(explicitlyRequested: true);
+          _scheduleProgressSave();
+        }
+      } else if (widget.resumeAtCfi &&
+          widget.targetText == null &&
+          PdfLocator.extractPageNumber(rawTarget, maxPage: _totalPages) !=
+              null) {
+        _progressGuard.promoteTarget(explicitlyRequested: true);
       }
     }
 
-    if (mounted && _isDocumentReady) unawaited(_maybeShowSyncedProgressNotice());
+    if (mounted && _isDocumentReady)
+      unawaited(_maybeShowSyncedProgressNotice());
     _registerChapterContentBridge();
     if (EnvVar.enableAIFeature && _isDocumentReady) {
       unawaited(BookIndex.instance.warmUp(_book));
@@ -627,9 +651,11 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         break;
       }
     }
-    final resolvedTitle =
-        active?.title.trim().isNotEmpty == true ? active!.title.trim() : 'Page $_currentPage';
-    final resolvedHref = active?.href ?? PdfLocator.encodeDestHref(_currentPage);
+    final resolvedTitle = active?.title.trim().isNotEmpty == true
+        ? active!.title.trim()
+        : 'Page $_currentPage';
+    final resolvedHref =
+        active?.href ?? PdfLocator.encodeDestHref(_currentPage);
 
     if (mounted) {
       setState(() {
@@ -955,12 +981,13 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final grouped = <int, List<SearchResultSubitemModel>>{};
 
     for (final match in matches) {
-      final relStart = (match.start - match.contextStart)
-          .clamp(0, match.contextText.length);
+      final relStart =
+          (match.start - match.contextStart).clamp(0, match.contextText.length);
       final relEnd = (match.end - match.contextStart)
           .clamp(relStart, match.contextText.length);
 
-      final pre = match.contextText.substring(0, relStart).replaceAll('\n', ' ');
+      final pre =
+          match.contextText.substring(0, relStart).replaceAll('\n', ' ');
       final matched =
           match.contextText.substring(relStart, relEnd).replaceAll('\n', ' ');
       final post = match.contextText.substring(relEnd).replaceAll('\n', ' ');
@@ -1073,10 +1100,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final pageText =
         await _annotationManager.loadPageStructuredText(_currentPage);
     if (pageText != null) {
-      final cleaned =
-          pageText.fullText.replaceAll(RegExp(r'\s+'), ' ').trim();
+      final cleaned = pageText.fullText.replaceAll(RegExp(r'\s+'), ' ').trim();
       if (cleaned.isNotEmpty) {
-        snippet = cleaned.length > 80 ? '${cleaned.substring(0, 80)}…' : cleaned;
+        snippet =
+            cleaned.length > 80 ? '${cleaned.substring(0, 80)}…' : cleaned;
       }
     }
 
@@ -1236,7 +1263,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         _viewerKey.currentContext?.findRenderObject() as RenderBox?;
     final innerBox =
         _pdfViewerInnerKey.currentContext?.findRenderObject() as RenderBox?;
-    if (outerBox == null || innerBox == null || !outerBox.attached || !innerBox.attached) {
+    if (outerBox == null ||
+        innerBox == null ||
+        !outerBox.attached ||
+        !innerBox.attached) {
       return outerLocal;
     }
     return innerBox.globalToLocal(outerBox.localToGlobal(outerLocal));
@@ -1247,7 +1277,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         _viewerKey.currentContext?.findRenderObject() as RenderBox?;
     final innerBox =
         _pdfViewerInnerKey.currentContext?.findRenderObject() as RenderBox?;
-    if (outerBox == null || innerBox == null || !outerBox.attached || !innerBox.attached) {
+    if (outerBox == null ||
+        innerBox == null ||
+        !outerBox.attached ||
+        !innerBox.attached) {
       return pdfLocal;
     }
     return outerBox.globalToLocal(innerBox.localToGlobal(pdfLocal));
@@ -1271,10 +1304,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           pageRect.top + region.bottom * pageRect.height,
         );
         final corners = [
-          _pdfViewerToOuterPoint(_pdfController.documentToLocal(docRect.topLeft)),
-          _pdfViewerToOuterPoint(_pdfController.documentToLocal(docRect.topRight)),
-          _pdfViewerToOuterPoint(_pdfController.documentToLocal(docRect.bottomLeft)),
-          _pdfViewerToOuterPoint(_pdfController.documentToLocal(docRect.bottomRight)),
+          _pdfViewerToOuterPoint(
+              _pdfController.documentToLocal(docRect.topLeft)),
+          _pdfViewerToOuterPoint(
+              _pdfController.documentToLocal(docRect.topRight)),
+          _pdfViewerToOuterPoint(
+              _pdfController.documentToLocal(docRect.bottomLeft)),
+          _pdfViewerToOuterPoint(
+              _pdfController.documentToLocal(docRect.bottomRight)),
         ];
         final left = corners.map((c) => c.dx).reduce(math.min);
         final top = corners.map((c) => c.dy).reduce(math.min);
@@ -1453,7 +1490,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         next.useOddEvenCrop != _pdfConfig.useOddEvenCrop ||
         (next.marginCropMode == PdfMarginCropMode.manual &&
             (next.manualCropPercent != _pdfConfig.manualCropPercent ||
-             next.rightCropPercent != _pdfConfig.rightCropPercent));
+                next.rightCropPercent != _pdfConfig.rightCropPercent));
     final layoutChanged = next.viewMode != _pdfConfig.viewMode ||
         next.rotationQuarterTurns != _pdfConfig.rotationQuarterTurns;
     Prefs().savePdfConfigForBook(_book.id, next);
@@ -1534,11 +1571,15 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   Future<void> _openBookSource(BookPassage passage) async {
     _toggleChrome(false);
-    await _jumpToSelectionLocation(
+    final resolved = await _jumpToSelectionLocation(
       passage.locator,
       recordHistory: true,
       passageText: passage.text,
+      promoteReading: true,
     );
+    if (!mounted || !resolved) return;
+    _progressGuard.promoteTarget(explicitlyRequested: true);
+    _scheduleProgressSave();
   }
 
   List<Widget> _buildPdfAiChatTrailing(BuildContext context) {
@@ -1602,21 +1643,23 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         builder: (ctx) => Material(
           borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
           clipBehavior: Clip.antiAlias,
-          child: ReaderPanel(initial: .62, avoidKeyboard: false,
-          child: AiChatStream(
-            bookId: _book.id,
-            bookTitle: _book.title,
-            key: _aiChatKey,
-            readerBook: _book,
-            onOpenPassage: (passage) {
-              Navigator.pop(ctx);
-              _openBookSource(passage);
-            },
-            initialQuoteContext: effectiveQuote,
-            initialImageBytes: effectiveQuote == null ? imageBytes : null,
-            sendImmediate: false,
-            onCaptureCurrentPage: _captureCurrentPagePng,
-          )),
+          child: ReaderPanel(
+              initial: .62,
+              avoidKeyboard: false,
+              child: AiChatStream(
+                bookId: _book.id,
+                bookTitle: _book.title,
+                key: _aiChatKey,
+                readerBook: _book,
+                onOpenPassage: (passage) {
+                  Navigator.pop(ctx);
+                  _openBookSource(passage);
+                },
+                initialQuoteContext: effectiveQuote,
+                initialImageBytes: effectiveQuote == null ? imageBytes : null,
+                sendImmediate: false,
+                onCaptureCurrentPage: _captureCurrentPagePng,
+              )),
         ),
       );
       return;
@@ -1684,7 +1727,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   void _scheduleCrop() {
     final token = ++_cropApplyToken;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || token != _cropApplyToken || !_pdfController.isReady) return;
+      if (!mounted || token != _cropApplyToken || !_pdfController.isReady)
+        return;
       unawaited(_applyMarginCropForPage(_currentPage));
     });
   }
@@ -1692,10 +1736,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   PdfCropTransform _cropTransform() {
     if (_cropEnabled && _pdfConfig.marginCropMode == PdfMarginCropMode.manual) {
       return PdfMarginCropper.computeManualCropTransform(
-        _pdfConfig.manualCropPercent, rightMargin: _pdfConfig.rightCropPercent);
+          _pdfConfig.manualCropPercent,
+          rightMargin: _pdfConfig.rightCropPercent);
     }
     final bounds = _cropEnabled
-        ? _cropCache.boundsForPage(_currentPage, useOddEven: _pdfConfig.useOddEvenCrop)
+        ? _cropCache.boundsForPage(_currentPage,
+            useOddEven: _pdfConfig.useOddEvenCrop)
         : null;
     return PdfMarginCropper.computeAutoCropTransform(
         bounds ?? const Rect.fromLTWH(0, 0, 1, 1));
@@ -1704,12 +1750,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   double _baselineZoomForCurrentPage() {
     if (!_pdfController.isReady) return _homeZoom;
     if (_pdfConfig.viewMode == PdfViewMode.facingPages ||
-        (!_cropEnabled && _pdfConfig.viewMode == PdfViewMode.horizontalScroll)) {
+        (!_cropEnabled &&
+            _pdfConfig.viewMode == PdfViewMode.horizontalScroll)) {
       return _pdfController.minScale;
     }
     final rect = _pdfController.layout.pageLayouts[_currentPage - 1];
     if (rect.width <= 0) return _homeZoom;
-    final width = _pdfController.viewSize.width - 2 * _pdfController.layout.margin;
+    final width =
+        _pdfController.viewSize.width - 2 * _pdfController.layout.margin;
     final zoom = width / rect.width * _cropTransform().zoomFactor;
     return zoom.clamp(_pdfController.minScale, _pdfController.maxScale);
   }
@@ -1749,7 +1797,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final idx = pageNumber - 1;
     // A prior page's odd/even union can widen the safe area but cannot tell us
     // whether an unseen page has marginal text. Always measure that page first.
-    if (_cropEnabled && _pdfConfig.marginCropMode == PdfMarginCropMode.auto &&
+    if (_cropEnabled &&
+        _pdfConfig.marginCropMode == PdfMarginCropMode.auto &&
         _cropCache.boundsForPage(pageNumber, useOddEven: false) == null) {
       try {
         final page = await doc.pages[idx].ensureLoaded();
@@ -1759,7 +1808,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         _cropCache.recordPageBounds(pageNumber, bounds);
       } catch (_) {
         if (!mounted || token != _cropApplyToken) return;
-        _cropCache.recordPageBounds(pageNumber, const Rect.fromLTWH(0, 0, 1, 1));
+        _cropCache.recordPageBounds(
+            pageNumber, const Rect.fromLTWH(0, 0, 1, 1));
       }
     }
     if (!_pdfController.isReady || pageNumber != _currentPage) return;
@@ -1884,7 +1934,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               ),
               toPage: (point) => (_pdfController.localToDocument(
                         _outerToPdfViewerPoint(point),
-                      ) - page.topLeft)
+                      ) -
+                      page.topLeft)
                   .scale(1 / page.width, 1 / page.height),
               onDismiss: dismiss,
               buildMenu: (text, box, screen) => PdfContextMenuOverlay(
@@ -1910,7 +1961,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                   ref.invalidate(bookNotesControllerProvider(_book));
                 },
                 onNoteDeleted: (note) {
-                  if (note.id != null) _annotationManager.removeNoteById(note.id!);
+                  if (note.id != null)
+                    _annotationManager.removeNoteById(note.id!);
                   ref.invalidate(bookNotesControllerProvider(_book));
                 },
                 onAskAi: (quote) => _showAiChat(
@@ -1943,7 +1995,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         if (cached == null) return const [];
         final source = doc.pages[page - 1];
         return PdfReflowFormatter.formatOcrPage(cached.lines,
-            order: _pdfConfig.columnOrder, aspectRatio: source.width / source.height);
+            order: _pdfConfig.columnOrder,
+            aspectRatio: source.width / source.height);
       } catch (_) {
         if (mounted) AnxToast.show(L10n.of(context).pdfOcrError);
         return const [];
@@ -2007,10 +2060,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     if (doc == null || !_pdfController.isReady) return null;
 
     final docCorners = [
-      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.topLeft)),
-      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.topRight)),
-      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.bottomLeft)),
-      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.bottomRight)),
+      _pdfController
+          .localToDocument(_outerToPdfViewerPoint(viewportRect.topLeft)),
+      _pdfController
+          .localToDocument(_outerToPdfViewerPoint(viewportRect.topRight)),
+      _pdfController
+          .localToDocument(_outerToPdfViewerPoint(viewportRect.bottomLeft)),
+      _pdfController
+          .localToDocument(_outerToPdfViewerPoint(viewportRect.bottomRight)),
     ];
     final docRect = Rect.fromLTRB(
       docCorners.map((p) => p.dx).reduce(math.min),
@@ -2038,10 +2095,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final pageRect = pageLayouts[bestIdx];
     if (pageRect.width <= 0 || pageRect.height <= 0) return null;
 
-    final left = ((bestIntersect.left - pageRect.left) / pageRect.width)
-        .clamp(0.0, 1.0);
-    final top = ((bestIntersect.top - pageRect.top) / pageRect.height)
-        .clamp(0.0, 1.0);
+    final left =
+        ((bestIntersect.left - pageRect.left) / pageRect.width).clamp(0.0, 1.0);
+    final top =
+        ((bestIntersect.top - pageRect.top) / pageRect.height).clamp(0.0, 1.0);
     final right = ((bestIntersect.right - pageRect.left) / pageRect.width)
         .clamp(0.0, 1.0);
     final bottom = ((bestIntersect.bottom - pageRect.top) / pageRect.height)
@@ -2120,10 +2177,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     if (doc == null || !_pdfController.isReady) return '';
 
     final docCorners = [
-      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.topLeft)),
-      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.topRight)),
-      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.bottomLeft)),
-      _pdfController.localToDocument(_outerToPdfViewerPoint(viewportRect.bottomRight)),
+      _pdfController
+          .localToDocument(_outerToPdfViewerPoint(viewportRect.topLeft)),
+      _pdfController
+          .localToDocument(_outerToPdfViewerPoint(viewportRect.topRight)),
+      _pdfController
+          .localToDocument(_outerToPdfViewerPoint(viewportRect.bottomLeft)),
+      _pdfController
+          .localToDocument(_outerToPdfViewerPoint(viewportRect.bottomRight)),
     ];
     final docRect = Rect.fromLTRB(
       docCorners.map((p) => p.dx).reduce(math.min),
@@ -2206,18 +2267,19 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   // ==================== ActiveReaderBridge Implementation ====================
 
-  Future<void> _jumpToSelectionLocation(
+  Future<bool> _jumpToSelectionLocation(
     String location, {
     required bool recordHistory,
+    bool promoteReading = false,
     String? passageText,
   }) async {
-    if (!_pdfController.isReady || _totalPages <= 0) return;
+    if (!_pdfController.isReady || _totalPages <= 0) return false;
 
     final resolution = await _annotationManager.resolveLocationForJump(
       location,
       expectedContent: passageText,
     );
-    if (!mounted || !_pdfController.isReady) return;
+    if (!mounted || !_pdfController.isReady) return false;
 
     if (resolution.isResolved && resolution.pageNumber != null) {
       if (recordHistory && (resolution.pageNumber! - _currentPage).abs() > 1) {
@@ -2225,7 +2287,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       }
       _progressGuard.onPageChanged(
         resolution.pageNumber!,
-        explicitUserAction: recordHistory,
+        explicitUserAction: recordHistory || promoteReading,
       );
       await _pdfController.goToRectInsidePage(
         pageNumber: resolution.pageNumber!,
@@ -2235,9 +2297,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       if (mounted && passageText != null) {
         _annotationManager.showPassage(resolution);
       }
-      return;
+      return true;
     }
 
+    if (passageText != null) {
+      // A stale citation must not move an ordinary (already writable) reader.
+      AnxToast.show(L10n.of(context).bookPassageUnavailable);
+      return false;
+    }
     // Fallback: jump to start page if known, and clearly notify the user that
     // exact annotation grounding failed (while preserving the note record).
     final fallbackPage = resolution.pageNumber ??
@@ -2252,7 +2319,6 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     if (mounted) {
       final l10n = L10n.of(context);
       final message = switch (resolution.status) {
-        _ when passageText != null => l10n.bookPassageUnavailable,
         PdfAnnotationResolveStatus.ambiguous => l10n.pdfAnnotationAmbiguous,
         PdfAnnotationResolveStatus.unsupportedCrossPage =>
           l10n.pdfAnnotationCrossPageUnsupported,
@@ -2261,6 +2327,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       };
       AnxToast.show(message);
     }
+    return false;
   }
 
   @override
@@ -2285,7 +2352,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }
 
   @override
-  void removeAnnotation(String location) {
+  void removeAnnotation(String location, {Object? id, String? type}) {
     _annotationManager.removeNoteByCfi(location);
   }
 
@@ -2467,7 +2534,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                 initialFontSize: _pdfConfig.reflowFontSize,
                 loadPageParagraphs: _loadReflowParagraphs,
                 columnOrder: _pdfConfig.columnOrder,
-                onOrderChanged: (order) => _updatePdfConfig(_pdfConfig.copyWith(columnOrder: order)),
+                onOrderChanged: (order) =>
+                    _updatePdfConfig(_pdfConfig.copyWith(columnOrder: order)),
                 onRecognize: (page) => _openOcr(pageNumber: page),
                 onFontSizeChanged: (nextSize) {
                   _updatePdfConfig(
@@ -2554,7 +2622,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                       _showAiChat(
                         quoteContext: quote.copyWith(
                           imageBytes: regionPng,
-                          pageNumber: region?.pageNumber ?? quote.pageNumber ?? _currentPage,
+                          pageNumber: region?.pageNumber ??
+                              quote.pageNumber ??
+                              _currentPage,
                         ),
                       );
                     },
@@ -2665,8 +2735,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                         if (_activePanel != _PdfBottomPanelType.none)
                           ConstrainedBox(
                             constraints: BoxConstraints(
-                              maxHeight:
-                                  MediaQuery.of(ctx).size.height * 0.52,
+                              maxHeight: MediaQuery.of(ctx).size.height * 0.52,
                             ),
                             child: _buildActivePanel(),
                           ),
@@ -2742,8 +2811,30 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               onGoToPage: (page) => _goToPageInternal(page),
               onGoToHref: _goToHref,
               onGoToSearchMatch: (idx) async {
+                if (idx < 0 || idx >= _searchSession.matches.length)
+                  return false;
                 _pushHistory(_currentPage);
-                await _searchSession.goToMatchOfIndex(idx);
+                final selected = await _searchSession.goToMatchOfIndex(idx);
+                if (selected < 0) return false;
+                final targetPage = _searchSession.matches[selected].pageNumber;
+                if (_pdfController.pageNumber != targetPage) return false;
+                _progressGuard.onPageChanged(
+                  targetPage,
+                  explicitUserAction: true,
+                );
+                _progressGuard.promoteTarget(explicitlyRequested: true);
+                _scheduleProgressSave();
+                return true;
+              },
+              onResumeAtSearchMatch: (page) async {
+                if (_pdfController.pageNumber != page) return false;
+                _progressGuard.onPageChanged(
+                  page,
+                  explicitUserAction: true,
+                );
+                _progressGuard.promoteTarget(explicitlyRequested: true);
+                _scheduleProgressSave();
+                return true;
               },
               onStartSearch: _startSearch,
               onCancelSearch: _cancelSearch,
@@ -2847,7 +2938,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       case _PdfBottomPanelType.style:
         return PdfStylePanel(
           config: _pdfConfig,
-          currentZoom: _pdfController.isReady ? _pdfController.currentZoom : 1.0,
+          currentZoom:
+              _pdfController.isReady ? _pdfController.currentZoom : 1.0,
           isDocumentReady: _isDocumentReady,
           hasCustomBookConfig: Prefs().hasCustomPdfConfigForBook(_book.id),
           onConfigChanged: _updatePdfConfig,

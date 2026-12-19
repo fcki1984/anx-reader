@@ -25,11 +25,13 @@ function epub() {
   const files = {
     mimetype: 'application/epub+zip',
     'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
-    'book.opf': '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/><itemref idref="c"/></spine></package>',
+    'book.opf': '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/><item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref id="chapter2" idref="b"/><itemref idref="c"/><itemref idref="notes"/></spine></package>',
     'c.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml" lang="zh-CN"><body>
       <section><h2>标题</h2><p>开头<strong>加粗文字</strong>${'这段话需要排在不止一页，用来检查拖动手柄时的选区边界。'.repeat(160)}</p></section>
       </body></html>`,
-    'a.xhtml': section('One'), 'b.xhtml': section('Two'),
+    'a.xhtml': section('One'), 'b.xhtml': section('Two').replace('</body>', `<p><a role="doc-noteref" href="notes.xhtml#n">[1]</a></p>
+      <p id="quote'part">O'Brien, don't miss this. 他说“这里”。</p></body>`),
+    'notes.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><aside role="doc-footnote" id="n">Note content.</aside></body></html>',
   }
   const header = (size, magic) => {
     const data = new DataView(new ArrayBuffer(size))
@@ -67,7 +69,9 @@ const readerUrl = new URL('../assets/foliate-js/index.html', location.href)
 const url = epub()
 const labels = { paragraph:'逐段', sentence:'逐句', close:'退出聚焦阅读' }
 const ink = '#23372fff', darkInk = '#dde7dfff'
-async function exercise(dark) {
+const specialCSS = '/* literal ` slash \\\\ template \${name}\n */\n'
+  + 'p { color: rgb(1, 2, 3) !important; }'
+async function exercise(dark, reopen = false) {
   const style = {
     fontSize:1.4, fontName:'system', fontPath:'', fontWeight:400, letterSpacing:0,
     spacing:1.8, paragraphSpacing:1, textIndent:0, fontColor:dark ? darkInk : ink,
@@ -75,7 +79,7 @@ async function exercise(dark) {
     sideMargin:6, justify:true, hyphenate:false, pageTurnStyle:dark ? 'scroll' : 'slide',
     maxColumnCount:0, columnThreshold:720, writingMode:'horizontal-tb', textAlign:'justify',
     backgroundImage:'none', bgimgBlur:0, bgimgOpacity:1, bgimgFit:'cover',
-    allowScript:false, customCSS:'', customCSSEnabled:false, useBookStyles:dark,
+    allowScript:false, customCSS:reopen ? specialCSS : '', customCSSEnabled:reopen, useBookStyles:dark,
     headingFontSize:1, codeHighlightTheme:'off',
   }
   // The standalone browser fixture can use a real imported font. The WebView
@@ -97,7 +101,9 @@ async function exercise(dark) {
   frame.title = 'Reader'
   document.body.append(frame)
   const win = frame.contentWindow
-  let closed = 0, replacements = 0
+  let closed = 0, replacements = 0, footnoteClosed = 0, matches = 0
+  const searchExcerpts = []
+  let firstMatch
   win.document.open()
   win.history.replaceState(null, '', readerUrl.href + '?' + query)
   win.flutter_inappwebview = { callHandler:async (name, data) => {
@@ -107,6 +113,12 @@ async function exercise(dark) {
       replacements++
       return [[i, 'Follow the stream to the village.', [[11,16,11,17]]]]
     }
+    if (name === 'onFootnoteClose') footnoteClosed++
+    if (name === 'onSearch' && data.subitems) {
+      firstMatch ??= data.subitems[0]
+      matches += data.subitems.length
+      searchExcerpts.push(...data.subitems.map(item => item.excerpt.match))
+    }
     if (name === 'onReadingFocusClosed') closed++
     if (name === 'translateParallel') return data.map(t => '译 ' + t)
   }}
@@ -115,6 +127,12 @@ async function exercise(dark) {
   await until(() => win.reader?.view?.lastLocation?.cfi, 'EPUB startup')
   const view = win.reader.view
   await until(() => view.renderer.getContents()[0]?.doc?.body?.textContent?.includes('Chapter One.'), 'chapter loaded')
+  if (reopen) {
+    await until(() => win.getComputedStyle(view.renderer.getContents()[0].doc.querySelector('p')).color === 'rgb(1, 2, 3)',
+      'custom CSS missing after reopen')
+    frame.remove()
+    return
+  }
   // The scroll renderer can report a location while the asynchronous
   // replacement callback is still running. Check both the call and its result.
   await until(() => replacements > 0, 'replacement bridge not called, dark=' + dark)
@@ -205,6 +223,79 @@ async function exercise(dark) {
   await win.goToHref('b.xhtml')
   await until(() => view.renderer.getContents()[0]?.index === 1, 'chapter navigation')
   await pause(180)
+  await until(() => view.lastLocation?.cfi?.includes('[chapter2]'), 'chapter ID')
+  let chapter = view.renderer.getContents()[0].doc
+  if (!dark) {
+    win.changeStyle({ customCSS: specialCSS, customCSSEnabled: true })
+    await until(() => win.getComputedStyle(chapter.querySelector('p')).color === 'rgb(1, 2, 3)',
+      'custom CSS with special characters was not applied')
+    check(Array.from(chapter.head.querySelectorAll('style')).some(node => node.textContent.includes(specialCSS)),
+      'custom CSS source changed before stylesheet insertion')
+    win.changeStyle({ customCSS: '', customCSSEnabled: false })
+    await until(() => win.getComputedStyle(chapter.querySelector('p')).color !== 'rgb(1, 2, 3)',
+      'custom CSS still active after disabling')
+  }
+  const mark = chapter.createRange()
+  const source = chapter.querySelector('p').firstChild
+  mark.setStart(source, 0)
+  mark.setEnd(source, 7)
+  const value = view.getCFI(1, mark)
+  win.addAnnotation({id: 54, type:'highlight', value, color:'#ffcc44'})
+  check(win.reader.annotations.get(1)?.[0]?.value === value, 'highlight with spine ID')
+  await until(() => view.renderer.getContents()[0].overlayer.element.querySelector('rect'), 'initial highlight ' + value)
+  const bookmarkRange = chapter.createRange()
+  const bookmarkText = chapter.querySelector('[id="quote\'part"]').firstChild
+  bookmarkRange.setStart(bookmarkText, 0)
+  bookmarkRange.setEnd(bookmarkText, 7)
+  const bookmarkCfi = view.getCFI(1, bookmarkRange)
+  check(bookmarkCfi.includes("quote'part"), 'fixture bookmark CFI lacks quote')
+  const bookmark = { id: 55, type: 'bookmark', value: bookmarkCfi, color: '#000000', note: 'None' }
+  win.addAnnotation(bookmark)
+  check(win.reader.annotations.get(1)?.some(item => item.id === 55 && item.value === bookmarkCfi),
+    'bookmark CFI changed')
+  await win.goToHref('a.xhtml')
+  await win.goToCfi(bookmarkCfi)
+  await until(() => view.renderer.getContents()[0]?.index === 1, 'bookmark with quote did not navigate')
+  chapter = view.renderer.getContents()[0].doc
+  const dialog = win.document.getElementById('footnote-dialog')
+  for (let i = 0; i < 2; i++) {
+    chapter.querySelector('a').click()
+    await until(() => win.isFootNoteOpen() &&
+      dialog.querySelector('foliate-view')?.renderer?.getContents()[0]?.doc?.body?.textContent?.includes('Note content.'), 'footnote preview')
+    if (i) dialog.click()
+    else win.closeFootNote()
+    check(!win.isFootNoteOpen() && footnoteClosed === i + 1 && view.renderer.getContents()[0].doc === chapter, 'footnote moved main reader')
+  }
+  for (const word of ["don't", "O'Brien", "“这里”"]) {
+    firstMatch = null
+    matches = 0
+    await win.search(word)
+    check(matches > 0, 'quoted search ' + word)
+    const result = await win.goToCfiVerified(firstMatch.cfi, firstMatch.excerpt.match)
+    check(result?.resolved && result.cfi.includes('[chapter2]') &&
+      Number.isFinite(result.fraction), 'search resume not verified ' + word)
+    await win.goToHref('a.xhtml')
+    await until(() => view.renderer.getContents()[0]?.index === 0, 'return to prior chapter')
+    check(!await win.goToCfiVerified(firstMatch.cfi, 'stale'), 'stale search accepted')
+    await until(() => view.renderer.getContents()[0]?.index === 0, 'stale citation moved the reader')
+    win.clearSearch()
+  }
+  searchExcerpts.length = 0
+  await Promise.all([win.search('这段话'), win.search("don't")])
+  check(searchExcerpts.length > 0 && searchExcerpts.every(text => text.includes("don't")),
+    'rapid search delivered stale results ' + JSON.stringify(searchExcerpts))
+  win.clearSearch()
+  await win.goToHref('a.xhtml')
+  await win.goToHref('b.xhtml')
+  await until(() => view.renderer.getContents()[0]?.index === 1 && view.renderer.getContents()[0]?.overlayer, 'revisit chapter')
+  await until(() => view.renderer.getContents()[0].overlayer.element.querySelector('rect'), 'restore highlight')
+  win.removeAnnotation(value)
+  check(!win.reader.annotations.get(1).some(item => item.id === 54) &&
+    win.reader.annotations.get(1).some(item => item.id === 55), 'remove highlight with spine ID')
+  let taps = 0
+  view.addEventListener('click-view', () => taps++)
+  view.renderer.dispatchEvent(new win.MouseEvent('click', { clientX: win.innerWidth + 4 }))
+  check(taps === 1, 'repeated renderer click ' + taps)
   check(win.setReadingFocus(true, labels), 'cannot refocus after navigation')
   visible('Chapter Two.')
   frame.style.cssText = 'width:780px;height:340px'
@@ -230,6 +321,7 @@ async function exercise(dark) {
 try {
   await exercise(false)
   await exercise(true)
+  await exercise(false, true)
   document.body.innerText = 'PASS EPUB focus visibility and exit'
 } catch (error) {
   document.body.innerText = 'FAIL ' + error.message + '\n' + error.stack

@@ -28,6 +28,7 @@ class RawSqliteSnapshot {
     required this.bookTags,
     required this.themes,
     required this.readingTotals,
+    this.pendingTimeDeletes = const {},
   });
 
   final Map<String, RawBookRow> books;
@@ -39,6 +40,9 @@ class RawSqliteSnapshot {
 
   /// Summed seconds per `'bookKey|date'`.
   final Map<String, int> readingTotals;
+
+  // Local outbox only. Never accept operations from a mirror or backup.
+  final Map<String, String> pendingTimeDeletes;
 
   Map<String, dynamic> toJson() => {
         'books': {for (final e in books.entries) e.key: e.value.toJson()},
@@ -604,7 +608,20 @@ class SqliteSnapshotCodec {
     }
 
     // 6. Reading Time (summed per bookKey|date)
-    final rtRows = await _safeQuery(db, 'tb_reading_time');
+    final pending = <String, String>{};
+    // The deletion and the remaining time belong to one point in time.
+    // A concurrent swipe must be visible to both queries or to neither.
+    final rtRows = await db.transaction((txn) async {
+      if (await _hasTimeDeletes(txn)) {
+        for (final row in await txn.query('anx_pending_time_delete')) {
+          final key = bookIdToKey[row['book_id']];
+          if (key == null) continue;
+          pending[row['token'] as String] =
+              SyncKeyBuilder.readingTimeKey(key, row['date'] as String);
+        }
+      }
+      return _safeQuery(txn, 'tb_reading_time');
+    });
     final readingTotals = <String, int>{};
     for (final row in rtRows) {
       final bookId = (row['book_id'] as num?)?.toInt();
@@ -618,6 +635,7 @@ class SqliteSnapshotCodec {
     }
 
     return RawSqliteSnapshot(
+      pendingTimeDeletes: pending,
       books: books,
       notes: notes,
       groups: groups,
@@ -1022,6 +1040,22 @@ class SqliteSnapshotCodec {
     // into `ownReadingTime[deviceId]` and sum accurately across devices.
     final storedCounters = await metaStore.loadAllReadingTimeCounters();
     final appliedTotals = await metaStore.loadAppliedReadingTotals();
+    final cleared = await metaStore.loadReadingTimeCleared();
+    if (!restored && raw.pendingTimeDeletes.isNotEmpty) {
+      final handled = await metaStore.handledTimeDeletes();
+      // Project local intent against the last applied counters BEFORE fetching
+      // new remote snapshots. Any seconds now in SQLite were read after deletion.
+      for (final op in raw.pendingTimeDeletes.entries) {
+        if (handled.contains(op.key)) continue;
+        appliedTotals[op.value] = 0;
+        for (final writer in storedCounters.entries) {
+          final seen = writer.value[op.value] ?? 0;
+          if (seen <= 0) continue;
+          final marks = cleared.putIfAbsent(writer.key, () => {});
+          if (seen > (marks[op.value] ?? 0)) marks[op.value] = seen;
+        }
+      }
+    }
     final ownReading = Map<String, int>.from(
       storedCounters[deviceId] ?? const <String, int>{},
     );
@@ -1063,6 +1097,7 @@ class SqliteSnapshotCodec {
       themes: themes,
       ownReadingTime: ownReading,
       externalReadingTime: extReading,
+      readingTimeCleared: cleared,
     );
   }
 
@@ -1438,6 +1473,16 @@ class SqliteSnapshotCodec {
         }
 
         // ---- 6. Reading Time ----
+        // Never overwrite a deletion committed while we fetched other devices.
+        if (await _hasTimeDeletes(txn)) {
+          final localIds = bookKeyToLocalId.values.toSet();
+          for (final row in await txn.query('anx_pending_time_delete')) {
+            if (localIds.contains(row['book_id']) &&
+                !before.pendingTimeDeletes.containsKey(row['token'])) {
+              throw StateError('Reading time cleared during sync');
+            }
+          }
+        }
         for (final entry in outcome.mergedReadingTotals.entries) {
           final parsed = SyncKeyBuilder.parseReadingTimeKey(entry.key);
           if (parsed == null) continue;
@@ -1451,20 +1496,26 @@ class SqliteSnapshotCodec {
             where: 'book_id = ? AND date = ?',
             whereArgs: [localBookId, date],
           );
-          if (existing.isEmpty) {
+          final currentSum = existing.fold<int>(
+            0,
+            (acc, r) => acc + ((r['reading_time'] as num?)?.toInt() ?? 0),
+          );
+          if (currentSum != (before.readingTotals[entry.key] ?? 0)) {
+            throw StateError('Reading time changed during sync');
+          }
+          if (targetSeconds == 0) {
+            if (existing.isNotEmpty) {
+              await txn.delete('tb_reading_time',
+                  where: 'book_id = ? AND date = ?',
+                  whereArgs: [localBookId, date]);
+            }
+          } else if (existing.isEmpty) {
             await txn.insert('tb_reading_time', {
               'book_id': localBookId,
               'date': date,
               'reading_time': targetSeconds,
             });
           } else {
-            final currentSum = existing.fold<int>(
-              0,
-              (acc, r) => acc + ((r['reading_time'] as num?)?.toInt() ?? 0),
-            );
-            if (currentSum != (before.readingTotals[entry.key] ?? 0)) {
-              throw StateError('Reading time changed during sync');
-            }
             if (currentSum != targetSeconds) {
               final firstId = (existing.first['id'] as num?)?.toInt();
               if (existing.length > 1) {
@@ -1491,6 +1542,12 @@ class SqliteSnapshotCodec {
         .removeWhere((n) => liveProgress.containsKey(n.bookKey));
     return liveProgress.keys.toSet();
   }
+
+  static Future<bool> _hasTimeDeletes(DatabaseExecutor db) async =>
+      (await db.query('sqlite_master',
+              columns: ['name'],
+              where: "type='table' AND name='anx_pending_time_delete'"))
+          .isNotEmpty;
 
   static Future<List<Map<String, Object?>>> _safeQuery(
     DatabaseExecutor db,
