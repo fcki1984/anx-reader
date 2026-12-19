@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/service/database_sync_manager.dart';
@@ -7,6 +6,8 @@ import 'package:anx_reader/service/convert_to_epub/create_epub.dart';
 import 'package:anx_reader/service/convert_to_epub/section.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sqlite3/sqlite3.dart' as native;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -49,44 +50,60 @@ void main() {
   });
 
   test('Windows occupied library file survives failed rename', () async {
+    sqfliteFfiInit();
     final root = await Directory.systemTemp.createTemp('reader-handle-');
-    final live = File('${root.path}/db.db')..writeAsStringSync('live');
-    final incoming = File('${root.path}/source.db')..writeAsStringSync('new');
-    final child = await Process.start('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      r'''$file=[IO.File]::Open($env:ANX_LOCK_FILE,'Open','Read','Read')
-      [Console]::WriteLine('ready')
-      [Console]::ReadLine() | Out-Null
-      $file.Close()'''
-    ], environment: {
-      'ANX_LOCK_FILE': live.path
-    });
-    try {
-      expect(
-          await child.stdout
-              .transform(utf8.decoder)
-              .transform(const LineSplitter())
-              .first
-              .timeout(const Duration(seconds: 30)),
-          'ready');
-      final result = await DatabaseSyncManager.replaceDatabaseSafely(
-          sourceDbPath: incoming.path,
-          localDbPath: live.path,
-          closeDatabase: () async {},
-          openDatabaseFn: () async {},
-          validateFn: (_) async => DatabaseValidationResult.valid());
-      expect(result.isSuccess, false);
-      expect(live.readAsStringSync(), 'live');
-      expect(incoming.readAsStringSync(), 'new');
-    } finally {
-      await child.stdin.close();
-      await child.exitCode.timeout(const Duration(seconds: 10), onTimeout: () {
-        child.kill();
-        return -1;
-      });
-      await root.delete(recursive: true);
+    addTearDown(() => root.delete(recursive: true));
+    String create(String name) {
+      final path = '${root.path}/$name.db';
+      final db = native.sqlite3.open(path);
+      try {
+        db.execute('CREATE TABLE sample (value TEXT)');
+        db.execute('INSERT INTO sample VALUES (?)', [name]);
+      } finally {
+        db.dispose();
+      }
+      return path;
     }
+
+    String read(String path) {
+      final db = native.sqlite3.open(path, mode: native.OpenMode.readOnly);
+      try {
+        return db.select('SELECT value FROM sample').single['value'] as String;
+      } finally {
+        db.dispose();
+      }
+    }
+
+    final live = create('live');
+    final incoming = create('new');
+    final opened = <String>[];
+    Future<DatabaseSyncResult> restore() =>
+        DatabaseSyncManager.replaceDatabaseSafely(
+            sourceDbPath: incoming,
+            localDbPath: live,
+            closeDatabase: () async {},
+            openDatabaseFn: () async {
+              opened.add(read(live));
+            },
+            validateFn: (path) async {
+              expect(read(path), 'new');
+              return DatabaseValidationResult.valid();
+            });
+
+    // A real Windows SQLite handle denies rename until the other reader closes.
+    final reader = native.sqlite3.open(live, mode: native.OpenMode.readOnly);
+    try {
+      expect(reader.select('SELECT value FROM sample').single['value'], 'live');
+      expect((await restore()).isSuccess, false);
+      expect(opened, ['live']);
+      expect(read(live), 'live');
+      expect(read(incoming), 'new');
+    } finally {
+      reader.dispose();
+    }
+    expect((await restore()).isSuccess, true);
+    expect(opened, ['live', 'new']);
+    expect(read(live), 'new');
+    expect(read(incoming), 'new');
   }, skip: !Platform.isWindows);
 }
