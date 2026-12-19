@@ -441,6 +441,67 @@ void _safetyCases(Directory Function() root,
         await ma.getOrCreateDeviceId(), isNot(await mb.getOrCreateDeviceId()));
   });
 
+  test('complete backup from the worker restores books without device identity',
+      () async {
+    Directory(p.join(documentPath, 'databases')).createSync(recursive: true);
+    final db = await DBHelper().initDB();
+    await _insertBookRow(db,
+        title: 'Title', filePath: 'file/demo.epub', md5: 'book');
+    File(p.join(documentPath, 'file', 'demo.epub'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('demo');
+    final meta = SyncMetaStore();
+    final deviceId = await meta.getOrCreateDeviceId();
+    await meta.close();
+    final job = await tempRoot.createTemp('pack-');
+    final zip = await createLibraryBackup(job);
+    final extracted = await tempRoot.createTemp('extract-');
+    await extractZipSafely(zipFilePath: zip, destinationPath: extracted.path);
+    expect(File(p.join(extracted.path, 'anx_shared_prefs.json')).existsSync(),
+        true);
+    expect(
+        Directory(p.join(extracted.path, 'databases'))
+            .listSync()
+            .where((e) => p.basename(e.path).startsWith('sync_meta.db')),
+        isEmpty);
+    final target = await tempRoot.createTemp('restore-');
+    final dst = Directory(p.join(target.path, 'databases'));
+    await BackupRestoreService.restoreFromExtractedDir(
+        extractedDir: extracted,
+        documentsDir: target,
+        databasesDir: dst,
+        closeDatabase: () async {},
+        openAndVerifyDatabase: () async {
+          final copy =
+              await _openTempAnxDb(p.join(dst.path, 'app_database.db'));
+          try {
+            expect((await copy.query('tb_books')).single['title'], 'Title');
+          } finally {
+            await copy.close();
+          }
+        });
+    expect(File(p.join(target.path, 'file', 'demo.epub')).readAsStringSync(),
+        'demo');
+    final fresh =
+        SyncMetaStore(dbPathOverride: p.join(dst.path, 'sync_meta.db'));
+    expect(await fresh.getOrCreateDeviceId(), isNot(deviceId));
+    await fresh.close();
+    expect((await db.query('tb_books')).single['title'], 'Title');
+  });
+
+  test(
+      'backup paths stay on the destination device even with older preferences',
+      () async {
+    final prefs = Prefs();
+    prefs.customStoragePath = 'destination';
+    expect(await prefs.buildPrefsBackupMap(),
+        isNot(contains('customStoragePath')));
+    await prefs.applyPrefsBackupMap({
+      'customStoragePath': {'type': 'string', 'value': 'source'}
+    });
+    expect(prefs.customStoragePath, 'destination');
+  });
+
   test('backup identity and pending WAL', () async {
     final source = Directory(p.join(tempRoot.path, 'extracted', 'databases'))
       ..createSync(recursive: true);

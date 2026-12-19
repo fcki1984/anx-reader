@@ -7,6 +7,7 @@ import 'package:anx_reader/dao/tag.dart';
 import 'package:anx_reader/models/bookmark.dart';
 import 'package:anx_reader/providers/bookmark.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
+import 'package:anx_reader/page/settings_page/sync.dart' show createLibraryBackup;
 import 'package:anx_reader/service/backup/backup_restore_service.dart';
 import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';

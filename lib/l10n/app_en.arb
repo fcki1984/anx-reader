@@ -2196,6 +2196,7 @@
   },
   "reviewKeep": "Keep local copies",
   "reviewDelete": "Accept deletion",
+  "backupExportFailed": "Could not export the backup. Check free space and try again.",
   "restoreBusy": "Wait for sync to finish before restoring.",
   "restoreDiff": "Local → Backup · {books} books · {notes} notes",
   "@restoreDiff": {

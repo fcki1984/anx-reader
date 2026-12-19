@@ -1981,6 +1981,7 @@
   "reviewDeletionBody": "舊裝置或外部書庫的刪除紀錄涉及 {books} 本書、{notes} 則筆記。請核對後繼續同步。",
   "reviewKeep": "保留本機內容",
   "reviewDelete": "確認刪除",
+  "backupExportFailed": "備份匯出失敗，請檢查可用空間後重試。",
   "restoreBusy": "同步正在進行，請稍後再還原。",
   "restoreDiff": "本機 → 備份　書籍 {books}　筆記 {notes}",
   "restoreOnlyLocal": "僅本機有",

@@ -33,7 +33,6 @@ import 'package:archive/archive_io.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:path/path.dart' as path;
@@ -307,51 +306,27 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
 
     _showDataDialog(L10n.of(context).exporting);
 
-    final File prefsBackupFile = await _createPrefsBackupFile();
-
-    RootIsolateToken token = RootIsolateToken.instance!;
-    String? snapshot;
-    late final String zipPath;
+    Directory? job;
+    var packing = true;
     try {
-      snapshot = await DBHelper.prepareUploadSnapshot();
-      zipPath = await compute(createZipFile, {
-        'token': token,
-        'prefsBackupFilePath': prefsBackupFile.path,
-        'snapshot': snapshot,
-      });
-    } catch (e) {
-      AnxToast.show(L10n.of(navigatorKey.currentContext!)
-          .importFailed(e.runtimeType.toString()));
-      return;
-    } finally {
-      SmartDialog.dismiss();
-      if (snapshot != null && await File(snapshot).exists())
-        await File(snapshot).delete();
-    }
-    final file = File(zipPath);
-    if (await file.exists()) {
-      // SaveFileDialogParams params = SaveFileDialogParams(
-      //   sourceFilePath: file.path,
-      //   mimeTypesFilter: ['application/zip'],
-      // );
-      // final filePath = await FlutterFileDialog.saveFile(params: params);
-      String fileName =
-          'AnxReader-Backup-${DateTime.now().year}-${DateTime.now().month}-${DateTime.now().day}-v3.zip';
-
-      String? filePath = await saveFileToDownload(
-          sourceFilePath: file.path,
-          fileName: fileName,
+      job = await (await getAnxTempDir()).createTemp('anx-export-');
+      final zipPath = await createLibraryBackup(job);
+      await SmartDialog.dismiss();
+      packing = false;
+      final now = DateTime.now();
+      final filePath = await saveFileToDownload(
+          sourceFilePath: zipPath,
+          fileName:
+              'AnxReader-Backup-${now.year}-${now.month}-${now.day}-v3.zip',
           mimeType: 'application/zip');
-
-      await file.delete();
-
-      if (filePath != null) {
-        AnxLog.info('Backup export completed');
-        AnxToast.show(L10n.of(navigatorKey.currentContext!).exportTo(filePath));
-      } else {
-        AnxLog.info('exportData: Cancelled');
-        AnxToast.show(L10n.of(navigatorKey.currentContext!).commonCanceled);
-      }
+      final t = L10n.of(navigatorKey.currentContext!);
+      AnxToast.show(filePath == null ? t.commonCanceled : t.exportTo(filePath));
+    } catch (e) {
+      AnxLog.warning('Backup export failed (${e.runtimeType})');
+      AnxToast.show(L10n.of(navigatorKey.currentContext!).backupExportFailed);
+    } finally {
+      if (packing) await SmartDialog.dismiss();
+      if (job != null && await job.exists()) await job.delete(recursive: true);
     }
   }
 
@@ -442,52 +417,58 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
   }
 }
 
-Future<String> createZipFile(Map<String, dynamic> params) async {
-  RootIsolateToken token = params['token'];
-  final String prefsBackupFilePath = params['prefsBackupFilePath'];
-  final File prefsBackupFile = File(prefsBackupFilePath);
-  BackgroundIsolateBinaryMessenger.ensureInitialized(token);
-  final date =
-      '${DateTime.now().year}-${DateTime.now().month}-${DateTime.now().day}';
-  final zipPath = '${(await getAnxTempDir()).path}/AnxReader-Backup-$date.zip';
-  final docPath = await getAnxDocumentsPath();
-  final directoryList = [
-    getFileDir(path: docPath),
-    getCoverDir(path: docPath),
-    getFontDir(path: docPath),
-    getBgimgDir(path: docPath),
-    // databases is added explicitly below to avoid duplicating it in the zip.
-    prefsBackupFile,
-  ];
-
-  final encoder = ZipFileEncoder();
-  encoder.create(zipPath);
-
-  await encoder.addFile(
-      File(params['snapshot'] as String), 'databases/app_database.db');
-  if (!AnxPlatform.isOhos) {
-    final dbDir = await getAnxDataBasesDir();
-    await for (final file in dbDir.list(recursive: true, followLinks: false)) {
-      final name = path.basename(file.path);
-      if (file is! File ||
-          name.startsWith('sync_meta.db') ||
-          name.startsWith('app_database.db')) continue;
-      final relative = path.relative(file.path, from: dbDir.path);
-      await encoder.addFile(
-          file, 'databases/${path.posix.joinAll(path.split(relative))}');
-    }
+/// Resolve paths where the device preferences and plugins are available.
+/// The worker only needs these specific files, never another Prefs instance.
+Future<String> createLibraryBackup(Directory job) async {
+  final prefs = File(path.join(job.path, _prefsBackupFileName));
+  await prefs.writeAsString(jsonEncode(await Prefs().buildPrefsBackupMap()));
+  final snapshot = File(await DBHelper.prepareUploadSnapshot());
+  try {
+    return await compute(_createZipFile, (
+      folder: job.path,
+      documents: await getAnxDocumentsPath(),
+      databases: AnxPlatform.isOhos ? null : await getAnxDataBasesPath(),
+      snapshot: snapshot.path,
+    ));
+  } finally {
+    if (await snapshot.exists()) await snapshot.delete();
+    if (await prefs.exists()) await prefs.delete();
   }
+}
 
-  for (final dir in directoryList) {
-    if (dir is Directory) {
-      await encoder.addDirectory(dir);
-    } else if (dir is File) {
-      await encoder.addFile(dir);
+Future<String> _createZipFile(
+    ({
+      String folder,
+      String documents,
+      String? databases,
+      String snapshot
+    }) params) async {
+  final zipPath = path.join(params.folder, 'AnxReader-Backup.zip');
+  final encoder = ZipFileEncoder()..create(zipPath);
+  try {
+    await encoder.addFile(File(params.snapshot), 'databases/app_database.db');
+    if (params.databases != null) {
+      final dbDir = Directory(params.databases!);
+      await for (final file
+          in dbDir.list(recursive: true, followLinks: false)) {
+        final name = path.basename(file.path);
+        if (file is! File ||
+            name.startsWith('sync_meta.db') ||
+            name.startsWith('app_database.db')) continue;
+        final relative = path.relative(file.path, from: dbDir.path);
+        await encoder.addFile(
+            file, 'databases/${path.posix.joinAll(path.split(relative))}');
+      }
     }
-  }
-  await encoder.close();
-  if (await prefsBackupFile.exists()) {
-    await prefsBackupFile.delete();
+    for (final name in BackupRestoreService.documentSubdirs) {
+      final dir = Directory(path.join(params.documents, name));
+      if (await dir.exists())
+        await encoder.addDirectory(dir, followLinks: false);
+    }
+    await encoder.addFile(File(path.join(params.folder, _prefsBackupFileName)),
+        _prefsBackupFileName);
+  } finally {
+    await encoder.close();
   }
   return zipPath;
 }
@@ -500,14 +481,6 @@ Future<void> extractZipFile(Map<String, String> params) async {
     zipFilePath: zipFilePath,
     destinationPath: destinationPath,
   );
-}
-
-Future<File> _createPrefsBackupFile() async {
-  final Directory tempDir = await getAnxTempDir();
-  final File backupFile = File('${tempDir.path}/$_prefsBackupFileName');
-  final Map<String, dynamic> prefsMap = await Prefs().buildPrefsBackupMap();
-  await backupFile.writeAsString(jsonEncode(prefsMap));
-  return backupFile;
 }
 
 Future<bool> _restorePrefsFromBackup(String extractPath) async {

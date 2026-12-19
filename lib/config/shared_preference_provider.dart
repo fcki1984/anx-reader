@@ -63,6 +63,7 @@ const String removedProviderKeys = 'localRemovedProviderKeys';
 
 bool _localOnly(String key) =>
     key == 'lastAppVersion' ||
+    key == 'customStoragePath' ||
     key == removedProviderKeys ||
     key == _removedTranslations ||
     key == pendingAiHistoryDeletesKey ||

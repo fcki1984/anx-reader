@@ -2092,6 +2092,7 @@
   "reviewDeletionBody": "旧设备或外部书库的删除记录涉及 {books} 本书、{notes} 条笔记。请核对后继续同步。",
   "reviewKeep": "保留本机内容",
   "reviewDelete": "确认删除",
+  "backupExportFailed": "备份导出失败，请检查可用空间后重试。",
   "restoreBusy": "同步正在进行，请稍后再恢复。",
   "restoreDiff": "本机 → 备份　书籍 {books}　笔记 {notes}",
   "restoreOnlyLocal": "仅本机有",
