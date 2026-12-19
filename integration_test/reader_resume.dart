@@ -24,6 +24,7 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -54,289 +55,368 @@ Future<Book> _epub() async {
   return book;
 }
 
-// Runs after the background audio test initializes the app's audio service.
-// Both readers use the real database, platform views and reader routes.
+// Record Android's navigation notification without handling it. A system
+// overlay can otherwise consume Back before the activity sees it.
+class _BackProbe with WidgetsBindingObserver {
+  @override
+  Future<bool> didPopRoute() async {
+    debugPrint('Android reader received platform Back');
+    return false;
+  }
+}
+
+// The audio test initializes the app's audio service before these cases.
 void registerReaderResumeTest(Book Function() pdfBook) {
-  testWidgets('Reader Back, cross-book citation, explicit resume and reopen',
-      (t) async {
-    final server = Server();
-    await server.start(portOverride: 0);
-    addTearDown(server.stop);
-    final epub = await _epub();
-    final pdf = (await bookDao.selectBookById(pdfBook().id)).copyWith(
-        lastReadPosition: PdfLocator.encodePageCfi(1), readingPercentage: 0);
-    await bookDao.updateBook(pdf);
+  late Book epub;
+  late Book pdf;
 
-    WidgetRef? mountedShelf;
-    await t.pumpWidget(ProviderScope(
-        child: provider.ChangeNotifierProvider<Prefs>.value(
-            value: Prefs(),
-            child: MaterialApp(
-              navigatorKey: navigatorKey,
-              navigatorObservers: [FlutterSmartDialog.observer],
-              builder: FlutterSmartDialog.init(),
-              localizationsDelegates: L10n.localizationsDelegates,
-              supportedLocales: L10n.supportedLocales,
-              locale: const Locale('en'),
-              home: Consumer(builder: (ctx, ref, _) {
-                mountedShelf = ref;
-                AnxToast.init(ctx);
-                return const Scaffold(body: Text('Test shelf'));
-              }),
-            ))));
-    Future<void> wait(String label, FutureOr<bool> Function() ready) async {
-      for (var i = 0; i < 120; i++) {
-        await t.pump(const Duration(milliseconds: 150));
-        if (await ready()) return;
-      }
-      fail('Timed out waiting for $label');
-    }
+  Future<bool> secondChapter() async {
+    final state = epubPlayerKey.currentState;
+    return state != null &&
+        state.ready &&
+        state.cfi.startsWith('epubcfi(/6/4') &&
+        await state.webViewController.evaluate(
+                'reader.view.renderer.getContents()[0]?.index === 1') ==
+            true;
+  }
 
-    // MaterialApp loads the deferred locale before mounting its home route.
-    // A pumpWidget alone can return while the first frame is still empty.
-    await wait(
-        'mounted shelf',
-        () =>
-            mountedShelf != null &&
-            find.text('Test shelf').evaluate().isNotEmpty);
-    final shelf = mountedShelf!;
+  group('Android reader', () {
+    setUpAll(() async {
+      final server = Server();
+      await server.start(portOverride: 0);
 
-    Future<void> open(Book book) async {
-      final current = await bookDao.selectBookById(book.id);
-      unawaited(pushToReadingPage(shelf, shelf.context, current));
-      await wait(
-          'open ${book.title}',
-          () => book.isPdf
-              ? find.byType(PdfReadingPage).evaluate().isNotEmpty &&
-                  shelf.read(currentReadingProvider).chapterTotalPages == 3
-              : epubPlayerKey.currentState?.ready == true);
-    }
-
-    Future<void> close({bool temporary = false}) async {
-      final navigator = navigatorKey.currentState!;
-      await navigator.maybePop();
-      await wait(
-          'close reader',
-          () =>
-              epubPlayerKey.currentState == null &&
-              find.byType(PdfReadingPage).evaluate().isEmpty);
-      if (temporary) await navigator.maybePop();
-      await wait('return to shelf',
-          () => find.text('Test shelf').evaluate().isNotEmpty);
-      await t.pump(const Duration(milliseconds: 400));
-    }
-
-    Future<void> tapText(String label) async {
-      await wait(label, () => find.text(label).evaluate().isNotEmpty);
-      final button = find.text(label).first;
-      await t.pump(const Duration(milliseconds: 500));
-      await t.ensureVisible(button);
-      await wait(label, () => button.hitTestable().evaluate().isNotEmpty);
-      await t.tap(button);
-      await t.pump(const Duration(milliseconds: 500));
-    }
-
-    Future<void> cite(Book book, String needle, {bool chapter = false}) async {
-      final matches = await BookIndex.instance.search(book, needle);
-      final passage = matches.firstWhere((p) => p.text.contains(needle));
-      final citation = BookCitation.match(1, passage, needle, source: (
-        title: book.title,
-        fingerprint: await topicFingerprint(book)
-      ));
-      final before = (await bookDao.selectBookById(book.id)).lastReadPosition;
-      unawaited(showModalBottomSheet<void>(
-          context: navigatorKey.currentContext!,
-          builder: (_) =>
-              SafeArea(child: TopicCitationButton(citation: citation))));
-      await wait(
-          'citation button',
-          () => find
-              .byType(TopicCitationButton)
-              .hitTestable()
-              .evaluate()
-              .isNotEmpty);
-      await t.pump(const Duration(milliseconds: 600));
-      await t.tap(find.byType(TopicCitationButton));
-      if (chapter) {
-        await tapText('View chapter');
-        await wait('chapter sheet',
-            () => find.byType(SourceChapter).evaluate().isNotEmpty);
-      }
-      await wait('citation preview',
-          () => find.text('Continue reading here').evaluate().isNotEmpty);
-      expect((await bookDao.selectBookById(book.id)).lastReadPosition, before);
-      await tapText('Continue reading here');
-    }
-
-    await open(epub);
-    final reader = epubPlayerKey.currentState!;
-    final web = reader.webViewController;
-    await wait('first EPUB section', () => reader.cfi.isNotEmpty);
-    final original = reader.cfi;
-    await web.execute(
-        'reader.view.renderer.getContents()[0].doc.querySelector("a").click()');
-    await wait(
-        'visible footnote',
-        () async =>
-            await web.evaluate(
-                'document.getElementById("footnote-dialog").style.display === "block"') ==
-            true);
-    await t.pump(const Duration(milliseconds: 400));
-    debugPrint('ANX_FOOTNOTE_BACK');
-    await wait('Back dismisses only footnote',
-        () async => reader.mounted && !await reader.isFootNoteOpen());
-    expect(reader.cfi, original);
-    expect(epubPlayerKey.currentState, same(reader));
-    debugPrint(
-        'Android reader: PASS Back closes the footnote and keeps the EPUB position');
-
-    await cite(pdf, 'LEFT_COL_SECOND_LINE');
-    Future<bool> pageTwoSaved() async =>
-        PdfLocator.extractPageNumber(
-            (await bookDao.selectBookById(pdf.id)).lastReadPosition) ==
-        2;
-    await wait('native PDF saved at citation', pageTwoSaved);
-    expect((await bookDao.selectBookById(epub.id)).lastReadPosition, original);
-    await close();
-    await open(pdf);
-    expect(shelf.read(currentReadingProvider).chapterCurrentPage, 2);
-    debugPrint(
-        'Android reader: PASS EPUB to PDF citation and reopen at page 2');
-
-    await cite(epub, 'midnight', chapter: true);
-    Future<bool> secondChapter() async {
-      final state = epubPlayerKey.currentState;
-      return state != null &&
-          state.ready &&
-          state.cfi.startsWith('epubcfi(/6/4') &&
-          await state.webViewController.evaluate(
-                  'reader.view.renderer.getContents()[0]?.index === 1') ==
-              true;
-    }
-
-    await wait('EPUB second chapter', secondChapter);
-    await wait('EPUB saved at citation', () async {
-      final saved = (await bookDao.selectBookById(epub.id)).lastReadPosition;
-      return saved.isNotEmpty && saved != original;
+      epub = await _epub();
+      pdf = (await bookDao.selectBookById(pdfBook().id)).copyWith(
+          lastReadPosition: PdfLocator.encodePageCfi(1), readingPercentage: 0);
+      await bookDao.updateBook(pdf);
     });
-    await close();
-    expect((await bookDao.selectBookById(epub.id)).lastReadPosition,
-        isNot(original));
-    expect(await pageTwoSaved(), isTrue);
-    await open(epub);
-    await wait('reopen second chapter', secondChapter);
-    await close();
-    debugPrint(
-        'Android reader: PASS PDF to EPUB chapter preview, resume and reopen');
+    tearDownAll(() => Server().stop());
 
-    // Start from a saved position in the second chapter / page 2. A note or
-    // library hit opens there temporarily. Only the explicit in-book search
-    // result moves the saved position back to the first chapter / page 1.
-    Future<void> checkTemporary(Book book, {required bool notes}) async {
-      final source = book.isPdf ? 'LEFT_COL_SECOND_LINE' : 'midnight';
-      final target = book.isPdf ? 'E2E_SEARCH_TOKEN' : 'sealed';
-      final job = LibrarySearch(source);
-      await job.run(() {});
-      final hit =
-          job.results.singleWhere((r) => r.book.id == book.id).shown.first;
-      final before = (await bookDao.selectBookById(book.id)).lastReadPosition;
-      final note = notes
-          ? await bookNoteDao.addThought(
-              bookId: book.id,
-              cfi: hit.passage.locator,
-              content: hit.passage.text,
-              chapter: hit.passage.chapter,
-              text: 'Check the first page')
-          : null;
-      unawaited(navigatorKey.currentState!.push<void>(MaterialPageRoute(
-        builder: (_) => Scaffold(
-            body: notes
-                ? const NotesPage()
-                : LibraryResults(
-                    job: job,
-                    semantic: false,
-                    onSemantic: (_) {},
-                    onSubmit: null,
-                    onStop: () {})),
-      )));
-      final entries = notes
-          ? find.byTooltip('Open passage')
-          : find.textContaining(source, findRichText: true);
-      await wait('temporary source', () => entries.evaluate().isNotEmpty);
-      await t.pump(const Duration(milliseconds: 600));
-      final entry = entries.first;
-      await t.ensureVisible(entry);
-      await t.tap(entry);
-      if (book.isPdf) {
-        await wait(
-            'temporary page 2',
-            () =>
-                find.byType(PdfReadingPage).evaluate().isNotEmpty &&
-                shelf.read(currentReadingProvider).chapterCurrentPage == 2);
+    testWidgets('cross-book citation, explicit resume and reopen', (t) async {
+      final ui = await _mount(t);
+      final shelf = ui.ref;
+      final open = ui.open;
+      final close = ui.close;
+      final wait = ui.wait;
+      Future<void> tapText(String label) async {
+        await wait(label, () => find.text(label).evaluate().isNotEmpty);
+        final button = find.text(label).first;
         await t.pump(const Duration(milliseconds: 500));
-        await t.tapAt(t.getCenter(find.byType(PdfReadingPage)));
-        final search = find.byTooltip('Find in book');
-        await wait(
-            'PDF search', () => search.hitTestable().evaluate().isNotEmpty);
+        await t.ensureVisible(button);
+        await wait(label, () => button.hitTestable().evaluate().isNotEmpty);
+        await t.tap(button);
         await t.pump(const Duration(milliseconds: 500));
-        await t.tap(search);
-      } else {
-        await wait('temporary second chapter', secondChapter);
-        unawaited(readingPageKey.currentState!.findInBook());
-      }
-      final lookup = find.byType(BookLookup);
-      await wait('in-book search', () => lookup.evaluate().isNotEmpty);
-      await t.pump(const Duration(milliseconds: 600));
-      final field =
-          find.descendant(of: lookup, matching: find.byType(TextField));
-      t.widget<TextField>(field).controller!.text = target;
-      final submit =
-          find.descendant(of: lookup, matching: find.byIcon(Icons.search));
-      await t.tap(submit);
-      final match =
-          find.descendant(of: lookup, matching: find.byType(ListTile));
-      await wait('in-book match', () => match.evaluate().isNotEmpty);
-      await t.ensureVisible(match.first);
-      await t.tap(match.first);
-      final resume = find.text('Continue reading here');
-      await wait('in-book preview', () => resume.evaluate().isNotEmpty);
-      expect((await bookDao.selectBookById(book.id)).lastReadPosition, before);
-      await t.pump(const Duration(milliseconds: 500));
-      await t.ensureVisible(resume);
-      await t.tap(resume);
-      // Do not wait for a save timer. Close as soon as the target is visible.
-      Future<bool> firstPage() async {
-        if (book.isPdf)
-          return shelf.read(currentReadingProvider).chapterCurrentPage == 1;
-        final state = epubPlayerKey.currentState;
-        return state != null &&
-            state.ready &&
-            state.cfi.startsWith('epubcfi(/6/2') &&
-            await state.webViewController.evaluate(
-                    'reader.view.renderer.getContents()[0]?.index === 0') ==
-                true;
       }
 
-      await wait('first page visible', firstPage);
-      await close(temporary: true);
-      await wait('new saved position', () async {
-        final saved = (await bookDao.selectBookById(book.id)).lastReadPosition;
-        return saved.isNotEmpty && saved != before;
-      });
-      await open(book);
-      await wait('reopen on first page', firstPage);
+      Future<void> cite(Book book, String needle,
+          {bool chapter = false}) async {
+        final matches = await BookIndex.instance.search(book, needle);
+        final passage = matches.firstWhere((p) => p.text.contains(needle));
+        final citation = BookCitation.match(1, passage, needle, source: (
+          title: book.title,
+          fingerprint: await topicFingerprint(book)
+        ));
+        final before = (await bookDao.selectBookById(book.id)).lastReadPosition;
+        unawaited(showModalBottomSheet<void>(
+            context: navigatorKey.currentContext!,
+            builder: (_) =>
+                SafeArea(child: TopicCitationButton(citation: citation))));
+        await wait(
+            'citation button',
+            () => find
+                .byType(TopicCitationButton)
+                .hitTestable()
+                .evaluate()
+                .isNotEmpty);
+        await t.pump(const Duration(milliseconds: 600));
+        await t.tap(find.byType(TopicCitationButton));
+        if (chapter) {
+          await tapText('View chapter');
+          await wait('chapter sheet',
+              () => find.byType(SourceChapter).evaluate().isNotEmpty);
+        }
+        await wait('citation preview',
+            () => find.text('Continue reading here').evaluate().isNotEmpty);
+        expect(
+            (await bookDao.selectBookById(book.id)).lastReadPosition, before);
+        await tapText('Continue reading here');
+      }
+
+      await open(epub);
+      final reader = epubPlayerKey.currentState!;
+      await wait('first EPUB section', () => reader.cfi.isNotEmpty);
+      final original = reader.cfi;
+      await cite(pdf, 'LEFT_COL_SECOND_LINE');
+      Future<bool> pageTwoSaved() async =>
+          PdfLocator.extractPageNumber(
+              (await bookDao.selectBookById(pdf.id)).lastReadPosition) ==
+          2;
+      await wait('native PDF saved at citation', pageTwoSaved);
+      expect(
+          (await bookDao.selectBookById(epub.id)).lastReadPosition, original);
       await close();
-      if (note != null) await bookNoteDao.changeThought(note, null);
+      await open(pdf);
+      expect(shelf.read(currentReadingProvider).chapterCurrentPage, 2);
       debugPrint(
-          'Android reader: PASS ${notes ? "notes" : "library search"} to ${book.isPdf ? "PDF" : "EPUB"} search and immediate reopen');
-    }
+          'Android reader: PASS EPUB to PDF citation and reopen at page 2');
 
-    for (final book in [pdf, epub]) {
-      final saved = await bookDao.selectBookById(book.id);
-      await checkTemporary(book, notes: true);
-      await bookDao.updateBook(saved);
-      await checkTemporary(book, notes: false);
-    }
-    await t.pumpWidget(const SizedBox.shrink());
+      await cite(epub, 'midnight', chapter: true);
+      await wait('EPUB second chapter', secondChapter);
+      await wait('EPUB saved at citation', () async {
+        final saved = (await bookDao.selectBookById(epub.id)).lastReadPosition;
+        return saved.isNotEmpty && saved != original;
+      });
+      await close();
+      expect((await bookDao.selectBookById(epub.id)).lastReadPosition,
+          isNot(original));
+      expect(await pageTwoSaved(), isTrue);
+      await open(epub);
+      await wait('reopen second chapter', secondChapter);
+      await close();
+      debugPrint(
+          'Android reader: PASS PDF to EPUB chapter preview, resume and reopen');
+
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('temporary notes and library hits resume only on request',
+        (t) async {
+      final reader = await _mount(t);
+      final shelf = reader.ref;
+      final open = reader.open;
+      final close = reader.close;
+      final wait = reader.wait;
+      // Start from a saved position in the second chapter / page 2. A note or
+      // library hit opens there temporarily. Only the explicit in-book search
+      // result moves the saved position back to the first chapter / page 1.
+      Future<void> checkTemporary(Book book, {required bool notes}) async {
+        final source = book.isPdf ? 'LEFT_COL_SECOND_LINE' : 'midnight';
+        final target = book.isPdf ? 'E2E_SEARCH_TOKEN' : 'sealed';
+        final job = LibrarySearch(source);
+        await job.run(() {});
+        final hit =
+            job.results.singleWhere((r) => r.book.id == book.id).shown.first;
+        final before = (await bookDao.selectBookById(book.id)).lastReadPosition;
+        final note = notes
+            ? await bookNoteDao.addThought(
+                bookId: book.id,
+                cfi: hit.passage.locator,
+                content: hit.passage.text,
+                chapter: hit.passage.chapter,
+                text: 'Check the first page')
+            : null;
+        unawaited(navigatorKey.currentState!.push<void>(MaterialPageRoute(
+          builder: (_) => Scaffold(
+              body: notes
+                  ? const NotesPage()
+                  : LibraryResults(
+                      job: job,
+                      semantic: false,
+                      onSemantic: (_) {},
+                      onSubmit: null,
+                      onStop: () {})),
+        )));
+        final entries = notes
+            ? find.byTooltip('Open passage')
+            : find.textContaining(source, findRichText: true);
+        await wait('temporary source', () => entries.evaluate().isNotEmpty);
+        await t.pump(const Duration(milliseconds: 600));
+        final entry = entries.first;
+        await t.ensureVisible(entry);
+        await t.tap(entry);
+        if (book.isPdf) {
+          await wait(
+              'temporary page 2',
+              () =>
+                  find.byType(PdfReadingPage).evaluate().isNotEmpty &&
+                  shelf.read(currentReadingProvider).chapterCurrentPage == 2);
+          await t.pump(const Duration(milliseconds: 500));
+          await t.tapAt(t.getCenter(find.byType(PdfReadingPage)));
+          final search = find.byTooltip('Find in book');
+          await wait(
+              'PDF search', () => search.hitTestable().evaluate().isNotEmpty);
+          await t.pump(const Duration(milliseconds: 500));
+          await t.tap(search);
+        } else {
+          await wait('temporary second chapter', secondChapter);
+          unawaited(readingPageKey.currentState!.findInBook());
+        }
+        final lookup = find.byType(BookLookup);
+        await wait('in-book search', () => lookup.evaluate().isNotEmpty);
+        await t.pump(const Duration(milliseconds: 600));
+        final field =
+            find.descendant(of: lookup, matching: find.byType(TextField));
+        t.widget<TextField>(field).controller!.text = target;
+        final submit =
+            find.descendant(of: lookup, matching: find.byIcon(Icons.search));
+        await t.tap(submit);
+        final match =
+            find.descendant(of: lookup, matching: find.byType(ListTile));
+        await wait('in-book match', () => match.evaluate().isNotEmpty);
+        await t.ensureVisible(match.first);
+        await t.tap(match.first);
+        final resume = find.text('Continue reading here');
+        await wait('in-book preview', () => resume.evaluate().isNotEmpty);
+        expect(
+            (await bookDao.selectBookById(book.id)).lastReadPosition, before);
+        await t.pump(const Duration(milliseconds: 500));
+        await t.ensureVisible(resume);
+        await t.tap(resume);
+        // Do not wait for a save timer. Close as soon as the target is visible.
+        Future<bool> firstPage() async {
+          if (book.isPdf) {
+            return shelf.read(currentReadingProvider).chapterCurrentPage == 1;
+          }
+          final state = epubPlayerKey.currentState;
+          return state != null &&
+              state.ready &&
+              state.cfi.startsWith('epubcfi(/6/2') &&
+              await state.webViewController.evaluate(
+                      'reader.view.renderer.getContents()[0]?.index === 0') ==
+                  true;
+        }
+
+        await wait('first page visible', firstPage);
+        await close(temporary: true);
+        await wait('new saved position', () async {
+          final saved =
+              (await bookDao.selectBookById(book.id)).lastReadPosition;
+          return saved.isNotEmpty && saved != before;
+        });
+        await open(book);
+        await wait('reopen on first page', firstPage);
+        await close();
+        if (note != null) await bookNoteDao.changeThought(note, null);
+        debugPrint(
+            'Android reader: PASS ${notes ? "notes" : "library search"} to ${book.isPdf ? "PDF" : "EPUB"} search and immediate reopen');
+      }
+
+      for (final book in [pdf, epub]) {
+        final saved = (await bookDao.selectBookById(book.id)).copyWith(
+            lastReadPosition: book.isPdf
+                ? PdfLocator.encodePageCfi(2)
+                : 'epubcfi(/6/4!/2/2,/1:0,/1:34)');
+        for (final notes in [true, false]) {
+          await bookDao.updateBook(saved);
+          await checkTemporary(book, notes: notes);
+        }
+      }
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('system Back closes just the footnote', (t) async {
+      final probe = _BackProbe();
+      t.binding.addObserver(probe);
+      addTearDown(() => t.binding.removeObserver(probe));
+      final shelf = await _mount(t);
+      await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+      final wait = shelf.wait;
+      final open = shelf.open;
+      await bookDao.updateBook(
+          epub.copyWith(lastReadPosition: '', readingPercentage: 0));
+      await open(epub);
+      final reader = epubPlayerKey.currentState!;
+      final web = reader.webViewController;
+      await wait('first EPUB section', () => reader.cfi.isNotEmpty);
+      final original = reader.cfi;
+      await web.execute(
+          'reader.view.renderer.getContents()[0].doc.querySelector("a").click()');
+      await wait(
+          'visible footnote',
+          () async =>
+              await web.evaluate(
+                  'document.getElementById("footnote-dialog").style.display === "block"') ==
+              true);
+      await t.pump(const Duration(milliseconds: 400));
+      final route = ModalRoute.of(reader.context)!;
+      expect(route.isCurrent, isTrue);
+      expect(reader.hasSelection, isFalse);
+      await wait('Flutter registered the open footnote',
+          () => route.popDisposition == RoutePopDisposition.doNotPop);
+      expect(await reader.isFootNoteOpen(), isTrue);
+      debugPrint('ANX_FOOTNOTE_BACK');
+      await wait('Back dismisses only footnote', () async {
+        if (!reader.mounted) fail('Back closed the reader');
+        return !await reader.isFootNoteOpen() &&
+            route.popDisposition == RoutePopDisposition.pop;
+      });
+      expect(reader.cfi, original);
+      expect(epubPlayerKey.currentState, same(reader));
+      debugPrint(
+          'Android reader: PASS Back closes the footnote and keeps the EPUB position');
+
+      await shelf.close();
+      await t.pumpWidget(const SizedBox.shrink());
+    });
   });
+}
+
+typedef _Shelf = ({
+  WidgetRef ref,
+  Future<void> Function(Book book) open,
+  Future<void> Function({bool temporary}) close,
+  Future<void> Function(String label, FutureOr<bool> Function() ready) wait,
+});
+
+Future<_Shelf> _mount(WidgetTester t) async {
+  WidgetRef? mountedShelf;
+  await t.pumpWidget(ProviderScope(
+      child: provider.ChangeNotifierProvider<Prefs>.value(
+          value: Prefs(),
+          child: MaterialApp(
+            navigatorKey: navigatorKey,
+            navigatorObservers: [FlutterSmartDialog.observer],
+            builder: FlutterSmartDialog.init(),
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('en'),
+            home: Consumer(builder: (ctx, ref, _) {
+              mountedShelf = ref;
+              AnxToast.init(ctx);
+              return const Scaffold(body: Text('Test shelf'));
+            }),
+          ))));
+  Future<void> wait(String label, FutureOr<bool> Function() ready) async {
+    for (var i = 0; i < 120; i++) {
+      await t.pump(const Duration(milliseconds: 150));
+      if (await ready()) return;
+    }
+    fail('Timed out waiting for $label');
+  }
+
+  // MaterialApp loads the deferred locale before mounting its home route.
+  // A pumpWidget alone can return while the first frame is still empty.
+  await wait(
+      'mounted shelf',
+      () =>
+          mountedShelf != null &&
+          find.text('Test shelf').evaluate().isNotEmpty);
+  final shelf = mountedShelf!;
+
+  Future<void> open(Book book) async {
+    final current = await bookDao.selectBookById(book.id);
+    unawaited(pushToReadingPage(shelf, shelf.context, current));
+    await wait(
+        'open ${book.title}',
+        () => book.isPdf
+            ? find.byType(PdfReadingPage).evaluate().isNotEmpty &&
+                shelf.read(currentReadingProvider).chapterTotalPages == 3
+            : epubPlayerKey.currentState?.ready == true);
+  }
+
+  Future<void> close({bool temporary = false}) async {
+    final navigator = navigatorKey.currentState!;
+    await navigator.maybePop();
+    await wait(
+        'close reader',
+        () =>
+            epubPlayerKey.currentState == null &&
+            find.byType(PdfReadingPage).evaluate().isEmpty);
+    if (temporary) await navigator.maybePop();
+    await wait(
+        'return to shelf', () => find.text('Test shelf').evaluate().isNotEmpty);
+    await t.pump(const Duration(milliseconds: 400));
+  }
+
+  return (ref: shelf, open: open, close: close, wait: wait);
 }

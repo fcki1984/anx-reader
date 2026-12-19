@@ -341,6 +341,7 @@ jobs:
             android-home-screenshot.png
             android-upgrade*
             android-focus-screenshot.png
+            android-reader-*-back.png
             android-markdown-*.png
             android-statistics*.png
             android-statistics.xml

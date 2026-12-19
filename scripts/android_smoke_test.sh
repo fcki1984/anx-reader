@@ -285,6 +285,9 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
   # Uninstall release APK first so debug-signed integration_test APK never hits
   # INSTALL_FAILED_UPDATE_INCOMPATIBLE when custom release keystore is enabled.
   adb uninstall com.anxcye.anx_reader || true
+  # The first full-screen activity can trigger Android's one-time system
+  # navigation tutorial, which consumes Back before the app sees it.
+  adb shell settings put secure immersive_mode_confirmations confirmed
   DEVICE_ID="$(adb devices | awk '$2=="device" {print $1; exit}')"
   echo "Running integration_test/pdf_e2e_test.dart on device: ${DEVICE_ID:-emulator-5554}"
   # Flutter encodes all defines again into a single Gradle argument. Linux
@@ -338,7 +341,14 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
       elif [[ "$line" == *ANX_SPREAD_DONE* ]]; then
         adb shell wm user-rotation free </dev/null
       elif [[ "$line" == *ANX_FOOTNOTE_BACK* ]]; then
+        adb shell dumpsys window windows </dev/null | grep -E 'mCurrentFocus=|mFocusedApp=|mInputMethodTarget=' || true
+        adb shell dumpsys input_method </dev/null | grep -E 'mInputShown=|mIsInputViewShown=' || true
+        adb exec-out screencap -p </dev/null > android-reader-before-back.png
         adb shell input keyevent KEYCODE_BACK </dev/null
+        echo 'Android reader sent one system Back'
+        sleep 1
+        adb exec-out screencap -p </dev/null > android-reader-after-back.png
+        adb logcat -d -t 300 -s CoreBackPreview WindowOnBackDispatcher InputDispatcher </dev/null | tail -15
       elif [[ "$line" == *ANX_MARKDOWN_TYPE* ]]; then
         adb shell "input text '#'; input keyevent KEYCODE_SPACE; input text A" </dev/null
       elif [[ "$line" == *ANX_MARKDOWN_REPLACE_SOURCE* ]]; then
