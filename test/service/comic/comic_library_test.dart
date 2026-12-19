@@ -62,6 +62,7 @@ void main() {
     final original = await staged.readAsBytes();
     final md5 = (await MD5Service.calculateFileMd5(staged.path))!;
     final book = await importComic(staged, md5);
+    expect(await staged.readAsBytes(), original);
     expect(book.isComic, true);
     expect(book.title, '溪流 01');
     expect(File(book.coverFullPath).existsSync(), true);

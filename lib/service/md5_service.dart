@@ -18,7 +18,7 @@ class MD5Service {
       final digest = await md5.bind(file.openRead()).first;
       return digest.toString();
     } catch (e) {
-      AnxLog.severe('Error calculating MD5 for $filePath: $e');
+      AnxLog.severe('Error calculating MD5 (${e.runtimeType})');
       return null;
     }
   }

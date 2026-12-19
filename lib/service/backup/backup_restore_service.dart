@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:archive/archive_io.dart';
@@ -177,6 +176,12 @@ class BackupRestoreService {
           stripWalFiles: spec.stripWalFiles,
         );
       }
+      final stagedDb = p.join(specs.last.staging.path, 'app_database.db');
+      await DatabaseSyncManager.replayBackupWal(extractedDbFile.path, stagedDb);
+      final staged = await validator(stagedDb);
+      if (!staged.isValid) {
+        throw BackupRestoreException('Invalid staged library: ${staged.error}');
+      }
     } catch (e) {
       _cleanupDirectories(specs.map((s) => s.staging));
       rethrow;
@@ -190,7 +195,13 @@ class BackupRestoreService {
       dbClosed = true;
 
       final liveDbPath = p.join(databasesDir.path, 'app_database.db');
-      await DBHelper.cleanupWalFiles(liveDbPath);
+      DatabaseSyncManager.checkClosedDatabase(liveDbPath);
+      final targetMeta = File(p.join(databasesDir.path, 'sync_meta.db'));
+      DatabaseSyncManager.checkClosedDatabase(targetMeta.path);
+      if (targetMeta.existsSync()) {
+        copyFn(
+            targetMeta, File(p.join(specs.last.staging.path, 'sync_meta.db')));
+      }
 
       for (final spec in specs) {
         bool hadOriginal = false;
@@ -278,7 +289,9 @@ class BackupRestoreService {
     for (final entity in source.listSync(recursive: false)) {
       final baseName = p.basename(entity.path);
       if (stripWalFiles &&
-          (baseName.endsWith('-wal') || baseName.endsWith('-shm'))) {
+          (baseName.startsWith('sync_meta.db') ||
+              baseName.endsWith('-wal') ||
+              baseName.endsWith('-shm'))) {
         continue;
       }
       final newPath = p.join(destination.path, baseName);

@@ -1,4 +1,5 @@
 import 'dart:io' as io;
+import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
@@ -59,7 +60,8 @@ class DatabaseSyncManager {
       AnxLog.info('DatabaseSync: Download completed, starting validation');
 
       // Step 2: Validate downloaded database
-      final validationResult = await validateDatabaseFile(tempDbPath);
+      final validationResult =
+          await validateDatabaseFile(tempDbPath, detached: true);
       if (!validationResult.isValid) {
         await _cleanupTempFile(tempDbPath);
         return DatabaseSyncResult.failure(
@@ -74,7 +76,7 @@ class DatabaseSyncManager {
       // Step 3: Backup current database to cache (if present)
       final backupPath = await _createBackup(localDbPath);
       if (backupPath != null) {
-        AnxLog.info('DatabaseSync: Created backup at: $backupPath');
+        AnxLog.info('DatabaseSync: Created backup');
       }
 
       // Step 4 & 5: Stage on same volume, atomically swap, reopen & verify,
@@ -115,6 +117,7 @@ class DatabaseSyncManager {
   /// Validate database integrity.
   static Future<DatabaseValidationResult> validateDatabaseFile(
     String dbPath, {
+    bool detached = false,
     bool requireNonEmptyBooks = true,
   }) async {
     try {
@@ -134,21 +137,19 @@ class DatabaseSyncManager {
       // First, ensure the database is converted from WAL mode to DELETE mode
       // This is necessary because downloaded databases may be in WAL mode
       // and SQLite can't open them properly without the WAL files
-      if (!AnxPlatform.isOhos) {
+      if (detached && !AnxPlatform.isOhos) {
         await DBHelper.fixDatabaseHeader(dbPath);
       }
 
       // Initialize FFI for desktop / iOS platforms matching DBHelper.initDB()
       Database? db;
       try {
-        if (AnxPlatform.isWindows ||
-            AnxPlatform.isLinux ||
-            AnxPlatform.isIOS) {
+        if (AnxPlatform.isWindows || AnxPlatform.isLinux || AnxPlatform.isIOS) {
           sqfliteFfiInit();
           db = await databaseFactoryFfi.openDatabase(
             dbPath,
             options: OpenDatabaseOptions(
-              readOnly: false,
+              readOnly: true,
               singleInstance: false,
             ),
           );
@@ -156,7 +157,7 @@ class DatabaseSyncManager {
           // Android / macOS / OHOS
           db = await openDatabase(
             dbPath,
-            readOnly: false,
+            readOnly: true,
             singleInstance: false,
           );
         }
@@ -171,9 +172,9 @@ class DatabaseSyncManager {
 
         // Check if required tables exist
         final tables = await db.rawQuery(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('tb_books', 'tb_themes', 'tb_styles')");
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('tb_books', 'tb_themes', 'tb_styles','tb_notes','tb_reading_time')");
 
-        if (tables.length < 3) {
+        if (tables.length < 5) {
           return DatabaseValidationResult.invalid('Missing required tables');
         }
 
@@ -206,6 +207,100 @@ class DatabaseSyncManager {
     }
   }
 
+  static Future<RestoreDiff> compareBackup(Database live, String path) async {
+    if (!await io.File(path).exists())
+      throw const FormatException('Missing backup');
+    final before = await SqliteSnapshotCodec.extractRawSnapshot(live);
+    final desktop =
+        AnxPlatform.isWindows || AnxPlatform.isLinux || AnxPlatform.isIOS;
+    final db = desktop
+        ? await databaseFactoryFfi.openDatabase(path,
+            options: OpenDatabaseOptions(singleInstance: false, readOnly: true))
+        : await openDatabase(path, singleInstance: false, readOnly: true);
+    try {
+      return RestoreDiff(
+          before, await SqliteSnapshotCodec.extractRawSnapshot(db));
+    } finally {
+      await db.close();
+    }
+  }
+
+  static Future<bool> confirmRestore(String path, {bool full = false}) async {
+    final diff = await compareBackup(await DBHelper().database, path);
+    return await SmartDialog.show<bool>(builder: (context) {
+          final t = L10n.of(context);
+          return AlertDialog(
+              title: Text(t.confirmRestore),
+              scrollable: true,
+              content: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(full ? t.restoreFullWarning : t.restoreWarning),
+                    const Divider(height: 24),
+                    Text(t.restoreDiff(diff.books, diff.notes),
+                        style: Theme.of(context).textTheme.titleSmall),
+                    for (final group in [
+                      (t.restoreOnlyLocal, diff.localOnly),
+                      (t.restoreOnlyBackup, diff.backupOnly),
+                      (t.restoreModified, diff.changed)
+                    ])
+                      if (group.$2.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Text(group.$1,
+                            style: Theme.of(context).textTheme.labelLarge),
+                        Text(group.$2.join(' · ')),
+                      ]
+                  ]),
+              actions: [
+                TextButton(
+                    onPressed: () => SmartDialog.dismiss(result: false),
+                    child: Text(t.commonCancel)),
+                FilledButton(
+                    onPressed: () => SmartDialog.dismiss(result: true),
+                    child: Text(t.restore))
+              ]);
+        }) ==
+        true;
+  }
+
+  /// Older full backups may contain committed pages only in the WAL.
+  /// Replay it on the detached copy, never against the source or live file.
+  static Future<void> replayBackupWal(String source, String stage) async {
+    final wal = io.File('$source-wal');
+    if (!await wal.exists() || await wal.length() == 0) return;
+    if (await wal.length() < 32)
+      throw const FormatException('Truncated backup WAL');
+    await wal.copy('$stage-wal');
+    final desktop =
+        AnxPlatform.isWindows || AnxPlatform.isLinux || AnxPlatform.isIOS;
+    try {
+      final db = desktop
+          ? await databaseFactoryFfi.openDatabase(stage,
+              options: OpenDatabaseOptions(singleInstance: false))
+          : await openDatabase(stage, singleInstance: false);
+      try {
+        final status =
+            (await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)')).single;
+        if (status.values.any((v) => v != 0))
+          throw StateError('Cannot checkpoint backup WAL');
+      } finally {
+        await db.close();
+      }
+      checkClosedDatabase(stage);
+    } finally {
+      await DBHelper.cleanupWalFiles(stage);
+    }
+  }
+
+  static void checkClosedDatabase(String path) {
+    for (final suffix in ['-wal', '-journal']) {
+      final pending = io.File(path + suffix);
+      if (pending.existsSync() && pending.lengthSync() > 0) {
+        throw StateError('Uncheckpointed database, refusing to replace it');
+      }
+    }
+  }
+
   /// Stage [sourceDbPath] onto the same volume as [localDbPath], validate it,
   /// atomically swap via rename, reopen DB, and automatically roll back to the
   /// previous DB if ANY step (staging copy, rename, reopen, validation) fails.
@@ -229,6 +324,7 @@ class DatabaseSyncManager {
         (String p) => validateDatabaseFile(
               p,
               requireNonEmptyBooks: requireNonEmptyBooks,
+              detached: p != localDbPath,
             );
     final stageCopy = copyToStaging ??
         (String from, String to) async {
@@ -246,6 +342,7 @@ class DatabaseSyncManager {
         parentDir.createSync(recursive: true);
       }
       await stageCopy(sourceDbPath, stagingPath);
+      await replayBackupWal(sourceDbPath, stagingPath);
       final stagedValidation = await validator(stagingPath);
       if (!stagedValidation.isValid) {
         await _cleanupTempFile(stagingPath);
@@ -262,11 +359,13 @@ class DatabaseSyncManager {
       );
     }
 
+    bool installed = false;
     bool movedLiveToPrev = false;
     bool dbClosed = false;
     try {
       await closeDb();
       dbClosed = true;
+      checkClosedDatabase(localDbPath);
       await DBHelper.cleanupWalFiles(localDbPath);
 
       final liveFile = io.File(localDbPath);
@@ -276,6 +375,7 @@ class DatabaseSyncManager {
       }
 
       await io.File(stagingPath).rename(localDbPath);
+      installed = true;
       await openDb();
 
       final finalValidation = await validator(localDbPath);
@@ -294,43 +394,43 @@ class DatabaseSyncManager {
       AnxLog.severe(
         'DatabaseSync: Replacement/reopen failed ($e), rolling back...\n$s',
       );
+      var recovered = !movedLiveToPrev && !installed;
       try {
-        await closeDb();
-      } catch (_) {}
-      await DBHelper.cleanupWalFiles(localDbPath);
-
-      try {
-        final liveFile = io.File(localDbPath);
-        if (liveFile.existsSync()) {
-          await liveFile.delete();
+        if (installed) {
+          await closeDb();
+          await DBHelper.cleanupWalFiles(localDbPath);
+          final live = io.File(localDbPath);
+          if (live.existsSync()) await live.delete();
         }
-        final prevFile = io.File(prevPath);
-        if (movedLiveToPrev && prevFile.existsSync()) {
-          await prevFile.rename(localDbPath);
-        } else if (backupPath != null && io.File(backupPath).existsSync()) {
+        if (movedLiveToPrev) {
+          await io.File(prevPath).rename(localDbPath);
+          recovered = true;
+        } else if (installed &&
+            backupPath != null &&
+            io.File(backupPath).existsSync()) {
           await io.File(backupPath).copy(localDbPath);
+          recovered = true;
         }
+        if (dbClosed && recovered) await openDb();
       } catch (rollbackErr) {
-        AnxLog.severe('DatabaseSync: Rollback file restore failed: $rollbackErr');
+        recovered = false;
+        AnxLog.severe(
+            'DatabaseSync: rollback failed (${rollbackErr.runtimeType})');
       } finally {
         await _cleanupTempFile(stagingPath);
       }
 
-      if (dbClosed) {
-        try {
-          await openDb();
-        } catch (reopenErr) {
-          AnxLog.severe(
-            'DatabaseSync: Failed to reopen rolled-back DB: $reopenErr',
-          );
-        }
-      }
-
       return DatabaseSyncResult.failure(
-        'Database replacement failed ($e), recovered previous database',
+        recovered
+            ? 'Database replacement failed, previous database retained'
+            : 'Database replacement failed, verify local backup before retrying',
         DatabaseSyncFailureType.replacementFailed,
       );
     }
+  }
+
+  static Future<void> retainBeforeRestore() async {
+    await _createBackup(join(await getAnxDataBasesPath(), 'app_database.db'));
   }
 
   /// Create database backup
@@ -344,9 +444,13 @@ class DatabaseSyncManager {
     final backupName = '$_backupDbPrefix$timestamp.db';
     final backupPath = join(cacheDir.path, backupName);
 
-    // Ensure database is closed so the backup file is consistent
-    await DBHelper.close();
-    await localFile.copy(backupPath);
+    // The original must remain open and readable even if staging fails.
+    final snapshot = await DBHelper.prepareUploadSnapshot();
+    try {
+      await io.File(snapshot).rename(backupPath);
+    } finally {
+      if (await io.File(snapshot).exists()) await io.File(snapshot).delete();
+    }
     return backupPath;
   }
 
@@ -513,4 +617,50 @@ enum DatabaseSyncFailureType {
   downloadFailed,
   validationFailed,
   replacementFailed,
+}
+
+class RestoreDiff {
+  RestoreDiff(RawSqliteSnapshot live, RawSqliteSnapshot backup) {
+    final a = {
+      for (final b in live.books.values)
+        if (!b.isDeleted) b.bookKey: b.title
+    };
+    final b = {
+      for (final item in backup.books.values)
+        if (!item.isDeleted) item.bookKey: item.title
+    };
+    final an = {
+      for (final n in live.notes.values)
+        if (a.containsKey(n.bookKey)) n.noteKey: n
+    };
+    final bn = {
+      for (final n in backup.notes.values)
+        if (b.containsKey(n.bookKey)) n.noteKey: n
+    };
+    books = '${a.length} → ${b.length}';
+    notes = '${an.length} → ${bn.length}';
+    localOnly = [
+      for (final key in a.keys)
+        if (!b.containsKey(key)) a[key]!
+    ];
+    backupOnly = [
+      for (final key in b.keys)
+        if (!a.containsKey(key)) b[key]!
+    ];
+    final affected = <String>{};
+    for (final key in {...an.keys, ...bn.keys}) {
+      final x = an[key], y = bn[key];
+      if (x != null &&
+          y != null &&
+          x.readerNoteEquals(y) &&
+          x.styleEquals(y) &&
+          x.referenceJson == y.referenceJson &&
+          x.conflict == y.conflict) continue;
+      final book = (x ?? y!).bookKey;
+      if (a.containsKey(book) && b.containsKey(book)) affected.add(book);
+    }
+    changed = [for (final key in affected) a[key]!];
+  }
+  late final String books, notes;
+  late final List<String> localOnly, backupOnly, changed;
 }

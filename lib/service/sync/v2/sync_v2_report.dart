@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -39,7 +40,9 @@ enum SyncFailure {
   static SyncFailure classify(Object error) {
     if (error is SocketException || error is HandshakeException) return network;
     if (error is FileSystemException) return storage;
-    if (error is SyncPreconditionFailedException || error is ThoughtChangedDuringSync) {
+    if (error is SyncPreconditionFailedException ||
+        error is ThoughtChangedDuringSync ||
+        error is DeletionReviewRequired) {
       return conflict;
     }
     if (error is FormatException || error is TypeError) return data;

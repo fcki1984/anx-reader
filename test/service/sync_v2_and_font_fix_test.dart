@@ -2,6 +2,19 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:anx_reader/dao/reading_time.dart';
+import 'package:anx_reader/dao/tag.dart';
+import 'package:anx_reader/models/bookmark.dart';
+import 'package:anx_reader/providers/bookmark.dart';
+import 'package:anx_reader/providers/tb_groups.dart';
+import 'package:anx_reader/service/backup/backup_restore_service.dart';
+import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/service/database_sync_manager.dart';
+import 'package:anx_reader/service/sync/v2/deletion_review.dart';
+import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
+import 'package:anx_reader/utils/webView/anx_headless_webview.dart';
+import 'package:anx_reader/utils/webView/epub_webview_controller.dart';
+import 'package:sqlite3/sqlite3.dart' as native;
 import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/service/ai/personal_memory.dart';
@@ -40,6 +53,8 @@ import 'package:langchain_core/chat_models.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+part 'sync_safety_cases.dart';
 
 /// In-memory WebDAV server fake simulating real-world WsgiDAV / 坚果云 quirks
 /// (including `PUT` returning NO ETag and NO Last-Modified).
@@ -80,7 +95,8 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
     return super.writeBytesAtomic(path, data, cancelToken: cancelToken);
   }
 
-  String _norm(String raw) => raw.replaceAll('\\', '/').replaceAll(RegExp(r'^/+|/+$'), '');
+  String _norm(String raw) =>
+      raw.replaceAll('\\', '/').replaceAll(RegExp(r'^/+|/+$'), '');
 
   void _ensureParents(String normPath) {
     final parts = normPath.split('/');
@@ -165,8 +181,8 @@ class _FakeSyncV2WebdavClient extends SyncClientBase {
   @override
   Future<List<RemoteFile>> safeReadDir(String path) async {
     if (path == 'anx/sync_v2/devices') {
-      final hook=afterLocalRead;
-      afterLocalRead=null;
+      final hook = afterLocalRead;
+      afterLocalRead = null;
       await hook?.call();
     }
     await mkdirAll(path);
@@ -392,7 +408,8 @@ Future<({int statusCode, Map<String, String> headers, List<int> body})>
     final req = await client.openUrl(method, Uri.parse(url));
     headers?.forEach(req.headers.set);
     final resp = await req.close();
-    final bytes = await resp.fold<List<int>>(<int>[], (acc, b) => acc..addAll(b));
+    final bytes =
+        await resp.fold<List<int>>(<int>[], (acc, b) => acc..addAll(b));
     final respHeaders = <String, String>{};
     resp.headers.forEach((k, v) => respHeaders[k.toLowerCase()] = v.join(','));
     return (
@@ -515,7 +532,8 @@ void main() {
       expect(roundTripped, equals(customModel));
     });
 
-    test('foliate-js book.js getCSS emits valid CSS with quoted @font-face and no // comments',
+    test(
+        'foliate-js book.js getCSS emits valid CSS with quoted @font-face and no // comments',
         () async {
       final result = await Process.run('node', [
         '-e',
@@ -600,7 +618,9 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
     });
   });
 
-  group('WebDAV Sync v2 (Option A+: Per-Device + Calibre Bridge + Optional Modules)', () {
+  group(
+      'WebDAV Sync v2 (Option A+: Per-Device + Calibre Bridge + Optional Modules)',
+      () {
     late Directory tempRoot;
     late _FakeSyncV2WebdavClient server;
     // The production Sync notifier is a singleton tied to one Riverpod scope.
@@ -633,6 +653,9 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         await tempRoot.delete(recursive: true);
       }
     });
+
+    group('2.0.8 safety',
+        () => _safetyCases(() => tempRoot, () => server, container));
 
     test(
         'optional reading documents survive legacy sync, failed PUT and per-module retry',
@@ -765,18 +788,22 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       }
     });
 
-    test('History is bounded, compatible with 1.16.5 and independent of pending work',
+    test(
+        'History is bounded, compatible with 1.16.5 and independent of pending work',
         () async {
-      final meta = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'history.db'));
+      final meta =
+          SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'history.db'));
       addTearDown(meta.close);
-      await meta.setKv('v2_latest_report', jsonEncode({
-        'completedAt': '2026-01-01T10:00:00',
-        'modules': {'library': 'completed', 'aiHistory': 'failed'},
-        'booksMerged': 1,
-        'notesMerged': 2,
-        'readingTimeCellsUpdated': 0,
-        'remoteStateUploaded': true,
-      }));
+      await meta.setKv(
+          'v2_latest_report',
+          jsonEncode({
+            'completedAt': '2026-01-01T10:00:00',
+            'modules': {'library': 'completed', 'aiHistory': 'failed'},
+            'booksMerged': 1,
+            'notesMerged': 2,
+            'readingTimeCellsUpdated': 0,
+            'remoteStateUploaded': true,
+          }));
       final old = await SyncV2Report.load(meta);
       expect(old!.failedModules, {SyncV2Module.aiHistory});
       expect(old.trigger, isNull);
@@ -803,7 +830,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       expect(history.first.errors[SyncV2Module.aiHistory], SyncFailure.network);
       await meta.clearReportHistory();
       expect(await SyncV2Report.history(meta), isEmpty);
-      expect((await SyncV2Report.load(meta))?.failedModules, {SyncV2Module.aiHistory});
+      expect((await SyncV2Report.load(meta))?.failedModules,
+          {SyncV2Module.aiHistory});
     });
 
     for (final scenario in [
@@ -869,8 +897,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         await cycle();
         await cycle();
         for (final db in [a, b]) {
-          expect(
-              (await db.query('tb_notes')).single['reader_note'], 'revised');
+          expect((await db.query('tb_notes')).single['reader_note'], 'revised');
           expect(await ThoughtConflicts.list(db), isEmpty);
         }
         if (scenario == 'legacy relay') {
@@ -994,7 +1021,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       });
     }
 
-    test('Private thoughts survive two offline writers, retry and deletion at one CFI',
+    test(
+        'Private thoughts survive two offline writers, retry and deletion at one CFI',
         () async {
       final a = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
       final b = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
@@ -1004,10 +1032,11 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       addTearDown(b.close);
       addTearDown(ma.close);
       addTearDown(mb.close);
-      const opts = SyncV2Options(enableCalibreBridge: false, computeMissingMd5: false);
+      const opts =
+          SyncV2Options(enableCalibreBridge: false, computeMissingMd5: false);
       Future<SyncV2RunResult> run(Database db, SyncMetaStore meta) =>
-          SyncV2Engine(metaStore: meta).runMetadataSync(
-              client: server, localDb: db, options: opts);
+          SyncV2Engine(metaStore: meta)
+              .runMetadataSync(client: server, localDb: db, options: opts);
       Future<void> cycle() async {
         expect((await run(a, ma)).success, isTrue);
         expect((await run(b, mb)).success, isTrue);
@@ -1018,11 +1047,17 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         final ts = DateTime.now().toIso8601String();
         await db.insert('tb_notes', {
           'book_id': (await db.query('tb_books')).single['id'],
-          'content': 'same selection', 'chapter': 'One',
-          'cfi': 'epubcfi(/6/2!/4/2:5)', 'type': type, 'color': '408675',
-          'reader_note': body, 'create_time': ts, 'update_time': ts,
+          'content': 'same selection',
+          'chapter': 'One',
+          'cfi': 'epubcfi(/6/2!/4/2:5)',
+          'type': type,
+          'color': '408675',
+          'reader_note': body,
+          'create_time': ts,
+          'update_time': ts,
         });
       }
+
       await post(a, 'underline', 'legacy');
       await cycle();
       await cycle();
@@ -1039,40 +1074,50 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           expect(rows.map((r) => r['reader_note']), unorderedEquals(expected));
         }
       }
+
       await checkBoth(['legacy', 'first', 'second']);
-      await a.delete('tb_notes', where: 'type = ?', whereArgs: ['thought:v1:user:first']);
+      await a.delete('tb_notes',
+          where: 'type = ?', whereArgs: ['thought:v1:user:first']);
       await post(b, 'thought:v1:ai:third:second', 'kept answer');
       await cycle();
       await cycle();
       await checkBoth(['legacy', 'second', 'kept answer']);
     });
 
-    test('Cached peer reports actual book progress and note changes without text or paths',
+    test(
+        'Cached peer reports actual book progress and note changes without text or paths',
         () async {
       final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
       final dbB = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
-      final metaA = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
-      final metaB = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
+      final metaA =
+          SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
+      final metaB =
+          SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
       addTearDown(dbA.close);
       addTearDown(dbB.close);
       addTearDown(metaA.close);
       addTearDown(metaB.close);
-      const opts = SyncV2Options(enableCalibreBridge: false, computeMissingMd5: false);
+      const opts =
+          SyncV2Options(enableCalibreBridge: false, computeMissingMd5: false);
       Future<SyncV2RunResult> syncA() => SyncV2Engine(metaStore: metaA)
           .runMetadataSync(client: server, localDb: dbA, options: opts);
       Future<SyncV2RunResult> syncB() => SyncV2Engine(metaStore: metaB)
           .runMetadataSync(client: server, localDb: dbB, options: opts);
       final id = await _insertBookRow(dbA,
-          title: 'Private title', filePath: 'file/private-path.epub',
-          position: 'private-cfi', percentage: .21);
+          title: 'Private title',
+          filePath: 'file/private-path.epub',
+          position: 'private-cfi',
+          percentage: .21);
       final first = await syncA();
       expect(first.success, isTrue);
       // Old peers may still advertise chapter summaries alongside the library.
       final root = 'anx/sync_v2/devices/${first.deviceId}';
-      final manifest = jsonDecode(utf8.decode(server.files['$root/manifest.json']!));
+      final manifest =
+          jsonDecode(utf8.decode(server.files['$root/manifest.json']!));
       const key = '1234567890abcdef1234567890abcdef';
       manifest['bookMemoryHashes'] = {key: 'legacy'};
-      server.files['$root/manifest.json'] = Uint8List.fromList(utf8.encode(jsonEncode(manifest)));
+      server.files['$root/manifest.json'] =
+          Uint8List.fromList(utf8.encode(jsonEncode(manifest)));
       final oldFile = '$root/book_memory/$key.json';
       final oldBytes = Uint8List.fromList(utf8.encode('{"saved":"text"}'));
       server.files[oldFile] = oldBytes;
@@ -1114,7 +1159,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       expect(raw, isNot(contains('.epub')));
       expect((await syncB()).report.changes, isEmpty);
       expect(server.files[oldFile], oldBytes);
-      expect(server.files.keys.where((path) => path.contains('/book_memory/')), [oldFile]);
+      expect(server.files.keys.where((path) => path.contains('/book_memory/')),
+          [oldFile]);
       await dbA.delete('tb_notes');
       expect((await syncA()).success, isTrue);
       final deleted = await syncB();
@@ -1128,8 +1174,10 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         () async {
       final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
       final dbB = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
-      final metaA = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
-      final metaB = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
+      final metaA =
+          SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
+      final metaB =
+          SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'mb.db'));
       addTearDown(dbA.close);
       addTearDown(dbB.close);
       addTearDown(metaA.close);
@@ -1208,10 +1256,10 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       expect(await dbA.query('tb_books'), hasLength(1));
     });
 
-    test('Settings failures retry without reuploading state',
-        () async {
+    test('Settings failures retry without reuploading state', () async {
       final db = await _openTempAnxDb(p.join(tempRoot.path, 'app.db'));
-      final meta = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'meta.db'));
+      final meta =
+          SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'meta.db'));
       addTearDown(db.close);
       addTearDown(meta.close);
       const key = '1234567890abcdef1234567890abcdef';
@@ -1453,8 +1501,10 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         () async {
       final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'devA.db'));
       final dbB = await _openTempAnxDb(p.join(tempRoot.path, 'devB.db'));
-      final metaA = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'a.db'));
-      final metaB = SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'b.db'));
+      final metaA =
+          SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'a.db'));
+      final metaB =
+          SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'b.db'));
       addTearDown(dbA.close);
       addTearDown(dbB.close);
       addTearDown(metaA.close);
@@ -1470,7 +1520,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         final result = await SyncV2Engine(metaStore: metaB)
             .runMetadataSync(client: server, localDb: dbB, options: options);
         expect(result.success, isTrue);
-        return (await dbB.query('tb_books')).single['reading_percentage'] as num;
+        return (await dbB.query('tb_books')).single['reading_percentage']
+            as num;
       }
 
       await _insertBookRow(
@@ -1554,7 +1605,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       final root = 'anx/sync_v2/devices/${first.deviceId}';
       final path = '$root/manifest.json';
       DeviceManifest manifest() => DeviceManifest.fromJson(
-            jsonDecode(utf8.decode(server.files[path]!)) as Map<String, dynamic>,
+            jsonDecode(utf8.decode(server.files[path]!))
+                as Map<String, dynamic>,
           );
       final initial = manifest();
       expect(initial.aiHistoryHash, isNotNull);
@@ -1648,9 +1700,12 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         );
 
         // Initial bootstrap sync on A and B -> historical 3600s must NOT double!
-        await engineA.runMetadataSync(client: server, localDb: dbA, options: opts);
-        await engineB.runMetadataSync(client: server, localDb: dbB, options: opts);
-        await engineA.runMetadataSync(client: server, localDb: dbA, options: opts);
+        await engineA.runMetadataSync(
+            client: server, localDb: dbA, options: opts);
+        await engineB.runMetadataSync(
+            client: server, localDb: dbB, options: opts);
+        await engineA.runMetadataSync(
+            client: server, localDb: dbA, options: opts);
 
         Future<int> readingSum(Database db) async {
           final rows = await db.rawQuery(
@@ -1718,13 +1773,15 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         );
 
         // Sync A -> Sync B -> Sync A
-        await engineA.runMetadataSync(client: server, localDb: dbA, options: opts);
+        await engineA.runMetadataSync(
+            client: server, localDb: dbA, options: opts);
         final resB = await engineB.runMetadataSync(
           client: server,
           localDb: dbB,
           options: opts,
         );
-        await engineA.runMetadataSync(client: server, localDb: dbA, options: opts);
+        await engineA.runMetadataSync(
+            client: server, localDb: dbA, options: opts);
 
         // Verify convergence on BOTH devices!
         for (final db in [dbA, dbB]) {
@@ -1732,16 +1789,20 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           final byMd5 = {
             for (final b in books) b['file_md5'] as String: b,
           };
-          expect(byMd5.keys, containsAll(['md5_b1', 'md5_b2', 'md5_b3', 'md5_b4']));
+          expect(byMd5.keys,
+              containsAll(['md5_b1', 'md5_b2', 'md5_b3', 'md5_b4']));
           expect(byMd5['md5_b1']!['last_read_position'], equals('cfi_p50'));
           expect(byMd5['md5_b2']!['last_read_position'], equals('cfi_b2_p80'));
 
           final notes = await db.query('tb_notes');
-          expect(notes.length, equals(1), reason: 'cfi_note_2 deletion must propagate');
+          expect(notes.length, equals(1),
+              reason: 'cfi_note_2 deletion must propagate');
           final sharedNote = notes.first;
           expect(sharedNote['color'], equals('00AAFF'));
-          expect(sharedNote['reader_note'], contains('Phone-A insight'));
-          expect(sharedNote['reader_note'], contains('Tablet-B insight'));
+          final pending = (await ThoughtConflicts.list(db)).single;
+          expect(pending.versions.heads.values,
+              unorderedEquals(['Phone-A insight', 'Tablet-B insight']));
+          expect(sharedNote['reader_note'], pending.versions.visible);
 
           // Exact CRDT reading time: 3600 (legacy baseline) + 600 (A) + 300 (B) = 4500!
           expect(await readingSum(db), equals(4500));
@@ -1767,8 +1828,9 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         () async {
       // Point DBHelper() at Device A's local database so CalibreDbBridge.pushMergedSnapshotIfNeeded
       // snapshots Device A's real SQLite DB cleanly.
-      final localDbDir = Directory(p.join(testDocumentsPathOverride!, 'databases'))
-        ..createSync(recursive: true);
+      final localDbDir =
+          Directory(p.join(testDocumentsPathOverride!, 'databases'))
+            ..createSync(recursive: true);
       await DBHelper.close();
       final dbA = await DBHelper().initDB();
       final metaA = SyncMetaStore(
@@ -1881,11 +1943,13 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         final localBooks = await dbA.query('tb_books', where: 'is_deleted = 0');
         final localMd5s = localBooks.map((b) => b['file_md5']).toSet();
         expect(localMd5s, containsAll(['md5_existing', 'md5_calibre_new']));
-        final existingBook = localBooks.firstWhere((b) => b['file_md5'] == 'md5_existing');
+        final existingBook =
+            localBooks.firstWhere((b) => b['file_md5'] == 'md5_existing');
         expect(existingBook['last_read_position'], equals('cfi_koreader_75'));
         final localNotes = await dbA.query('tb_notes');
         expect(localNotes.length, equals(1));
-        expect(localNotes.first['reader_note'], equals('Must survive Calibre bridge!'));
+        expect(localNotes.first['reader_note'],
+            equals('Must survive Calibre bridge!'));
 
         // Verify projected `/anx/database7.db` on server ALSO has Device A's note
         // AND Calibre's pushed book!
@@ -1898,7 +1962,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           verifyPath,
           options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
         );
-        final remoteBooks = await verifyDb.query('tb_books', where: 'is_deleted = 0');
+        final remoteBooks =
+            await verifyDb.query('tb_books', where: 'is_deleted = 0');
         final remoteNotes = await verifyDb.query('tb_notes');
         await verifyDb.close();
 
@@ -1907,7 +1972,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           containsAll(['md5_existing', 'md5_calibre_new']),
         );
         expect(remoteNotes.length, equals(1));
-        expect(remoteNotes.first['reader_note'], equals('Must survive Calibre bridge!'));
+        expect(remoteNotes.first['reader_note'],
+            equals('Must survive Calibre bridge!'));
       } finally {
         await metaA.close();
         await DBHelper.close();
@@ -2042,7 +2108,10 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
 
         final prefsA = <String, dynamic>{
           'aiReadingPersona': {'type': 'string', 'value': 'scholar'},
-          'aiConfig_openai': {'type': 'string', 'value': '{"api_key":"sk-secret"}'},
+          'aiConfig_openai': {
+            'type': 'string',
+            'value': '{"api_key":"sk-secret"}'
+          },
           'bookStyle': {'type': 'string', 'value': '{"fontSize":1.8}'},
         };
         final prefsB = <String, dynamic>{
@@ -2054,14 +2123,16 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           metaStore: metaA,
           readLocalAiHistory: () async => aiHistoryA,
           replaceLocalAiHistory: (items) async => aiHistoryA = items,
-          readLocalPrefsBackup: () async => {'schemaVersion': 1, 'entries': prefsA},
+          readLocalPrefsBackup: () async =>
+              {'schemaVersion': 1, 'entries': prefsA},
           applyLocalPrefsEntries: (entries) async => prefsA.addAll(entries),
         );
         final engineB = SyncV2Engine(
           metaStore: metaB,
           readLocalAiHistory: () async => aiHistoryB,
           replaceLocalAiHistory: (items) async => aiHistoryB = items,
-          readLocalPrefsBackup: () async => {'schemaVersion': 1, 'entries': prefsB},
+          readLocalPrefsBackup: () async =>
+              {'schemaVersion': 1, 'entries': prefsB},
           applyLocalPrefsEntries: (entries) async => prefsB.addAll(entries),
         );
 
@@ -2145,9 +2216,11 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       }
 
       for (final extension in ['epub', 'pdf', 'cbz', 'cover']) {
-        test('concurrent upload preserves both local and remote $extension', () async {
+        test('concurrent upload preserves both local and remote $extension',
+            () async {
           final book = await sample('race.$extension');
-          final relative = extension == 'cover' ? book.coverPath : book.filePath;
+          final relative =
+              extension == 'cover' ? book.coverPath : book.filePath;
           final file = File(getBasePath(relative));
           await file.parent.create(recursive: true);
           await file.writeAsBytes([1, 2, 3]);
@@ -2155,8 +2228,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           server.afterFileListings = () async {
             await server.writeBytes(path, Uint8List.fromList([7, 8, 9]));
           };
-          await expectLater(
-              sync.syncFiles(), throwsA(isA<SyncPreconditionFailedException>()));
+          await expectLater(sync.syncFiles(),
+              throwsA(isA<SyncPreconditionFailedException>()));
           expect(server.files[path], [7, 8, 9]);
           expect(await file.readAsBytes(), [1, 2, 3]);
           await sync.syncFiles();
@@ -2171,7 +2244,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         const remote = 'anx/data/file/offline.cbz';
         await file.writeAsBytes([1, 2, 3]);
         await server.writeBytes(remote, await file.readAsBytes());
-        expect((await container.read(syncStatusProvider.future)).both, [book.id]);
+        expect(
+            (await container.read(syncStatusProvider.future)).both, [book.id]);
         await server.remove(remote);
         server.offline = true;
         await sync.releaseBook(book);
@@ -2193,7 +2267,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         expect(server.files[path], [1]);
       });
 
-      test('same size but different contents cannot replace a local copy', () async {
+      test('same size but different contents cannot replace a local copy',
+          () async {
         final book = await sample('same-size.cbz');
         final file = File(book.fileFullPath);
         await file.writeAsBytes([1, 2, 3]);
@@ -2204,7 +2279,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         expect(server.files[path], [1, 2, 4]);
       });
 
-      test('switching accounts while verifying cannot delete this book', () async {
+      test('switching accounts while verifying cannot delete this book',
+          () async {
         final book = await sample('switch.epub');
         final file = File(book.fileFullPath);
         await file.writeAsBytes([1, 2, 3]);
@@ -2214,7 +2290,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         expect(await file.readAsBytes(), [1, 2, 3]);
       });
 
-      test('turning off CBZ transfers during verification keeps both copies', () async {
+      test('turning off CBZ transfers during verification keeps both copies',
+          () async {
         final book = await sample('toggle.cbz');
         final file = File(book.fileFullPath);
         await file.writeAsBytes([1, 2, 3]);
@@ -2224,7 +2301,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         expect(server.files['anx/data/file/toggle.cbz'], [1, 2, 3]);
       });
 
-      test('missing or unrelated transfer cannot break the shelf status', () async {
+      test('missing or unrelated transfer cannot break the shelf status',
+          () async {
         final book = await sample('one.epub');
         await container.read(syncStatusProvider.future);
         final status = container.read(syncStatusProvider.notifier);
@@ -2232,12 +2310,16 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         expect(await status.pathToBookId('anx/data/file/one.epub'), book.id);
         expect(await status.pathToBookId('anx/data/file/missing.cbz'), isNull);
         sync.changeState(container.read(syncProvider).copyWith(
-            isSyncing: true, fileName: 'one.jpg', direction: SyncDirection.download));
+            isSyncing: true,
+            fileName: 'one.jpg',
+            direction: SyncDirection.download));
         try {
           container.invalidate(syncStatusProvider);
-          expect((await container.read(syncStatusProvider.future)).downloading, isEmpty);
+          expect((await container.read(syncStatusProvider.future)).downloading,
+              isEmpty);
         } finally {
-          sync.changeState(container.read(syncProvider).copyWith(isSyncing: false));
+          sync.changeState(
+              container.read(syncProvider).copyWith(isSyncing: false));
         }
       });
 
@@ -2245,13 +2327,16 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         final book = await sample('keep.cbz');
         final file = File(book.fileFullPath);
         await file.writeAsBytes([1, 2, 3]);
-        await server.writeBytes('anx/data/file/keep.cbz', Uint8List.fromList([9]));
+        await server.writeBytes(
+            'anx/data/file/keep.cbz', Uint8List.fromList([9]));
         await sync.downloadMultipleBooks([book.id]);
         expect(await file.readAsBytes(), [1, 2, 3]);
       });
 
-      test('reject corrupt CBZ, clean partial and allow a corrected retry', () async {
-        final book = await sample('retry.cbz', digest: '5289df737df57326fcdd22597afb1fac');
+      test('reject corrupt CBZ, clean partial and allow a corrected retry',
+          () async {
+        final book = await sample('retry.cbz',
+            digest: '5289df737df57326fcdd22597afb1fac');
         final file = File(book.fileFullPath);
         const path = 'anx/data/file/retry.cbz';
         await server.writeBytes(path, Uint8List.fromList([1, 2, 4]));
@@ -2336,7 +2421,9 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       });
     }
 
-    test('CBZ metadata reaches a cached peer while file transfers require opt-in', () async {
+    test(
+        'CBZ metadata reaches a cached peer while file transfers require opt-in',
+        () async {
       await DBHelper.close();
       final db = await DBHelper().initDB();
       final peer = await _openTempAnxDb(p.join(tempRoot.path, 'peer.db'));
@@ -2396,7 +2483,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         final row = (await peer.query(
           'tb_books',
           where: "title = 'Comic'",
-        )).single;
+        ))
+            .single;
         expect(row['file_path'], comic.filePath);
         expect(row['last_read_position'], position);
       }

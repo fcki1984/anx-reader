@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/models/tb_group.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -85,6 +86,7 @@ class GroupDao extends _$GroupDao {
           'update_time': now,
         },
       );
+      SyncDirtyTracker.instance.markCoreDirty();
       ref.invalidateSelf();
       return id;
     }
@@ -105,6 +107,7 @@ class GroupDao extends _$GroupDao {
       where: 'id = ?',
       whereArgs: [group.id],
     );
+    SyncDirtyTracker.instance.markCoreDirty();
     ref.invalidateSelf();
     return result;
   }
@@ -121,6 +124,7 @@ class GroupDao extends _$GroupDao {
       where: 'id = ?',
       whereArgs: [id],
     );
+    SyncDirtyTracker.instance.markCoreDirty();
     ref.invalidateSelf();
     return result;
   }
@@ -132,6 +136,7 @@ class GroupDao extends _$GroupDao {
       where: 'id = ?',
       whereArgs: [id],
     );
+    SyncDirtyTracker.instance.markCoreDirty();
     ref.invalidateSelf();
   }
 
@@ -147,6 +152,7 @@ class GroupDao extends _$GroupDao {
       where: 'id = ?',
       whereArgs: [id],
     );
+    SyncDirtyTracker.instance.markCoreDirty();
     ref.invalidateSelf();
     return result;
   }

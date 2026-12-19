@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:anx_reader/main.dart';
@@ -6,21 +7,18 @@ import 'package:anx_reader/utils/log/common.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_handler/share_handler.dart';
 
-void receiveShareIntent(WidgetRef ref) {
+StreamSubscription<SharedMedia> receiveShareIntent(WidgetRef ref) {
   final handler = ShareHandlerPlatform.instance;
 
   // receive sharing intent
   Future<void> handleShare(SharedMedia? media) async {
-    AnxLog.info('share: Receive share intent called, ${media?.content}');
+    if (!ref.context.mounted || navigatorKey.currentContext == null) return;
     if (media == null ||
         media.attachments == null ||
         media.attachments!.isEmpty) {
       AnxLog.info('share: Receive share intent: no media or empty');
       return;
     }
-    AnxLog.info(
-        'share: Receive share intent: ${media.attachments!.map((e) => e?.path).join(', ')}');
-
     List<File> files = [];
     for (var item in media.attachments!) {
       if (item != null && item.path.isNotEmpty) {
@@ -32,7 +30,7 @@ void receiveShareIntent(WidgetRef ref) {
     handler.resetInitialSharedMedia();
   }
 
-  handler.sharedMediaStream.listen((SharedMedia media) {
+  final subscription = handler.sharedMediaStream.listen((SharedMedia media) {
     handleShare(media);
   }, onError: (err) {
     AnxLog.severe('share: Receive share intent');
@@ -43,4 +41,5 @@ void receiveShareIntent(WidgetRef ref) {
   }, onError: (err) {
     AnxLog.severe('share: Receive share intent');
   });
+  return subscription;
 }

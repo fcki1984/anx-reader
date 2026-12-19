@@ -260,12 +260,7 @@ class SyncMetaStore {
     for (final row in rows) {
       final key = row['entity_key'] as String;
       final raw = row['payload_json'] as String;
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is Map) {
-          result[key] = decoded.map((k, v) => MapEntry(k.toString(), v));
-        }
-      } catch (_) {}
+      result[key] = jsonDecode(raw) as Map<String, dynamic>;
     }
     return result;
   }

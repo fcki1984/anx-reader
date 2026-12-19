@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
 import 'package:anx_reader/page/settings_page/reading_sync.dart';
 import 'package:anx_reader/service/sync/v2/reading_data.dart';
@@ -141,7 +142,8 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
               leading: const Icon(Icons.collections_bookmark_outlined),
               initialValue: Prefs().syncComicFiles,
               enabled: Prefs().webdavStatus,
-              onToggle: (value) => setState(() => Prefs().syncComicFiles = value),
+              onToggle: (value) =>
+                  setState(() => Prefs().syncComicFiles = value),
             ),
             SettingsTile.navigation(
                 title: Text(L10n.of(context).restoreBackup),
@@ -308,13 +310,25 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
     final File prefsBackupFile = await _createPrefsBackupFile();
 
     RootIsolateToken token = RootIsolateToken.instance!;
-    final zipPath = await compute(createZipFile, {
-      'token': token,
-      'prefsBackupFilePath': prefsBackupFile.path,
-    });
-
+    String? snapshot;
+    late final String zipPath;
+    try {
+      snapshot = await DBHelper.prepareUploadSnapshot();
+      zipPath = await compute(createZipFile, {
+        'token': token,
+        'prefsBackupFilePath': prefsBackupFile.path,
+        'snapshot': snapshot,
+      });
+    } catch (e) {
+      AnxToast.show(L10n.of(navigatorKey.currentContext!)
+          .importFailed(e.runtimeType.toString()));
+      return;
+    } finally {
+      SmartDialog.dismiss();
+      if (snapshot != null && await File(snapshot).exists())
+        await File(snapshot).delete();
+    }
     final file = File(zipPath);
-    SmartDialog.dismiss();
     if (await file.exists()) {
       // SaveFileDialogParams params = SaveFileDialogParams(
       //   sourceFilePath: file.path,
@@ -332,7 +346,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
       await file.delete();
 
       if (filePath != null) {
-        AnxLog.info('exportData: Saved to: $filePath');
+        AnxLog.info('Backup export completed');
         AnxToast.show(L10n.of(navigatorKey.currentContext!).exportTo(filePath));
       } else {
         AnxLog.info('exportData: Cancelled');
@@ -372,6 +386,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
     _showDataDialog(L10n.of(navigatorKey.currentContext!).importing);
 
     Directory cacheDir = await getAnxTempDir();
+    var showingProgress = true;
     String extractPath = path.join(
       cacheDir.path,
       'anx_reader_import_${DateTime.now().millisecondsSinceEpoch}',
@@ -388,19 +403,27 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
       final String docPath = await getAnxDocumentsPath();
       final Directory dbDir = await getAnxDataBasesDir();
 
-      await BackupRestoreService.restoreFromExtractedDir(
-        extractedDir: Directory(extractPath),
-        documentsDir: Directory(docPath),
-        databasesDir: dbDir,
-        closeDatabase: () => DBHelper.close(),
-        openAndVerifyDatabase: () async {
-          final db = await DBHelper().initDB();
-          await db.rawQuery('SELECT COUNT(*) FROM tb_books');
-        },
-        restorePrefs: (dirPath) async {
-          await _restorePrefsFromBackup(dirPath);
-        },
-      );
+      await SmartDialog.dismiss();
+      showingProgress = false;
+      if (!await DatabaseSyncManager.confirmRestore(
+          path.join(extractPath, 'databases', 'app_database.db'),
+          full: true)) return;
+      _showDataDialog(L10n.of(navigatorKey.currentContext!).importing);
+      showingProgress = true;
+      await Sync()
+          .restoreLibrary(() => BackupRestoreService.restoreFromExtractedDir(
+                extractedDir: Directory(extractPath),
+                documentsDir: Directory(docPath),
+                databasesDir: dbDir,
+                closeDatabase: () => DBHelper.close(),
+                openAndVerifyDatabase: () async {
+                  final db = await DBHelper().initDB();
+                  await db.rawQuery('SELECT COUNT(*) FROM tb_books');
+                },
+                restorePrefs: (dirPath) async {
+                  await _restorePrefsFromBackup(dirPath);
+                },
+              ));
 
       AnxLog.info('importData: import success');
       AnxToast.show(
@@ -410,7 +433,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
       AnxToast.show(
           L10n.of(navigatorKey.currentContext!).importFailed(e.toString()));
     } finally {
-      SmartDialog.dismiss();
+      if (showingProgress) SmartDialog.dismiss();
       final extractDir = Directory(extractPath);
       if (await extractDir.exists()) {
         await extractDir.delete(recursive: true);
@@ -437,20 +460,22 @@ Future<String> createZipFile(Map<String, dynamic> params) async {
     prefsBackupFile,
   ];
 
-  AnxLog.info('exportData: directoryList: $directoryList');
-
   final encoder = ZipFileEncoder();
   encoder.create(zipPath);
 
-  if (AnxPlatform.isOhos) {
+  await encoder.addFile(
+      File(params['snapshot'] as String), 'databases/app_database.db');
+  if (!AnxPlatform.isOhos) {
     final dbDir = await getAnxDataBasesDir();
-    final dbFile = File('${dbDir.path}/app_database.db');
-    if (await dbFile.exists()) {
-      await encoder.addFile(dbFile, 'databases/app_database.db');
+    await for (final file in dbDir.list(recursive: true, followLinks: false)) {
+      final name = path.basename(file.path);
+      if (file is! File ||
+          name.startsWith('sync_meta.db') ||
+          name.startsWith('app_database.db')) continue;
+      final relative = path.relative(file.path, from: dbDir.path);
+      await encoder.addFile(
+          file, 'databases/${path.posix.joinAll(path.split(relative))}');
     }
-  } else {
-    final dbDir = await getAnxDataBasesDir();
-    await encoder.addDirectory(dbDir);
   }
 
   for (final dir in directoryList) {
@@ -460,7 +485,7 @@ Future<String> createZipFile(Map<String, dynamic> params) async {
       await encoder.addFile(dir);
     }
   }
-  encoder.close();
+  await encoder.close();
   if (await prefsBackupFile.exists()) {
     await prefsBackupFile.delete();
   }

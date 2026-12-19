@@ -85,7 +85,24 @@ class WdDio with DioMixin implements Dio {
     ProgressCallback? onSendProgress,
     ProgressCallback? onReceiveProgress,
     CancelToken? cancelToken,
+    int redirects = 0,
+    bool retriedAuth = false,
+    bool anonymous = false,
   }) async {
+    final origin = Uri.parse(self.uri);
+    final uri = Uri.parse(path).hasScheme
+        ? Uri.parse(path)
+        : Uri.parse(join(self.uri, path));
+    if (!['http', 'https'].contains(uri.scheme) ||
+        uri.userInfo.isNotEmpty ||
+        origin.scheme == 'https' && uri.scheme != 'https') {
+      throw const HttpException('Unsafe WebDAV destination');
+    }
+    final foreign = anonymous || uri.origin != origin.origin;
+    if (foreign &&
+        (!['GET', 'HEAD'].contains(method.toUpperCase()) || data != null)) {
+      throw const HttpException('Cross-origin WebDAV writes are not supported');
+    }
     // options
     Options options = Options(method: method);
     if (options.headers == null) {
@@ -97,23 +114,37 @@ class WdDio with DioMixin implements Dio {
       optionsHandler(options);
     }
 
-    // authorization
-    String? str = self.auth.authorize(method, path);
-    if (str != null) {
-      options.headers?['authorization'] = str;
+    if (!foreign) {
+      final auth = self.auth.authorize(
+          method, uri.hasQuery ? '${uri.path}?${uri.query}' : uri.path);
+      if (auth != null) options.headers?['authorization'] = auth;
     }
 
-    var resp = await this.requestUri<T>(
-      Uri.parse(
-          '${path.startsWith(RegExp(r'(http|https)://')) ? path : join(self.uri, path)}'),
-      options: options,
+    // Strip credentials after composing Dio defaults, including caller-defined
+    // API headers. Preserve only download-related headers on signed links.
+    final request = options.compose(
+      this.options,
+      uri.toString(),
       data: data,
       onSendProgress: onSendProgress,
       onReceiveProgress: onReceiveProgress,
       cancelToken: cancelToken,
     );
 
+    request.followRedirects = false;
+    if (foreign) {
+      request.headers.removeWhere((name, _) => !const {
+            'range',
+            'if-range',
+            'accept',
+            'accept-encoding',
+            'user-agent'
+          }.contains(name.toLowerCase()));
+    }
+    final resp = await fetch<T>(request);
     if (resp.statusCode == 401) {
+      if (foreign || retriedAuth || data is Stream)
+        throw newResponseError(resp);
       String? w3AHeader = resp.headers.value('www-authenticate');
       String? lowerW3AHeader = w3AHeader?.toLowerCase();
 
@@ -150,35 +181,36 @@ class WdDio with DioMixin implements Dio {
       return this.req<T>(
         self,
         method,
-        path,
+        uri.toString(),
+        retriedAuth: true,
+        redirects: redirects,
         data: data,
         optionsHandler: optionsHandler,
         onSendProgress: onSendProgress,
         onReceiveProgress: onReceiveProgress,
         cancelToken: cancelToken,
       );
-    } else if (resp.statusCode == 301 ||
-        resp.statusCode == 302 ||
-        resp.statusCode == 307 ||
-        resp.statusCode == 308) {
-      // Follow temporary/permanent redirects (e.g. alist WebDAV 302 strategy)
-      if (resp.headers.map.containsKey('location')) {
-        List<String>? list = resp.headers.map['location'];
-        if (list != null && list.isNotEmpty) {
-          String redirectPath = list[0];
-          // retry
-          return this.req<T>(
-            self,
-            method,
-            redirectPath,
-            data: data,
-            optionsHandler: optionsHandler,
-            onSendProgress: onSendProgress,
-            onReceiveProgress: onReceiveProgress,
-            cancelToken: cancelToken,
-          );
-        }
+    } else if (const {301, 302, 303, 307, 308}.contains(resp.statusCode)) {
+      final location = resp.headers.value('location');
+      if (location == null ||
+          redirects >= 5 ||
+          data is Stream ||
+          resp.statusCode == 303 && method != 'GET' && method != 'HEAD') {
+        throw newResponseError(resp);
       }
+      final target = uri.resolve(location);
+      if (uri.scheme == 'https' && target.scheme != 'https') {
+        throw const HttpException('Refusing WebDAV downgrade');
+      }
+      return req<T>(self, method, target.toString(),
+          redirects: redirects + 1,
+          retriedAuth: retriedAuth,
+          anonymous: foreign,
+          data: data,
+          optionsHandler: optionsHandler,
+          onSendProgress: onSendProgress,
+          onReceiveProgress: onReceiveProgress,
+          cancelToken: cancelToken);
     }
 
     return resp;

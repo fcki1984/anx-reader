@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/page/settings_page/reading_sync.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
@@ -29,6 +30,13 @@ class _LocalSync extends Notifier<SyncStateModel> implements Sync {
       ReadingConflict conflict, String? chosen) async {
     choices.add(chosen);
     ref.invalidate(readingConflictsProvider);
+  }
+
+  bool? keep;
+  @override
+  Future<void> chooseDeletion(DeletionReview review,
+      {required bool keep}) async {
+    this.keep = keep;
   }
 
   int retries = 0;
@@ -107,6 +115,9 @@ void main() {
         overrides: [
           syncProvider.overrideWith(() => sync),
           syncStatusProvider.overrideWith(_LocalFiles.new),
+          deletionReviewProvider.overrideWith((ref) async =>
+              const DeletionReview(
+                  'digest', 3, 3, ['The seashore', 'The mountain', 'The sea'])),
           pendingThoughtsProvider.overrideWith((ref) async => []),
           syncV2ReportProvider.overrideWith((ref) async => report),
           syncV2HistoryProvider
@@ -139,11 +150,19 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    expect(find.textContaining('The seashore'), findsOneWidget);
+    await tap('Accept deletion');
+    await tap('Cancel');
+    expect(sync.keep, isNull);
+    expect(sync.retries, 0);
+    await tap('Keep local copies');
+    expect(sync.keep, isTrue);
+    expect(sync.retries, 1);
     await tap('Pending');
     expect(find.textContaining('Connection interrupted'), findsOneWidget);
     expect(find.textContaining('25% → 75%'), findsNothing);
     await tap('Sync again');
-    expect(sync.retries, 1);
+    expect(sync.retries, 2);
     await tap('History');
     await tap('Sync partially complete');
     expect(find.textContaining('25% → 75%'), findsOneWidget);

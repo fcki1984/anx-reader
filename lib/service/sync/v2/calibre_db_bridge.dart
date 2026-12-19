@@ -59,6 +59,7 @@ class CalibreDbBridge {
     required SyncMetaStore metaStore,
     required HlcClock clock,
     bool forceRead = false,
+    Map<String, int>? previousNative,
   }) async {
     final remoteProps = await client.readProps(remoteDbPath);
     if (remoteProps == null) {
@@ -127,6 +128,7 @@ class CalibreDbBridge {
 
       final validation = await DatabaseSyncManager.validateDatabaseFile(
         tempPath,
+        detached: true,
         requireNonEmptyBooks: false,
       );
       if (!validation.isValid) {
@@ -139,7 +141,8 @@ class CalibreDbBridge {
         );
       }
 
-      final remoteRaw = await _extractFromFile(tempPath);
+      final (remoteRaw, nativeSeconds, projectedNotes, projectedDeletes) =
+          await _extractFromFile(tempPath);
       RawSqliteSnapshot? baseRaw;
       if (savedBaseJson != null) {
         try {
@@ -154,6 +157,9 @@ class CalibreDbBridge {
 
       final (deltaSnapshot, importedCount) = buildDeltaSnapshot(
         remoteRaw: remoteRaw,
+        projectedNotes: projectedNotes,
+        projectedDeletes: projectedDeletes,
+        nativeSeconds: nativeSeconds ?? previousNative,
         baseRaw: baseRaw,
         clock: clock,
       );
@@ -176,11 +182,34 @@ class CalibreDbBridge {
     }
   }
 
+  /// Legacy mirrors lack a breakdown. Only subtract already-published
+  /// contributions, never seconds newly read since this device's last sync.
+  static Map<String, int> nativeTotals(Map<String, Map<String, int>> counters,
+      [Iterable<DeviceStateSnapshot> peers = const []]) {
+    final native = <String, int>{};
+    for (final device in counters.entries) {
+      if (device.key == externalBridgeDeviceId) continue;
+      for (final cell in device.value.entries) {
+        native[cell.key] = (native[cell.key] ?? 0) + cell.value;
+      }
+    }
+    for (final peer in peers) {
+      for (final cell in peer.ownReadingTime.entries) {
+        final increase = cell.value - (counters[peer.deviceId]?[cell.key] ?? 0);
+        if (increase > 0) native[cell.key] = (native[cell.key] ?? 0) + increase;
+      }
+    }
+    return native;
+  }
+
   /// Pure 3-way diff between [remoteRaw] (`anx/database7.db`) and [baseRaw]
   /// (last bridged baseline), emitting a synthetic [DeviceStateSnapshot] that
   /// merges seamlessly through [SyncV2Merger].
   static (DeviceStateSnapshot?, int) buildDeltaSnapshot({
     required RawSqliteSnapshot remoteRaw,
+    Map<String, int>? nativeSeconds,
+    Map<String, String>? projectedNotes,
+    Map<String, bool>? projectedDeletes,
     required RawSqliteSnapshot? baseRaw,
     required HlcClock clock,
   }) {
@@ -268,7 +297,10 @@ class CalibreDbBridge {
       } else {
         final metaChanged = !r.metaEquals(b);
         final progressChanged = !r.progressEquals(b);
-        final deleteChanged = r.isDeleted != b.isDeleted;
+        // The native snapshot already carries the user's explicit deletion.
+        // Do not turn its mirror into a newer, unconfirmed external change.
+        final deleteChanged =
+            r.isDeleted != b.isDeleted && projectedDeletes?[key] != r.isDeleted;
         if (metaChanged || progressChanged || deleteChanged) {
           books[key] = SyncBookRecord(
             bookKey: key,
@@ -302,6 +334,7 @@ class CalibreDbBridge {
       if (entry.value.type.startsWith(BookNote.thoughtPrefix)) continue;
       final key = entry.key;
       final r = entry.value;
+      if (projectedNotes?[key] == _noteHash(r)) continue;
       final b = baseRaw?.notes[key];
       if (baseRaw == null) {
         final s = stampForBootstrap(r.updateTimeIso);
@@ -374,6 +407,8 @@ class CalibreDbBridge {
       for (final entry in baseRaw.notes.entries) {
         if (entry.value.type.startsWith(BookNote.thoughtPrefix)) continue;
         if (remoteRaw.notes.containsKey(entry.key)) continue;
+        if (projectedNotes != null && !projectedNotes.containsKey(entry.key))
+          continue;
         final b = entry.value;
         notes[entry.key] = SyncNoteRecord(
           noteKey: b.noteKey,
@@ -455,9 +490,11 @@ class CalibreDbBridge {
 
     // ---- 4. External Reading Time (e.g. KOReader synced into anx-calibre-manager) ----
     for (final entry in remoteRaw.readingTotals.entries) {
-      final remoteTotal = entry.value;
+      // database7.db mirrors the sum of all writers. Only the part not
+      // contributed by v2 devices belongs to the external counter.
+      final remoteTotal = entry.value - (nativeSeconds?[entry.key] ?? 0);
       if (remoteTotal <= 0) continue;
-      if (baseRaw == null) {
+      if (baseRaw == null || nativeSeconds != null) {
         extReading[entry.key] = remoteTotal;
       } else {
         final baseTotal = baseRaw.readingTotals[entry.key] ?? 0;
@@ -531,6 +568,9 @@ class CalibreDbBridge {
 
     final snapshotPath = await DBHelper.prepareUploadSnapshot();
     try {
+      final counters = await metaStore.loadAllReadingTimeCounters();
+      await _writeProjection(
+          snapshotPath, localAfterMerge, nativeTotals(counters));
       final bytes = await File(snapshotPath).readAsBytes();
       final uploadedSha = sha256.convert(bytes).toString();
       final rawEtag = pullResult.remoteRawEtag?.trim();
@@ -596,37 +636,45 @@ class CalibreDbBridge {
 
   static String _rawSemanticHash(RawSqliteSnapshot snap) {
     final canonical = {
-      'books': _sorted(snap.books, (b) => {
-            'fileMd5': b.fileMd5,
-            'title': b.title,
-            'author': b.author,
-            'description': b.description,
-            'coverPath': b.coverPath,
-            'filePath': b.filePath,
-            'rating': b.rating,
-            'groupKey': b.groupKey,
-            'lastReadPosition': b.lastReadPosition,
-            'readingPercentage': b.readingPercentage,
-            'isDeleted': b.isDeleted,
-          }),
-      'notes': _sorted(snap.notes, (n) => {
-            'bookKey': n.bookKey,
-            'cfi': n.cfi,
-            'type': n.type,
-            'content': n.content,
-            'chapter': n.chapter,
-            'color': n.color,
-            'readerNote': n.readerNote,
-          }),
-      'groups': _sorted(snap.groups, (g) => {
-            'name': g.name,
-            'parentKey': g.parentKey,
-            'isDeleted': g.isDeleted,
-          }),
-      'tags': _sorted(snap.tags, (t) => {
-            'name': t.name,
-            'colorValue': t.colorValue,
-          }),
+      'books': _sorted(
+          snap.books,
+          (b) => {
+                'fileMd5': b.fileMd5,
+                'title': b.title,
+                'author': b.author,
+                'description': b.description,
+                'coverPath': b.coverPath,
+                'filePath': b.filePath,
+                'rating': b.rating,
+                'groupKey': b.groupKey,
+                'lastReadPosition': b.lastReadPosition,
+                'readingPercentage': b.readingPercentage,
+                'isDeleted': b.isDeleted,
+              }),
+      'notes': _sorted(
+          snap.notes,
+          (n) => {
+                'bookKey': n.bookKey,
+                'cfi': n.cfi,
+                'type': n.type,
+                'content': n.content,
+                'chapter': n.chapter,
+                'color': n.color,
+                'readerNote': n.readerNote,
+              }),
+      'groups': _sorted(
+          snap.groups,
+          (g) => {
+                'name': g.name,
+                'parentKey': g.parentKey,
+                'isDeleted': g.isDeleted,
+              }),
+      'tags': _sorted(
+          snap.tags,
+          (t) => {
+                'name': t.name,
+                'colorValue': t.colorValue,
+              }),
       'bookTags': snap.bookTags.keys.toList()..sort(),
       'themes': snap.themes.keys.toList()..sort(),
       'readingTotals': {
@@ -645,25 +693,72 @@ class CalibreDbBridge {
     return {for (final k in keys) k: mapper(input[k] as T)};
   }
 
-  static Future<RawSqliteSnapshot> _extractFromFile(String dbPath) async {
-    Database? db;
+  static String _noteHash(RawNoteRow n) => sha256
+      .convert(utf8.encode(jsonEncode(
+          [n.type, n.content, n.chapter, n.color, n.readerNote ?? ''])))
+      .toString();
+
+  static Future<Database> _openMirror(String path, {required bool readOnly}) {
+    if (AnxPlatform.isWindows || AnxPlatform.isLinux || AnxPlatform.isIOS) {
+      sqfliteFfiInit();
+      return databaseFactoryFfi.openDatabase(path,
+          options:
+              OpenDatabaseOptions(readOnly: readOnly, singleInstance: false));
+    }
+    return openDatabase(path, readOnly: readOnly, singleInstance: false);
+  }
+
+  // This table exists only on the detached compatibility copy. No device ID
+  // or revision history is needed to distinguish a projection from an edit.
+  static Future<void> _writeProjection(
+      String path, RawSqliteSnapshot raw, Map<String, int> native) async {
+    final db = await _openMirror(path, readOnly: false);
     try {
-      if (AnxPlatform.isWindows || AnxPlatform.isLinux || AnxPlatform.isIOS) {
-        sqfliteFfiInit();
-        db = await databaseFactoryFfi.openDatabase(
-          dbPath,
-          options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
-        );
-      } else {
-        db = await openDatabase(
-          dbPath,
-          readOnly: true,
-          singleInstance: false,
-        );
+      final copied = await SqliteSnapshotCodec.extractRawSnapshot(db);
+      if (_rawSemanticHash(copied) != _rawSemanticHash(raw)) {
+        throw StateError('Library changed while creating mirror');
       }
-      return await SqliteSnapshotCodec.extractRawSnapshot(db);
+      await db.execute('DROP TABLE IF EXISTS anx_v2_projection');
+      await db.execute(
+          'CREATE TABLE anx_v2_projection(seconds TEXT, notes TEXT, deletions TEXT)');
+      await db.insert('anx_v2_projection', {
+        'seconds': jsonEncode(native),
+        'deletions': jsonEncode(
+            {for (final e in raw.books.entries) e.key: e.value.isDeleted}),
+        'notes': jsonEncode(
+            {for (final e in raw.notes.entries) e.key: _noteHash(e.value)}),
+      });
     } finally {
-      await db?.close();
+      await db.close();
+    }
+  }
+
+  static Future<
+      (
+        RawSqliteSnapshot,
+        Map<String, int>?,
+        Map<String, String>?,
+        Map<String, bool>?
+      )> _extractFromFile(String path) async {
+    final db = await _openMirror(path, readOnly: true);
+    try {
+      final raw = await SqliteSnapshotCodec.extractRawSnapshot(db);
+      if ((await db.rawQuery(
+              "SELECT 1 FROM sqlite_master WHERE type='table' AND name='anx_v2_projection'"))
+          .isEmpty) {
+        return (raw, null, null, null);
+      }
+      final row = (await db.query('anx_v2_projection')).single;
+      return (
+        raw,
+        Map<String, int>.from(jsonDecode(row['seconds'] as String)),
+        Map<String, String>.from(jsonDecode(row['notes'] as String)),
+        row['deletions'] == null
+            ? null
+            : Map<String, bool>.from(jsonDecode(row['deletions'] as String))
+      );
+    } finally {
+      await db.close();
     }
   }
 }

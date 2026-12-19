@@ -1121,7 +1121,18 @@
     "syncReadingPeer",
     "syncReadingChoose",
     "syncReadingRemove",
-    "syncReadingStale"
+    "syncReadingStale",
+    "emptyAnnotation",
+    "reviewDeletionTitle",
+    "reviewDeletionBody",
+    "reviewKeep",
+    "reviewDelete",
+    "restoreBusy",
+    "restoreDiff",
+    "restoreOnlyLocal",
+    "restoreOnlyBackup",
+    "restoreModified",
+    "restoreFullWarning"
   ],
 
   "de": [
@@ -2246,7 +2257,18 @@
     "syncReadingPeer",
     "syncReadingChoose",
     "syncReadingRemove",
-    "syncReadingStale"
+    "syncReadingStale",
+    "emptyAnnotation",
+    "reviewDeletionTitle",
+    "reviewDeletionBody",
+    "reviewKeep",
+    "reviewDelete",
+    "restoreBusy",
+    "restoreDiff",
+    "restoreOnlyLocal",
+    "restoreOnlyBackup",
+    "restoreModified",
+    "restoreFullWarning"
   ],
 
   "es": [
@@ -3371,7 +3393,18 @@
     "syncReadingPeer",
     "syncReadingChoose",
     "syncReadingRemove",
-    "syncReadingStale"
+    "syncReadingStale",
+    "emptyAnnotation",
+    "reviewDeletionTitle",
+    "reviewDeletionBody",
+    "reviewKeep",
+    "reviewDelete",
+    "restoreBusy",
+    "restoreDiff",
+    "restoreOnlyLocal",
+    "restoreOnlyBackup",
+    "restoreModified",
+    "restoreFullWarning"
   ],
 
   "fr": [
@@ -4496,7 +4529,18 @@
     "syncReadingPeer",
     "syncReadingChoose",
     "syncReadingRemove",
-    "syncReadingStale"
+    "syncReadingStale",
+    "emptyAnnotation",
+    "reviewDeletionTitle",
+    "reviewDeletionBody",
+    "reviewKeep",
+    "reviewDelete",
+    "restoreBusy",
+    "restoreDiff",
+    "restoreOnlyLocal",
+    "restoreOnlyBackup",
+    "restoreModified",
+    "restoreFullWarning"
   ],
 
   "it": [
@@ -5621,7 +5665,18 @@
     "syncReadingPeer",
     "syncReadingChoose",
     "syncReadingRemove",
-    "syncReadingStale"
+    "syncReadingStale",
+    "emptyAnnotation",
+    "reviewDeletionTitle",
+    "reviewDeletionBody",
+    "reviewKeep",
+    "reviewDelete",
+    "restoreBusy",
+    "restoreDiff",
+    "restoreOnlyLocal",
+    "restoreOnlyBackup",
+    "restoreModified",
+    "restoreFullWarning"
   ],
 
   "ja": [
@@ -6746,7 +6801,18 @@
     "syncReadingPeer",
     "syncReadingChoose",
     "syncReadingRemove",
-    "syncReadingStale"
+    "syncReadingStale",
+    "emptyAnnotation",
+    "reviewDeletionTitle",
+    "reviewDeletionBody",
+    "reviewKeep",
+    "reviewDelete",
+    "restoreBusy",
+    "restoreDiff",
+    "restoreOnlyLocal",
+    "restoreOnlyBackup",
+    "restoreModified",
+    "restoreFullWarning"
   ],
 
   "ko": [
@@ -7871,7 +7937,18 @@
     "syncReadingPeer",
     "syncReadingChoose",
     "syncReadingRemove",
-    "syncReadingStale"
+    "syncReadingStale",
+    "emptyAnnotation",
+    "reviewDeletionTitle",
+    "reviewDeletionBody",
+    "reviewKeep",
+    "reviewDelete",
+    "restoreBusy",
+    "restoreDiff",
+    "restoreOnlyLocal",
+    "restoreOnlyBackup",
+    "restoreModified",
+    "restoreFullWarning"
   ],
 
   "pt": [
@@ -8996,7 +9073,18 @@
     "syncReadingPeer",
     "syncReadingChoose",
     "syncReadingRemove",
-    "syncReadingStale"
+    "syncReadingStale",
+    "emptyAnnotation",
+    "reviewDeletionTitle",
+    "reviewDeletionBody",
+    "reviewKeep",
+    "reviewDelete",
+    "restoreBusy",
+    "restoreDiff",
+    "restoreOnlyLocal",
+    "restoreOnlyBackup",
+    "restoreModified",
+    "restoreFullWarning"
   ],
 
   "ro": [
@@ -10121,7 +10209,18 @@
     "syncReadingPeer",
     "syncReadingChoose",
     "syncReadingRemove",
-    "syncReadingStale"
+    "syncReadingStale",
+    "emptyAnnotation",
+    "reviewDeletionTitle",
+    "reviewDeletionBody",
+    "reviewKeep",
+    "reviewDelete",
+    "restoreBusy",
+    "restoreDiff",
+    "restoreOnlyLocal",
+    "restoreOnlyBackup",
+    "restoreModified",
+    "restoreFullWarning"
   ],
 
   "ru": [
@@ -11246,7 +11345,18 @@
     "syncReadingPeer",
     "syncReadingChoose",
     "syncReadingRemove",
-    "syncReadingStale"
+    "syncReadingStale",
+    "emptyAnnotation",
+    "reviewDeletionTitle",
+    "reviewDeletionBody",
+    "reviewKeep",
+    "reviewDelete",
+    "restoreBusy",
+    "restoreDiff",
+    "restoreOnlyLocal",
+    "restoreOnlyBackup",
+    "restoreModified",
+    "restoreFullWarning"
   ],
 
   "tr": [
@@ -12371,6 +12481,17 @@
     "syncReadingPeer",
     "syncReadingChoose",
     "syncReadingRemove",
-    "syncReadingStale"
+    "syncReadingStale",
+    "emptyAnnotation",
+    "reviewDeletionTitle",
+    "reviewDeletionBody",
+    "reviewKeep",
+    "reviewDelete",
+    "restoreBusy",
+    "restoreDiff",
+    "restoreOnlyLocal",
+    "restoreOnlyBackup",
+    "restoreModified",
+    "restoreFullWarning"
   ]
 }

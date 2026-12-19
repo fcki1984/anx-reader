@@ -1,3 +1,11 @@
+## 2.0.8
+- Stop sync if the library cannot be read. Review unconfirmed deletions in the sync center and compare a backup before restoring it.
+- Keep this device's sync identity after a restore. Avoid counting mirrored reading time twice. Review conflicting annotation edits separately.
+- Keep original files when importing or repairing covers. Limit WebDAV redirection and remove sensitive connection details from diagnostics.
+- 书库读取失败时停止本轮同步。来源不明的删除可在同步中心核对，恢复备份前可先查看书籍和笔记差异。
+- 恢复后沿用本机同步身份。修复阅读时长重复累计，普通标注文字发生冲突时可分别查看并选择。
+- 导入和补封面时保留原文件。限制 WebDAV 重定向，隐藏诊断日志中的连接凭据。
+
 ## 2.0.7
 - Keep the Android media controls in release builds. Narration checks system playback at startup and when leaving the app, and pauses if playback cannot start.
 - Keep the position you just read when a sync response arrives late. Reopen comics with the latest saved progress and restore EPUB percentages after layout.

@@ -620,7 +620,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       _ttsCall('ttsNext()');
 
   Future<String> ttsPrev() =>
-      _narration?.step(-1, () => _ttsCall('ttsPrev()')) ?? _ttsCall('ttsPrev()');
+      _narration?.step(-1, () => _ttsCall('ttsPrev()')) ??
+      _ttsCall('ttsPrev()');
 
   Future<String> ttsPrevSection() {
     _narration?.clear();
@@ -1318,7 +1319,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
 
   Future<void> onWebViewCreated(EpubWebViewController controller) async {
     if (AnxPlatform.isAndroid) {
-      await InAppWebViewController.setWebContentsDebuggingEnabled(true);
+      await InAppWebViewController.setWebContentsDebuggingEnabled(kDebugMode);
     }
     _pageReady = false;
     webViewController = controller;

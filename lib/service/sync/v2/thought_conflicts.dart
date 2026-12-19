@@ -111,12 +111,14 @@ abstract final class ThoughtConflicts {
         if (!added.add(text)) continue;
         // The same choice on two disconnected devices produces one copy.
         final id = const Uuid().v5(Namespace.url.value,
-            'anx-reader/${note.thoughtId}/${stamp.encode()}');
-        final type = note.type.split(':')..[3] = id;
+            'anx-reader/${note.thoughtId ?? note.cfi}/${stamp.encode()}');
+        final type = note.isThought
+            ? (note.type.split(':')..[3] = id).join(':')
+            : '${BookNote.thoughtPrefix}user:$id';
         await txn.insert('tb_notes', {
           ...note.toMap(),
           'id': null,
-          'type': type.join(':'),
+          'type': type,
           'reader_note': text,
           'update_time': now
         });

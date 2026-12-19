@@ -4,8 +4,6 @@ import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/dao/book.dart';
-import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -98,6 +96,7 @@ CREATE TABLE tb_groups (
 ''';
 
 class DBHelper {
+  static bool needsCoverRepair = false;
   static final DBHelper _instance = DBHelper._internal();
   static Database? _database;
   static bool updatedDB = false;
@@ -118,7 +117,8 @@ class DBHelper {
   // in place, keeping old snapshots and the external reader compatible.
   static Future<void> ensureFolderOrderColumn(DatabaseExecutor db) async {
     final columns = await db.rawQuery('PRAGMA table_info(tb_groups)');
-    if (columns.isNotEmpty && !columns.any((c) => c['name'] == 'manual_order')) {
+    if (columns.isNotEmpty &&
+        !columns.any((c) => c['name'] == 'manual_order')) {
       await db.execute('ALTER TABLE tb_groups ADD COLUMN manual_order TEXT');
     }
   }
@@ -233,7 +233,7 @@ class DBHelper {
     try {
       final db = await DBHelper().database;
       final cacheDir = await getAnxCacheDir();
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      final timestamp = DateTime.now().microsecondsSinceEpoch;
       final snapshotPath = join(cacheDir.path, 'snapshot_aaaa_$timestamp.db');
 
       // Ensure any existing file is removed
@@ -257,7 +257,10 @@ class DBHelper {
         AnxLog.info('Database: Using fallback strategy (Checkpoint+Copy)');
 
         // 1. Force Checkpoint to ensure all WAL data is written to main DB file
-        await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+        final checkpoint = await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+        if (checkpoint.isEmpty || checkpoint.first.values.first != 0) {
+          throw StateError('Cannot create a consistent database snapshot');
+        }
 
         // 2. Copy file manually
         final databasePath = await getAnxDataBasesPath();
@@ -420,13 +423,7 @@ class DBHelper {
         if (oldVersion != 0) {
           // remove former book style
           Prefs().removeBookStyle();
-          bookDao.selectBooks().then((books) {
-            for (var book in books) {
-              if (!File(book.coverFullPath).existsSync()) {
-                resetBookCover(book);
-              }
-            }
-          });
+          needsCoverRepair = true;
         }
         continue case4;
       case4:

@@ -90,4 +90,92 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
     });
   }
+  for (final action in ['cancel', 'skip', 'failure']) {
+    testWidgets('raw share retains every input on $action', (
+      t,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      await Prefs().initPrefs();
+      final temp = Directory.systemTemp.createTempSync('anx-audit-import-');
+      final files = [
+        File('${temp.path}/sample.epub')..writeAsStringSync('synthetic'),
+      ];
+      final skip = File('${temp.path}/other.unsupported')
+        ..writeAsStringSync('synthetic');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final duplicate = File('${temp.path}/duplicate.epub')
+        ..writeAsStringSync('duplicate');
+      final calls = <String>[];
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            bookListProvider.overrideWith(_Shelf.new),
+            syncProvider.overrideWith(_OfflineSync.new),
+          ],
+          child: MaterialApp(
+            navigatorKey: navigatorKey,
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('en'),
+            home: Consumer(
+              builder: (context, ref, _) {
+                final comics = ref.watch(comicsShelfProvider);
+                return Scaffold(
+                  body: TextButton(
+                    onPressed: () {
+                      AnxToast.fToast.init(context);
+                      showImportDialog(
+                        files,
+                        [duplicate],
+                        {},
+                        {},
+                        [skip],
+                        [...files, skip, duplicate],
+                        ref,
+                        importer: (file, ref, {digest}) async {
+                          calls.add(file.path);
+                          if (action == 'failure' && calls.length == 1) {
+                            throw const FormatException('bad epub');
+                          }
+                        },
+                      );
+                    },
+                    child: Text(comics == true ? 'comic shelf' : 'open'),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('open'));
+      await t.pumpAndSettle();
+      final l = L10n.of(navigatorKey.currentContext!);
+      expect(skip.readAsStringSync(), 'synthetic');
+      if (action == 'cancel') {
+        await t.tap(find.text(l.commonCancel));
+      } else {
+        await t.tap(find.text(l.importImportNBooks(1)));
+        await t.pumpAndSettle();
+        expect(calls, [files.first.path]);
+        await t.tap(find.text(l.commonOk));
+      }
+      await t.pumpAndSettle();
+      if (action == 'failure') {
+        await t.tap(find.text('open'));
+        await t.pumpAndSettle();
+        await t.tap(find.text(l.importImportNBooks(1)));
+        await t.pumpAndSettle();
+        expect(calls, [files.first.path, files.first.path]);
+        await t.tap(find.text(l.commonOk));
+        await t.pumpAndSettle();
+      }
+      expect(skip.readAsStringSync(), 'synthetic');
+      expect(files.first.readAsStringSync(), 'synthetic');
+      expect(duplicate.readAsStringSync(), 'duplicate');
+      AnxToast.fToast.removeQueuedCustomToasts();
+      await t.pump(const Duration(seconds: 3));
+    });
+  }
 }

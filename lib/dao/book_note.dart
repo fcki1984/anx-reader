@@ -182,6 +182,7 @@ class BookNoteDao extends BaseDao {
     await transaction((txn) async {
       const where =
           "id = ? AND book_id = ? AND cfi = ? AND type IN ('highlight','underline')";
+      await ThoughtConflicts.checkEditable(txn, id);
       final args = [id, bookId, cfi];
       final rows = await txn.query(table, where: where, whereArgs: args);
       if (rows.isEmpty) throw StateError('The mark has changed');
@@ -219,6 +220,7 @@ class BookNoteDao extends BaseDao {
           limit: 1);
       final note = rows.isEmpty ? create?.call() : BookNote.fromDb(rows.first);
       if (note == null) throw StateError('Annotation no longer exists');
+      if (note.id != null) await ThoughtConflicts.checkEditable(txn, note.id!);
       final text = edit(note);
       if (note.id != null && note.readerNote == text) return note;
       note.readerNote = text;
@@ -325,12 +327,12 @@ class BookNoteDao extends BaseDao {
   }
 
   Future<void> updateBookNoteById(BookNote bookNote) async {
-    await update(
-      table,
-      bookNote.toMap(),
-      where: 'id = ?',
-      whereArgs: [bookNote.id],
-    );
+    await writeTransaction((txn) async {
+      await ThoughtConflicts.checkEditable(txn, bookNote.id!);
+      await txn.update(table, bookNote.toMap(),
+          where: 'id = ? AND book_id = ?',
+          whereArgs: [bookNote.id, bookNote.bookId]);
+    });
     _changes.add(bookNote.bookId);
   }
 

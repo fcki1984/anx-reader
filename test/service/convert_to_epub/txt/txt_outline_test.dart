@@ -55,7 +55,7 @@ void main() {
     epub = await convertFromTxt(txt);
     Prefs().selectChapterSplitRule(kDefaultChapterSplitRuleId);
     book = Book.mock().copyWith(
-      filePath: 'memoir.epub',
+      filePath: epub.uri.pathSegments.last,
       lastReadPosition: 'epubcfi(/6/2!/4/10/1:1)',
     );
     original = [

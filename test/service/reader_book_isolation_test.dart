@@ -35,9 +35,9 @@ void main() {
     expect(
         copies.map((file) => p.basename(file.path)), everyElement('same.epub'));
     expect(copies.map((file) => file.readAsStringSync()), ['a', 'b']);
-    for (final copy in copies) {
-      copy.deleteSync();
-    }
+    await releaseImportCopies([...copies, ...originals]);
+    expect(
+        copies.every((c) => !c.existsSync() && !c.parent.existsSync()), isTrue);
     expect(originals.map((file) => file.readAsStringSync()), ['a', 'b']);
     expect(other.readAsStringSync(), 'unrelated');
   });

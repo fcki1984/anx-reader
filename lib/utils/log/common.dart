@@ -44,6 +44,18 @@ class AnxLog {
     }
   }
 
+  static final _url = RegExp(r'https?://[^\s]+', caseSensitive: false);
+  static final _credential = RegExp(
+      r'''(?:authorization|proxy-authorization|x-api-key|api[_-]?key|password|access_token|cookie)["']?\s*[:=]\s*[^\r\n]+''',
+      caseSensitive: false);
+  static final _bearer =
+      RegExp(r'\b(?:Bearer|Basic)\s+\S+', caseSensitive: false);
+
+  static String redact(String line) => line
+      .replaceAll(_credential, '[credential]')
+      .replaceAll(_bearer, '[credential]')
+      .replaceAll(_url, '[url]');
+
   static Future<void> init() async {
     try {
       logFile = await getLogFile();
@@ -67,9 +79,9 @@ class AnxLog {
           colorCode = '\x1B[34m';
         }
         print(
-            '$colorCode${record.level.name}: ${record.time}: ${record.message} \x1B[0m');
+            '$colorCode${record.level.name}: ${record.time}: ${redact(record.message)} \x1B[0m');
         if (record.error != null) {
-          print('$colorCode${record.error} \x1B[0m');
+          print('$colorCode${redact(record.error.toString())} \x1B[0m');
         }
         if (record.stackTrace != null) {
           print('$colorCode${record.stackTrace} \x1B[0m');
@@ -92,7 +104,7 @@ class AnxLog {
       return;
     }
     try {
-      file.writeAsStringSync(line, mode: FileMode.append);
+      file.writeAsStringSync(redact(line), mode: FileMode.append);
       _fileLogWriteFailures = 0;
     } catch (e) {
       _fileLogWriteFailures++;

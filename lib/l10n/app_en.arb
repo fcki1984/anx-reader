@@ -2180,5 +2180,36 @@
   "syncReadingPeer": "Other device",
   "syncReadingChoose": "Use this version",
   "syncReadingRemove": "Confirm deletion",
-  "syncReadingStale": "Could not apply this choice. Sync again and review the current versions."
+  "syncReadingStale": "Could not apply this choice. Sync again and review the current versions.",
+  "emptyAnnotation": "Highlight without a comment",
+  "reviewDeletionTitle": "Sync paused for review",
+  "reviewDeletionBody": "An older device or external library may have removed {books} books and affected {notes} notes. Check the titles before continuing.",
+  "@reviewDeletionBody": {
+    "placeholders": {
+      "books": {
+        "type": "int"
+      },
+      "notes": {
+        "type": "int"
+      }
+    }
+  },
+  "reviewKeep": "Keep local copies",
+  "reviewDelete": "Accept deletion",
+  "restoreBusy": "Wait for sync to finish before restoring.",
+  "restoreDiff": "Local → Backup · {books} books · {notes} notes",
+  "@restoreDiff": {
+    "placeholders": {
+      "books": {
+        "type": "String"
+      },
+      "notes": {
+        "type": "String"
+      }
+    }
+  },
+  "restoreOnlyLocal": "Only on this device",
+  "restoreOnlyBackup": "Only in backup",
+  "restoreModified": "Different annotations",
+  "restoreFullWarning": "The backup will replace the library, files in restored folders and backed-up settings. Keep a separate copy of your files."
 }

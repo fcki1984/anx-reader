@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/models/bookmark.dart';
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
@@ -38,7 +39,8 @@ class Bookmark extends _$Bookmark {
     final db = await DBHelper().database;
 
     final List<Map<String, dynamic>> maps = await db.query('tb_notes',
-        where: 'cfi = ? AND book_id = ?', whereArgs: [bookmark.cfi, bookId]);
+        where: "type='bookmark' AND cfi = ? AND book_id = ?",
+        whereArgs: [bookmark.cfi, bookId]);
     if (maps.isEmpty) {
       int id = await db.insert(
         'tb_notes',
@@ -46,6 +48,7 @@ class Bookmark extends _$Bookmark {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
 
+      SyncDirtyTracker.instance.markCoreDirty();
       bookmark = bookmark.copyWith(id: id);
       List<BookmarkModel> newState = [
         ...state.valueOrNull ?? [],
@@ -59,7 +62,7 @@ class Bookmark extends _$Bookmark {
     return bookmark;
   }
 
-  void removeBookmark({int? id, String? cfi}) {
+  Future<void> removeBookmark({int? id, String? cfi}) async {
     assert(id != null || cfi != null, 'Either id or cfi must be provided');
     assert(!(id != null && cfi != null),
         'Only one of id or cfi should be provided');
@@ -75,14 +78,12 @@ class Bookmark extends _$Bookmark {
         cfi = bookmark?.cfi;
       }
 
-      final db = DBHelper().database;
-      db.then((Database database) {
-        database.delete(
-          'tb_notes',
-          where: 'id = ?',
-          whereArgs: [id],
-        );
-      });
+      final db = await DBHelper().database;
+      final count = await db.delete('tb_notes',
+          where: "id = ? AND book_id = ? AND type = 'bookmark'",
+          whereArgs: [id, bookId]);
+      if (count == 0) return;
+      SyncDirtyTracker.instance.markCoreDirty();
 
       var newState = state.valueOrNull?.where((b) => b.id != id).toList() ?? [];
       state = AsyncData(newState);

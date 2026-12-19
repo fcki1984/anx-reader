@@ -15,12 +15,11 @@ class ReadingTimeDao extends BaseDao {
     ReadingTime readingTime, {
     DateTime? startedAt,
   }) async {
-    final db = await database;
     final resolvedDay = _resolveDayString(readingTime, startedAt);
 
     readingTime.date ??= resolvedDay;
 
-    await db.transaction((txn) async {
+    await writeTransaction((txn) async {
       final existing = await txn.rawQuery(
         'SELECT id, reading_time FROM $table WHERE book_id = ? AND DATE(date) = DATE(?) LIMIT 1',
         [readingTime.bookId, resolvedDay],

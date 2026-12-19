@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/calibre_db_bridge.dart';
+import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'package:anx_reader/service/sync/v2/reading_data_sync.dart';
@@ -210,6 +211,7 @@ class SyncV2Engine {
         }
       }
 
+      final knownCounters = await metaStore.loadAllReadingTimeCounters();
       // 4. Optional `anx-calibre-manager` bridge pull from `/anx/database7.db`.
       if (options.enableCalibreBridge) {
         try {
@@ -218,6 +220,8 @@ class SyncV2Engine {
             metaStore: metaStore,
             clock: clock,
             forceRead: options.forceCalibreRead,
+            previousNative:
+                CalibreDbBridge.nativeTotals(knownCounters, remoteSnapshots),
           );
           if (bridgePull.remoteExists && bridgePull.remoteRawSnapshot == null) {
             throw const FormatException('Calibre snapshot unavailable');
@@ -231,7 +235,7 @@ class SyncV2Engine {
       }
 
       // 5. Deterministic pure CRDT-lite + field-level HLC merge.
-      final knownCounters = await metaStore.loadAllReadingTimeCounters();
+      final restored = await metaStore.getKv('library_restored') == '1';
       final appliedTotals = await metaStore.loadAppliedReadingTotals();
       final outcome = SyncV2Merger.merge(
         localDeviceId: deviceId,
@@ -239,11 +243,20 @@ class SyncV2Engine {
         knownReadingCountersByDevice: knownCounters,
         remoteStates: remoteSnapshots,
         currentAppliedReadingTotals: appliedTotals,
+        restoredReadingTotals:
+            restored ? localRawBefore.readingTotals : const {},
       );
+
+      await DeletionReview.check(
+          metaStore, localRawBefore, localState, outcome, clock,
+          mirrorHash: bridgePull.remoteSha256);
 
       // 6. Apply merged state to local app_database.db when needed.
       var localRawAfter = localRawBefore;
-      if (outcome.localDbChanged) {
+      if (outcome.localDbChanged ||
+          restored ||
+          outcome.books.values.any((b) =>
+              !b.isDeleted && !localRawBefore.books.containsKey(b.bookKey))) {
         final localMoves =
             await SqliteSnapshotCodec.applyMergedOutcomeToLocalDb(
           localDb,
@@ -285,6 +298,8 @@ class SyncV2Engine {
         appliedTotals: outcome.mergedReadingTotals,
       );
       await metaStore.saveClock(clock);
+      await DeletionReview.clear(metaStore);
+      if (restored) await metaStore.setKv('library_restored', null);
 
       // 8. Build final own DeviceStateSnapshot and upload ONLY when changed.
       final ownCounters =

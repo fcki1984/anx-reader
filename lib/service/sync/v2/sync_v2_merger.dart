@@ -1,6 +1,5 @@
 import 'dart:math';
 
-import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 
 class SyncV2MergeOutcome {
@@ -51,6 +50,7 @@ class SyncV2Merger {
     required Map<String, Map<String, int>> knownReadingCountersByDevice,
     required List<DeviceStateSnapshot> remoteStates,
     Map<String, int> currentAppliedReadingTotals = const {},
+    Map<String, int> restoredReadingTotals = const {},
   }) {
     final books = Map<String, SyncBookRecord>.from(localState.books);
     final notes = Map<String, SyncNoteRecord>.from(localState.notes);
@@ -121,8 +121,9 @@ class SyncV2Merger {
         }
         if (inc.progressHlc > cur.progressHlc &&
             inc.lastReadPosition != cur.lastReadPosition) {
-          progressWinnerDevice[key] =
-              remote.deviceName.isNotEmpty ? remote.deviceName : remote.deviceId;
+          progressWinnerDevice[key] = remote.deviceName.isNotEmpty
+              ? remote.deviceName
+              : remote.deviceId;
         }
         books[key] = merged;
       }
@@ -190,6 +191,15 @@ class SyncV2Merger {
       }
     }
 
+    // A restore imports totals, not a new device contribution. Count only
+    // seconds not already represented by the native and bridge counters.
+    for (final entry in restoredReadingTotals.entries) {
+      final missing = entry.value - (mergedTotals[entry.key] ?? 0);
+      if (missing <= 0) continue;
+      extCounter[entry.key] = (extCounter[entry.key] ?? 0) + missing;
+      mergedTotals[entry.key] = entry.value;
+    }
+
     var readingTimeCellsUpdated = 0;
     for (final entry in mergedTotals.entries) {
       if ((currentAppliedReadingTotals[entry.key] ?? 0) != entry.value) {
@@ -227,10 +237,14 @@ class SyncV2Merger {
     final localDbChanged = booksUpdated > 0 ||
         notesUpdated > 0 ||
         readingTimeCellsUpdated > 0 ||
-        !_mapContentEquals(localState.groups, groups, (a, b) => a.contentEquals(b)) ||
-        !_mapContentEquals(localState.tags, tags, (a, b) => a.contentEquals(b)) ||
-        !_mapContentEquals(localState.bookTags, bookTags, (a, b) => a.contentEquals(b)) ||
-        !_mapContentEquals(localState.themes, themes, (a, b) => a.contentEquals(b));
+        !_mapContentEquals(
+            localState.groups, groups, (a, b) => a.contentEquals(b)) ||
+        !_mapContentEquals(
+            localState.tags, tags, (a, b) => a.contentEquals(b)) ||
+        !_mapContentEquals(
+            localState.bookTags, bookTags, (a, b) => a.contentEquals(b)) ||
+        !_mapContentEquals(
+            localState.themes, themes, (a, b) => a.contentEquals(b));
 
     return SyncV2MergeOutcome(
       books: books,
@@ -269,10 +283,9 @@ class SyncV2Merger {
         : metaLoser.filePath;
 
     // Keep earlier createTime when both exist.
-    final earliestCreate =
-        a.createTimeIso.compareTo(b.createTimeIso) <= 0
-            ? a.createTimeIso
-            : b.createTimeIso;
+    final earliestCreate = a.createTimeIso.compareTo(b.createTimeIso) <= 0
+        ? a.createTimeIso
+        : b.createTimeIso;
 
     return SyncBookRecord(
       bookKey: a.bookKey,
@@ -292,6 +305,7 @@ class SyncV2Merger {
       progressHlc: progressWinner.progressHlc,
       isDeleted: deleteWinner.isDeleted,
       deleteHlc: deleteWinner.deleteHlc,
+      explicitDelete: deleteWinner.explicitDelete,
     );
   }
 
@@ -300,7 +314,12 @@ class SyncV2Merger {
     final referenceWinner = b.referenceHlc > a.referenceHlc ? b : a;
     final deleteWinner = b.deleteHlc > a.deleteHlc ? b : a;
 
-    if (a.isThought && b.isThought) {
+    if (a.tracksText && b.tracksText) {
+      if (b.readerNoteHlc.isZero && b.deleteHlc.isZero) {
+        return styleWinner
+            .copyWith(referenceFrom: referenceWinner)
+            .withHistory(a.history);
+      }
       final history = a.history.merge(b.history);
       final updated = a.updateTimeIso.compareTo(b.updateTimeIso) >= 0
           ? a.updateTimeIso
@@ -310,80 +329,9 @@ class SyncV2Merger {
           .withHistory(history);
     }
 
-    // Merge handwritten readerNote with extra care: never silently drop
-    // distinct concurrent handwritten notes from two different devices.
-    String? mergedReaderNote;
-    HlcTimestamp mergedReaderNoteHlc;
-    final noteA = a.readerNote?.trim() ?? '';
-    final noteB = b.readerNote?.trim() ?? '';
-
-    if (noteA == noteB) {
-      mergedReaderNote = b.readerNoteHlc > a.readerNoteHlc
-          ? b.readerNote
-          : a.readerNote;
-      mergedReaderNoteHlc = b.readerNoteHlc > a.readerNoteHlc
-          ? b.readerNoteHlc
-          : a.readerNoteHlc;
-    } else if (noteA.isEmpty) {
-      // If A cleared it AFTER B wrote it, respect the newer HLC; otherwise keep B.
-      if (a.readerNoteHlc > b.readerNoteHlc) {
-        mergedReaderNote = a.readerNote;
-        mergedReaderNoteHlc = a.readerNoteHlc;
-      } else {
-        mergedReaderNote = b.readerNote;
-        mergedReaderNoteHlc = b.readerNoteHlc;
-      }
-    } else if (noteB.isEmpty) {
-      if (b.readerNoteHlc > a.readerNoteHlc) {
-        mergedReaderNote = b.readerNote;
-        mergedReaderNoteHlc = b.readerNoteHlc;
-      } else {
-        mergedReaderNote = a.readerNote;
-        mergedReaderNoteHlc = a.readerNoteHlc;
-      }
-    } else {
-      // Both sides have non-empty different text.
-      final winner = b.readerNoteHlc > a.readerNoteHlc ? b : a;
-      final loser = identical(winner, a) ? b : a;
-      final winText = winner.readerNote!.trim();
-      final loseText = loser.readerNote!.trim();
-
-      // If winner already contains loser (or they share the same nodeId, meaning
-      // sequential edits on the same device), take winner directly.
-      if (winText.contains(loseText) ||
-          winner.readerNoteHlc.nodeId == loser.readerNoteHlc.nodeId) {
-        mergedReaderNote = winner.readerNote;
-      } else if (loseText.contains(winText)) {
-        mergedReaderNote = loser.readerNote;
-      } else {
-        // True concurrent edit from two different devices -> preserve both!
-        mergedReaderNote = '$winText\n---\n$loseText';
-      }
-      mergedReaderNoteHlc = winner.readerNoteHlc;
-    }
-
-    final latestUpdate = a.updateTimeIso.compareTo(b.updateTimeIso) >= 0
-        ? a.updateTimeIso
-        : b.updateTimeIso;
-
-    return SyncNoteRecord(
-      noteKey: a.noteKey,
-      bookKey: a.bookKey,
-      cfi: a.cfi,
-      type: styleWinner.type,
-      content: styleWinner.content,
-      chapter: styleWinner.chapter,
-      color: styleWinner.color,
-      styleHlc: styleWinner.styleHlc,
-      referenceJson: referenceWinner.referenceJson,
-      referenceHlc: referenceWinner.referenceHlc,
-      readerNote: mergedReaderNote,
-      readerNoteHlc: mergedReaderNoteHlc,
-      createTimeIso: a.createTimeIso ?? b.createTimeIso,
-      updateTimeIso: latestUpdate,
-      isDeleted: deleteWinner.isDeleted,
-      deleteHlc: deleteWinner.deleteHlc,
-    );
+    // Bookmarks have no handwritten text.
+    return styleWinner.copyWith(
+        isDeleted: deleteWinner.isDeleted, deleteHlc: deleteWinner.deleteHlc);
   }
 
   static bool _mapContentEquals<T>(

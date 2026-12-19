@@ -131,7 +131,9 @@ class ThoughtReviewDialog extends StatelessWidget {
                             style: theme.textTheme.labelMedium),
                         const SizedBox(height: 6),
                         SelectableText(
-                            versions.heads[stamp] ?? t.thoughtDeleted,
+                            versions.heads[stamp] == ''
+                                ? t.emptyAnnotation
+                                : versions.heads[stamp] ?? t.thoughtDeleted,
                             style: theme.textTheme.bodyLarge),
                         Align(
                             alignment: AlignmentDirectional.centerEnd,

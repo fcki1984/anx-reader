@@ -2086,5 +2086,16 @@
   "syncReadingPeer": "另一台设备",
   "syncReadingChoose": "采用此版本",
   "syncReadingRemove": "确认删除",
-  "syncReadingStale": "未能应用选择。请重新同步后核对最新内容。"
+  "syncReadingStale": "未能应用选择。请重新同步后核对最新内容。",
+  "emptyAnnotation": "仅保留标注，清空文字",
+  "reviewDeletionTitle": "同步已暂停，请核对删除",
+  "reviewDeletionBody": "旧设备或外部书库的删除记录涉及 {books} 本书、{notes} 条笔记。请核对后继续同步。",
+  "reviewKeep": "保留本机内容",
+  "reviewDelete": "确认删除",
+  "restoreBusy": "同步正在进行，请稍后再恢复。",
+  "restoreDiff": "本机 → 备份　书籍 {books}　笔记 {notes}",
+  "restoreOnlyLocal": "仅本机有",
+  "restoreOnlyBackup": "仅备份有",
+  "restoreModified": "笔记有变化",
+  "restoreFullWarning": "备份将替换书库、对应文件夹内的文件和备份中的设置。请先另存重要文件。"
 }

@@ -147,6 +147,13 @@ abstract class BaseDao {
     return count;
   }
 
+  Future<R> writeTransaction<R>(
+      Future<R> Function(Transaction txn) action) async {
+    final result = await transaction(action);
+    SyncDirtyTracker.instance.markCoreDirty();
+    return result;
+  }
+
   Future<R> transaction<R>(
     Future<R> Function(Transaction txn) action,
   ) async {

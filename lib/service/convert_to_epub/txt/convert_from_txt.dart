@@ -23,8 +23,14 @@ String readFileWithEncoding(File file) {
     return garbledCount / sampleContent.length > 20 / 500;
   }
 
+  final bytes = file.readAsBytesSync();
+  try {
+    final text = utf8.decode(bytes);
+    if (!text.contains('\x00')) return text;
+  } on FormatException {
+    // Continue with the legacy decoders.
+  }
   final decoder = {
-    'utf8': utf8.decode,
     'gbk': gbk.decode,
     'latin1': latin1.decode,
     'utf16': utf16.decode,
@@ -34,7 +40,7 @@ String readFileWithEncoding(File file) {
   for (final entry in decoder.entries) {
     try {
       AnxLog.info('Convert: Reading file with encoding: ${entry.key}');
-      final content = entry.value(file.readAsBytesSync());
+      final content = entry.value(bytes);
       if (!checkGarbled(content)) {
         return content;
       }
@@ -126,8 +132,6 @@ Future<File> convertFromTxt(File file) async {
   final authorString =
       RegExp(r'(?<=作者：).*').firstMatch(filename)?.group(0) ?? 'Unknown';
 
-  AnxLog.info('convert from txt. title: $titleString, author: $authorString');
-
   // read file
   String content = readFileWithEncoding(file);
   content = _normalizeLineBreaks(content);
@@ -167,7 +171,7 @@ Future<File> convertFromTxt(File file) async {
   AnxLog.info('Convert: Starting EPUB creation...');
   try {
     final epubFile = await createEpub(titleString, authorString, sections);
-    AnxLog.info('Convert: EPUB created successfully at ${epubFile.path}');
+    AnxLog.info('Convert: EPUB created successfully');
     return epubFile;
   } catch (e) {
     AnxLog.severe('Convert: Failed to create EPUB: $e');

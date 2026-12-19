@@ -82,8 +82,10 @@ class WebdavClient extends SyncClientBase {
       _client.c.httpClientAdapter = IOHttpClientAdapter(
         createHttpClient: () {
           final client = io.HttpClient();
-          client.badCertificateCallback =
-              (io.X509Certificate cert, String host, int port) => true;
+          final configured = Uri.parse(_config['url'] as String);
+          client.badCertificateCallback = (io.X509Certificate cert, String host,
+                  int port) =>
+              host.toLowerCase() == configured.host && port == configured.port;
           return client;
         },
       );
@@ -101,7 +103,8 @@ class WebdavClient extends SyncClientBase {
         AnxLog.warning('WebDAV ping failed, retrying... ($count)');
         count++;
         if (count >= 3) {
-          AnxLog.severe('WebDAV ping failed after 3 attempts: $e');
+          AnxLog.severe(
+              'WebDAV ping failed after 3 attempts: ${e.runtimeType}');
           rethrow;
         }
       }
@@ -136,7 +139,8 @@ class WebdavClient extends SyncClientBase {
         await mkdirAll(testDir);
         AnxLog.info('WebDAV full test: Created remote directory');
       } catch (e) {
-        AnxLog.severe('WebDAV full test: Failed to create directory: $e');
+        AnxLog.severe(
+            'WebDAV full test: Failed to create directory: ${e.runtimeType}');
         throw Exception('Failed to create test directory');
       }
 
@@ -145,7 +149,8 @@ class WebdavClient extends SyncClientBase {
         await uploadFile(localTestFile.path, testFile, replace: true);
         AnxLog.info('WebDAV full test: Uploaded test file');
       } catch (e) {
-        AnxLog.severe('WebDAV full test: Failed to upload file: $e');
+        AnxLog.severe(
+            'WebDAV full test: Failed to upload file: ${e.runtimeType}');
         throw Exception('Failed to upload test file');
       }
 
@@ -167,7 +172,8 @@ class WebdavClient extends SyncClientBase {
         if (e.toString().contains('content mismatch')) {
           rethrow;
         }
-        AnxLog.severe('WebDAV full test: Failed to download file: $e');
+        AnxLog.severe(
+            'WebDAV full test: Failed to download file: ${e.runtimeType}');
         throw Exception('Failed to download test file');
       }
 
@@ -176,7 +182,8 @@ class WebdavClient extends SyncClientBase {
         await remove(testFile);
         AnxLog.info('WebDAV full test: Deleted remote test file');
       } catch (e) {
-        AnxLog.warning('WebDAV full test: Failed to delete test file: $e');
+        AnxLog.warning(
+            'WebDAV full test: Failed to delete test file: ${e.runtimeType}');
         // Don't throw here, test is essentially successful
       }
 
@@ -209,7 +216,8 @@ class WebdavClient extends SyncClientBase {
           await downloadTestFile.delete();
         }
       } catch (cleanupError) {
-        AnxLog.warning('WebDAV full test: Cleanup error: $cleanupError');
+        AnxLog.warning(
+            'WebDAV full test: Cleanup error: ${cleanupError.runtimeType}');
       }
       rethrow;
     }
@@ -412,7 +420,7 @@ class WebdavClient extends SyncClientBase {
       try {
         await remove(encodedPath);
       } catch (e) {
-        AnxLog.severe('Failed to remove file\n$e');
+        AnxLog.severe('Failed to remove file\n${e.runtimeType}');
       }
     }
 

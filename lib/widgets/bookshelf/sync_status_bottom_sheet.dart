@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'dart:io';
 
 import 'package:anx_reader/widgets/book_notes/thought_review.dart';
@@ -76,6 +77,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     final v2 = Prefs().syncV2Enabled && Prefs().webdavStatus;
     final latest = v2 ? ref.watch(syncV2ReportProvider) : null;
     final report = latest?.valueOrNull;
+    final removal = v2 ? ref.watch(deletionReviewProvider) : null;
     final pending = v2 ? ref.watch(pendingThoughtsProvider) : null;
     final reviews = pending?.valueOrNull ?? const [];
     final reading = v2 ? ref.watch(readingConflictsProvider) : null;
@@ -129,6 +131,11 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                 children: [
                   if (v2 && syncState.isSyncing)
                     _buildSyncingIndicator(syncState, theme, l10n),
+                  if (index != 2 && removal?.valueOrNull != null)
+                    _DeletionCard(
+                        review: removal!.requireValue!,
+                        busy: syncState.isSyncing,
+                        retry: retry),
                   if (v2 && index != 2)
                     for (final conflict in reading?.valueOrNull ?? const [])
                       ReadingReview(conflict: conflict),
@@ -136,7 +143,9 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                     ThoughtReviewList(reviews: reviews),
                   if (v2 &&
                       index != 2 &&
-                      (pending?.hasError == true || reading?.hasError == true))
+                      (removal?.hasError == true ||
+                          pending?.hasError == true ||
+                          reading?.hasError == true))
                     Text(l10n.syncV2ReadError),
                   if (v2 && index == 0) const IndexTaskCard(inSyncCenter: true),
                   if (index == 2)
@@ -474,5 +483,74 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
           ),
       ],
     );
+  }
+}
+
+class _DeletionCard extends ConsumerWidget {
+  const _DeletionCard(
+      {required this.review, required this.busy, required this.retry});
+  final DeletionReview review;
+  final bool busy;
+  final VoidCallback retry;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = L10n.of(context);
+    final theme = Theme.of(context);
+    final body = t.reviewDeletionBody(review.books, review.notes);
+    Future<void> choose(bool keep) async {
+      if (!keep) {
+        final ok = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+                    title: Text(t.reviewDelete),
+                    scrollable: true,
+                    content: Text(body),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: Text(t.commonCancel)),
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: Text(t.reviewDelete)),
+                    ]));
+        if (ok != true || !context.mounted) return;
+      }
+      try {
+        await ref
+            .read(syncProvider.notifier)
+            .chooseDeletion(review, keep: keep);
+        if (context.mounted) retry();
+      } catch (_) {
+        if (context.mounted) {
+          ref.invalidate(deletionReviewProvider);
+          AnxToast.show(t.syncV2ReadError);
+        }
+      }
+    }
+
+    return Card(
+        child: Padding(
+            padding: const EdgeInsets.all(14),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(t.reviewDeletionTitle, style: theme.textTheme.titleMedium),
+              const SizedBox(height: 6),
+              Text(body),
+              const SizedBox(height: 8),
+              Text(review.titles.join(' · '),
+                  style: theme.textTheme.bodyMedium
+                      ?.copyWith(color: theme.colorScheme.primary)),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, children: [
+                FilledButton.tonal(
+                    onPressed: busy ? null : () => choose(true),
+                    child: Text(t.reviewKeep)),
+                TextButton(
+                    onPressed: busy ? null : () => choose(false),
+                    child: Text(t.reviewDelete,
+                        style: TextStyle(color: theme.colorScheme.error)))
+              ])
+            ])));
   }
 }

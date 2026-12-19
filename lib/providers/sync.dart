@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'dart:async';
 import 'dart:io' as io;
@@ -50,6 +51,12 @@ part 'sync.g.dart';
 
 final syncV2ReportProvider = FutureProvider<SyncV2Report?>((ref) {
   return SyncV2Report.load(Sync()._metaStore);
+});
+
+final deletionReviewProvider =
+    FutureProvider.autoDispose<DeletionReview?>((ref) {
+  ref.watch(syncV2ReportProvider);
+  return DeletionReview.load(Sync()._metaStore);
 });
 
 final readingConflictsProvider =
@@ -162,6 +169,37 @@ class Sync extends _$Sync {
 
   Future<void> setLocalDeviceName(String name) async {
     await _metaStore.setDeviceName(name);
+  }
+
+  Future<void> chooseDeletion(DeletionReview review,
+      {required bool keep}) async {
+    await review.choose(_metaStore, keep: keep);
+    ref.invalidate(deletionReviewProvider);
+  }
+
+  Future<void> restoreLibrary(Future<void> Function() restore) async {
+    if (_syncInFlight || _activeStandaloneFileTransfers > 0) {
+      throw StateError(L10n.of(navigatorKey.currentContext!).restoreBusy);
+    }
+    _syncInFlight = true;
+    try {
+      // Mark before swapping so even a process restart can't turn absent
+      // rows into deletions. The database directory retains this device's store.
+      await DatabaseSyncManager.retainBeforeRestore();
+      final previous = await _metaStore.getKv('library_restored');
+      await _metaStore.setKv('library_restored', '1');
+      try {
+        await _metaStore.close();
+        await restore();
+      } catch (_) {
+        await _metaStore.setKv('library_restored', previous);
+        rethrow;
+      }
+      SyncDirtyTracker.instance.markCoreDirty();
+    } finally {
+      _syncInFlight = false;
+      _drainNextQueuedSyncIfIdle();
+    }
   }
 
   Future<void> chooseReadingVersion(
@@ -784,10 +822,10 @@ class Sync extends _$Sync {
     // changed locally.
     // A cached metadata-only run must not suppress the first opted-in upload.
     final fileScope = Prefs().comicFileSyncScope ?? '';
-    final hasLocalWork = (_lastFileSyncScope != null &&
-            _lastFileSyncScope != fileScope) ||
-        SyncDirtyTracker.instance.hasUnsyncedChanges ||
-        PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit;
+    final hasLocalWork =
+        (_lastFileSyncScope != null && _lastFileSyncScope != fileScope) ||
+            SyncDirtyTracker.instance.hasUnsyncedChanges ||
+            PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit;
     if (trigger == SyncTrigger.auto &&
         !forceCalibreRead &&
         !hasLocalWork &&
@@ -1105,7 +1143,8 @@ class Sync extends _$Sync {
         ...(await bookDao.getCurrentCover()),
       };
       for (final relPath in explicitlyDeletedPaths) {
-        if (freshActivePaths.contains(relPath) || !_canSyncFile(relPath)) continue;
+        if (freshActivePaths.contains(relPath) || !_canSyncFile(relPath))
+          continue;
         final localFile = io.File(getBasePath(relPath));
         if (!localFile.existsSync()) continue;
         try {
@@ -1522,23 +1561,33 @@ class Sync extends _$Sync {
         if (account != _bookAccount(book)) return;
         remote = await client.readProps(path);
       }
-      if (remote == null || remote.isDir == true ||
-          (remote.size != null && remote.size! > 0 && remote.size != original.size) ||
+      if (remote == null ||
+          remote.isDir == true ||
+          (remote.size != null &&
+              remote.size! > 0 &&
+              remote.size != original.size) ||
           account != _bookAccount(book)) {
-        throw const io.FileSystemException('Cloud copy unavailable or incomplete');
+        throw const io.FileSystemException(
+            'Cloud copy unavailable or incomplete');
       }
       final cloudDigest = await client.bookSha256(path, eTag: remote.eTag);
       final localDigest = await sha256.bind(local.openRead()).first;
-      if (localDigest.toString() != cloudDigest || account != _bookAccount(book)) {
-        throw const io.FileSystemException('Cloud copy differs from local file');
+      if (localDigest.toString() != cloudDigest ||
+          account != _bookAccount(book)) {
+        throw const io.FileSystemException(
+            'Cloud copy differs from local file');
       }
       final current = await bookDao.selectBookById(book.id);
       final checked = await client.readProps(path);
       final latest = local.statSync();
-      if (checked == null || checked.isDir == true ||
-          checked.eTag != remote.eTag || checked.size != remote.size ||
-          latest.size != original.size || latest.modified != original.modified ||
-          current.filePath != book.filePath || current.isDeleted ||
+      if (checked == null ||
+          checked.isDir == true ||
+          checked.eTag != remote.eTag ||
+          checked.size != remote.size ||
+          latest.size != original.size ||
+          latest.modified != original.modified ||
+          current.filePath != book.filePath ||
+          current.isDeleted ||
           account != _bookAccount(book)) {
         throw const io.FileSystemException('Book changed during verification');
       }
@@ -1585,11 +1634,12 @@ class Sync extends _$Sync {
       try {
         final book = await bookDao.selectBookById(bookId);
         if (!_canSyncFile(book.filePath)) continue;
-        AnxLog.info('WebDAV: Downloading book ID $bookId: ${book.title}');
+        AnxLog.info('WebDAV: Downloading book ID $bookId');
         await _downloadBook(book);
         successCount++;
       } catch (e) {
-        AnxLog.severe('WebDAV: Failed to download book ID $bookId: $e');
+        AnxLog.severe(
+            'WebDAV: Failed to download book ID $bookId (${e.runtimeType})');
         failCount++;
       }
     }
@@ -1600,7 +1650,8 @@ class Sync extends _$Sync {
     final report = [
       if (successCount + failCount > 0 || bookIds.isEmpty)
         l10n.webdavBatchDownloadFinishedReport(successCount, failCount),
-      if (successCount + failCount < bookIds.length) l10n.syncComicFilesDisabled,
+      if (successCount + failCount < bookIds.length)
+        l10n.syncComicFilesDisabled,
     ].join('\n');
     AnxLog.info(report);
     AnxToast.show(report);
@@ -1628,7 +1679,8 @@ class Sync extends _$Sync {
       // CBZ and PDF imports keep their original bytes. A converted TXT
       // may have an EPUB path but still carry the source TXT digest.
       final expected = book.md5?.toLowerCase();
-      if ((book.isComic || book.isPdf) && expected != null &&
+      if ((book.isComic || book.isPdf) &&
+          expected != null &&
           RegExp(r'^[a-f0-9]{32}$').hasMatch(expected)) {
         final actual = await md5.bind(partial.openRead()).first;
         if (actual.toString() != expected) {
@@ -1636,7 +1688,8 @@ class Sync extends _$Sync {
         }
       }
       final current = await bookDao.selectBookById(book.id);
-      if (current.isDeleted || current.filePath != book.filePath ||
+      if (current.isDeleted ||
+          current.filePath != book.filePath ||
           account != _bookAccount(book)) {
         throw StateError('Book or WebDAV account changed during transfer');
       }
@@ -1745,35 +1798,14 @@ class Sync extends _$Sync {
       final databasePath = await getAnxDataBasesPath();
       final localDbPath = join(databasePath, 'app_database.db');
 
-      // Confirmation dialog
-      final confirmed = await SmartDialog.show<bool>(
-        builder: (context) => AlertDialog(
-          title: Text(L10n.of(context).confirmRestore),
-          content: Text(L10n.of(context).restoreWarning),
-          actions: [
-            TextButton(
-              onPressed: () => SmartDialog.dismiss(result: false),
-              child: Text(L10n.of(context).commonCancel),
-            ),
-            FilledButton(
-              onPressed: () => SmartDialog.dismiss(result: true),
-              child: Text(L10n.of(context).commonConfirm),
-            ),
-          ],
-        ),
-      );
-
-      if (confirmed != true) return;
-
-      // Execute validated atomic restore with automatic rollback on failure
-      final restoreResult = await DatabaseSyncManager.replaceDatabaseSafely(
-        sourceDbPath: backupPath,
-        localDbPath: localDbPath,
-        requireNonEmptyBooks: false,
-      );
-      if (!restoreResult.isSuccess) {
-        throw StateError(restoreResult.message);
-      }
+      if (!await DatabaseSyncManager.confirmRestore(backupPath)) return;
+      await restoreLibrary(() async {
+        final result = await DatabaseSyncManager.replaceDatabaseSafely(
+            sourceDbPath: backupPath,
+            localDbPath: localDbPath,
+            requireNonEmptyBooks: false);
+        if (!result.isSuccess) throw StateError(result.message);
+      });
 
       // Refresh related providers
       try {
@@ -1784,7 +1816,7 @@ class Sync extends _$Sync {
       }
 
       AnxToast.show(L10n.of(navigatorKey.currentContext!).restoreSuccess);
-      AnxLog.info('Database restored from backup: $backupPath');
+      AnxLog.info('Database restored from backup');
     } catch (e) {
       AnxLog.severe('Failed to restore from backup: $e');
       AnxToast.show('Restore failed: $e');

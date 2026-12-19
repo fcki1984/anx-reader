@@ -74,8 +74,5 @@ Future<Book> importComic(File staged, String digest) async {
     book.isDeleted = false;
     book.id = await bookDao.insertBook(book);
   }
-  if (!await FileSystemEntity.identical(staged.path, target.path)) {
-    await staged.delete();
-  }
   return book;
 }

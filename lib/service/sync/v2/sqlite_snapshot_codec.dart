@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/dao/database.dart';
-import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/service/sync/v2/thought_versions.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
@@ -46,9 +45,7 @@ class RawSqliteSnapshot {
         'notes': {for (final e in notes.entries) e.key: e.value.toJson()},
         'groups': {for (final e in groups.entries) e.key: e.value.toJson()},
         'tags': {for (final e in tags.entries) e.key: e.value.toJson()},
-        'bookTags': {
-          for (final e in bookTags.entries) e.key: e.value.toJson()
-        },
+        'bookTags': {for (final e in bookTags.entries) e.key: e.value.toJson()},
         'themes': {for (final e in themes.entries) e.key: e.value.toJson()},
         'readingTotals': readingTotals,
       };
@@ -63,8 +60,7 @@ class RawSqliteSnapshot {
         for (final entry in raw.entries) {
           if (entry.value is Map) {
             out[entry.key.toString()] = mapper(
-              (entry.value as Map)
-                  .map((k, v) => MapEntry(k.toString(), v)),
+              (entry.value as Map).map((k, v) => MapEntry(k.toString(), v)),
             );
           }
         }
@@ -410,9 +406,8 @@ class SqliteSnapshotCodec {
       }
       visiting.add(id);
       final parentId = (row['parent_id'] as num?)?.toInt();
-      final parentKey = parentId == null
-          ? 'group:root'
-          : resolveGroupKey(parentId, visiting);
+      final parentKey =
+          parentId == null ? 'group:root' : resolveGroupKey(parentId, visiting);
       final key = SyncKeyBuilder.groupKey(
         id: id,
         name: row['name']?.toString() ?? '',
@@ -484,10 +479,10 @@ class SqliteSnapshotCodec {
         readingPercentage:
             (row['reading_percentage'] as num?)?.toDouble() ?? 0.0,
         isDeleted: ((row['is_deleted'] as num?)?.toInt() ?? 0) == 1,
-        createTimeIso: row['create_time']?.toString() ??
-            DateTime.now().toIso8601String(),
-        updateTimeIso: row['update_time']?.toString() ??
-            DateTime.now().toIso8601String(),
+        createTimeIso:
+            row['create_time']?.toString() ?? DateTime.now().toIso8601String(),
+        updateTimeIso:
+            row['update_time']?.toString() ?? DateTime.now().toIso8601String(),
       );
 
       // If duplicate rows share the same bookKey, keep non-deleted or newer one.
@@ -650,9 +645,9 @@ class SqliteSnapshotCodec {
     final prevBookTagsRaw = await metaStore.loadEntityMeta('book_tag');
     final prevThemesRaw = await metaStore.loadEntityMeta('theme');
 
-    final isFirstBootstrap = prevBooksRaw.isEmpty &&
-        prevNotesRaw.isEmpty &&
-        prevGroupsRaw.isEmpty;
+    final restored = await metaStore.getKv('library_restored') == '1';
+    final isFirstBootstrap =
+        prevBooksRaw.isEmpty && prevNotesRaw.isEmpty && prevGroupsRaw.isEmpty;
 
     HlcTimestamp initialStamp(String? iso) {
       if (isFirstBootstrap) {
@@ -724,18 +719,22 @@ class SqliteSnapshotCodec {
           progressUpdateTimeIso:
               progressChanged ? cur.updateTimeIso : prev.progressUpdateTimeIso,
           progressHlc: progressChanged ? clock.tick() : prev.progressHlc,
-          isDeleted: cur.isDeleted,
-          deleteHlc: deleteChanged ? clock.tick() : prev.deleteHlc,
+          isDeleted: restored && cur.isDeleted ? prev.isDeleted : cur.isDeleted,
+          deleteHlc: deleteChanged && !(restored && cur.isDeleted)
+              ? clock.tick()
+              : prev.deleteHlc,
+          explicitDelete: cur.isDeleted &&
+              (!restored && deleteChanged || prev.explicitDelete),
         );
       }
     }
-    // Preserve tombstones for books that were previously synced and later hard-removed.
+    // A user deletion sets is_deleted. A missing row can be an older
+    // restore or a newly backfilled MD5, never infer a deletion from it.
+    final paths = books.values.map((b) => b.filePath).toSet();
     for (final entry in prevBooks.entries) {
       if (books.containsKey(entry.key)) continue;
       final prev = entry.value;
-      books[entry.key] = prev.isDeleted
-          ? prev
-          : prev.copyWith(isDeleted: true, deleteHlc: clock.tick());
+      if (!paths.contains(prev.filePath)) books[entry.key] = prev;
     }
 
     // 2. Notes
@@ -805,7 +804,7 @@ class SqliteSnapshotCodec {
           deleteHlc: resurrected ? clock.tick() : prev.deleteHlc,
         );
       }
-      if (notes[key]!.isThought) {
+      if (notes[key]!.tracksText) {
         final next = notes[key]!;
         if (cur.conflict != null) {
           // A crash between applying SQLite and saving sync metadata must
@@ -814,10 +813,10 @@ class SqliteSnapshotCodec {
           notes[key] = next.withHistory(versions);
         } else if (prev != null) {
           final changed = prev.isDeleted ||
-              prev.readerNote != cur.readerNote ||
+              (prev.readerNote ?? '') != (cur.readerNote ?? '') ||
               prev.versions?.pending == true;
           notes[key] = next.withHistory(changed
-              ? prev.history.write(clock.tick(), cur.readerNote)
+              ? prev.history.write(clock.tick(), cur.readerNote ?? '')
               : prev.history);
         }
       }
@@ -825,9 +824,10 @@ class SqliteSnapshotCodec {
     for (final entry in prevNotes.entries) {
       if (notes.containsKey(entry.key)) continue;
       final prev = entry.value;
-      if (prev.isDeleted) {
+      if (!books.containsKey(prev.bookKey)) continue;
+      if (restored || prev.isDeleted || !raw.books.containsKey(prev.bookKey)) {
         notes[entry.key] = prev;
-      } else if (prev.isThought) {
+      } else if (prev.tracksText) {
         notes[entry.key] =
             prev.withHistory(prev.history.write(clock.tick(), null));
       } else {
@@ -877,7 +877,7 @@ class SqliteSnapshotCodec {
     for (final entry in prevGroups.entries) {
       if (groups.containsKey(entry.key)) continue;
       final prev = entry.value;
-      groups[entry.key] = prev.isDeleted
+      groups[entry.key] = restored || prev.isDeleted
           ? prev
           : prev.copyWith(isDeleted: true, hlc: clock.tick());
     }
@@ -916,7 +916,7 @@ class SqliteSnapshotCodec {
     for (final entry in prevTags.entries) {
       if (tags.containsKey(entry.key)) continue;
       final prev = entry.value;
-      tags[entry.key] = prev.isDeleted
+      tags[entry.key] = restored || prev.isDeleted
           ? prev
           : SyncTagRecord(
               tagKey: prev.tagKey,
@@ -958,7 +958,7 @@ class SqliteSnapshotCodec {
     for (final entry in prevBookTags.entries) {
       if (bookTags.containsKey(entry.key)) continue;
       final prev = entry.value;
-      bookTags[entry.key] = prev.isDeleted
+      bookTags[entry.key] = restored || prev.isDeleted
           ? prev
           : SyncBookTagRecord(
               key: prev.key,
@@ -1002,7 +1002,7 @@ class SqliteSnapshotCodec {
     for (final entry in prevThemes.entries) {
       if (themes.containsKey(entry.key)) continue;
       final prev = entry.value;
-      themes[entry.key] = prev.isDeleted
+      themes[entry.key] = restored || prev.isDeleted
           ? prev
           : SyncThemeRecord(
               themeKey: prev.themeKey,
@@ -1029,25 +1029,27 @@ class SqliteSnapshotCodec {
       storedCounters[externalBridgeDeviceId] ?? const <String, int>{},
     );
 
-    for (final entry in raw.readingTotals.entries) {
-      final cellKey = entry.key;
-      final currentTotal = entry.value;
-      if (currentTotal <= 0) continue;
-      final applied = appliedTotals[cellKey];
-      if (applied == null) {
-        if (isFirstBootstrap) {
-          extReading[cellKey] = currentTotal > (extReading[cellKey] ?? 0)
-              ? currentTotal
-              : (extReading[cellKey] ?? 0);
-        } else {
-          ownReading[cellKey] = (ownReading[cellKey] ?? 0) + currentTotal;
+    // Restored aggregate seconds are reconciled after fetching peers.
+    if (!restored) {
+      for (final entry in raw.readingTotals.entries) {
+        final cellKey = entry.key;
+        final currentTotal = entry.value;
+        if (currentTotal <= 0) continue;
+        final applied = appliedTotals[cellKey];
+        if (applied == null) {
+          if (isFirstBootstrap) {
+            extReading[cellKey] = currentTotal > (extReading[cellKey] ?? 0)
+                ? currentTotal
+                : (extReading[cellKey] ?? 0);
+          } else {
+            ownReading[cellKey] = (ownReading[cellKey] ?? 0) + currentTotal;
+          }
+        } else if (currentTotal > applied) {
+          final delta = currentTotal - applied;
+          ownReading[cellKey] = (ownReading[cellKey] ?? 0) + delta;
         }
-      } else if (currentTotal > applied) {
-        final delta = currentTotal - applied;
-        ownReading[cellKey] = (ownReading[cellKey] ?? 0) + delta;
       }
     }
-
     return DeviceStateSnapshot(
       deviceId: deviceId,
       deviceName: deviceName,
@@ -1094,8 +1096,9 @@ class SqliteSnapshotCodec {
           if (visited.contains(id)) return 'group:root';
           visited.add(id);
           final pId = existingGroupParentIds[id];
-          final pKey =
-              pId == null ? 'group:root' : resolveExistingGroupKey(pId, visited);
+          final pKey = pId == null
+              ? 'group:root'
+              : resolveExistingGroupKey(pId, visited);
           return SyncKeyBuilder.groupKey(
             id: id,
             name: existingGroupNames[id] ?? '',
@@ -1267,8 +1270,7 @@ class SqliteSnapshotCodec {
             content: row['content']?.toString(),
           );
           existingNoteIdByKey[nKey] = id;
-          if ((row['type'] as String?)?.startsWith(BookNote.thoughtPrefix) ==
-              true) {
+          if (row['type'] != 'bookmark') {
             final original = before.notes[nKey];
             if (original == null ||
                 original.readerNote != row['reader_note'] ||
@@ -1282,7 +1284,7 @@ class SqliteSnapshotCodec {
         for (final note in outcome.notes.values) {
           final localBookId = bookKeyToLocalId[note.bookKey];
           final existingId = existingNoteIdByKey[note.noteKey];
-          if (note.isThought &&
+          if (note.tracksText &&
               existingId == null &&
               before.notes.containsKey(note.noteKey)) {
             throw const ThoughtChangedDuringSync();
@@ -1322,7 +1324,7 @@ class SqliteSnapshotCodec {
           } else {
             id = await txn.insert('tb_notes', values);
           }
-          if (note.isThought) {
+          if (note.tracksText) {
             final conflict = note.versions?.conflict;
             if (conflict != null && pending[id] != conflict) {
               await ThoughtConflicts.put(
@@ -1460,6 +1462,9 @@ class SqliteSnapshotCodec {
               0,
               (acc, r) => acc + ((r['reading_time'] as num?)?.toInt() ?? 0),
             );
+            if (currentSum != (before.readingTotals[entry.key] ?? 0)) {
+              throw StateError('Reading time changed during sync');
+            }
             if (currentSum != targetSeconds) {
               final firstId = (existing.first['id'] as num?)?.toInt();
               if (existing.length > 1) {
@@ -1493,7 +1498,15 @@ class SqliteSnapshotCodec {
   ) async {
     try {
       return await db.query(table);
-    } catch (_) {
+    } on DatabaseException catch (error) {
+      // Only pre-v7 libraries can legitimately lack groups. A busy or
+      // damaged database must never look like an empty library.
+      if (table != 'tb_groups' || !error.isNoSuchTableError(table)) rethrow;
+      final version = (await db.rawQuery('PRAGMA user_version'))
+          .single
+          .values
+          .single as int?;
+      if (version == null || version < 1 || version >= 7) rethrow;
       return const [];
     }
   }

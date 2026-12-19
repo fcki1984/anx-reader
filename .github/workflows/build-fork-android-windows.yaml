@@ -300,6 +300,11 @@ jobs:
             --output stable206.apk
           echo '3bf0afe463821657c3bc4b42a58b0a58457f8be062905615038f2d50b665bafc  stable206.apk' | sha256sum --check
 
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.7-6dc4746/Anx-Reader-android-2.0.7-x86_64.apk \
+            --output stable207.apk
+          echo '608d75ef2b50f9a3ac06eb32470f3bdd74c592a6991c190d39620268ff8fa207  stable207.apk' | sha256sum --check
+
       - name: Enable KVM group permissions
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -383,6 +388,10 @@ jobs:
           flutter test --no-pub -r expanded test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_sync_test.dart test/service/comic_webdav_test.dart test/widgets/comic_reader_test.dart test/service/reading_data_sync_test.dart test/widgets/sync_center_test.dart test/service/search_delegate_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'Book file integrity'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test --no-pub -r expanded test/service/library_file_safety_test.dart test/service/webdav_redirect_test.dart test/widgets/mixed_import_test.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name '2.0.8 safety'
 
       - name: Verify PDFium native library packaged in Windows build
         shell: pwsh

@@ -50,9 +50,7 @@ class Server {
       await stop();
     }
 
-    var handler = const shelf.Pipeline()
-        .addMiddleware(shelf.logRequests())
-        .addHandler(_handleRequests);
+    var handler = const shelf.Pipeline().addHandler(_handleRequests);
 
     final int requestedPort = portOverride ?? Prefs().lastServerPort;
 
@@ -215,8 +213,6 @@ class Server {
       );
     }
 
-    AnxLog.info('Server: Request for $uriPath');
-
     if (uriPath.startsWith('/book/')) {
       return _handleBookRequest(request);
     } else if (uriPath.startsWith('/fonts/')) {
@@ -320,7 +316,8 @@ class Server {
     shelf.Request request,
     String uriPath,
   ) async {
-    final relative = Uri.decodeComponent(uriPath.substring('/foliate-js/'.length));
+    final relative =
+        Uri.decodeComponent(uriPath.substring('/foliate-js/'.length));
     if (relative.isEmpty ||
         relative.startsWith('/') ||
         relative.contains('\\') ||

@@ -14,6 +14,12 @@ adb logcat -v threadtime -s flutter AndroidRuntime ActivityManager > android-ses
 LOG_PID=$!
 trap 'kill "$LOG_PID" 2>/dev/null || true' EXIT
 adb install -r "$APK"
+FLAGS=$(adb shell dumpsys package com.anxcye.anx_reader | grep -E '^ *flags=|^ *pkgFlags=')
+if grep -qw DEBUGGABLE <<< "$FLAGS"; then
+  echo "Release APK is debuggable" >&2
+  exit 1
+fi
+echo "Release APK check passed (DEBUGGABLE absent)"
 adb shell am start -W -n com.anxcye.anx_reader/.MainActivity
 
 # Wait for Flutter engine, DB init, pdfrx warmup, and UI render while dismissing

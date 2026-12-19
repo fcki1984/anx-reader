@@ -57,9 +57,8 @@ class SyncKeyBuilder {
   }) {
     if (id == 0) return 'group:root';
     final normName = name.trim().toLowerCase();
-    final parent = (parentKey == null || parentKey.isEmpty)
-        ? 'group:root'
-        : parentKey;
+    final parent =
+        (parentKey == null || parentKey.isEmpty) ? 'group:root' : parentKey;
     final digest = sha1.convert(utf8.encode('$parent|$normName')).toString();
     return 'group_${digest.substring(0, 16)}';
   }
@@ -70,7 +69,8 @@ class SyncKeyBuilder {
     return 'tag_${digest.substring(0, 16)}';
   }
 
-  static String bookTagKey(String bookKey, String tagKey) => '$bookKey::$tagKey';
+  static String bookTagKey(String bookKey, String tagKey) =>
+      '$bookKey::$tagKey';
 
   static String themeKey({
     required String backgroundColor,
@@ -112,6 +112,7 @@ class SyncBookRecord {
     required this.progressHlc,
     required this.isDeleted,
     required this.deleteHlc,
+    this.explicitDelete = false,
   });
 
   final String bookKey;
@@ -133,6 +134,7 @@ class SyncBookRecord {
 
   final bool isDeleted;
   final HlcTimestamp deleteHlc;
+  final bool explicitDelete;
 
   HlcTimestamp get maxHlc {
     var m = metaHlc;
@@ -178,6 +180,7 @@ class SyncBookRecord {
     HlcTimestamp? progressHlc,
     bool? isDeleted,
     HlcTimestamp? deleteHlc,
+    bool? explicitDelete,
   }) {
     return SyncBookRecord(
       bookKey: bookKey,
@@ -198,6 +201,7 @@ class SyncBookRecord {
       progressHlc: progressHlc ?? this.progressHlc,
       isDeleted: isDeleted ?? this.isDeleted,
       deleteHlc: deleteHlc ?? this.deleteHlc,
+      explicitDelete: explicitDelete ?? this.explicitDelete,
     );
   }
 
@@ -219,6 +223,7 @@ class SyncBookRecord {
         'progressHlc': progressHlc.encode(),
         'isDeleted': isDeleted,
         'deleteHlc': deleteHlc.encode(),
+        if (isDeleted && explicitDelete) 'explicitDelete': true,
       };
 
   factory SyncBookRecord.fromJson(Map<String, dynamic> json) {
@@ -232,17 +237,17 @@ class SyncBookRecord {
       filePath: json['filePath']?.toString() ?? '',
       rating: (json['rating'] as num?)?.toDouble() ?? 0.0,
       groupKey: json['groupKey']?.toString() ?? 'group:root',
-      createTimeIso: json['createTimeIso']?.toString() ??
-          DateTime.now().toIso8601String(),
+      createTimeIso:
+          json['createTimeIso']?.toString() ?? DateTime.now().toIso8601String(),
       metaHlc: HlcTimestamp.parse(json['metaHlc']?.toString()),
       lastReadPosition: json['lastReadPosition']?.toString() ?? '',
-      readingPercentage:
-          (json['readingPercentage'] as num?)?.toDouble() ?? 0.0,
+      readingPercentage: (json['readingPercentage'] as num?)?.toDouble() ?? 0.0,
       progressUpdateTimeIso: json['progressUpdateTimeIso']?.toString() ??
           DateTime.now().toIso8601String(),
       progressHlc: HlcTimestamp.parse(json['progressHlc']?.toString()),
       isDeleted: json['isDeleted'] == true,
       deleteHlc: HlcTimestamp.parse(json['deleteHlc']?.toString()),
+      explicitDelete: json['explicitDelete'] == true,
     );
   }
 }
@@ -274,10 +279,18 @@ class SyncNoteRecord {
   final String? referenceJson;
   final HlcTimestamp referenceHlc;
   bool get isThought => type.startsWith(BookNote.thoughtPrefix);
+  bool get tracksText => type != 'bookmark';
   ThoughtVersions get history =>
       versions ??
       ThoughtVersions.unversioned(
-          isDeleted ? deleteHlc : readerNoteHlc, isDeleted ? null : readerNote);
+          isDeleted
+              ? deleteHlc
+              : !readerNoteHlc.isZero
+                  ? readerNoteHlc
+                  : !deleteHlc.isZero
+                      ? deleteHlc
+                      : styleHlc,
+          isDeleted ? null : readerNote ?? '');
 
   SyncNoteRecord withHistory(ThoughtVersions history) {
     final primary = history.primary;
@@ -394,8 +407,7 @@ class SyncNoteRecord {
 
   factory SyncNoteRecord.fromJson(Map<String, dynamic> json) {
     return SyncNoteRecord(
-      versions: json['thoughtVersions'] is Map &&
-              json['type'].toString().startsWith(BookNote.thoughtPrefix)
+      versions: json['thoughtVersions'] is Map
           ? ThoughtVersions.fromJson(json['thoughtVersions'] as Map)
           : null,
       referenceJson: json['referenceJson'] as String?,

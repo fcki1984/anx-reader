@@ -9,13 +9,34 @@ import 'package:path/path.dart' as p;
 
 /// The import dialog deletes its working copies. Keep each basename (also
 /// used as the fallback book title) isolated from other files and originals.
+final _ownedImports = Expando<Directory>();
+
+Future<void> releaseImportCopies(Iterable<File> files) async {
+  for (final file in files) {
+    final dir = _ownedImports[file];
+    if (dir == null) continue;
+    _ownedImports[file] = null;
+    try {
+      if (await file.exists()) await file.delete();
+      await dir.delete();
+    } on FileSystemException {
+      // Never recursively remove unrelated files from a staging directory.
+    }
+  }
+}
+
 Future<File> stageBookImport({
   required String sourcePath,
   required String fileName,
 }) async {
   final dir = await (await getAnxTempDir()).createTemp('anx-import-');
   try {
-    return await File(sourcePath).copy(p.join(dir.path, p.basename(fileName)));
+    final name = p.basename(fileName);
+    if (name.isEmpty || name == '.' || name == '..')
+      throw const FormatException('Invalid file name');
+    final staged = await File(sourcePath).copy(p.join(dir.path, name));
+    _ownedImports[staged] = dir;
+    return staged;
   } catch (_) {
     await dir.delete(recursive: true);
     rethrow;
@@ -33,6 +54,7 @@ Future<String> saveImageToLocal(String? imageFile, String name) async {
     final String base64String = parts[1];
     final Uint8List pngBytes = base64.decode(base64String);
     final extension = parts[0].split('/')[1].split(';')[0];
+    if (!RegExp(r'^[a-zA-Z0-9+.-]+$').hasMatch(extension)) return name;
 
     name = '$name.$extension';
     final path = getBasePath(name);

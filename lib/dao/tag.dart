@@ -39,8 +39,7 @@ class TagDao extends BaseDao {
 
   Future<int> insertTag(String name, {int? color}) async {
     final sanitizedColor = color == null ? null : (color & 0x00FFFFFF);
-    final db = await database;
-    return db.transaction((txn) async {
+    return writeTransaction((txn) async {
       final existing = await txn.rawQuery(
         '''
         SELECT id FROM $_stylesTable 
@@ -74,8 +73,7 @@ class TagDao extends BaseDao {
   }
 
   Future<void> deleteTag(int id) async {
-    final db = await database;
-    await db.transaction((txn) async {
+    await writeTransaction((txn) async {
       await txn.delete(
         _stylesTable,
         where: 'id = ? AND ABS(font_size - ?) < 0.0001',
@@ -130,8 +128,7 @@ class BookTagDao extends BaseDao {
   }
 
   Future<void> addRelation({required int bookId, required int tagId}) async {
-    final db = await database;
-    await db.transaction((txn) async {
+    await writeTransaction((txn) async {
       final exists = await txn.rawQuery(
         '''
         SELECT id FROM $_stylesTable 

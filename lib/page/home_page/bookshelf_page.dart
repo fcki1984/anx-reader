@@ -17,7 +17,6 @@ import 'package:anx_reader/page/search/search_page.dart';
 import 'package:anx_reader/utils/import_book.dart';
 import 'package:anx_reader/utils/color/hash_color.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
-import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/widgets/bookshelf/book_folder.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_button.dart';
@@ -74,7 +73,6 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
     }
 
     List<PlatformFile> files = result.files;
-    AnxLog.info('importBook files: ${files.toString()}');
     List<File> fileList = [];
     // FilePicker on Windows will return files with original path,
     // but on Android it will return files with temporary path.
@@ -87,7 +85,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
       fileList = files.map((file) => File(file.path!)).toList();
     }
 
-    if (!mounted) return;
+    if (!mounted) return releaseImportCopies(fileList);
     importBookList(fileList, context, ref);
   }
 

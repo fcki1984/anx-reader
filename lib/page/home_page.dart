@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/book.dart' show repairMissingCovers;
 import 'package:anx_reader/utils/anx_ui.dart';
 import 'dart:async';
 import 'package:anx_reader/dao/database.dart';
@@ -47,6 +48,13 @@ class _HomePageState extends ConsumerState<HomePage> {
   String _currentTab = 'bookshelf';
 
   bool? _expanded;
+  StreamSubscription<dynamic>? _shares;
+
+  @override
+  void dispose() {
+    _shares?.cancel();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -124,9 +132,14 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
 
     if (AnxPlatform.isAndroid || AnxPlatform.isIOS || AnxPlatform.isOhos) {
-      receiveShareIntent(ref);
+      if (!mounted) return;
+      _shares ??= receiveShareIntent(ref);
     }
 
+    if (DBHelper.needsCoverRepair) {
+      DBHelper.needsCoverRepair = false;
+      unawaited(repairMissingCovers());
+    }
     if (DBHelper.updatedDB) {
       _showDbUpdatedDialog();
     }

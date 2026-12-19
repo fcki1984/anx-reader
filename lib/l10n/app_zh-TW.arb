@@ -1975,5 +1975,16 @@
   "syncReadingPeer": "另一台裝置",
   "syncReadingChoose": "採用此版本",
   "syncReadingRemove": "確認刪除",
-  "syncReadingStale": "未能套用選擇。請重新同步後核對最新內容。"
+  "syncReadingStale": "未能套用選擇。請重新同步後核對最新內容。",
+  "emptyAnnotation": "僅保留標註，清空文字",
+  "reviewDeletionTitle": "同步已暫停，請核對刪除",
+  "reviewDeletionBody": "舊裝置或外部書庫的刪除紀錄涉及 {books} 本書、{notes} 則筆記。請核對後繼續同步。",
+  "reviewKeep": "保留本機內容",
+  "reviewDelete": "確認刪除",
+  "restoreBusy": "同步正在進行，請稍後再還原。",
+  "restoreDiff": "本機 → 備份　書籍 {books}　筆記 {notes}",
+  "restoreOnlyLocal": "僅本機有",
+  "restoreOnlyBackup": "僅備份有",
+  "restoreModified": "筆記有變化",
+  "restoreFullWarning": "備份將取代書庫、對應資料夾內的檔案和備份中的設定。請先另存重要檔案。"
 }
