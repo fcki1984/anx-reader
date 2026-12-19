@@ -115,9 +115,11 @@ async function exercise(dark) {
   await until(() => win.reader?.view?.lastLocation?.cfi, 'EPUB startup')
   const view = win.reader.view
   await until(() => view.renderer.getContents()[0]?.doc?.body?.textContent?.includes('Chapter One.'), 'chapter loaded')
-  check(replacements > 0, 'replacement bridge not called, dark=' + dark)
-  check(view.renderer.getContents()[0].doc.body.textContent.includes('Follow the stream'),
-    'display replacement missing')
+  // The scroll renderer can report a location while the asynchronous
+  // replacement callback is still running. Check both the call and its result.
+  await until(() => replacements > 0, 'replacement bridge not called, dark=' + dark)
+  await until(() => view.renderer.getContents()[0]?.doc?.body?.textContent?.includes('Follow the stream to the village.'),
+    'display replacement missing, dark=' + dark)
   check(win.cleanupSample().includes('Follow the river to the village.'), 'cleanup preview source')
   const root = view.shadowRoot
   const focus = () => root.querySelector('#anx-reading-focus')
