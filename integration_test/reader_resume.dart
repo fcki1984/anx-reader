@@ -259,11 +259,12 @@ void registerReaderResumeTest(Book Function() pdfBook) {
                     onSubmit: null,
                     onStop: () {})),
       )));
-      final entry = notes
-          ? find.byTooltip('Open passage').first
-          : find.textContaining(source, findRichText: true).first;
-      await wait('temporary source', () => entry.evaluate().isNotEmpty);
+      final entries = notes
+          ? find.byTooltip('Open passage')
+          : find.textContaining(source, findRichText: true);
+      await wait('temporary source', () => entries.evaluate().isNotEmpty);
       await t.pump(const Duration(milliseconds: 600));
+      final entry = entries.first;
       await t.ensureVisible(entry);
       await t.tap(entry);
       if (book.isPdf) {
