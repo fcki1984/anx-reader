@@ -62,10 +62,7 @@ export class FootnoteHandler extends EventTarget {
             view.close?.()
         }
     }
-    #showFragment(book, { index, anchor }, href) {
-        ++this.#request
-        this.close()
-        const currentRequest = this.#request
+    #showFragment(book, { index, anchor }, href, currentRequest) {
         const view = document.createElement('foliate-view')
         this.#currentView = view
         return new Promise((resolve, reject) => {
@@ -121,17 +118,22 @@ export class FootnoteHandler extends EventTarget {
     handle(book, e) {
         const { a, href } = e.detail
         const { yes, maybe } = isFootnoteReference(a)
-        if (yes) {
-            e.preventDefault()
-            return Promise.resolve(book.resolveHref(href)).then(target =>
-                this.#showFragment(book, target, href))
-        }
-        else if (this.detectFootnotes && maybe()) {
-            e.preventDefault()
-            return Promise.resolve(book.resolveHref(href)).then(({ index, anchor }) => {
-                const target = { index, anchor: doc => extractFootnote(doc, anchor) }
-                return this.#showFragment(book, target, href)
-            })
-        }
+        if (!yes && !(this.detectFootnotes && maybe())) return
+        e.preventDefault()
+        // Invalidate the previous note before resolving its replacement. Even
+        // an old rejection must not make the reader follow the link instead.
+        this.close()
+        const request = this.#request
+        return Promise.resolve().then(() => book.resolveHref(href)).then(target => {
+            if (request !== this.#request) return
+            const fragment = yes ? target : {
+                index: target.index, anchor: doc => extractFootnote(doc, target.anchor),
+            }
+            return this.#showFragment(book, fragment, href, request)
+        }).catch(error => {
+            if (request !== this.#request) return
+            this.close()
+            throw error
+        })
     }
 }

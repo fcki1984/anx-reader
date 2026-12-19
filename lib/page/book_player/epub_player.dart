@@ -115,6 +115,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   bool get hasSelection => _selection != null;
   bool get ready => _pageReady;
   bool focusedReading = false;
+  bool _footnoteOpen = false;
   int _displayRevision = 0;
   bool _ruleError = false;
   late List<TextReplacement> _rules = _loadRules();
@@ -152,6 +153,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       _ruleError = false;
       _pageReady = false;
       focusedReading = false;
+      _footnoteOpen = false;
       _displayRevision++;
     });
   }
@@ -1241,8 +1243,17 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       },
     );
     controller.addJavaScriptHandler(
+      handlerName: 'onFootnoteOpen',
+      callback: (_) {
+        if (!mounted || controller != webViewController) return;
+        setState(() => _footnoteOpen = true);
+      },
+    );
+    controller.addJavaScriptHandler(
       handlerName: 'onFootnoteClose',
-      callback: (args) {
+      callback: (_) {
+        if (!mounted || controller != webViewController) return;
+        setState(() => _footnoteOpen = false);
         removeOverlay();
       },
     );
@@ -1747,9 +1758,14 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         : widget.cfi ?? widget.book.lastReadPosition;
 
     return PopScope(
-        canPop: !focusedReading,
+        canPop: !_footnoteOpen && !focusedReading,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && focusedReading) unawaited(toggleReadingFocus());
+          if (didPop || hasSelection) return;
+          if (_footnoteOpen) {
+            unawaited(webViewController.execute('window.closeFootNote()'));
+          } else if (focusedReading) {
+            unawaited(toggleReadingFocus());
+          }
         },
         child: Listener(
           onPointerSignal: (event) {

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:anx_reader/models/chapter_split_presets.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
@@ -23,17 +24,23 @@ void registerPageCurlTest() {
   _registerFixture(
       'focus reading', const String.fromEnvironment('EPUB_FOCUS_TEST'),
       captureFocus: true);
+  _registerFixture(
+      'touch and rotation', const String.fromEnvironment('EPUB_TOUCH_TEST'),
+      nativeInput: true);
 }
 
 void _registerFixture(String name, String fixture,
-    {bool captureFocus = false, bool ownBridge = false}) {
+    {bool captureFocus = false,
+    bool ownBridge = false,
+    bool nativeInput = false}) {
   if (fixture.isEmpty) return;
   testWidgets('EPUB $name in Android WebView', (tester) async {
     final server = Server();
     await server.start(portOverride: 0);
     addTearDown(server.stop);
+    final bytes = base64Decode(fixture);
     final html = utf8
-        .decode(base64Decode(fixture))
+        .decode(bytes.first == 0x1f ? gzip.decode(bytes) : bytes)
         .replaceFirst('/* mixedChapterRule */ null',
             getDefaultChapterSplitRule().toJson())
         .replaceAll('../assets/foliate-js/', './');
@@ -59,8 +66,30 @@ void _registerFixture(String name, String fixture,
     final timer = Stopwatch()..start();
     var result = '';
     var captured = false;
+    final inputs = <String>{};
+    if (nativeInput) {
+      final previous = tester.binding.shouldPropagateDevicePointerEvents;
+      tester.binding.shouldPropagateDevicePointerEvents = true;
+      addTearDown(() {
+        tester.binding.shouldPropagateDevicePointerEvents = previous;
+        debugPrint('ANX_SPREAD_DONE');
+      });
+    }
     while (timer.elapsed < const Duration(seconds: 60)) {
       await tester.pump(const Duration(milliseconds: 250));
+      if (nativeInput) {
+        final step = await webView?.evaluateJavascript(source: 'window.step');
+        if (step is String && inputs.add(step)) {
+          if (step == 'tap') {
+            final center = tester.getCenter(find.byType(InAppWebView)) *
+                tester.view.devicePixelRatio;
+            debugPrint(
+                'ANX_VIEW_TAP ${center.dx.round()} ${center.dy.round()}');
+          } else if (step == 'landscape' || step == 'portrait') {
+            debugPrint('ANX_SPREAD_${step.toUpperCase()}');
+          }
+        }
+      }
       if (captureFocus &&
           !captured &&
           await webView?.evaluateJavascript(

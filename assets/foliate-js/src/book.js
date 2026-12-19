@@ -1063,8 +1063,10 @@ const readingFeaturesDocHandler = (doc) => {
 
 const footnoteDialog = document.getElementById('footnote-dialog')
 footnoteDialog.style.display = 'none'
+let footnoteActive = false
 const closeFootnote = () => {
-  if (!window.isFootNoteOpen()) return
+  if (!footnoteActive) return
+  footnoteActive = false
   footnoteDialog.style.display = 'none'
   reader?.closeFootnote?.()
   callFlutter("onFootnoteClose")
@@ -1208,11 +1210,21 @@ class Reader {
       onExternalLink(e.detail)
     })
 
-    view.addEventListener('link', e =>
-      this.#footnoteHandler.handle(this.view.book, e)?.catch(err => {
+    view.addEventListener('link', e => {
+      const request = this.#footnoteHandler.handle(this.view.book, e)
+      if (!request) {
+        closeFootnote()
+        return
+      }
+      // Back must also work while the note's destination is still loading.
+      if (!footnoteActive) callFlutter('onFootnoteOpen')
+      footnoteActive = true
+      request.catch(err => {
+        closeFootnote()
         console.warn(err)
         this.view.goTo(e.detail.href)
-      }))
+      })
+    })
 
     view.history.addEventListener('pushstate', e => {
       callFlutter('onPushState', {
@@ -1427,6 +1439,7 @@ class Reader {
       return
     }
 
+    if (!window.innerWidth || !window.innerHeight) return
     const coordinatesX = x / window.innerWidth
     const coordinatesY = y / window.innerHeight
     onClickView(coordinatesX, coordinatesY)
@@ -2148,7 +2161,7 @@ window.getChapterContentByHref = async (href, opts) =>
 
 // window.bionicReading = (enable) => reader.bionicReading(enable)
 
-window.isFootNoteOpen = () => footnoteDialog.style.display === 'block'
+window.isFootNoteOpen = () => footnoteActive
 window.closeFootNote = closeFootnote
 
 window.readingFeatures = (rules) => {

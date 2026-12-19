@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body {margin:0} foliate-view, foliate-fxl {display:block;width:100vw;height:100vh}</style>
+<body></body>
+<script type="module">
+import { View } from '../assets/foliate-js/src/view.js'
+import '../assets/foliate-js/src/fixed-layout.js'
+window.isFootNoteOpen = () => false
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+async function until(test, message) {
+  for (let i = 0; i < 160; i++) { if (test()) return; await delay(50) }
+  throw Error(message)
+}
+const sections = Array.from({length: 10}, (_, index) => ({
+  id: 's'+index+'.xhtml', size: 50, linear: 'yes', pageSpread: index%2 ? 'right' : 'left',
+  load: async () => URL.createObjectURL(new Blob([
+    '<!doctype html><meta name="viewport" content="width=100,height=150"><body><p>Chapter '+index+'</p>'
+  ], {type:'text/html'})),
+  unload() {},
+}))
+const book = {dir:'ltr', metadata:{language:'en'}, rendition:{spread:'both'}, sections}
+try {
+  const view = new View()
+  document.body.append(view)
+  await view.open(book)
+  let taps = 0
+  view.addEventListener('click-view', () => taps++)
+  for (let index = 0; index < 10; index++) await view.renderer.goTo({index})
+  await until(() => view.renderer.getContents()[0]?.index === 9, 'tenth section')
+  window.step = 'tap'
+  await until(() => taps > 0, 'native tap')
+  await delay(300)
+  if (taps !== 1) throw Error('single tap emitted '+taps+' actions')
+  view.close()
+  view.remove()
+
+  const open = async index => {
+    const spread = document.createElement('foliate-fxl')
+    document.body.append(spread)
+    spread.open(book)
+    await spread.goTo({index})
+    return spread
+  }
+  const located = (spread,index) => spread.index === index &&
+    spread.getContents().some(c => c.index === index && c.doc?.body.textContent.includes('Chapter '+index))
+  const spread = await open(0)
+  await until(() => located(spread,0), 'left page')
+  await spread.goTo({index:1})
+  await until(() => located(spread,1), 'right page')
+  window.step = 'landscape'
+  await until(() => innerWidth > innerHeight, 'landscape rotation')
+  await delay(350)
+  if (!located(spread,1)) throw Error('lost right page on rotation')
+  await spread.goTo({index:0})
+  await until(() => located(spread,0), 'return to left page')
+  window.step = 'portrait'
+  await until(() => innerWidth < innerHeight, 'portrait rotation')
+  await delay(350)
+  if (!located(spread,0)) throw Error('lost left page on rotation')
+  const saved = spread.index
+  spread.destroy()
+  spread.remove()
+  const reopened = await open(saved)
+  await until(() => located(reopened,0), 'reopen after rotation')
+  reopened.destroy()
+  reopened.remove()
+  document.body.innerText = 'PASS EPUB single touch, landscape and portrait spread positions'
+} catch (error) {
+  document.body.innerText = 'FAIL ' + error.stack
+}
+</script>

@@ -214,6 +214,23 @@ async function main() {
       }
       if (slowReleases !== 1)
         throw new Error(`late load release count: ${slowReleases}`);
+      // Link lookup itself can be asynchronous, before a view even exists.
+      let resolveOld;
+      const oldTarget = new Promise(resolve => { resolveOld = resolve });
+      const link = (href) => new CustomEvent("link", { detail: { a: anchor, href } });
+      const old = handler.handle({ ...book, resolveHref: () => oldTarget }, link("0"));
+      await handler.handle(book, link("1"));
+      const current = main.querySelector("foliate-view");
+      resolveOld(book.resolveHref("0"));
+      await old;
+      if (!current || main.querySelector("foliate-view") !== current)
+        throw new Error("late href replaced the newer note");
+      closeDialog();
+      const abandoned = handler.handle(book, link("0"));
+      handler.close();
+      await abandoned;
+      if (main.querySelector("foliate-view") || dialog.style.display === "block")
+        throw new Error("note reopened after cancelling link resolution");
       slowLoader.destroy();
       loader.destroy();
       URL.revokeObjectURL = originalRevoke;
@@ -225,6 +242,7 @@ async function main() {
         backdropCloseCallbacks: 1,
         delayedCloseSettled: settled,
         delayedLoadUnloads: slowReleases,
+        lateHrefIgnored: true,
       };
     });
 

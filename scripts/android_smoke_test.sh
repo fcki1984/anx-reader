@@ -287,16 +287,22 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
   adb uninstall com.anxcye.anx_reader || true
   DEVICE_ID="$(adb devices | awk '$2=="device" {print $1; exit}')"
   echo "Running integration_test/pdf_e2e_test.dart on device: ${DEVICE_ID:-emulator-5554}"
+  # Flutter encodes all defines again into a single Gradle argument. Linux
+  # rejects it past 128 KiB, so compress the HTML before passing it on.
+  epub_fixture() {
+    gzip -nc "$1" | base64 | tr -d '\r\n'
+  }
   flutter test integration_test/pdf_e2e_test.dart -r expanded -d "${DEVICE_ID:-emulator-5554}" \
     --dart-define="TEST_MODEL_DOWNLOAD=${TEST_MODEL_DOWNLOAD:-false}" \
     --dart-define="TEST_MARKDOWN_ADB=true" \
     --dart-define="TEST_TTS_BACKGROUND=true" \
-    --dart-define="EPUB_CURL_TEST=$(base64 < test/epub_page_curl_test.html | tr -d '\r\n')" \
-    --dart-define="EPUB_PASSAGE_TEST=$(base64 < test/epub_passage_test.html | tr -d '\r\n')" \
-    --dart-define="EPUB_OUTLINE_TEST=$(base64 < test/epub_outline_test.html | tr -d '\r\n')" \
-    --dart-define="EPUB_FOCUS_TEST=$(base64 < test/epub_focus_test.html | tr -d '\r\n')" \
-    --dart-define="EPUB_ANNOTATION_TEST=$(base64 < test/epub_annotation_translation_test.html | tr -d '\r\n')" \
-    --dart-define="EPUB_SENTENCE_TEST=$(base64 < test/epub_sentence_test.html | tr -d '\r\n')" |
+    --dart-define="EPUB_CURL_TEST=$(epub_fixture test/epub_page_curl_test.html)" \
+    --dart-define="EPUB_PASSAGE_TEST=$(epub_fixture test/epub_passage_test.html)" \
+    --dart-define="EPUB_OUTLINE_TEST=$(epub_fixture test/epub_outline_test.html)" \
+    --dart-define="EPUB_TOUCH_TEST=$(epub_fixture test/epub_touch_test.html)" \
+    --dart-define="EPUB_FOCUS_TEST=$(epub_fixture test/epub_focus_test.html)" \
+    --dart-define="EPUB_ANNOTATION_TEST=$(epub_fixture test/epub_annotation_translation_test.html)" \
+    --dart-define="EPUB_SENTENCE_TEST=$(epub_fixture test/epub_sentence_test.html)" |
     while IFS= read -r line; do
       printf '%s\n' "$line"
       if [[ "$line" == *ANX_TTS_HOME* || "$line" == *ANX_TTS_SLEEP* || "$line" == *ANX_VIEW_HOME* ]]; then
@@ -325,6 +331,14 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
         adb shell wm dismiss-keyguard </dev/null
         adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
           -n com.anxcye.anx_reader/.MainActivity </dev/null
+      elif [[ "$line" == *ANX_SPREAD_LANDSCAPE* ]]; then
+        adb shell wm user-rotation lock 1 </dev/null
+      elif [[ "$line" == *ANX_SPREAD_PORTRAIT* ]]; then
+        adb shell wm user-rotation lock 0 </dev/null
+      elif [[ "$line" == *ANX_SPREAD_DONE* ]]; then
+        adb shell wm user-rotation free </dev/null
+      elif [[ "$line" == *ANX_FOOTNOTE_BACK* ]]; then
+        adb shell input keyevent KEYCODE_BACK </dev/null
       elif [[ "$line" == *ANX_MARKDOWN_TYPE* ]]; then
         adb shell "input text '#'; input keyevent KEYCODE_SPACE; input text A" </dev/null
       elif [[ "$line" == *ANX_MARKDOWN_REPLACE_SOURCE* ]]; then
