@@ -1,6 +1,27 @@
 # Anx Reader 2.0 发布与验收
 
-当前正式版为 [2.0.8](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.8-8701869)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+当前正式版为 [2.0.9](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.9-f390336)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+
+## 2.0.9 发布前复核
+
+[正式版下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.9-f390336) · [应用提交](https://github.com/fcki1984/anx-reader/tree/f390336c6dcba23da93a9e7eab0b4845a86681de) · [Actions 第 93 次构建](https://github.com/fcki1984/anx-reader/actions/runs/50526667713) · [16 项逐条结果](reading-2.0.9-plan.md#发布前逐项复核)
+
+**升级顺序**　先备份各端书库，另行保存服务账号和密钥，再将参与时长同步的设备全部覆盖升级。旧客户端仍可能显示删除前的累计值。新本地备份排除服务连接和凭据，恢复保留目标设备已有配置。需使用自签证书时，在本机核对具体站点的证书后再连接。
+
+本机 Flutter 通过 888 项。Windows 通过 127 项，包含本机跳过的文件占用恢复。Android API 34 模拟器通过 11 条正式包覆盖升级和 23 项集成检查。重点复核了 2.0.8 书架保留、跨书接读、系统返回关闭脚注、横竖屏定位以及两种兼容朗读接口退到后台和熄屏后继续播放。语音使用本地样例，真机试读与听音按既定流程在发布后反馈。
+
+### 2.0.9 下载校验
+
+4 个 APK 的包名、架构、版本 2.0.9（6844）及原证书 v2 签名均已核对。Windows x64 安装包沿用 AppID，便携版程序版本为 2.0.9+6844，均无 Authenticode 签名。发布前核对草稿的 6 个文件，公开后从下载链接逐一重新下载，大小和 SHA-256 与原始构建产物一致。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| Anx-Reader-android-2.0.9-arm64-v8a.apk | `743b166fcc8fe523297e47a38ae3af99abe25391b0eb6f12a773dea1e3107509` |
+| Anx-Reader-android-2.0.9-armeabi-v7a.apk | `f07e7008c6594bd5b7a90102fcb36245caf13eb99b8388d101366dce4b1a0981` |
+| Anx-Reader-android-2.0.9-universal.apk | `93a603850a30afb3cd6dbf8660e9e16f025df26e61b92fc09566f5c75725820b` |
+| Anx-Reader-android-2.0.9-x86_64.apk | `08650bad8add58ab3fb514ab1146ccdd65f655861b94c5ae3e79a5dcaa10cdfb` |
+| Anx-Reader-windows-2.0.9.exe | `04865ae2c545819cc4fb1476e4df6215bf450f714baeb2489736b27bd1147121` |
+| Anx-Reader-windows-2.0.9.zip | `8bf3007c30d46a645d802a170835f621ca424185bbd5c945d7f2614ef9aaae8d` |
 
 ## 2.0.8 发布前复核
 

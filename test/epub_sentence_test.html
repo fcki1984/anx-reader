@@ -85,6 +85,7 @@ async function exercise() {
   updated.querySelector('p').firstChild.splitText(5)
   check(restored().toString()==='乙！' && sandbox.getCFI(0,restored())===saved,'split cleanup CFI round trip')
   delete window.replaceChapterText
+  sandbox.close()
   sandbox.remove()
   const view = new View()
   document.body.append(view)
