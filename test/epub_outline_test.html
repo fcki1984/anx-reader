@@ -31,7 +31,14 @@ try {
   document.body.append(view)
   await view.open(book)
   await view.goTo(0)
+  // goTo may finish before the first column has a measurable text range.
+  // Wait only before scanning. Any movement once scanning begins must fail.
+  for (let frame = 0; frame < 180 && !view.lastLocation?.cfi; frame++) {
+    await new Promise(resolve => requestAnimationFrame(resolve))
+  }
   const before = view.lastLocation?.cfi
+  check(before && view.renderer.getContents().some(c => c.index === 0),
+    'initial chapter did not settle, pages=' + view.renderer.pages)
   check(book.toc.length === 1, 'source toc')
   const h = await scanEpubOutline(view)
   check(h.length === 3 && h.map(row => row.rank).join() === '1,2,2', 'incomplete headings')
@@ -54,7 +61,9 @@ try {
       'mixed heading matches ' + JSON.stringify(found))
     check(new Set(found.map(r => r.href)).size === titles.length, 'mixed heading locations')
   }
-  check(before && before === view.lastLocation.cfi && book.toc.length === 1, 'preview moved the reader')
+  check(before === view.lastLocation?.cfi,
+    'preview moved the reader from ' + before + ' to ' + view.lastLocation?.cfi)
+  check(book.toc.length === 1, 'preview modified source toc')
   check(new Set(rows.map(row => row.href)).size === rows.length, 'duplicate CFI')
   for (const row of rows) {
     const {index, anchor} = view.resolveCFI(row.href)
