@@ -55,6 +55,7 @@ class SyncBookChange {
           next != null &&
           old.styleEquals(next) &&
           old.conflict == next.conflict &&
+          old.excerptSourcesJson == next.excerptSourcesJson &&
           old.readerNoteEquals(next)) {
         continue;
       }

@@ -21,6 +21,7 @@ String translationProfile(
   final config = ai ? null : prefs.getTranslateServiceConfig(service);
   return readingDigest([
     service.name,
+    if (service.isRemoved) 'removed',
     from.code,
     to.code,
     if (ai) ...[
@@ -265,6 +266,9 @@ class EpubTranslationSession {
     if (!valid()) return null;
 
     final prefs = Prefs();
+    if (prefs.fullTextTranslateService.isRemoved) {
+      throw StateError('Translation service removed');
+    }
     final to = prefs.fullTextTranslateTo;
     final from = prefs.fullTextTranslateFrom;
     final provider = isAi

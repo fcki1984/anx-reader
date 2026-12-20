@@ -43,6 +43,7 @@ import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:provider/provider.dart' as provider;
 
+import '../test/support/excerpt_menu.dart';
 import 'book_sources.dart';
 import 'epub_page_curl.dart';
 import 'reader_resume.dart';
@@ -422,6 +423,12 @@ void main() {
   });
   registerPageCurlTest();
   registerSelectionPaneTest();
+  testWidgets('Excerpt actions keep same-text replies separate across languages',
+      (tester) async {
+    await L10n.delegate.load(const Locale('zh', 'CN'));
+    await verifyExcerptMenu(tester, testBook);
+    debugPrint('Android excerpt menu: PASS two sources across en, zh-CN, zh-TW');
+  });
   registerProviderSettingsTest();
   registerStatisticsSettingsTest(() => testBook.id);
   registerComicSmoke();

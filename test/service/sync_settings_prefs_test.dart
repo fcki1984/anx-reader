@@ -4,10 +4,12 @@ import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_services.dart';
+import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/provider_settings_sync.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_optional_modules.dart';
+import 'package:anx_reader/service/sync/v2/vector_cloud.dart';
 import 'package:anx_reader/service/translate/index.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -70,6 +72,191 @@ void main() {
       syncAppearance: true,
     );
   }
+
+  Map<String, dynamic> entries(String id) =>
+      jsonDecode(server.payload(id))['entries'] as Map<String, dynamic>;
+
+  Future<void> legacyWrite(String id, Map<String, Object> values) async {
+    final snapshot = jsonDecode(server.payload(id));
+    for (final item in values.entries) {
+      snapshot['entries'][item.key] = {
+        'hlc': HlcTimestamp(wallTimeMs: now++, counter: 1, nodeId: id).encode(),
+        'entry': {
+          'type': switch (item.value) {
+            bool _ => 'bool',
+            double _ => 'double',
+            List<String> _ => 'stringList',
+            _ => 'string',
+          },
+          'value': item.value,
+        }
+      };
+    }
+    await server.writeBytesAtomic('anx/sync_v2/devices/$id/settings.json',
+        utf8.encode(jsonEncode(snapshot)));
+  }
+
+  test(
+      'permissions and volume survive old snapshots, retry and both directions',
+      () async {
+    Map<String, Object> local(bool on) => {
+          'aiEnabledTools': <String>[if (on) 'book_content_search'],
+          'enabledAiTools': <String>[if (on) 'notes_search'],
+          'localChatTools.session': <String>[if (on) '+web' else '-all'],
+          'localTavily': jsonEncode({
+            'enabled': true,
+            'apiKey': 'dummy',
+            'url': 'http://127.0.0.1:1',
+          }),
+          'localChatScene.translate': on,
+          'localChatScene.followUpRoute': on ? 'local' : '',
+          'localVectorCloud.account': on ? 'local-a' : 'local-b',
+          'localVectorCloud.upload': on,
+          'ttsVoiceModel_system': on ? 'voiceA' : 'voiceB',
+          'ttsVolume': on ? 0.9 : 0.2,
+          'isSystemTts': on,
+          'onlineTtsService': on ? 'azure' : 'aliyun',
+          'autoTranslateSelection': on,
+          'bookTranslationModes': on ? '{"5":"bilingual"}' : '{}',
+          'translationMode': on ? 'bilingual' : 'off',
+        };
+
+    Future<void> setLocal(String id, bool on) async {
+      final device = devices[id]!;
+      for (final item in local(on).entries) {
+        final key = item.key;
+        switch (item.value) {
+          case bool v:
+            await device.setBool(key, v);
+          case double v:
+            await device.setDouble(key, v);
+          case List<String> v:
+            await device.setStringList(key, v);
+          case String v:
+            await device.setString(key, v);
+        }
+      }
+    }
+
+    Future<void> check(String id, bool on, String locale) async {
+      final device = devices[id]!;
+      expect(device.getString('locale'), locale);
+      for (final item in local(on).entries) {
+        expect(device.get(item.key), item.value, reason: '$id ${item.key}');
+        expect(entries(id), isNot(contains(item.key)));
+      }
+      final cached =
+          jsonDecode((await stores[id]!.getKv('opt_settings_hlc_json'))!);
+      expect(cached.keys.toSet().intersection(local(on).keys.toSet()), isEmpty);
+      Prefs().prefs = device;
+      expect(Prefs().isAiToolEnabled('notes_search'), on);
+      expect(SessionTools('session').web, on);
+      expect(SessionTools('session').allOff, !on);
+      expect(VectorSettings.upload, on);
+      expect(Prefs().autoTranslateSelection, on);
+    }
+
+    await setLocal('a', true);
+    await setLocal('b', false);
+    await devices['a']!.setString('locale', 'fr');
+    await sync('a', keys: true);
+    await sync('b', keys: true);
+    await check('a', true, 'fr');
+    await check('b', false, 'fr');
+    await legacyWrite('a', {...local(true), 'locale': 'de'});
+    // Simulate upgrading a device that had already forwarded these keys.
+    final cache = {...entries('a'), ...entries('b')};
+    await stores['b']!.setKv('opt_settings_hlc_json', jsonEncode(cache));
+    server.failUpload = true;
+    await expectLater(sync('b', keys: true), throwsA(isA<SocketException>()));
+    server.failUpload = false;
+    await sync('b', keys: true);
+    await check('b', false, 'de');
+    await legacyWrite('b', {...local(false), 'locale': 'ja'});
+    server.offline = true;
+    await expectLater(sync('a', keys: true), throwsA(isA<SocketException>()));
+    server.offline = false;
+    await sync('a', keys: true);
+    await check('a', true, 'ja');
+    await sync('b', keys: true);
+    await check('b', false, 'ja');
+  });
+
+  test('only supported routes and service names cross the boundary', () async {
+    const route = '{"providerId":"custom","model":"small"}';
+    const invalid = {
+      'translateService': 'unknown',
+      'fullTextTranslateService': 'bingWeb',
+      'ttsService': 'unknown',
+      'aiRoute_future': route,
+      'aiRoute_followUp': route,
+      'aiRoute_chat': '{"providerId":"custom","model":""}',
+      'aiRoute_inline': '{"providerId":" ","model":"small"}',
+      'translateServiceConfig_deepl': 'malformed',
+    };
+    final a = devices['a']!;
+    final b = devices['b']!;
+    for (final item in invalid.entries) {
+      await a.setString(item.key, item.value);
+    }
+    await a.setString('selectedAiService', 'custom');
+    await sync('a', keys: true);
+    expect(entries('a').keys, ['selectedAiService']);
+    await legacyWrite('a', invalid);
+    await b.setString('ttsService', 'azure');
+    await b.setString('translateService', 'deepl');
+    await b.setString('fullTextTranslateService', 'googleApi');
+    await sync('b', keys: true);
+    expect(Prefs().translateService, TranslateService.deepl);
+    expect(Prefs().fullTextTranslateService, TranslateService.googleApi);
+    expect(Prefs().ttsService, 'azure');
+    expect(Prefs().selectedAiService, 'custom');
+    for (final item in invalid.entries) {
+      expect(b.get(item.key), isNot(item.value));
+    }
+    await legacyWrite('a', {
+      'translateService': 'microsoft',
+      'fullTextTranslateService': 'microsoft',
+      'ttsService': 'openai',
+      for (final name in ['chat', 'inline', 'translate', 'title', 'ocr'])
+        'aiRoute_$name': route,
+    });
+    await sync('b');
+    expect(Prefs().translateService, TranslateService.microsoftApi);
+    expect(Prefs().fullTextTranslateService, TranslateService.microsoftApi);
+    expect(Prefs().ttsService, 'openai');
+    for (final name in ['chat', 'inline', 'translate', 'title', 'ocr']) {
+      expect(b.getString('aiRoute_$name'), route);
+    }
+  });
+
+  test('appearance-only cache cannot overwrite a group on first opt-in',
+      () async {
+    final a = devices['a']!;
+    final b = devices['b']!;
+    await a.setString('selectedAiService', 'B');
+    await a.setString('ttsService', 'azure');
+    await b.setString('selectedAiService', 'A');
+    await b.setString('ttsService', 'system');
+    await b.setString('pageTurnStyle', 'slide');
+    await sync('b', general: false);
+    await sync('a');
+    await sync('b', general: false);
+    expect(entries('b').keys, ['pageTurnStyle']);
+    expect(Prefs().selectedAiService, 'A');
+    await sync('b');
+    expect(Prefs().selectedAiService, 'B');
+    expect(Prefs().ttsService, 'azure');
+    await a.setString('selectedAiService', 'C');
+    await sync('a');
+    await sync('b', general: false);
+    expect(Prefs().selectedAiService, 'B');
+    await b.setString('selectedAiService', 'offline-only');
+    await sync('b', general: false, keys: true);
+    expect(entries('b').keys, ['pageTurnStyle']);
+    await sync('a');
+    expect(Prefs().selectedAiService, 'C');
+  });
 
   test('real flat Prefs round trip routes, reset and cached edits without keys',
       () async {

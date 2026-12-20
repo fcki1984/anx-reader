@@ -1,10 +1,25 @@
 import 'dart:async';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 enum TtsStateEnum { playing, stopped, paused, continued }
 
 abstract class BaseTts {
+  VoidCallback? onEnded;
+  VoidCallback? onFailed;
+  VoidCallback? onInterrupted;
+
+  /// Engines are cached across readers. Drop closures that retain the route.
+  void detachReader() {
+    onEnded = null;
+    onFailed = null;
+    onInterrupted = null;
+  }
+
+  /// A settings audition is independent of the book and its utterance loop.
+  Future<void> speakSample(String text, String? voice);
+  Future<void> cancelSample();
+
   double get volume;
   set volume(double volume);
 

@@ -2,6 +2,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/page/settings_page/ai_provider_detail_page.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/ai_services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -42,6 +43,7 @@ class AiProviderListPage extends ConsumerWidget {
                 final provider = providers[index];
                 final isSelected = provider.id == selectedId;
                 final hasValidKey = provider.hasValidKey;
+                final model = defaultAiModel(provider);
 
                 return ListTile(
                   leading: _buildProviderLogo(provider),
@@ -77,6 +79,11 @@ class AiProviderListPage extends ConsumerWidget {
                                 color: Theme.of(context).colorScheme.error,
                               ),
                         ),
+                      if (model.isNotEmpty &&
+                          !provider.availableModels.contains(model))
+                        Text('$model · ${l10n.aiSceneUnavailable}',
+                            style: TextStyle(
+                                color: Theme.of(context).colorScheme.error)),
                     ],
                   ),
                   trailing: Row(

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:anx_reader/service/ai/chat_measurement.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/service/ai/search/search_settings.dart';
@@ -580,7 +581,11 @@ class AiHistoryStore {
     final entries = <AiChatHistoryEntry>[];
     var corrupt = false;
     try {
+      final read = ChatMeasurement.start();
       final content = await file.readAsString();
+      ChatMeasurement.record?.call('read',
+          micros: read?.elapsedMicroseconds, bytes: file.lengthSync());
+      final parse = ChatMeasurement.start();
       if (content.trim().isEmpty) return entries;
       final decoded = json.decode(content);
       if (decoded is! List) {
@@ -596,6 +601,7 @@ class AiHistoryStore {
           corrupt = true;
         }
       }
+      ChatMeasurement.record?.call('parse', micros: parse?.elapsedMicroseconds);
     } on FileSystemException {
       if (forSync) rethrow;
       corrupt = true;
@@ -643,7 +649,10 @@ class AiHistoryStore {
     return _serialized(() async {
       final file = await _resolveFile();
       final imageDir = await _resolveImageDir(create: true);
+      final images = ChatMeasurement.start();
       final compactEntry = await _externalizeEntryImages(entry, imageDir);
+      ChatMeasurement.record
+          ?.call('externalize', micros: images?.elapsedMicroseconds);
       final history = List<AiChatHistoryEntry>.from(
         await _readHistoryUnlocked(backupOnCorrupt: true),
       );
@@ -703,7 +712,9 @@ class AiHistoryStore {
 
       history.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       await _writeHistoryAtomically(file, history);
+      final prune = ChatMeasurement.start();
       await _pruneOrphanImages(history, imageDir);
+      ChatMeasurement.record?.call('prune', micros: prune?.elapsedMicroseconds);
       SyncDirtyTracker.instance.markAiHistoryDirty();
       return history;
     });
@@ -960,8 +971,10 @@ class AiHistoryStore {
     File targetFile,
     List<AiChatHistoryEntry> entries,
   ) async {
-    await _writeJsonAtomically(
-        targetFile, entries.map((e) => e.toJson()).toList(growable: false));
+    final map = ChatMeasurement.start();
+    final data = entries.map((e) => e.toJson()).toList(growable: false);
+    ChatMeasurement.record?.call('map', micros: map?.elapsedMicroseconds);
+    await _writeJsonAtomically(targetFile, data);
     // A local summary must not outlive a removed or synced-away chat.
     final retained = {
       for (final entry in entries) '$localChatSummaryPrefix${entry.id}'
@@ -977,8 +990,15 @@ class AiHistoryStore {
     final tmpFile =
         File('${targetFile.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
     try {
-      await tmpFile.writeAsString(jsonEncode(data), flush: true);
+      final encode = ChatMeasurement.start();
+      final json = jsonEncode(data);
+      ChatMeasurement.record
+          ?.call('encode', micros: encode?.elapsedMicroseconds);
+      final write = ChatMeasurement.start();
+      await tmpFile.writeAsString(json, flush: true);
       await tmpFile.rename(targetFile.path);
+      ChatMeasurement.record?.call('write',
+          micros: write?.elapsedMicroseconds, bytes: targetFile.lengthSync());
       _revision++;
     } catch (_) {
       try {
@@ -1096,8 +1116,14 @@ class AiHistoryStore {
       final normalized = raw.contains(',') && raw.startsWith('data:')
           ? raw.split(',').last
           : raw;
+      final decode = ChatMeasurement.start();
       final decodedBytes = base64Decode(normalized);
+      ChatMeasurement.record?.call('storeBase64',
+          micros: decode?.elapsedMicroseconds, bytes: decodedBytes.length);
+      final compress = ChatMeasurement.start();
       final compressed = compressImageForHistory(decodedBytes);
+      ChatMeasurement.record
+          ?.call('compress', micros: compress?.elapsedMicroseconds);
       final ext = compressed.mimeType == 'image/jpeg' ? 'jpg' : 'png';
       final digest =
           sha256.convert(compressed.bytes).toString().substring(0, 16);
@@ -1105,6 +1131,10 @@ class AiHistoryStore {
       final targetFile = File(p.join(imageDir.path, fileName));
       if (!await targetFile.exists()) {
         await targetFile.writeAsBytes(compressed.bytes, flush: true);
+        ChatMeasurement.record
+            ?.call('imageWrite', bytes: compressed.bytes.length);
+      } else {
+        ChatMeasurement.record?.call('diskHit');
       }
       return ChatMessageContentImage(
         data: '$imageCacheScheme$fileName',
@@ -1169,7 +1199,10 @@ class AiHistoryStore {
     final file = File(p.join(imageDir.path, fileName));
     if (!await file.exists()) return null;
     try {
+      final read = ChatMeasurement.start();
       final bytes = await file.readAsBytes();
+      ChatMeasurement.record?.call('imageRead',
+          micros: read?.elapsedMicroseconds, bytes: bytes.length);
       if (bytes.isEmpty) return null;
       final fallbackMime =
           fileName.endsWith('.jpg') ? 'image/jpeg' : 'image/png';

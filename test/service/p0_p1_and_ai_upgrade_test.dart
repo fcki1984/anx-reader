@@ -675,7 +675,7 @@ void main() {
       final bookJs =
           await File('/root/anx-reader/assets/foliate-js/src/book.js')
               .readAsString();
-      final startIdx = bookJs.indexOf('const _ttsSectionSnapshot');
+      final startIdx = bookJs.indexOf('let narrationGeneration');
       final endIdx = bookJs.indexOf('window.clearSearch');
       expect(startIdx, greaterThan(0));
       expect(endIdx, greaterThan(startIdx));
@@ -712,6 +712,7 @@ const reader = {
       },
     },
     tts: {
+      currentDetail: () => ({ cfi: 'section-' + sectionIndex + '-sentence-' + pos }),
       next: () => {
         const list = sections[sectionIndex];
         return pos < list.length ? list[pos++] : undefined;

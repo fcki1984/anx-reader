@@ -46,6 +46,10 @@ enum TranslateService {
   /// Check if the service is a WebView provider.
   bool get isWebView => provider is WebViewTranslateProvider;
 
+  // WebDAV can select a service this device has explicitly removed. Its
+  // name still belongs in the picker, but it may not receive any text.
+  bool get isRemoved => Prefs().removedTranslationServices.contains(name);
+
   static List<TranslateService> get activeValues => values
       .where((e) => e != TranslateService.ai || EnvVar.enableAIFeature)
       .toList();
@@ -271,6 +275,10 @@ abstract class ApiTranslateProvider extends TranslateServiceProvider {
 Widget translateText(String text,
     {TranslateService? service, String? contextText}) {
   service ??= Prefs().translateService;
+  if (service.isRemoved) {
+    return Builder(
+        builder: (context) => Text(L10n.of(context).readerTranslationMissing));
+  }
   final from = Prefs().translateFrom;
   final to = Prefs().translateTo;
 
@@ -299,6 +307,7 @@ void saveTranslateServiceConfig(
 Future<String> translateTextOnly(String text,
     {TranslateService? service, String? contextText}) async {
   service ??= Prefs().translateService;
+  if (service.isRemoved) throw StateError('Translation service removed');
   final from = Prefs().translateFrom;
   final to = Prefs().translateTo;
 

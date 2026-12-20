@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/chat_measurement.dart';
 import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/service/ai/chat_citation.dart';
 import 'package:anx_reader/models/ai_provider.dart';
@@ -332,6 +333,7 @@ class AiChat extends _$AiChat {
       final job = _jobs[sessionId] ?? _ReplyJob(route);
       bool current() => !job.stopped && !_deletedSessionIds.contains(sessionId);
       if (!_deletedSessionIds.contains(sessionId)) {
+        ChatMeasurement.record?.call('draft');
         await historyNotifier.upsert(draftEntry);
       }
 
@@ -351,8 +353,9 @@ class AiChat extends _$AiChat {
           };
       var dirty = false;
       final savedAt = Stopwatch();
-      void checkpoint() {
+      void checkpoint([String reason = 'manual']) {
         if (!dirty || !current()) return;
+        ChatMeasurement.record?.call(reason);
         dirty = false;
         savedAt
           ..reset()
@@ -481,8 +484,10 @@ class AiChat extends _$AiChat {
           updatedMessages = updatedMessagesWithResponse;
           job.latest = updatedMessages;
           dirty = true;
-          if (!savedAt.isRunning || savedAt.elapsed.inSeconds >= 2)
-            checkpoint();
+          ChatMeasurement.record?.call('chunk');
+          if (!savedAt.isRunning || savedAt.elapsed.inSeconds >= 2) {
+            checkpoint(savedAt.isRunning ? 'interval' : 'first');
+          }
           if (_currentSessionId == sessionId) {
             state = AsyncData(updatedMessagesWithResponse);
             yield updatedMessagesWithResponse;
@@ -503,6 +508,7 @@ class AiChat extends _$AiChat {
             updatedAt: DateTime.now().millisecondsSinceEpoch,
             completed: !job.stopped && assistantResponse.trim().isNotEmpty,
           );
+          ChatMeasurement.record?.call('final');
           await historyNotifier.upsert(completedEntry);
           if (completedEntry.completed &&
               !_deletedSessionIds.contains(sessionId) &&

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/models/note_excerpts.dart';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/service/sync/v2/thought_versions.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
@@ -184,6 +185,7 @@ class RawBookRow {
 class RawNoteRow {
   const RawNoteRow({
     this.conflict,
+    this.excerptSourcesJson,
     this.referenceJson,
     required this.noteKey,
     required this.bookKey,
@@ -199,6 +201,7 @@ class RawNoteRow {
 
   // Local projection only. Never copy into Calibre delta JSON.
   final String? conflict;
+  final String? excerptSourcesJson;
   final String? referenceJson;
   final String noteKey;
   final String bookKey;
@@ -230,6 +233,8 @@ class RawNoteRow {
         'chapter': chapter,
         'color': color,
         if (referenceJson != null) 'referenceJson': referenceJson,
+        if (excerptSourcesJson != null)
+          'excerptSourcesJson': excerptSourcesJson,
         if (readerNote != null) 'readerNote': readerNote,
         if (createTimeIso != null) 'createTimeIso': createTimeIso,
         'updateTimeIso': updateTimeIso,
@@ -244,6 +249,7 @@ class RawNoteRow {
         chapter: json['chapter']?.toString() ?? '',
         color: json['color']?.toString() ?? '',
         referenceJson: json['referenceJson'] as String?,
+        excerptSourcesJson: json['excerptSourcesJson'] as String?,
         readerNote: json['readerNote']?.toString(),
         createTimeIso: json['createTimeIso']?.toString(),
         updateTimeIso: json['updateTimeIso']?.toString() ?? '',
@@ -528,6 +534,9 @@ class SqliteSnapshotCodec {
       );
       notes[noteKey] = RawNoteRow(
         conflict: row['conflict'] as String?,
+        excerptSourcesJson: NoteExcerpts.validated(
+            row['reader_note']?.toString(),
+            row['excerpt_sources_json'] as String?),
         referenceJson: row['reference_json'] as String?,
         noteKey: noteKey,
         bookKey: bookKey,
@@ -793,7 +802,8 @@ class SqliteSnapshotCodec {
             prev.color != cur.color ||
             prev.type != cur.type;
         final readerNoteChanged =
-            (prev.readerNote ?? '') != (cur.readerNote ?? '');
+            prev.excerptSourcesJson != cur.excerptSourcesJson ||
+                (prev.readerNote ?? '') != (cur.readerNote ?? '');
         final resurrected = prev.isDeleted;
 
         notes[key] = SyncNoteRecord(
@@ -831,11 +841,17 @@ class SqliteSnapshotCodec {
           notes[key] = next.withHistory(versions);
         } else if (prev != null) {
           final changed = prev.isDeleted ||
+              prev.excerptSourcesJson != cur.excerptSourcesJson ||
               (prev.readerNote ?? '') != (cur.readerNote ?? '') ||
               prev.versions?.pending == true;
           notes[key] = next.withHistory(changed
-              ? prev.history.write(clock.tick(), cur.readerNote ?? '')
+              ? prev.history.write(clock.tick(), cur.readerNote ?? '',
+                  sourcesJson: cur.excerptSourcesJson)
               : prev.history);
+        } else if (cur.excerptSourcesJson != null) {
+          notes[key] = next.withHistory(
+              ThoughtVersions.initial(next.readerNoteHlc, cur.readerNote)
+                  .withSources(cur.excerptSourcesJson));
         }
       }
     }
@@ -1310,6 +1326,9 @@ class SqliteSnapshotCodec {
             if (original == null ||
                 original.readerNote != row['reader_note'] ||
                 original.referenceJson != row['reference_json'] ||
+                original.excerptSourcesJson !=
+                    NoteExcerpts.validated(row['reader_note']?.toString(),
+                        row['excerpt_sources_json'] as String?) ||
                 original.conflict != pending[id]) {
               throw const ThoughtChangedDuringSync();
             }
@@ -1344,6 +1363,7 @@ class SqliteSnapshotCodec {
             'color': note.color,
             'reader_note': note.readerNote,
             'reference_json': note.referenceJson,
+            'excerpt_sources_json': note.excerptSourcesJson,
             'create_time': note.createTimeIso ?? note.updateTimeIso,
             'update_time': note.updateTimeIso,
           };

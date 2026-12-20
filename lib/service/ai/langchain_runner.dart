@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:anx_reader/service/ai/chat_measurement.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
@@ -460,6 +461,7 @@ class CancelableLangchainRunner {
   String _composeAgentPayload({
     required List<_ReasoningItem> timeline,
   }) {
+    final timer = ChatMeasurement.start();
     final buffer = StringBuffer();
     for (final item in timeline) {
       final tag = item.toTag();
@@ -467,7 +469,10 @@ class CancelableLangchainRunner {
         buffer.write(tag);
       }
     }
-    return buffer.toString();
+    final payload = buffer.toString();
+    ChatMeasurement.record
+        ?.call('timeline', micros: timer?.elapsedMicroseconds);
+    return payload;
   }
 
   bool _isThinkChunk(String chunk) {

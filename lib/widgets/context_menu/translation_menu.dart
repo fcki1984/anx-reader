@@ -153,6 +153,10 @@ class TranslationMenuState extends State<TranslationMenu> {
     if (_needsConsent) return;
     final prefs = Prefs();
     final service = prefs.translateService;
+    if (_translate && service.isRemoved) {
+      _failed = true;
+      return;
+    }
     final from = prefs.translateFrom, to = prefs.translateTo;
     final key = _translate
         ? readingDigest([

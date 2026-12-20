@@ -30,14 +30,19 @@ class EpubNarration {
   }
 
   Future<String> start(Future<String> Function() locate) async {
-    clear();
-    final generation = _generation;
+    final generation = ++_generation;
     _loading = true;
     final String text;
     final List<TtsSentence> passages;
     try {
       text = await locate();
-      if (generation != _generation || text.isEmpty) return text;
+      if (generation != _generation) return '';
+      // At a boundary the previous window and its hidden cursor remain valid.
+      if (text.isEmpty) return '';
+      _listener?.dispose();
+      _listener = null;
+      _window = const [];
+      _position = 0;
       passages = await collect(windowSize);
       if (generation != _generation ||
           passages.isEmpty ||

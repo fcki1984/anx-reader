@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'package:anx_reader/models/thought_thread.dart';
+import 'package:anx_reader/models/note_excerpts.dart';
+import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'dart:async';
 
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
@@ -38,9 +40,9 @@ class BookNoteDao extends BaseDao {
       ThoughtConflicts.list(await database, bookId: bookId);
 
   Future<void> resolveThought(ThoughtConflict conflict, String? keep,
-      {bool keepAll = false}) async {
+      {bool keepAll = false, HlcTimestamp? revision}) async {
     await ThoughtConflicts.resolve(await database, conflict, keep,
-        keepAll: keepAll);
+        keepAll: keepAll, revision: revision);
     SyncDirtyTracker.instance.markCoreDirty();
     _changes.add(conflict.note.bookId);
   }
@@ -113,8 +115,8 @@ class BookNoteDao extends BaseDao {
       throw ArgumentError('Invalid thought');
     }
     final count = await transaction((txn) async {
+      await ThoughtConflicts.checkEditable(txn, original.id!);
       if (original.isThought) {
-        await ThoughtConflicts.checkEditable(txn, original.id!);
         if (removeReplies != null) {
           final rows = (await txn.query(table,
                   where: "book_id = ? AND cfi = ? AND type GLOB 'thought:v1:*'",
@@ -148,13 +150,14 @@ class BookNoteDao extends BaseDao {
         }
       }
       final where =
-          'id = ? AND book_id = ? AND cfi = ? AND type = ? AND reader_note IS ? AND reference_json IS ${original.reference == null ? "NULL" : "?"}';
+          'id = ? AND book_id = ? AND cfi = ? AND type = ? AND reader_note IS ${original.readerNote == null ? "NULL" : "?"} AND excerpt_sources_json IS ${original.excerptSourcesJson == null ? "NULL" : "?"} AND reference_json IS ${original.reference == null ? "NULL" : "?"}';
       final args = [
         original.id,
         original.bookId,
         original.cfi,
         original.type,
-        original.readerNote,
+        if (original.readerNote != null) original.readerNote,
+        if (original.excerptSourcesJson != null) original.excerptSourcesJson,
         if (original.reference != null) original.referenceJson
       ];
       if (text == null && original.isThought) {
@@ -164,6 +167,8 @@ class BookNoteDao extends BaseDao {
           table,
           {
             'reader_note': text?.trim(),
+            'excerpt_sources_json': NoteExcerpts.reanchor(
+                original.readerNote, original.excerptSourcesJson, text?.trim()),
             if (reference != null || clearReference || text == null)
               'reference_json':
                   text == null || clearReference ? null : jsonEncode(reference),
@@ -221,8 +226,17 @@ class BookNoteDao extends BaseDao {
       final note = rows.isEmpty ? create?.call() : BookNote.fromDb(rows.first);
       if (note == null) throw StateError('Annotation no longer exists');
       if (note.id != null) await ThoughtConflicts.checkEditable(txn, note.id!);
+      final prior = note.excerptSourcesJson;
       final text = edit(note);
-      if (note.id != null && note.readerNote == text) return note;
+      if (prior == note.excerptSourcesJson) {
+        note.excerptSourcesJson =
+            NoteExcerpts.reanchor(note.readerNote, prior, text);
+      }
+      if (note.id != null &&
+          note.readerNote == text &&
+          prior == note.excerptSourcesJson) {
+        return note;
+      }
       note.readerNote = text;
       note.updateTime = DateTime.now();
       if (note.id == null) {
@@ -232,6 +246,7 @@ class BookNoteDao extends BaseDao {
           table,
           {
             'reader_note': text,
+            'excerpt_sources_json': note.excerptSourcesJson,
             'update_time': note.updateTime.toIso8601String()
           },
           where: 'id = ?',
@@ -329,9 +344,23 @@ class BookNoteDao extends BaseDao {
   Future<void> updateBookNoteById(BookNote bookNote) async {
     await writeTransaction((txn) async {
       await ThoughtConflicts.checkEditable(txn, bookNote.id!);
-      await txn.update(table, bookNote.toMap(),
-          where: 'id = ? AND book_id = ?',
-          whereArgs: [bookNote.id, bookNote.bookId]);
+      const where = 'id = ? AND book_id = ?';
+      final args = [bookNote.id, bookNote.bookId];
+      final previous =
+          (await txn.query(table, where: where, whereArgs: args)).firstOrNull;
+      if (previous == null) throw StateError('Note changed');
+      bookNote.excerptSourcesJson = NoteExcerpts.reanchor(
+          previous['reader_note'] as String?,
+          previous['excerpt_sources_json'] as String?,
+          bookNote.readerNote);
+      await txn.update(
+          table,
+          {
+            ...bookNote.toMap(),
+            'excerpt_sources_json': bookNote.excerptSourcesJson,
+          },
+          where: where,
+          whereArgs: args);
     });
     _changes.add(bookNote.bookId);
   }
@@ -382,12 +411,13 @@ class BookNoteDao extends BaseDao {
         if (pending.containsKey(note.id)) throw const PendingThoughtReview();
         final count = await txn.delete(table,
             where:
-                'id=? AND book_id=? AND type=? AND cfi=? AND reader_note IS ${note.readerNote == null ? "NULL" : "?"} AND reference_json IS ${note.reference == null ? "NULL" : "?"}',
+                'id=? AND book_id=? AND type=? AND cfi=? AND excerpt_sources_json IS ${note.excerptSourcesJson == null ? "NULL" : "?"} AND reader_note IS ${note.readerNote == null ? "NULL" : "?"} AND reference_json IS ${note.reference == null ? "NULL" : "?"}',
             whereArgs: [
               note.id,
               note.bookId,
               note.type,
               note.cfi,
+              if (note.excerptSourcesJson != null) note.excerptSourcesJson,
               if (note.readerNote != null) note.readerNote,
               if (note.reference != null) note.referenceJson
             ]);

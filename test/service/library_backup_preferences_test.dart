@@ -104,4 +104,166 @@ void main() {
     expect(await prefs.buildLibraryBackupPrefsMap(),
         isNot(contains('aiConfig_custom')));
   });
+  for (final on in [true, false]) {
+    test('ZIP in both directions keeps the destination decisions ($on)',
+        () async {
+      const flags = {
+        'webdavStatus',
+        'autoSync',
+        'onlySyncWhenWifi',
+        'syncV2Enabled',
+        'syncCalibreBridgeEnabled',
+        'syncGeneralSettings',
+        'syncAppearanceSettings',
+        'syncAiHistory',
+        'syncAiApiKeys',
+        'enableJsForEpub',
+        'httpProxyEnabled',
+        'developerOptionsEnabled',
+        'autoTranslateSelection',
+        'isSystemTts',
+        'localVectorCloud.enabled',
+        'localReadingSync.account',
+        'localComicFiles.account',
+        'localChatScene.chat',
+        'autoChatTitles',
+        'aiShowFollowUpSuggestions',
+        'trustUserCertificates',
+        'trustedCertificate.test',
+      };
+      const strings = {
+        'webdavInfo',
+        'ftpInfo',
+        's3Info',
+        'googleDriveInfo',
+        'oneDriveInfo',
+        'dropboxInfo',
+        'customStoragePath',
+        'syncProtocol',
+        'lastUploadBookDate',
+        'lastUploadBookEtag',
+        'windowInfo',
+        'httpProxyHost',
+        'httpProxyTestUrl',
+        'aiProviders',
+        'aiProvidersV1',
+        'aiProvidersV1.custom',
+        'aiConfig_old',
+        'aiRoute_chat',
+        'aiRoute_inline',
+        'aiRoute_translate',
+        'aiRoute_ocr',
+        'aiRoute_title',
+        'aiRoute_vision',
+        'aiRoute_unknown',
+        'aiDefaultModel_custom',
+        'selectedAiService',
+        'aiTranslateProviderId',
+        'aiVisionProviderId',
+        'aiTranslateServiceId',
+        'aiVisionServiceId',
+        'translateService',
+        'fullTextTranslateService',
+        'translateServiceConfig_deepl',
+        'translationMode',
+        'bookTranslationModes',
+        'localEpubTranslation.hash',
+        'ttsService',
+        'onlineTtsService',
+        'ttsVoiceModel_system',
+        'ttsVoiceModel_remote',
+        'onlineTtsConfig_remote',
+        'selectedSearchEngineId',
+        'searchEngines',
+        'ocrProviderConfig',
+        'localChatScene.followUpRoute',
+        'localTrustedCertificate.v1',
+      };
+      const lists = {
+        'enabledAiTools',
+        'aiEnabledTools',
+        'translationServices',
+        'localChatTools.user'
+      };
+      Map<String, Object> protected(bool value) => {
+            for (final key in flags) key: value,
+            for (final key in strings) key: 'secret-$value',
+            for (final key in lists) key: ['secret-$value'],
+            'httpProxyPort': value ? 8080 : 443,
+            'lastServerPort': value ? 5000 : 6000,
+            'ttsVolume': value ? 0.3 : 0.7,
+          };
+
+      final source = protected(on);
+      final destination = protected(!on);
+      SharedPreferences.setMockInitialValues({
+        ...source,
+        'locale': 'zh-CN',
+        'readStyle': '{"fontSize":18}',
+        'ttsRate': .75,
+        'translateTo': 'fr',
+        'aiEffort_chat': 'low',
+      });
+      final prefs = Prefs();
+      await prefs.initPrefs();
+      final current = await prefs.buildLibraryBackupPrefsMap();
+      for (final key in source.keys) {
+        expect(current, isNot(contains(key)), reason: key);
+      }
+      final old = {
+        ...current,
+        for (final entry in source.entries)
+          entry.key: {
+            'type': switch (entry.value) {
+              bool() => 'bool',
+              int() => 'int',
+              double() => 'double',
+              List() => 'stringList',
+              _ => 'string',
+            },
+            'value': entry.value,
+          },
+      };
+
+      for (final archive in [current, old]) {
+        SharedPreferences.setMockInitialValues(destination);
+        await prefs.initPrefs();
+        expect(await prefs.applyLibraryBackupPrefsMap(archive), 0);
+        for (final key in destination.keys) {
+          expect(prefs.prefs.get(key), destination[key], reason: key);
+        }
+        expect(prefs.prefs.getString('locale'), 'zh-CN');
+        expect(prefs.prefs.getString('readStyle'), '{"fontSize":18}');
+        expect(prefs.ttsRate, .75);
+        expect(prefs.prefs.getString('translateTo'), 'fr');
+        expect(prefs.prefs.getString('aiEffort_chat'), 'low');
+      }
+    });
+  }
+
+  test(
+      'a malformed list does not partially overwrite or interrupt later settings',
+      () async {
+    final prefs = Prefs();
+    await prefs.prefs.setStringList('statisticsDashboardTiles', ['original']);
+    final skipped = await prefs.applyLibraryBackupPrefsMap({
+      'statisticsDashboardTiles': {
+        'type': 'stringList',
+        'value': ['secret-in-damaged-entry', null, 2],
+      },
+      'ttsVoiceModel_remote': {
+        'type': 'stringList',
+        'value': [1]
+      },
+      'locale': {'type': 'string', 'value': 'zh-TW'},
+      'validList': {
+        'type': 'stringList',
+        'value': ['a', 'b']
+      },
+    });
+    expect(skipped, 1);
+    expect(prefs.prefs.getStringList('statisticsDashboardTiles'), ['original']);
+    expect(prefs.prefs.getStringList('validList'), ['a', 'b']);
+    expect(prefs.prefs.getString('locale'), 'zh-TW');
+  });
 }

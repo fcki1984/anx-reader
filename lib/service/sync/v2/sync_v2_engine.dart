@@ -237,6 +237,7 @@ class SyncV2Engine {
       // 5. Deterministic pure CRDT-lite + field-level HLC merge.
       final restored = await metaStore.getKv('library_restored') == '1';
       final outcome = SyncV2Merger.merge(
+        clock: clock,
         localDeviceId: deviceId,
         localState: localState,
         knownReadingCountersByDevice: knownCounters,

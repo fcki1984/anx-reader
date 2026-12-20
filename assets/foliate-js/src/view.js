@@ -692,23 +692,26 @@ export class View extends HTMLElement {
   }
   oldValue = null
   initTTS(stop) {
+    // A renderer can finish switching documents before "relocate" arrives.
+    // Bind every CFI and overlay to the document that owns the range.
+    const { doc, index } = this.renderer.getContents()[0] ?? {}
+    if (!doc) return
     if (stop)
-      return this.#getOverlayer(this.#index)?.overlayer.remove(this.oldValue)
+      return this.#getOverlayer(index)?.overlayer.remove(this.oldValue)
 
-    const doc = this.renderer.getContents()[0].doc;
     if (this.tts && this.tts.doc === doc) return;
     this.tts = new TTS(
       doc,
       textWalker,
       (range) => {
-        const obj = this.#getOverlayer(this.#index);
+        const obj = this.#getOverlayer(index);
         let value = null;
         if (obj) {
           const { overlayer } = obj;
           if (this.oldValue) {
             overlayer.remove(this.oldValue);
           }
-          value = this.getCFI(this.#index, range);
+          value = this.getCFI(index, range);
           overlayer.add(value, range, Overlayer.highlight, { color: '#39c5bc83' });
           this.oldValue = value;
         }
@@ -716,7 +719,7 @@ export class View extends HTMLElement {
         this.focusRange(range)
         return value;
       },
-      (range) => this.getCFI(this.#index, range),
+      (range) => this.getCFI(index, range),
       rect => this.renderer.pageForRect?.(rect),
     );
   }

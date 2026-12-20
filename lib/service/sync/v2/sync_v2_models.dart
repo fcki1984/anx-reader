@@ -274,6 +274,7 @@ class SyncNoteRecord {
   });
 
   final ThoughtVersions? versions;
+  String? get excerptSourcesJson => versions?.visibleSources;
   // Independent of the note body. A legacy snapshot without this field
   // cannot undo a later attachment or its explicit removal.
   final String? referenceJson;
@@ -344,6 +345,7 @@ class SyncNoteRecord {
       referenceJson == other.referenceJson &&
       referenceHlc == other.referenceHlc &&
       readerNoteEquals(other) &&
+      excerptSourcesJson == other.excerptSourcesJson &&
       versions?.conflict == other.versions?.conflict &&
       isDeleted == other.isDeleted;
 
@@ -385,8 +387,12 @@ class SyncNoteRecord {
 
   Map<String, dynamic> toJson() => {
         if (versions != null &&
-            (versions!.seen.isNotEmpty || versions!.heads.length > 1))
-          'thoughtVersions': versions!.toJson(),
+            (versions!.seen.isNotEmpty ||
+                versions!.heads.length > 1 ||
+                versions!.sources.isNotEmpty))
+          'thoughtVersions': versions!.toJson(includeSources: false),
+        if (versions?.sources.isNotEmpty == true)
+          'excerptSources': versions!.sourceMap,
         if (referenceJson != null) 'referenceJson': referenceJson,
         if (!referenceHlc.isZero) 'referenceHlc': referenceHlc.encode(),
         'noteKey': noteKey,
@@ -408,7 +414,8 @@ class SyncNoteRecord {
   factory SyncNoteRecord.fromJson(Map<String, dynamic> json) {
     return SyncNoteRecord(
       versions: json['thoughtVersions'] is Map
-          ? ThoughtVersions.fromJson(json['thoughtVersions'] as Map)
+          ? ThoughtVersions.fromJson(json['thoughtVersions'] as Map,
+              excerptSources: json['excerptSources'])
           : null,
       referenceJson: json['referenceJson'] as String?,
       referenceHlc: HlcTimestamp.parse(json['referenceHlc']?.toString()),

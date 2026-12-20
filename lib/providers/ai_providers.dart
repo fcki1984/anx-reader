@@ -109,9 +109,9 @@ void _pinLegacyRoutes(List<AiProvider> providers) {
     }
     final provider =
         providers.where((p) => p.id == route.providerId).firstOrNull;
-    if (provider != null && provider.model.trim().isNotEmpty) {
+    if (provider != null && defaultAiModel(provider).isNotEmpty) {
       setAiRoute(scenario,
-          AiRoute(providerId: provider.id, model: provider.model.trim()));
+          AiRoute(providerId: provider.id, model: defaultAiModel(provider)));
     }
   }
 }
@@ -222,7 +222,9 @@ class AiProviders extends _$AiProviders {
   }
 
   /// Update an existing provider
-  void updateProvider(AiProvider provider) {
+  void updateProvider(AiProvider provider, {bool? defaultModelChanged}) {
+    final changed = defaultModelChanged ??
+        (getProviderById(provider.id)?.model != provider.model);
     final now = DateTime.now();
     final updatedProvider = provider.copyWith(updatedAt: now);
 
@@ -230,6 +232,7 @@ class AiProviders extends _$AiProviders {
       for (final p in state)
         if (p.id == provider.id) updatedProvider else p
     ]);
+    if (changed) Prefs().useLocalAiDefault(provider.id);
   }
 
   /// Explicit deletion also applies to configured legacy connections.

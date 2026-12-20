@@ -27,6 +27,8 @@ import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_reader/service/tts/narration.dart';
+import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
@@ -324,7 +326,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     WakelockPlus.disable();
     showStatusBar();
     WidgetsBinding.instance.removeObserver(this);
-    audioHandler.stop();
+    unawaited(TtsHandler().close(this));
     HardwareKeyboard.instance.removeHandler(_globalReaderKeyHandler);
     _readerFocusNode.dispose();
 
@@ -582,11 +584,22 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   Future<void> ttsHandler() async {
-    setState(() {
-      _currentPage = TtsWidget(
-        epubPlayerKey: epubPlayerKey,
-      );
-    });
+    final player = epubPlayerKey.currentState;
+    if (player == null) return;
+    setState(() => _currentPage = const TtsWidget());
+    await TtsHandler().open(Narration(
+      owner: this,
+      book: player.book,
+      chapter: () => player.chapterTitle,
+      locate: player.initTts,
+      next: player.ttsNext,
+      previous: player.ttsPrev,
+      nextSection: player.ttsNextSection,
+      previousSection: player.ttsPrevSection,
+      collect: (count) => player.ttsCollectDetails(count: count, includeCurrent: true),
+      highlight: player.ttsHighlightByCfi,
+      clear: () { if (player.mounted) player.ttsStop(); },
+    ));
   }
 
   double _aiChatMaxWidth(BuildContext context) {

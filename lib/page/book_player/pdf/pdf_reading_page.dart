@@ -12,7 +12,7 @@ import 'package:anx_reader/enums/page_turn_mode.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/main.dart';
+import 'package:anx_reader/service/tts/narration.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
@@ -450,7 +450,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     required bool wasPasswordCancelled,
   }) async {
     try {
-      await audioHandler.stop();
+      await TtsHandler().close(this);
     } catch (_) {}
 
     final flushResult = await PdfPersistenceCoordinator.instance.flushAll();
@@ -480,6 +480,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   @override
   void dispose() {
+    unawaited(TtsHandler().close(this));
     ActiveReaderRegistry.detach(this);
     WidgetsBinding.instance.removeObserver(this);
     _awakeTimer?.cancel();
@@ -2408,14 +2409,18 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   Future<void> ttsHighlightByLocation(String location) =>
       _ttsAdapter.highlightByLocation(location);
 
-  Future<void> _startTts({String? fromLocation}) async {
-    await audioHandler.stop();
-    await TtsHandler().init(
-      () => _ttsAdapter.init(fromLocation: fromLocation),
-      _ttsAdapter.next,
-      _ttsAdapter.prev,
-    );
-    await audioHandler.play();
+  Future<void> _startTts({String? fromLocation}) {
+    return TtsHandler().open(Narration(
+      owner: this,
+      book: book,
+      chapter: () => chapterTitle,
+      locate: () => _ttsAdapter.init(fromLocation: fromLocation),
+      next: _ttsAdapter.next,
+      previous: _ttsAdapter.prev,
+      collect: (count) => _ttsAdapter.collectDetails(count: count, includeCurrent: true),
+      highlight: _ttsAdapter.highlightByLocation,
+      clear: _ttsAdapter.stop,
+    ), restart: true);
   }
 
   // ==================== Build ====================

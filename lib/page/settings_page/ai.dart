@@ -521,7 +521,9 @@ class _AiScenarioSettingsPageState
         providers.where((p) => p.id == providerId).firstOrNull;
     final model = route != null && route.model.isNotEmpty
         ? route.model
-        : provider?.model.trim() ?? '';
+        : provider == null
+            ? ''
+            : defaultAiModel(provider);
     final issue = remoteDefault ? null : _modelIssue(l10n, provider, model);
     final canSetEffort = remoteDefault
         ? scenario == AiScenario.title &&

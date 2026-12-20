@@ -25,6 +25,18 @@ class ProviderSettingsSync {
     return (remote: data['remote'] as int, added: data['added'] as int);
   }
 
+  /// Older installations store each default in the credentials record.
+  /// Export only these two IDs to the independently authorized general group.
+  static Map<String, String> defaultModels(dynamic local) {
+    final rows = _read(local);
+    if (rows == null) return {};
+    return {
+      for (final row in rows.entries)
+        if (row.value['model'] case String model when model.trim().isNotEmpty)
+          row.key: model.trim(),
+    };
+  }
+
   /// Reject a malformed list as a unit. Never overwrite unreadable local data
   /// with a subset or pair a key with a different server.
   static Map<String, Map<String, dynamic>>? _read(dynamic entry) {
@@ -114,9 +126,13 @@ class ProviderSettingsSync {
         final there = AiProvider.fromJson(row.value);
         if (hadKeys.contains(id) ||
             here.apiKeys.isNotEmpty ||
-            here.url.isEmpty ||
+            here.url.trim().isEmpty ||
             here.url != there.url ||
-            here.protocol != there.protocol) {
+            here.protocol != there.protocol ||
+            // A model override can switch API paths and authentication
+            // headers even when the provider's default protocol matches.
+            here.availableModels.any((model) =>
+                here.protocolFor(model) != there.protocolFor(model))) {
           continue;
         }
         current[id] = {...existing, 'apiKeys': row.value['apiKeys']};

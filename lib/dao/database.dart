@@ -134,6 +134,11 @@ class DBHelper {
         !columns.any((c) => c['name'] == 'reference_json')) {
       await db.execute('ALTER TABLE tb_notes ADD COLUMN reference_json TEXT');
     }
+    if (columns.isNotEmpty &&
+        !columns.any((c) => c['name'] == 'excerpt_sources_json')) {
+      await db
+          .execute('ALTER TABLE tb_notes ADD COLUMN excerpt_sources_json TEXT');
+    }
   }
 
   Future<Database> initDB() async {

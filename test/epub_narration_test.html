@@ -1,0 +1,82 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>foliate-view { display: block; width: 420px; height: 640px }</style>
+<body>LOADING<div id="footnote-dialog"><main></main></div></body>
+<script type="module">
+// Run in Chromium with --allow-file-access-from-files, also with ?bundle.
+import { EPUB } from '../assets/foliate-js/src/epub.js'
+const equal = (actual, expected, message) => {
+  if (actual !== expected) throw Error(message + ' expected ' + expected + ', got ' + actual)
+}
+async function exercise() {
+  const bundle = new URLSearchParams(location.search).has('bundle')
+  const fetch = window.fetch
+  // Supply an in-memory book below instead of the application's startup URL.
+  window.fetch = url => url === null ? new Promise(() => {}) : fetch(url)
+  window.flutter_inappwebview = { callHandler: async () => {} }
+  await import(bundle ? '../assets/foliate-js/dist/bundle.js' : '../assets/foliate-js/src/book.js')
+  window.fetch = fetch
+  const chapters = [0, 1, 0, 2, 3, 0]
+  const resources = {
+    'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    'book.opf': '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest>' +
+      chapters.map((_, i) => '<item id="a'+i+'" href="'+i+'.xhtml" media-type="application/xhtml+xml"/>').join('') +
+      '</manifest><spine>' + chapters.map((_, i) => '<itemref idref="a'+i+'"/>').join('') + '</spine></package>'
+  }
+  chapters.forEach((n, i) => {
+    resources[i+'.xhtml'] = '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body>' +
+      (n ? [1, 2, 3].map(x => '<p>'+n+'-'+x+'。</p>').join('') : '<p> </p>') + '</body></html>'
+  })
+  const book = await new EPUB({
+    loadText: async path => resources[path],
+    getSize: path => resources[path]?.length,
+    loadBlob: async path => new Blob([resources[path]]),
+  }).init()
+  const view = document.createElement('foliate-view')
+  window.reader = {view}
+  document.body.append(view)
+  await view.open(book)
+  view.renderer.setAttribute("flow", "paginated")
+  await view.goTo(3)
+  initTts()
+  const verify = (text, expected) => {
+    equal(text, expected, 'spoken')
+    const entry = ttsCurrentDetail()
+    equal(entry.text, expected, 'iterator')
+    equal(view.oldValue, entry.cfi, 'highlight')
+    const position = view.resolveCFI(entry.cfi)
+    equal(position.index, view.renderer.getContents()[0].index, 'CFI section')
+    equal(position.anchor(view.renderer.getContents()[0].doc).toString(), expected, 'marked range')
+  }
+  verify(view.tts.next(true), '2-1。')
+  verify(await ttsNext(), '2-2。')
+  const details = ttsCollectDetails(2, true)
+  equal(details[0].cfi !== details[1].cfi, true, 'prefetch positions')
+  verify(ttsCurrentDetail().text, '2-2。')
+  verify(await ttsNextSection(), '3-1。')
+  verify(await ttsNext(), '3-2。')
+  equal(await ttsNextSection(), '', 'no chapter forward')
+  verify(ttsCurrentDetail().text, '3-2。')
+  verify(await ttsPrevSection(), '2-1。')
+  verify(await ttsPrev(), '1-3。')
+  verify(await ttsNext(), '2-1。')
+  verify(await ttsPrevSection(), '1-1。')
+  equal(await ttsPrev(), '', 'no sentence backward')
+  verify(ttsCurrentDetail().text, '1-1。')
+  verify(await ttsNextSection(), '2-1。')
+  verify(await ttsNextSection(), '3-1。')
+  verify(await ttsNext(), '3-2。')
+  verify(await ttsNext(), '3-3。')
+  equal(await ttsNext(), '', 'no wrap at book end')
+  verify(ttsCurrentDetail().text, '3-3。')
+  const last = view.oldValue
+  const moving = ttsPrevSection()
+  ttsStop()
+  equal(await moving, '', 'late chapter after stop')
+  equal(view.oldValue, last, 'no late highlight')
+  view.close()
+  return bundle ? 'bundle' : 'source'
+}
+try { document.body.textContent = 'PASS ' + await exercise() }
+catch (error) { document.body.textContent = 'FAIL ' + error.stack }
+</script>

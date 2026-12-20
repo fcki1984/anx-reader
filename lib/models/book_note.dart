@@ -64,6 +64,7 @@ class BookNote {
   String type;
   String color;
   String? readerNote;
+  String? excerptSourcesJson;
   NoteReference? reference;
   String? get referenceJson => reference == null ? null : jsonEncode(reference);
   DateTime? createTime;
@@ -94,6 +95,7 @@ class BookNote {
     required this.type,
     required this.color,
     this.readerNote,
+    this.excerptSourcesJson,
     this.reference,
     this.createTime,
     required this.updateTime,
@@ -109,6 +111,8 @@ class BookNote {
       'type': type,
       'color': color,
       'reader_note': readerNote,
+      if (excerptSourcesJson != null)
+        'excerpt_sources_json': excerptSourcesJson,
       if (reference != null) 'reference_json': referenceJson,
       'create_time': createTime?.toIso8601String(),
       'update_time': updateTime.toIso8601String(),
@@ -138,6 +142,7 @@ class BookNote {
       type: map['type'] as String? ?? '',
       color: map['color'] as String? ?? '',
       readerNote: map['reader_note'] as String?,
+      excerptSourcesJson: map['excerpt_sources_json'] as String?,
       reference: NoteReference.fromJson(map['reference_json']),
       createTime:
           createTimeString != null ? DateTime.tryParse(createTimeString) : null,

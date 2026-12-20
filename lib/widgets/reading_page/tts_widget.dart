@@ -1,61 +1,28 @@
-import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/service/tts/tts_service.dart' as tts_svc;
 import 'package:anx_reader/widgets/reading_page/widget_title.dart';
-import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/page/settings_page/narrate.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/more_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
-import 'dart:async';
 
 class TtsWidget extends StatefulWidget {
-  const TtsWidget({super.key, required this.epubPlayerKey});
-
-  final GlobalKey<EpubPlayerState> epubPlayerKey;
+  const TtsWidget({super.key});
 
   @override
   State<TtsWidget> createState() => _TtsWidgetState();
 }
 
 class _TtsWidgetState extends State<TtsWidget> {
-  double volume = TtsHandler().volume;
-  double pitch = TtsHandler().pitch;
-  double rate = TtsHandler().rate;
-  double stopSeconds = 0;
-  Timer? stopTimer;
-
-  @override
-  void initState() {
-    if (TtsHandler().ttsStateNotifier.value != TtsStateEnum.playing) {
-      TtsHandler()
-          .init(
-        widget.epubPlayerKey.currentState!.initTts,
-        widget.epubPlayerKey.currentState!.ttsNext,
-        widget.epubPlayerKey.currentState!.ttsPrev,
-      )
-          .then((value) {
-        audioHandler.play();
-      });
-    }
-
-    super.initState();
-  }
-
-  @override
-  void dispose() {
-    super.dispose();
-  }
-
   String _getTtsServiceLabel(BuildContext context) {
-    final serviceId = Prefs().ttsService;
-    if (serviceId == 'system') {
+    final service = TtsHandler().activeService;
+    if (service == tts_svc.TtsService.system) {
       return L10n.of(context).ttsTypeSystem;
     }
-    return tts_svc.getTtsService(serviceId).getLabel(context);
+    return service.getLabel(context);
   }
 
   @override
@@ -157,7 +124,7 @@ class _TtsWidgetState extends State<TtsWidget> {
                           },
                         ).then((_) {
                           // Refresh state if needed when sheet closes
-                          setState(() {});
+                          if (mounted) setState(() {});
                         });
                       },
                       child: Row(
@@ -190,14 +157,7 @@ class _TtsWidgetState extends State<TtsWidget> {
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
               IconButton(
-                onPressed: () async {
-                  await audioHandler.stop();
-                  if (!mounted) return;
-                  final player = widget.epubPlayerKey.currentState;
-                  if (player == null) return;
-                  await player.ttsPrevSection();
-                  if (mounted && player.mounted) TtsHandler().playPrevious();
-                },
+                onPressed: TtsHandler().playPreviousSection,
                 icon: const Icon(EvaIcons.arrowhead_left),
               ),
               IconButton(
@@ -229,14 +189,7 @@ class _TtsWidgetState extends State<TtsWidget> {
                 icon: const Icon(EvaIcons.chevron_right),
               ),
               IconButton(
-                onPressed: () async {
-                  await audioHandler.stop();
-                  if (!mounted) return;
-                  final player = widget.epubPlayerKey.currentState;
-                  if (player == null) return;
-                  await player.ttsNextSection();
-                  if (mounted && player.mounted) TtsHandler().playNext();
-                },
+                onPressed: TtsHandler().playNextSection,
                 icon: const Icon(EvaIcons.arrowhead_right),
               ),
             ],
@@ -244,53 +197,28 @@ class _TtsWidgetState extends State<TtsWidget> {
         }
 
         Widget stopTimerWidget() {
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(20, 5, 20, 0),
-            child: Row(
-              children: [
-                const Icon(EvaIcons.clock_outline),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Slider(
-                    value: stopSeconds / 60,
-                    onChanged: (newValue) {
-                      setState(() {
-                        stopSeconds = newValue * 60;
-                        stopTimer?.cancel();
-
-                        if (stopSeconds > 0) {
-                          stopTimer = Timer.periodic(
-                            const Duration(seconds: 5),
-                            (timer) {
-                              if (stopSeconds > 5) {
-                                stopSeconds -= 5;
-                                if (mounted) {
-                                  setState(() {});
-                                }
-                                return;
-                              } else {
-                                TtsHandler().stop();
-                                stopSeconds = 0;
-                                timer.cancel();
-                                if (mounted) {
-                                  setState(() {});
-                                }
-                              }
-                            },
-                          );
-                        }
-                      });
-                    },
-                    min: 0.0,
-                    max: 60.0,
-                    label: L10n.of(context)
-                        .commonMinutesFull((stopSeconds / 60).round()),
+          final timer = TtsHandler().timer;
+          return ValueListenableBuilder<int>(
+            valueListenable: timer,
+            builder: (context, minutes, _) => Padding(
+              padding: const EdgeInsets.fromLTRB(20, 5, 20, 0),
+              child: Row(
+                children: [
+                  const Icon(EvaIcons.clock_outline),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Slider(
+                      value: minutes.toDouble(),
+                      onChanged: (value) => timer.setMinutes(value.round()),
+                      min: 0,
+                      max: 60,
+                      divisions: 60,
+                      label: L10n.of(context).commonMinutesFull(minutes),
+                    ),
                   ),
-                ),
-                Text(
-                  L10n.of(context).ttsStopAfter((stopSeconds / 60).ceil()),
-                ),
-              ],
+                  Text(L10n.of(context).ttsStopAfter(minutes)),
+                ],
+              ),
             ),
           );
         }

@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 
 class SyncV2MergeOutcome {
@@ -49,6 +50,7 @@ class SyncV2MergeOutcome {
 class SyncV2Merger {
   static SyncV2MergeOutcome merge({
     required String localDeviceId,
+    HlcClock? clock,
     required DeviceStateSnapshot localState,
     required Map<String, Map<String, int>> knownReadingCountersByDevice,
     required List<DeviceStateSnapshot> remoteStates,
@@ -84,7 +86,7 @@ class SyncV2Merger {
     }
 
     var booksUpdated = 0;
-    var notesUpdated = 0;
+    final touchedNotes = <String>{};
 
     // Sort remote snapshots deterministically by deviceId so merge order never
     // affects the final state.
@@ -135,16 +137,13 @@ class SyncV2Merger {
       for (final entry in remote.notes.entries) {
         final key = entry.key;
         final inc = entry.value;
+        touchedNotes.add(key);
         final cur = notes[key];
         if (cur == null) {
           notes[key] = inc;
-          notesUpdated++;
           continue;
         }
         final merged = _mergeNote(cur, inc);
-        if (!merged.contentEquals(cur)) {
-          notesUpdated++;
-        }
         notes[key] = merged;
       }
 
@@ -183,6 +182,24 @@ class SyncV2Merger {
       for (final cell in remote.externalReadingTime.entries) {
         extCounter[cell.key] = max(extCounter[cell.key] ?? 0, cell.value);
       }
+    }
+
+    // First collect *all* concurrent heads. Combining an intermediate pair
+    // before seeing a third peer could discard its distinct edit.
+    var notesUpdated = 0;
+    for (final key in touchedNotes) {
+      var current = notes[key]!;
+      final history = current.versions;
+      if (history != null && history.sources.isNotEmpty && history.pending) {
+        final combined = history.combineAppends(clock ??= HlcClock(
+            nodeId: localDeviceId,
+            initial: localState.latestHlc,
+            nowMs: () => 0));
+        if (!identical(combined, history)) {
+          current = notes[key] = current.withHistory(combined);
+        }
+      }
+      if (localState.notes[key]?.contentEquals(current) != true) notesUpdated++;
     }
 
     // A clear covers only the prefix the deleting reader actually saw.

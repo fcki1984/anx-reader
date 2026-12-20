@@ -6,6 +6,7 @@ import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
+import 'package:anx_reader/service/tts/narration.dart';
 import 'package:anx_reader/service/tts/openai_tts_backend.dart';
 import 'package:anx_reader/page/book_player/epub_player.dart';
 import 'package:anx_reader/service/tts/android_media_session.dart';
@@ -141,14 +142,25 @@ void registerTtsPlaybackTest() {
     final handler = TtsHandler();
     addTearDown(() async {
       ActiveReaderRegistry.detach(active);
-      await handler.stop();
+      await handler.close(active);
       OpenAiTtsProvider().saveConfig(oldConfig);
       await handler.switchTtsType(oldService);
       messenger.setMockMethodCallHandler(channel, null);
     });
     await handler.switchTtsType('system');
-    await handler.init(reader.initTts, reader.ttsNext, reader.ttsPrev);
-    unawaited(audioHandler.play());
+    Narration book(ReadPassage next) => Narration(
+          owner: active,
+          book: active.book,
+          chapter: () => active.chapterTitle,
+          locate: reader.initTts,
+          next: next,
+          previous: reader.ttsPrev,
+          collect: (count) =>
+              active.ttsCollectDetails(count: count, includeCurrent: true),
+          highlight: active.ttsHighlightByLocation,
+          clear: active.ttsStop,
+        );
+    unawaited(handler.open(book(reader.ttsNext)));
 
     Future<void> waitFor(bool Function() check, String description) async {
       final timer = Stopwatch()..start();
@@ -180,6 +192,15 @@ void registerTtsPlaybackTest() {
       }
     }
 
+    Future<void> checkReleased(String action) async {
+      await waitFor(() => !handler.playbackState.value.playing, action);
+      // Give the host time to inspect the live Android stack before replay.
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(await AndroidMediaSession.isPlaying(), isFalse);
+      debugPrint('ANX_TTS_RELEASED $action');
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+
     await background(() => spoken.length);
     await audioHandler.pause();
     expect(handler.ttsStateNotifier.value, TtsStateEnum.paused);
@@ -203,7 +224,44 @@ void registerTtsPlaybackTest() {
     expect(spoken[retries], failed);
     await audioHandler.stop();
     expect(handler.ttsStateNotifier.value, TtsStateEnum.stopped);
-    debugPrint('Android background narration: PASS (simulated voice)');
+    await checkReleased('manual stop');
+    await handler.preview('sample only', null);
+    expect(spoken.last, 'sample only');
+    await checkReleased('standalone sample');
+    unawaited(handler.open(book(() async => ''), restart: true));
+    await waitFor(() => spoken.last == '0', 'start finite narration');
+    await waitFor(() => handler.ttsStateNotifier.value == TtsStateEnum.stopped,
+        'natural completion');
+    await checkReleased('natural completion');
+    final beforeExit = spoken.length;
+    unawaited(handler.open(book(reader.ttsNext), restart: true));
+    await waitFor(() => spoken.length > beforeExit, 'playing before exit');
+    handler.timer.setMinutes(10);
+    await handler.close(active);
+    expect(handler.timer.value, 0);
+    await checkReleased('reader exit');
+    final beforeTimer = spoken.length;
+    unawaited(handler.open(book(reader.ttsNext)));
+    await waitFor(() => spoken.length > beforeTimer, 'playing before timer');
+    handler.timer.setMinutes(1);
+    debugPrint('ANX_TTS_EXPIRE');
+    await waitFor(
+        () => tester.binding.lifecycleState == AppLifecycleState.paused,
+        'background before expiry');
+    await Future<void>.delayed(const Duration(seconds: 61));
+    expect(handler.ttsStateNotifier.value, TtsStateEnum.stopped);
+    expect(handler.timer.value, 0);
+    expect(await AndroidMediaSession.isPlaying(), isFalse);
+    await waitFor(
+        () => tester.binding.lifecycleState == AppLifecycleState.resumed,
+        'wake after expiry');
+    final afterTimer = spoken.length;
+    await handler.open(book(reader.ttsNext));
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(spoken.length, afterTimer);
+    expect(handler.timer.value, 0);
+    debugPrint(
+        'Android background narration: PASS (simulated voice and expiry)');
 
     final mp3 = _tone();
     await handler.switchTtsType('openai');
@@ -217,19 +275,21 @@ void registerTtsPlaybackTest() {
         'model': 'fixture-${DateTime.now().microsecondsSinceEpoch}',
         'voice': 'tone',
       });
-      await handler.init(reader.initTts, () async {
+      final online = book(() async {
         advances++;
         final next = await reader.ttsNext();
         completed.add(int.parse(next) - 1);
         return next;
-      }, reader.ttsPrev);
+      });
       await http.runWithClient(() async {
         // Recreate the failed Android acknowledgement before either protocol
         // has fetched a clip. Retry must start at the untouched cursor.
         const media = MethodChannel('com.anxcye.anx_reader/narration');
         messenger.setMockMethodCallHandler(media, (_) async => false);
         try {
-          await audioHandler.play().timeout(const Duration(seconds: 4));
+          await handler
+              .open(online, restart: true)
+              .timeout(const Duration(seconds: 4));
           expect(handler.ttsStateNotifier.value, TtsStateEnum.paused);
           expect(handler.playbackState.value.playing, isFalse);
           expect(requests, isEmpty);
@@ -294,7 +354,19 @@ void registerTtsPlaybackTest() {
       debugPrint('Android MediaPlayer background narration: PASS '
           '($route, ${completed.length} completed clips, offline audio)');
     }
+    await checkReleased('online stop');
+    OpenAiTtsProvider().saveConfig({
+      'url': 'https://reader.invalid/v1/audio/speech',
+      'model': 'failure-${DateTime.now().microsecondsSinceEpoch}',
+    });
+    await http.runWithClient(
+      () => handler.open(book(reader.ttsNext), restart: true),
+      () => MockClient((_) async => http.Response('offline', 400)),
+    );
+    expect(handler.ttsStateNotifier.value, TtsStateEnum.stopped);
+    await checkReleased('synthesis failure');
+    await handler.close(active);
     ActiveReaderRegistry.detach(active);
     await tester.pumpWidget(const SizedBox.shrink());
-  }, timeout: const Timeout(Duration(minutes: 3)));
+  }, timeout: const Timeout(Duration(minutes: 5)));
 }

@@ -4,6 +4,7 @@
   "aiManageChats": "AI 会话管理",
   "aiReplyInterrupted": "回复已中断，已保留现有内容",
   "aiReplyInProgress": "正在回复…",
+  "thoughtAppendToNote": "追加到已有笔记",
   "thoughtToNote": "存入笔记",
   "thoughtAsNote": "查看笔记",
   "thoughtDismissReplies": "此操作将移除下方 {count} 条关联回复。",
@@ -557,6 +558,8 @@
   "exportTo": "导出到 {path}",
   "importCannotGetFilePath": "无法获取文件路径",
   "importSuccessRestartApp": "导入成功，请重启应用",
+  "importSkippedPreferences": "书库已恢复，已跳过 {count} 项无效设置。请重启应用。",
+  "importUnreadablePreferences": "书库已恢复，无法读取备份中的设置。请重启应用。",
   "importFailed": "导入失败: {error}",
   "filePickerFailed": "无法打开文件选择器。Linux 请安装 zenity 或 kdialog。\n{error}",
   "@filePickerFailed": {

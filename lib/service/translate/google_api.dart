@@ -24,8 +24,8 @@ class GoogleApiTranslateProvider extends ApiTranslateProvider {
     String? contextText,
   }) async {
     if (sentences.length > 128) return null;
-    final apiKey = getConfig()['api_key']?.toString() ?? '';
-    if (apiKey.isEmpty) {
+    final apiKey = getConfig()['api_key'];
+    if (apiKey is! String || apiKey.trim().isEmpty) {
       throw Exception('Please set Google API Key in settings');
     }
     final response = await client.post(

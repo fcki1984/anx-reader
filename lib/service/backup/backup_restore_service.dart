@@ -91,6 +91,8 @@ class BackupRestoreService {
     required Future<void> Function() closeDatabase,
     required Future<void> Function() openAndVerifyDatabase,
     Future<DatabaseValidationResult> Function(String dbPath)? validateDatabase,
+    Future<void> Function()? beforeSwap,
+    Future<void> Function()? afterRollback,
     Future<void> Function(String extractedPath)? restorePrefs,
     BackupCopyFileHook? copyFile,
   }) async {
@@ -203,6 +205,9 @@ class BackupRestoreService {
             targetMeta, File(p.join(specs.last.staging.path, 'sync_meta.db')));
       }
 
+      // Invalidate id-based grants before a new database can become visible,
+      // including when the app is interrupted immediately after the swap.
+      await beforeSwap?.call();
       for (final spec in specs) {
         bool hadOriginal = false;
         if (spec.target.existsSync()) {
@@ -233,15 +238,17 @@ class BackupRestoreService {
       } catch (_) {}
 
       // Roll back in reverse order so the original library is restored intact.
+      var rolledBack = true;
       for (final record in swapped.reversed) {
         try {
           if (record.spec.target.existsSync()) {
             record.spec.target.deleteSync(recursive: true);
           }
-          if (record.hadOriginal && record.spec.backup.existsSync()) {
+          if (record.hadOriginal) {
             record.spec.backup.renameSync(record.spec.target.path);
           }
         } catch (rollbackErr) {
+          rolledBack = false;
           AnxLog.severe(
             'BackupRestoreService: rollback error for ${record.spec.label}: $rollbackErr',
           );
@@ -253,6 +260,7 @@ class BackupRestoreService {
       if (dbClosed) {
         try {
           await openAndVerifyDatabase();
+          if (rolledBack) await afterRollback?.call();
         } catch (reopenErr) {
           AnxLog.severe(
             'BackupRestoreService: failed to reopen original DB after rollback: $reopenErr',

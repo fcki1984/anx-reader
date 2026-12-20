@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:anx_reader/service/ai/chat_measurement.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:langchain_core/chat_models.dart';
 
@@ -271,6 +272,7 @@ bool hasChatMessageImages(ChatMessage message) {
 /// [ChatMessageContentImage] parts inside a [HumanChatMessage] without throwing
 /// on URL or external cache-reference payloads.
 List<Uint8List> extractChatMessageImageBytes(ChatMessage message) {
+  ChatMeasurement.record?.call('extract');
   if (message is! HumanChatMessage) return const [];
   final imageParts = switch (message.content) {
     final ChatMessageContentImage img => [img],
@@ -290,7 +292,11 @@ List<Uint8List> extractChatMessageImageBytes(ChatMessage message) {
       final normalized = raw.contains(',') && raw.startsWith('data:')
           ? raw.split(',').last
           : raw;
-      result.add(base64Decode(normalized));
+      final timer = ChatMeasurement.start();
+      final decoded = base64Decode(normalized);
+      ChatMeasurement.record?.call('bubbleBase64',
+          micros: timer?.elapsedMicroseconds, bytes: decoded.length);
+      result.add(decoded);
     } catch (_) {}
   }
   return result;

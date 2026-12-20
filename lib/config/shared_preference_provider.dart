@@ -60,6 +60,7 @@ const String pendingAiHistoryDeletesKey = 'pendingAiHistoryDeletes';
 
 const String _removedTranslations = 'localRemovedTranslationServices';
 const String removedProviderKeys = 'localRemovedProviderKeys';
+const String aiDefaultModelPrefix = 'aiDefaultModel_';
 
 bool _localOnly(String key) =>
     _isLocalCertificatePreference(key) ||
@@ -98,11 +99,18 @@ const Set<String> _prefsImportSkipKeys = {
   'iapLastCheckTime',
 };
 
-// These values describe a service connection and can contain credentials at
-// any nesting level. Keep them out of ZIP backups and leave the destination's
-// own connection untouched when importing either current or legacy archives.
-bool _isBackupConnectionKey(String key) =>
+bool _skipPrefsImport(String key) =>
+    _prefsImportSkipKeys.contains(key) || _localOnly(key);
+
+// A library ZIP carries reading preferences, never authority to connect,
+// execute or sync. WebDAV has its own opt-in groups and credential rules.
+bool _excludeFromLibraryBackup(String key) =>
+    _skipPrefsImport(key) ||
     key == 'aiProviders' ||
+    key.startsWith('aiProvidersV1') ||
+    key.startsWith(aiDefaultModelPrefix) ||
+    key.startsWith('aiRoute_') ||
+    key.startsWith('ttsVoiceModel_') ||
     key.startsWith('aiConfig_') ||
     key.startsWith('translateServiceConfig_') ||
     key.startsWith('onlineTtsConfig_') ||
@@ -115,6 +123,44 @@ bool _isBackupConnectionKey(String key) =>
       'googleDriveInfo',
       'oneDriveInfo',
       'dropboxInfo',
+      'httpProxyEnabled',
+      'httpProxyHost',
+      'httpProxyPort',
+      'httpProxyTestUrl',
+      'windowInfo',
+      'lastServerPort',
+      'lastUploadBookDate',
+      'lastUploadBookEtag',
+      'developerOptionsEnabled',
+      'aiEnabledTools',
+      'enabledAiTools',
+      'selectedAiService',
+      'aiTranslateProviderId',
+      'aiVisionProviderId',
+      'aiTranslateServiceId',
+      'aiVisionServiceId',
+      'translateService',
+      'translationServices',
+      'fullTextTranslateService',
+      'autoTranslateSelection',
+      'bookTranslationModes',
+      'translationMode',
+      'ttsService',
+      'ttsVolume',
+      'isSystemTts',
+      'onlineTtsService',
+      'selectedSearchEngineId',
+      'webdavStatus',
+      'syncProtocol',
+      'autoSync',
+      'onlySyncWhenWifi',
+      'syncV2Enabled',
+      'syncCalibreBridgeEnabled',
+      'syncGeneralSettings',
+      'syncAppearanceSettings',
+      'syncAiHistory',
+      'syncAiApiKeys',
+      'enableJsForEpub',
     }.contains(key);
 
 bool _isLocalCertificatePreference(String key) =>
@@ -150,7 +196,15 @@ class Prefs extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<Map<String, dynamic>> buildPrefsBackupMap() async {
+  Future<Map<String, dynamic>> buildPrefsBackupMap() =>
+      _buildPrefsBackupMap(_localOnly);
+
+  /// Keep WebDAV's separately authorized groups independent of ZIP redaction.
+  Future<Map<String, dynamic>> buildLibraryBackupPrefsMap() =>
+      _buildPrefsBackupMap(_excludeFromLibraryBackup);
+
+  Future<Map<String, dynamic>> _buildPrefsBackupMap(
+      bool Function(String key) exclude) async {
     Map<String, Object?>? encodePrefsBackupEntry(Object? value) {
       if (value is bool) {
         return <String, Object?>{
@@ -194,7 +248,7 @@ class Prefs extends ChangeNotifier {
       prefsBackupVersionKey: prefsBackupSchemaVersion,
     };
     for (final String key in prefs.getKeys()) {
-      if (_localOnly(key)) continue;
+      if (exclude(key)) continue;
       final Object? value = prefs.get(key);
       final Map<String, Object?>? encoded = encodePrefsBackupEntry(value);
       if (encoded != null) {
@@ -204,63 +258,41 @@ class Prefs extends ChangeNotifier {
     return backup;
   }
 
-  /// ZIP-only preference export. WebDAV settings sync intentionally continues
-  /// to use [buildPrefsBackupMap] so its existing, separately controlled rules
-  /// are unaffected by local backup redaction.
-  Future<Map<String, dynamic>> buildLibraryBackupPrefsMap() async {
-    final backup = await buildPrefsBackupMap();
-    backup.removeWhere((key, _) =>
-        _isLocalCertificatePreference(key) || _isBackupConnectionKey(key));
-    return backup;
+  Future<void> applyPrefsBackupMap(Map<String, dynamic> backup) async {
+    await _applyPrefsBackupMap(backup, _skipPrefsImport);
   }
 
-  Future<void> applyPrefsBackupMap(Map<String, dynamic> backup) async {
-    for (final MapEntry<String, dynamic> entry in backup.entries) {
-      final String key = entry.key;
-      if (key == prefsBackupVersionKey ||
-          _prefsImportSkipKeys.contains(key) ||
-          _localOnly(key)) {
+  /// Returns the number of malformed entries. Intentionally excluded settings
+  /// from an older ZIP do not count as errors.
+  Future<int> applyLibraryBackupPrefsMap(Map<String, dynamic> backup) =>
+      _applyPrefsBackupMap(backup, _excludeFromLibraryBackup);
+
+  Future<int> _applyPrefsBackupMap(
+      Map<String, dynamic> backup, bool Function(String key) exclude) async {
+    var skipped = 0;
+    for (final MapEntry(:key, :value) in backup.entries) {
+      if (key == prefsBackupVersionKey || exclude(key)) continue;
+      if (value is! Map) {
+        skipped++;
         continue;
       }
-      final dynamic entryValue = entry.value;
-      if (entryValue is! Map) continue;
-      final dynamic type = entryValue[_prefsBackupEntryTypeKey];
-      final dynamic value = entryValue[_prefsBackupEntryValueKey];
-      if (type is! String) continue;
-      switch (type) {
-        case 'bool':
-          if (value is bool) await prefs.setBool(key, value);
-          break;
-        case 'int':
-          if (value is int) await prefs.setInt(key, value);
-          break;
-        case 'double':
-          if (value is num) await prefs.setDouble(key, value.toDouble());
-          break;
-        case 'string':
-          if (value is String) await prefs.setString(key, value);
-          break;
-        case 'stringList':
-          if (value is List) {
-            final List<String> list =
-                value.map((dynamic v) => v as String).toList();
-            await prefs.setStringList(key, list);
-          }
-          break;
-        default:
-          continue;
-      }
+      final type = value[_prefsBackupEntryTypeKey];
+      final data = value[_prefsBackupEntryValueKey];
+      // Validate the entire list before writing. A single bad member must not
+      // replace a local list, abort later entries, or appear in an error log.
+      final saved = switch ((type, data)) {
+        ('bool', bool v) => await prefs.setBool(key, v),
+        ('int', int v) => await prefs.setInt(key, v),
+        ('double', num v) => await prefs.setDouble(key, v.toDouble()),
+        ('string', String v) => await prefs.setString(key, v),
+        ('stringList', List v) when v.every((item) => item is String) =>
+          await prefs.setStringList(key, List<String>.from(v)),
+        _ => false,
+      };
+      if (!saved) skipped++;
     }
     notifyListeners();
-  }
-
-  /// Restores regular ZIP preferences while retaining the destination device's
-  /// service connections. This also protects imports from pre-redaction ZIPs.
-  Future<void> applyLibraryBackupPrefsMap(Map<String, dynamic> backup) async {
-    final safe = Map<String, dynamic>.from(backup)
-      ..removeWhere((key, _) =>
-          _isLocalCertificatePreference(key) || _isBackupConnectionKey(key));
-    await applyPrefsBackupMap(safe);
+    return skipped;
   }
 
   // Keep the existing ARGB preference readable by older clients.
@@ -785,7 +817,9 @@ class Prefs extends ChangeNotifier {
   // remain available to their current translation mode only.
   List<TranslateService> get translationServices {
     final added = prefs.getStringList('translationServices') ?? const [];
+    final removed = removedTranslationServices;
     return TranslateService.activeValues
+        .where((s) => !removed.contains(s.name))
         .where((s) =>
             added.contains(s.name) ||
             prefs.containsKey('translateServiceConfig_${s.name}') ||
@@ -1135,6 +1169,13 @@ class Prefs extends ChangeNotifier {
 
   String get selectedAiService {
     return prefs.getString('selectedAiService') ?? 'openai';
+  }
+
+  // The provider editor saved an explicit local default. It now takes
+  // precedence over the last synced choice, even if a model was missing.
+  void useLocalAiDefault(String providerId) {
+    prefs.remove('$aiDefaultModelPrefix$providerId');
+    notifyListeners();
   }
 
   void deleteAiConfig(String identifier) {

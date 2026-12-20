@@ -4,6 +4,7 @@
   "aiManageChats": "Manage AI conversations",
   "aiReplyInterrupted": "Reply interrupted · Partial text retained",
   "aiReplyInProgress": "Replying…",
+  "thoughtAppendToNote": "Append to existing note",
   "thoughtToNote": "Save to notes",
   "thoughtAsNote": "View note",
   "thoughtDismissReplies": "This will remove {count} replies below this post.",
@@ -606,6 +607,8 @@
   "exportTo": "Export to {path}",
   "importCannotGetFilePath": "Cannot get file path",
   "importSuccessRestartApp": "Import success, please restart the app",
+  "importSkippedPreferences": "Library restored. {count, plural, =1{One invalid setting was skipped.} other{{count} invalid settings were skipped.}} Please restart the app.",
+  "importUnreadablePreferences": "Library restored. The preferences file could not be read. Please restart the app.",
   "importFailed": "Import failed: {error}",
   "filePickerFailed": "Could not open the file picker. On Linux install zenity or kdialog.\n{error}",
   "@filePickerFailed": {

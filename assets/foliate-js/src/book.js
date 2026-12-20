@@ -2007,17 +2007,25 @@ window.nextSection = () => reader.view.renderer.nextSection?.()
 
 window.initTts = () => reader.view.initTTS()
 
-window.ttsStop = () => reader.view.initTTS(true)
+// A section load may finish after stop or after a new narration has started.
+let narrationGeneration = 0
+window.ttsStop = () => {
+  narrationGeneration++
+  reader.view.initTTS(true)
+}
 
 window.ttsHere = () => {
+  narrationGeneration++
   initTts()
   return reader.view.tts.from(reader.view.lastLocation.range)
 }
 
 window.ttsFromCfi = async (cfi) => {
+  const generation = ++narrationGeneration
   initTts()
   try {
     const resolved = await reader.view.resolveNavigation(cfi)
+    if (generation !== narrationGeneration) return ''
     if (resolved && resolved.anchor) {
       const contents = reader.view.renderer.getContents()
       const content = contents.find(c => c.index === resolved.index) || contents[0]
@@ -2068,37 +2076,35 @@ const _ttsSameSection = (before, after) => {
   return before.doc === after.doc
 }
 
-window.ttsNextSection = async (highlight = true) => {
+const moveNarrationSection = async (move, last, highlight) => {
+  const generation = narrationGeneration
+  const origin = _ttsSectionSnapshot()
+  const cfi = reader.view.tts?.currentDetail()?.cfi
   const maxHops = _ttsMaxSectionHops()
   for (let hop = 0; hop < maxHops; hop++) {
     const before = _ttsSectionSnapshot()
-    await nextSection()
-    const after = _ttsSectionSnapshot()
-    if (_ttsSameSection(before, after)) {
-      return ''
-    }
+    await move()
+    if (generation !== narrationGeneration) return ''
+    if (_ttsSameSection(before, _ttsSectionSnapshot())) break
     initTts()
-    const result = reader.view.tts?.next(highlight)
-    if (result) return result
+    const result = last ? reader.view.tts.end() : reader.view.tts.next(highlight)
+    if (result?.trim()) return result
+  }
+  // Trailing or leading empty spine items are not a destination. Restore the
+  // iterator as well as the visible sentence so the opposite arrow still works.
+  if (!_ttsSameSection(origin, _ttsSectionSnapshot())) {
+    await reader.view.renderer.goTo({ index: origin.index })
+    if (generation !== narrationGeneration) return ''
+    initTts()
+    if (cfi) reader.view.tts.highlightCfi(cfi, highlight)
   }
   return ''
 }
 
-window.ttsPrevSection = async (last) => {
-  const maxHops = _ttsMaxSectionHops()
-  for (let hop = 0; hop < maxHops; hop++) {
-    const before = _ttsSectionSnapshot()
-    await prevSection()
-    const after = _ttsSectionSnapshot()
-    if (_ttsSameSection(before, after)) {
-      return ''
-    }
-    initTts()
-    const result = last ? reader.view.tts?.end() : reader.view.tts?.next(true)
-    if (result) return result
-  }
-  return ''
-}
+window.ttsNextSection = (highlight = true) =>
+  moveNarrationSection(nextSection, false, highlight)
+window.ttsPrevSection = (last = false) =>
+  moveNarrationSection(prevSection, last, true)
 
 window.ttsNext = async (highlight = true) => {
   const result = reader.view.tts?.next(highlight)

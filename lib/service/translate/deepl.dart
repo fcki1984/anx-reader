@@ -44,8 +44,10 @@ class DeepLTranslateProvider extends ApiTranslateProvider {
   }) async {
     if (sentences.length > 50) return null;
     final config = getConfig();
-    final apiKey = config['api_key']?.toString() ?? '';
-    if (apiKey.isEmpty) throw Exception('Invalid DeepL API key');
+    final apiKey = config['api_key'];
+    if (apiKey is! String || apiKey.trim().isEmpty) {
+      throw Exception('Invalid DeepL API key');
+    }
     final response = await client.post(
       config['api_url'] ?? _deeplApiUrl,
       data: {

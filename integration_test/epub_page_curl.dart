@@ -15,6 +15,9 @@ void registerPageCurlTest() {
   _registerFixture('translation annotations',
       const String.fromEnvironment('EPUB_ANNOTATION_TEST'),
       ownBridge: true);
+  _registerFixture(
+      'narration chapters', const String.fromEnvironment('EPUB_NARRATION_TEST'),
+      ownBridge: true);
   _registerFixture('sentence translation',
       const String.fromEnvironment('EPUB_SENTENCE_TEST'));
   _registerFixture(

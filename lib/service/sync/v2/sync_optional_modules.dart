@@ -12,8 +12,8 @@ import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
-import 'package:anx_reader/service/translate/index.dart'
-    show getTranslateService;
+import 'package:anx_reader/service/translate/index.dart' show TranslateService;
+import 'package:anx_reader/service/tts/tts_service.dart' show TtsService;
 import 'package:crypto/crypto.dart';
 import 'package:langchain_core/chat_models.dart';
 
@@ -40,8 +40,6 @@ class SyncOptionalModules {
     'aiReadingPersona',
     'aiCustomSystemPrompt',
     'aiQuickPrompts',
-    'aiEnabledTools',
-    'enabledAiTools',
     'userPrompts',
     'aiPromptOverrides',
     'selectedAiService',
@@ -49,15 +47,18 @@ class SyncOptionalModules {
     'aiVisionServiceId',
     'aiTranslateProviderId',
     'aiVisionProviderId',
+    'aiRoute_chat',
+    'aiRoute_inline',
+    'aiRoute_translate',
+    'aiRoute_ocr',
+    'aiRoute_title',
     'translateService',
     'translateFrom',
     'translateTo',
-    'autoTranslateSelection',
     'fullTextTranslateService',
     'ttsService',
     'ttsRate',
     'ttsPitch',
-    'ttsVolume',
   };
 
   /// Sensitive AI/translation provider credential prefixes (ONLY included when
@@ -638,7 +639,15 @@ class SyncOptionalModules {
 
     // Load previously stored per-key HLC + value map.
     final prevMeta = await _loadSettingsMeta(metaStore);
-    final isFirstSettingsBootstrap = prevMeta.isEmpty;
+    // An appearance-only sync must not turn a later first general sync into
+    // an edit of every local default (and vice versa).
+    final hadAppearance = prevMeta.keys.any(appearanceSettingKeys.contains);
+    final hadGeneral = prevMeta.keys.any((key) => _isKeySelectedForSync(
+          key,
+          syncGeneral: true,
+          syncApiKeys: false,
+          syncAppearance: false,
+        ));
 
     // Fetch remote devices' settings FIRST so a brand-new device joining
     // settings sync for the first time does not clobber existing cloud
@@ -687,6 +696,18 @@ class SyncOptionalModules {
     if (providerSync?.entry != null) {
       localEntries['aiProviders'] = providerSync!.entry;
     }
+    if (syncGeneral) {
+      final defaults =
+          ProviderSettingsSync.defaultModels(rawEntries['aiProviders']);
+      for (final model in defaults.entries) {
+        localEntries['$aiDefaultModelPrefix${model.key}'] = {
+          'type': 'string',
+          'value': model.value,
+        };
+      }
+    }
+    // A previously received choice (including a model not installed here)
+    // overrides the default inferred from the local connection record.
     for (final e in rawEntries.entries) {
       final key = e.key.toString();
       if (key == 'aiProviders' ||
@@ -705,21 +726,29 @@ class SyncOptionalModules {
       }
     }
 
-    final hasRemoteSettings = remoteEntriesList.isNotEmpty;
     final merged = <String, _SettingHlcEntry>{};
 
     for (final entry in localEntries.entries) {
       final prev = prevMeta[entry.key];
-      final encodedVal = jsonEncode(entry.value);
       if (prev == null) {
-        final stamp = (isFirstSettingsBootstrap && hasRemoteSettings)
-            ? HlcTimestamp(wallTimeMs: 1, counter: 0, nodeId: localDeviceId)
-            : clock.tick();
+        final firstInGroup = appearanceSettingKeys.contains(entry.key)
+            ? !hadAppearance
+            : !hadGeneral;
+        // A protected connection may be kept locally even with a matching
+        // remote key. Joining the group must not advertise it as a new edit
+        // and redirect the next device that imports its first credentials.
+        // Upgraded clients can have years of general settings history but
+        // have never synced a provider's default model independently.
+        final bootstrap =
+            (firstInGroup || entry.key.startsWith(aiDefaultModelPrefix)) &&
+                remoteEntriesList.any((items) => items.containsKey(entry.key));
         merged[entry.key] = _SettingHlcEntry(
           value: entry.value,
-          hlc: stamp,
+          hlc: bootstrap
+              ? HlcTimestamp(wallTimeMs: 1, counter: 0, nodeId: localDeviceId)
+              : clock.tick(),
         );
-      } else if (jsonEncode(prev.value) != encodedVal) {
+      } else if (jsonEncode(prev.value) != jsonEncode(entry.value)) {
         merged[entry.key] = _SettingHlcEntry(
           value: entry.value,
           hlc: clock.tick(),
@@ -732,7 +761,8 @@ class SyncOptionalModules {
     // Merge ONLY keys belonging to the groups THIS device opted into!
     final toApplyLocally = <String, dynamic>{};
     // A missing config can mean either a new device or a local deletion.
-    // Other devices keep their own credentials and service choices.
+    // Only the connection stays deleted. Still apply its selection so the
+    // reader cannot send text to the previously selected service instead.
     final removedTranslations = readLocalPrefsBackup == null
         ? Prefs().removedTranslationServices
         : const <String>{};
@@ -767,16 +797,9 @@ class SyncOptionalModules {
         final valMap =
             (e.value as Map).map((k, v) => MapEntry(k.toString(), v));
         final incHlc = HlcTimestamp.parse(valMap['hlc']?.toString());
-        clock.observe(incHlc);
         final incVal = valMap['entry'];
         if (!_validSetting(key, incVal)) continue;
-        if ((key == 'translateService' || key == 'fullTextTranslateService') &&
-            incVal is Map &&
-            incVal['value'] is String &&
-            removedTranslations
-                .contains(getTranslateService(incVal['value']).name)) {
-          continue;
-        }
+        clock.observe(incHlc);
         final cur = merged[key];
         if (cur == null || incHlc > cur.hlc) {
           merged[key] = _SettingHlcEntry(value: incVal, hlc: incHlc);
@@ -834,18 +857,9 @@ class SyncOptionalModules {
     required bool syncApiKeys,
     required bool syncAppearance,
   }) {
-    // Ignore retired workflows on both upload and download. In particular,
-    // a legacy device must not overwrite this device's old image destination
-    // before its reader confirms where to send a new attachment.
+    // Routes are explicitly listed above. Unknown and retired scenes, local
+    // tool and automatic-call permissions, and device volume stay local.
     if (const {
-      'aiRoute_summary',
-      'aiRoute_vision',
-      'aiRoute_mindmap',
-      'aiRoute_cards',
-      'aiEffort_summary',
-      'aiEffort_vision',
-      'aiEffort_mindmap',
-      'aiEffort_cards',
       'aiPrompt_notesDigest',
       'aiPrompt_mindmap',
       'aiPrompt_studyCards',
@@ -859,7 +873,7 @@ class SyncOptionalModules {
     }
     if (syncGeneral &&
         (generalSettingKeys.contains(key) ||
-            key.startsWith('aiRoute_') ||
+            key.startsWith(aiDefaultModelPrefix) ||
             key.startsWith('aiEffort_') ||
             key.startsWith('aiPrompt_'))) {
       return true;
@@ -873,6 +887,39 @@ class SyncOptionalModules {
   static bool _validSetting(String key, dynamic entry) {
     if (entry is! Map) return false;
     final value = entry['value'];
+    if (key.startsWith(aiDefaultModelPrefix)) {
+      return key.substring(aiDefaultModelPrefix.length).trim().isNotEmpty &&
+          entry['type'] == 'string' &&
+          value is String &&
+          value.trim().isNotEmpty;
+    }
+    if (key == 'translateService' || key == 'fullTextTranslateService') {
+      if (entry['type'] != 'string' || value is! String) return false;
+      if (value == 'microsoft') return true; // Pre-migration API name.
+      final service =
+          TranslateService.values.where((s) => s.name == value).firstOrNull;
+      return service != null &&
+          (key == 'translateService' || !service.isWebView);
+    }
+    if (key == 'ttsService') {
+      return entry['type'] == 'string' &&
+          TtsService.values.any((s) => s.name == value);
+    }
+    if (key == 'selectedAiService' ||
+        key == 'aiTranslateProviderId' ||
+        key == 'aiVisionProviderId') {
+      return entry['type'] == 'string' &&
+          value is String &&
+          value.trim().isNotEmpty;
+    }
+    if (key.startsWith('translateServiceConfig_')) {
+      if (entry['type'] != 'string' || value is! String) return false;
+      try {
+        return jsonDecode(value) is Map;
+      } on FormatException {
+        return false;
+      }
+    }
     if (key.startsWith('aiEffort_')) {
       return entry['type'] == 'string' &&
           // Older clients still use the per-book question effort setting.
@@ -888,7 +935,9 @@ class SyncOptionalModules {
         return route is Map &&
             route.length == 2 &&
             route['providerId'] is String &&
-            route['model'] is String;
+            route['model'] is String &&
+            (route['providerId'] as String).trim().isNotEmpty &&
+            (route['model'] as String).trim().isNotEmpty;
       } on FormatException {
         return false;
       }

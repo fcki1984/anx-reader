@@ -1,3 +1,13 @@
+## 2.0.11
+- Start at the first sentence when changing EPUB chapters. Keep the sleep timer across panel changes. Resume at the same sentence after a voice sample or service change.
+- Save identical replies separately and find their notes after switching languages or syncing between updated devices.
+- Sync default AI model choices independently of API keys. If a model is missing, add it to the provider or select another default.
+- Keep tool permissions, volume and automatic translation on this device. Restoring a library leaves service and proxy settings in place.
+- EPUB 换章从首句开始。收起面板不影响定时停止。试听或换服务后，点播放从原句继续。
+- 同一处内容相同的回复可分别摘录。切换语言或在两台已升级的设备间同步后，仍可从原回复查看笔记。
+- 开启通用设置同步后，默认 AI 模型也能跨端沿用，无需同步密钥。缺少模型时可在供应商设置中添加或改选。
+- 工具权限、音量和自动翻译开关保留在本机。恢复书库时沿用本机服务和代理设置。
+
 ## 2.0.10
 - Find visible AI answers even when tools were used. Keep the cursor and unfinished input when editing translation and narration settings.
 - Use the mouse wheel alongside EPUB keyboard shortcuts. Keep the PDF selection menu upright when rotating the page.

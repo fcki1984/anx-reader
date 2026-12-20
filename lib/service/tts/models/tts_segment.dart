@@ -6,12 +6,7 @@ class TtsSegment {
   TtsSegment({required this.sentence});
 
   final TtsSentence sentence;
+  late final Future<void> ready;
   Uint8List? audio;
-  bool isSilent = false;
   Exception? error;
-  int fetchVersion =
-      0; // Version to track if audio was fetched with current settings
-
-  bool get isReady =>
-      error != null || isSilent || (audio != null && audio!.isNotEmpty);
 }

@@ -30,6 +30,7 @@ import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/font_model.dart';
+import 'package:anx_reader/models/note_excerpts.dart';
 import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
@@ -57,6 +58,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+part 'sync_excerpt_cases.dart';
 part 'sync_safety_cases.dart';
 
 /// In-memory WebDAV server fake simulating real-world WsgiDAV / 坚果云 quirks
@@ -659,6 +661,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
 
     group('2.0.8 safety',
         () => _safetyCases(() => tempRoot, () => server, container));
+
+    group('H12 excerpts', () => _excerptCases(() => tempRoot, () => server));
 
     test(
         'optional reading documents survive legacy sync, failed PUT and per-module retry',

@@ -10,28 +10,20 @@ part 'tts_providers.g.dart';
 class TtsService extends _$TtsService {
   @override
   String build() {
-    return Prefs().ttsService;
-  }
+    final prefs = Prefs();
+    void refresh() {
+      if (state != prefs.ttsService) state = prefs.ttsService;
+    }
 
-  void setService(String serviceId) {
-    Prefs().ttsService = serviceId;
-    state = serviceId;
+    prefs.addListener(refresh);
+    ref.onDispose(() => prefs.removeListener(refresh));
+    return prefs.ttsService;
   }
 }
 
 @riverpod
 Future<List<TtsVoice>> ttsVoices(Ref ref) async {
-  // Watch service change to trigger refresh
   ref.watch(ttsServiceProvider);
-
-  // Also watch system tts toggle if we want to support switching between system/online here?
-  // Current design in SettingsPage separates System vs Online via a switch.
-  // The voice list usually depends on what is currently active or selected.
-
-  // Use TtsFactory to get the right instance.
-  // Note: TtsFactory.current depends on Prefs().isSystemTts which is not watched here directly.
-  // But NarrateSettings usually toggles isSystemTts.
-
   final tts = TtsFactory().current;
   return await tts.getVoices();
 }

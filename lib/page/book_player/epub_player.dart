@@ -662,15 +662,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       _narration?.step(-1, () => _ttsCall('ttsPrev()')) ??
       _ttsCall('ttsPrev()');
 
-  Future<String> ttsPrevSection() {
-    _narration?.clear();
-    return _ttsCall('ttsPrevSection()');
-  }
+  Future<String> ttsPrevSection() =>
+      _narration?.start(() => _ttsCall('ttsPrevSection()')) ??
+      _ttsCall('ttsPrevSection()');
 
-  Future<String> ttsNextSection() {
-    _narration?.clear();
-    return _ttsCall('ttsNextSection()');
-  }
+  Future<String> ttsNextSection() =>
+      _narration?.start(() => _ttsCall('ttsNextSection()')) ??
+      _ttsCall('ttsNextSection()');
 
   Future<String> ttsPrepare() async =>
       (await webViewController.evaluate("ttsPrepare()"))?.toString() ?? '';

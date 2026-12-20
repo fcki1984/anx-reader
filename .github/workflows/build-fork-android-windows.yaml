@@ -18,6 +18,11 @@ on:
         required: false
         type: boolean
         default: true
+      run_chat_benchmark:
+        description: "Measure 10/200-turn chats after the Android emulator tests and Windows packaging"
+        required: false
+        type: boolean
+        default: true
       test_reading16_upgrade:
         description: "Test direct stable and staged preview upgrades on the emulator"
         required: false
@@ -213,7 +218,7 @@ jobs:
     needs: [meta, build-android]
     if: ${{ inputs.build_android && inputs.run_android_smoke_test }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
 
     steps:
       - name: Checkout repository
@@ -314,6 +319,10 @@ jobs:
             https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.9-f390336/Anx-Reader-android-2.0.9-x86_64.apk \
             --output stable209.apk
           echo '08650bad8add58ab3fb514ab1146ccdd65f655861b94c5ae3e79a5dcaa10cdfb  stable209.apk' | sha256sum --check
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.10-384eaaa/Anx-Reader-android-2.0.10-x86_64.apk \
+            --output stable2010.apk
+          echo '6ff7f9d871cdc2d897194745e6fe93985b7bfdf501ce95346892f111919246bd  stable2010.apk' | sha256sum --check
 
       - name: Enable KVM group permissions
         run: |
@@ -324,6 +333,7 @@ jobs:
       - name: Run Release APK smoke test & native PDF E2E tests on Android API 34 emulator
         uses: reactivecircus/android-emulator-runner@v2
         env:
+          RUN_CHAT_BENCHMARK: ${{ inputs.run_chat_benchmark }}
           TEST_MODEL_DOWNLOAD: ${{ inputs.test_model_download }}
           TEST_READING16_UPGRADE: ${{ inputs.test_reading16_upgrade }}
           EXPECTED_VERSION: ${{ needs.meta.outputs.version }}
@@ -334,7 +344,23 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
           disable-animations: true
-          script: bash scripts/android_smoke_test.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk" --run-pdf-e2e
+          script: |
+            bash scripts/android_smoke_test.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk" --run-pdf-e2e
+            if [ "$RUN_CHAT_BENCHMARK" = true ]; then bash scripts/android_chat_benchmark.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk"; fi
+
+      - name: Summarize Android chat operations (Debug)
+        if: ${{ inputs.run_chat_benchmark }}
+        shell: bash
+        run: |
+          python3 test/benchmarks/chat_report.py chat-android-debug/integration_response_data.json --require-mode debug --events | tee chat-android-debug/summary.txt
+
+      - name: Upload Android chat measurements
+        if: ${{ always() && inputs.run_chat_benchmark }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: chat-android-debug
+          path: chat-android-debug/
+          if-no-files-found: error
 
       - name: Upload Android smoke test diagnostics
         if: always()
@@ -365,7 +391,7 @@ jobs:
     needs: meta
     if: ${{ inputs.build_windows }}
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 85
 
     steps:
       - name: Checkout repository
@@ -404,6 +430,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name '2.0.8 safety'
 
+      - name: Check excerpt identity, settings and library recovery on Windows
+        shell: pwsh
+        run: |
+          flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'H12 excerpts'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test --no-pub -r expanded test/service/note_excerpts_test.dart test/widgets/private_thoughts_test.dart test/service/sync_settings_prefs_test.dart test/service/sync_service_destinations_test.dart test/service/library_backup_preferences_test.dart test/service/library_backup_restore_test.dart
+
       - name: Verify PDFium native library packaged in Windows build
         shell: pwsh
         run: |
@@ -436,6 +469,28 @@ jobs:
           path: |
             build/windows/*.zip
             build/windows/*.exe
+          if-no-files-found: error
+
+      # The installer and portable ZIP are already archived. The driver
+      # builds a separate Profile runner and never repackages the Release app.
+      - name: Measure Windows chat operations and frame timings (Profile)
+        if: ${{ inputs.run_chat_benchmark }}
+        timeout-minutes: 25
+        env:
+          FLUTTER_TEST_OUTPUTS_DIR: chat-windows-profile
+        shell: pwsh
+        run: |
+          flutter drive --no-pub --profile -d windows --timeout=1200 --driver=test_driver/chat_baseline.dart --target=integration_test/chat_baseline.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python test/benchmarks/chat_report.py chat-windows-profile/integration_response_data.json --require-mode profile --events | Tee-Object -FilePath chat-windows-profile/summary.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows chat measurements
+        if: ${{ always() && inputs.run_chat_benchmark }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: chat-windows-profile
+          path: chat-windows-profile/
           if-no-files-found: error
 
   publish-release:

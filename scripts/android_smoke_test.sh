@@ -295,6 +295,30 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
   epub_fixture() {
     gzip -nc "$1" | base64 | tr -d '\r\n'
   }
+  # Inspect the live stack only. The history below it includes old owners.
+  check_narration_focus() {
+    local expected="$1" dump stack
+    dump="$(adb shell dumpsys audio </dev/null)"
+    if ! grep -qi 'Audio Focus stack entries' <<<"$dump"; then
+      echo "::error::Android did not expose a readable audio focus stack"
+      return 1
+    fi
+    stack="$(awk '
+      /Audio Focus stack entries/ { reading=1; next }
+      reading && /source:/ { print; next }
+      reading && /[^[:space:]]/ { exit }
+    ' <<<"$dump")"
+    if [[ "$expected" == "held" ]]; then
+      if ! tail -n 1 <<<"$stack" | grep -qF 'com.anxcye.anx_reader'; then
+        echo "::error::Anx Reader does not own Android audio focus during narration"
+        return 1
+      fi
+    elif grep -qF 'com.anxcye.anx_reader' <<<"$stack"; then
+      echo "::error::Android still lists Anx Reader in the audio focus stack"
+      return 1
+    fi
+    echo "Android narration audio focus $expected: PASS"
+  }
   flutter test integration_test/pdf_e2e_test.dart -r expanded -d "${DEVICE_ID:-emulator-5554}" \
     --dart-define="TEST_MODEL_DOWNLOAD=${TEST_MODEL_DOWNLOAD:-false}" \
     --dart-define="TEST_MARKDOWN_ADB=true" \
@@ -305,10 +329,23 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
     --dart-define="EPUB_TOUCH_TEST=$(epub_fixture test/epub_touch_test.html)" \
     --dart-define="EPUB_FOCUS_TEST=$(epub_fixture test/epub_focus_test.html)" \
     --dart-define="EPUB_ANNOTATION_TEST=$(epub_fixture test/epub_annotation_translation_test.html)" \
+    --dart-define="EPUB_NARRATION_TEST=$(epub_fixture test/epub_narration_test.html)" \
     --dart-define="EPUB_SENTENCE_TEST=$(epub_fixture test/epub_sentence_test.html)" |
     while IFS= read -r line; do
       printf '%s\n' "$line"
-      if [[ "$line" == *ANX_TTS_HOME* || "$line" == *ANX_TTS_SLEEP* || "$line" == *ANX_VIEW_HOME* ]]; then
+      if [[ "$line" == *ANX_TTS_RELEASED* ]]; then
+        check_narration_focus released
+      elif [[ "$line" == *ANX_TTS_EXPIRE* ]]; then
+        adb shell input keyevent KEYCODE_SLEEP </dev/null
+        sleep 2
+        check_narration_focus held
+        sleep 62
+        check_narration_focus released
+        adb shell input keyevent KEYCODE_WAKEUP </dev/null
+        adb shell wm dismiss-keyguard </dev/null
+        adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+          -n com.anxcye.anx_reader/.MainActivity </dev/null
+      elif [[ "$line" == *ANX_TTS_HOME* || "$line" == *ANX_TTS_SLEEP* || "$line" == *ANX_VIEW_HOME* ]]; then
         if [[ "$line" != *ANX_TTS_SLEEP* ]]; then
           adb shell input keyevent KEYCODE_HOME </dev/null
         else
@@ -326,6 +363,7 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
             exit 1
           fi
           echo "Android narration foreground service: PASS"
+          check_narration_focus held
           sleep 3
         else
           sleep 5

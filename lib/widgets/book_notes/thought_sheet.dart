@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:anx_reader/models/thought_thread.dart';
+import 'package:anx_reader/models/note_excerpts.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
@@ -483,35 +484,60 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     focus.requestFocus();
   }
 
-  String _excerpt(BookNote post, L10n l) =>
-      '[${post.isAiThought ? l.thoughtAI : l.readerSelf}] ${ReadingQuestion.text(post)}';
-
-  // Read older snapshots which used a literal backslash-n separator too.
-  bool containsExcerpt(String text, String value) =>
-      '\n\n${text.replaceAll(r'\n\n', '\n\n')}\n\n'.contains('\n\n$value\n\n');
-
-  BookNote? _savedNote(BookNote post, L10n l) {
-    final value = _excerpt(post, l);
-    return notes
-        ?.where((n) =>
+  BookNote? _savedNote(BookNote post) {
+    final body = ReadingQuestion.text(post);
+    final id = post.thoughtId;
+    if (id == null) return null;
+    final candidates = (notes ?? const <BookNote>[]).where(
+        (n) => n.cfi == post.cfi && n.bookId == post.bookId && n != post);
+    for (final n in candidates) {
+      if (NoteExcerpts.contains(
+          NoteExcerpts.validated(n.readerNote, n.excerptSourcesJson),
+          id,
+          body)) {
+        return n;
+      }
+    }
+    // A pre-upgrade note has only its localized text. Never assign one
+    // ambiguous paragraph to two identical posts at the same location.
+    if (candidates.any((n) =>
+        n.isThought &&
+        n.isAiThought == post.isAiThought &&
+        n.thoughtId != id &&
+        ReadingQuestion.text(n) == body)) {
+      return null;
+    }
+    return candidates
+        .where((n) =>
             !n.isThought &&
-            n.cfi == post.cfi &&
-            containsExcerpt(n.readerNote ?? '', value))
-        .firstOrNull;
+            NoteExcerpts.legacyMatch(n.readerNote ?? '', body,
+                ai: post.isAiThought, sourcesJson: n.excerptSourcesJson))
+        .singleOrNull;
+  }
+
+  String _noteAction(BookNote post, L10n l) {
+    if (_savedNote(post) != null) return l.thoughtAsNote;
+    final append =
+        notes?.any((n) => !n.isThought && n.cfi == post.cfi && n.hasThought) ??
+            false;
+    return append ? l.thoughtAppendToNote : l.thoughtToNote;
   }
 
   Future<void> takeNote(BookNote post, L10n l) async {
-    final snapshot = _excerpt(post, l);
     try {
-      final saved = _savedNote(post, l) ??
+      final saved = _savedNote(post) ??
           await editSelectionNote(
               quote.copyWith(
                   selectedText: post.content,
                   cfi: post.cfi,
                   chapterTitle: post.chapter), (note) {
-            final prior = note.readerNote ?? '';
-            if (containsExcerpt(prior, snapshot)) return prior;
-            return prior.trim().isEmpty ? snapshot : '$prior\n\n$snapshot';
+            final saved = NoteExcerpts.append(
+                note.readerNote ?? '', note.excerptSourcesJson,
+                postId: post.thoughtId!,
+                body: ReadingQuestion.text(post),
+                label: post.isAiThought ? l.thoughtAI : l.readerSelf);
+            note.excerptSourcesJson = saved.sourcesJson;
+            return saved.text;
           });
       if (!mounted) return;
       await showDialog<void>(
@@ -607,11 +633,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
         if (canAsk && note.isThought)
           PopupMenuItem(value: 'mention', child: Text(l.thoughtInviteAI)),
         if (note.isThought)
-          PopupMenuItem(
-              value: 'note',
-              child: Text(_savedNote(note, l) == null
-                  ? l.thoughtToNote
-                  : l.thoughtAsNote)),
+          PopupMenuItem(value: 'note', child: Text(_noteAction(note, l))),
         if (!note.isAiThought)
           PopupMenuItem(value: 'edit', child: Text(l.commonEdit)),
         PopupMenuItem(

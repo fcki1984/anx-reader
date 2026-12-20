@@ -888,6 +888,7 @@ class Sync extends _$Sync {
           if (entries.keys.any((key) =>
               key == 'aiProviders' ||
               key == 'selectedAiService' ||
+              key.startsWith(aiDefaultModelPrefix) ||
               key.startsWith('aiRoute_') ||
               key.startsWith('aiConfig_') ||
               key == 'aiTranslateProviderId' ||

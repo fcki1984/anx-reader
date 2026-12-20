@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/sync/v2/thought_versions.dart';
+import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
@@ -81,11 +82,16 @@ abstract final class ThoughtConflicts {
   /// Compare and consume the exact set and the displayed note atomically.
   static Future<void> resolve(
       Database db, ThoughtConflict conflict, String? keep,
-      {bool keepAll = false}) async {
+      {bool keepAll = false, HlcTimestamp? revision}) async {
     final note = conflict.note;
     final versions = conflict.versions;
+    final matches = versions.ordered.where((s) => versions.heads[s] == keep);
+    final selected = revision ?? matches.firstOrNull;
     if (!versions.pending ||
-        !versions.heads.containsValue(keep) ||
+        selected == null ||
+        !matches.contains(selected) ||
+        (revision == null &&
+            matches.map(versions.identity).toSet().length != 1) ||
         (keepAll && keep == null)) {
       throw ArgumentError('Invalid version');
     }
@@ -94,21 +100,34 @@ abstract final class ThoughtConflicts {
           where: 'note_id=? AND book_id=? AND type=? AND versions=?',
           whereArgs: [note.id, note.bookId, note.type, versions.conflict]);
       if (removed != 1) throw StateError('Versions changed');
-      const where =
-          'id=? AND type=? AND cfi=? AND book_id=? AND reader_note IS ?';
-      final args = [note.id, note.type, note.cfi, note.bookId, note.readerNote];
+      final where =
+          'id=? AND type=? AND cfi=? AND book_id=? AND reader_note IS ${note.readerNote == null ? "NULL" : "?"} AND excerpt_sources_json IS ${note.excerptSourcesJson == null ? "NULL" : "?"}';
+      final args = [
+        note.id,
+        note.type,
+        note.cfi,
+        note.bookId,
+        if (note.readerNote != null) note.readerNote,
+        if (note.excerptSourcesJson != null) note.excerptSourcesJson
+      ];
       final now = DateTime.now().toIso8601String();
       final changed = keep == null
           ? await txn.delete('tb_notes', where: where, whereArgs: args)
           : await txn.update(
-              'tb_notes', {'reader_note': keep, 'update_time': now},
-              where: where, whereArgs: args);
+              'tb_notes',
+              {
+                'reader_note': keep,
+                'excerpt_sources_json': versions.sources[selected],
+                'update_time': now
+              },
+              where: where,
+              whereArgs: args);
       if (changed != 1) throw StateError('Thought changed');
       if (!keepAll) return;
-      final added = <String?>{keep, null};
+      final added = {versions.identity(selected)};
       for (final stamp in versions.ordered) {
         final text = versions.heads[stamp];
-        if (!added.add(text)) continue;
+        if (text == null || !added.add(versions.identity(stamp))) continue;
         // The same choice on two disconnected devices produces one copy.
         final id = const Uuid().v5(Namespace.url.value,
             'anx-reader/${note.thoughtId ?? note.cfi}/${stamp.encode()}');
@@ -120,6 +139,7 @@ abstract final class ThoughtConflicts {
           'id': null,
           'type': type,
           'reader_note': text,
+          'excerpt_sources_json': versions.sources[stamp],
           'update_time': now
         });
       }

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/index.dart';
@@ -56,6 +57,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
   late final Map<String, String> _modelProtocols;
   late final Map<String, int> _contextLimits;
   late String _defaultModel;
+  bool _defaultChanged = false;
 
   AiProtocol _selectedProtocol = AiProtocol.openai;
   List<AiApiKey> _apiKeys = [];
@@ -84,7 +86,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
     _models = _original.availableModels.toList();
     _modelProtocols = Map.of(_original.modelProtocols);
     _contextLimits = Map.of(_original.modelContextLimits);
-    _defaultModel = _models.firstOrNull ?? '';
+    _defaultModel = defaultAiModel(_original);
     _selectedProtocol = _original.protocol;
     _isModified = widget.preset != null;
     _apiKeys = _original.apiKeys.toList();
@@ -206,6 +208,9 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
                 ),
               ],
             ),
+            if (_defaultModel.isNotEmpty && !_models.contains(_defaultModel))
+              Text('$_defaultModel · ${l10n.aiSceneUnavailable}',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
             for (final model in _models) _buildModelTile(model),
             const SizedBox(height: 24),
           ],
@@ -248,6 +253,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
         color: isDefault ? Theme.of(context).colorScheme.primary : null,
         onPressed: () => setState(() {
           _defaultModel = model;
+          _defaultChanged = true;
           _isModified = true;
         }),
       ),
@@ -386,7 +392,10 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
     if (!mounted || ids == null || ids.isEmpty) return;
     setState(() {
       _models.addAll(ids);
-      if (_defaultModel.isEmpty) _defaultModel = ids.first;
+      if (_defaultModel.isEmpty) {
+        _defaultModel = ids.first;
+        _defaultChanged = true;
+      }
       _isModified = true;
     });
   }
@@ -421,7 +430,10 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
       _models.remove(model);
       _modelProtocols.remove(model);
       _contextLimits.remove(model);
-      if (_defaultModel == model) _defaultModel = next ?? '';
+      if (_defaultModel == model) {
+        _defaultModel = next ?? '';
+        _defaultChanged = true;
+      }
       _isModified = true;
     });
   }
@@ -602,7 +614,13 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
       url: _urlController.text.trim(),
       protocol: _selectedProtocol,
       apiKeys: List.of(_apiKeys),
-      model: _defaultModel,
+      // Editing keys or adding models must not turn a missing synced model
+      // into an available local one. Only the star selects a new default.
+      model: _defaultChanged
+          ? _defaultModel
+          : _models.contains(_original.model)
+              ? _original.model
+              : '',
       models: List.of(_models),
       modelProtocols: _isOpenAi ? Map.of(_modelProtocols) : const {},
       modelContextLimits: Map.of(_contextLimits),
@@ -623,7 +641,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
       if (widget.providerId == null) {
         notifier.addProvider(provider);
       } else {
-        notifier.updateProvider(provider);
+        notifier.updateProvider(provider, defaultModelChanged: _defaultChanged);
       }
     } on FormatException {
       ScaffoldMessenger.of(context).showSnackBar(

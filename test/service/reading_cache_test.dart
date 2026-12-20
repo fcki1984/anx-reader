@@ -148,6 +148,34 @@ void main() {
   });
 
   test(
+      'reopening a sentence bypasses the old in-flight synthesis but shares saved audio',
+      () async {
+    final old = Completer<Uint8List>();
+    final started = Completer<void>();
+    final playing = cache.audio('book', 'same', () {
+      started.complete();
+      return old.future;
+    }, playback: Object());
+    await started.future;
+    final run = Object();
+    var issued = 0;
+    Future<Uint8List> fresh() => cache.audio('book', 'same', () async {
+          issued++;
+          return Uint8List.fromList([7]);
+        }, playback: run);
+    final clips = await Future.wait([fresh(), fresh()])
+        .timeout(const Duration(seconds: 3));
+    expect(issued, 1);
+    expect(clips.map((clip) => clip.single), [7, 7]);
+    old.complete(Uint8List(0));
+    await playing;
+    final fromDisk = await cache.audio(
+        'book', 'same', () async => fail('cache miss'),
+        playback: Object());
+    expect(fromDisk.single, 7);
+  });
+
+  test(
       'speech key respects model, voice, pitch, speed and instructions without storing keys or source',
       () async {
     final provider = OpenAiTtsProvider();

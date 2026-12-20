@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/chat_measurement.dart';
 import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/service/ai/tools/visualization_tool.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/visualization_step_tile.dart';
@@ -1114,6 +1115,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   @override
   Widget build(BuildContext context) {
+    ChatMeasurement.record?.call('shell');
     final l10n = L10n.of(context);
 
     final allProviders = ref.watch(aiProvidersProvider);
@@ -1591,6 +1593,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     bool isStreaming, {
     required bool isLastAssistant,
   }) {
+    ChatMeasurement.record
+        ?.call('row', index: index, length: allMessages.length);
     final l10n = L10n.of(context);
     final saved = _activeHistory;
     final content = chatMessageDisplayContent(message);

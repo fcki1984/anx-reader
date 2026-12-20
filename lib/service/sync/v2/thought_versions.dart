@@ -1,12 +1,27 @@
 import 'dart:convert';
 
+import 'package:anx_reader/models/note_excerpts.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 
 /// Multi-value register for a single private thought. Null is a deletion.
 /// A device may supersede only the revisions it actually saw. Keep at most
 /// one clock per former writer, without retaining superseded text.
 class ThoughtVersions {
-  ThoughtVersions._(this.heads, this.seen, [this._unversioned = const {}]);
+  ThoughtVersions._(this.heads, this.seen,
+      [this._unversioned = const {}, this.sources = const {}]);
+
+  // Keep the 2.0.10 text-only heads intact. Sources belong to a revision,
+  // not to the device which supplied its colour or attached reference.
+  final Map<HlcTimestamp, String> sources;
+  String? get visibleSources => sources[primary];
+  (String?, String?) identity(HlcTimestamp stamp) =>
+      (heads[stamp], sources[stamp]);
+
+  Map<String, dynamic> get sourceMap => {
+        for (final stamp in ordered)
+          if (sources.containsKey(stamp))
+            stamp.encode(): jsonDecode(sources[stamp]!),
+      };
 
   // A legacy peer can concatenate two notes without changing the winning
   // revision. Keep track of such unverified copies through intermediate merges.
@@ -20,7 +35,28 @@ class ThoughtVersions {
   factory ThoughtVersions.unversioned(HlcTimestamp stamp, String? text) =>
       ThoughtVersions._({stamp: text}, {}, {stamp});
 
-  bool get pending => heads.values.toSet().length > 1;
+  bool get pending =>
+      heads.length > 1 && heads.keys.map(identity).toSet().length > 1;
+
+  ThoughtVersions withSources(String? raw) {
+    final valid = NoteExcerpts.validated(visible, raw);
+    if (valid == null) return this;
+    return ThoughtVersions._(
+        heads, seen, _unversioned, {...sources, primary: valid});
+  }
+
+  // Resolve only when every concurrent writer appended to the same base.
+  // Persist the joined text in a real head so an older peer sees all of it.
+  ThoughtVersions combineAppends(HlcClock clock) {
+    if (!pending || heads.length != sources.length) return this;
+    final merged = NoteExcerpts.merge([
+      for (final s in ordered) (text: heads[s]!, sourcesJson: sources[s]!),
+    ]);
+    if (merged == null) return this;
+    clock.observe(ordered.first);
+    return write(clock.tick(), merged.text, sourcesJson: merged.sourcesJson);
+  }
+
   bool get deleted => heads.values.every((v) => v == null);
   List<HlcTimestamp> get ordered =>
       heads.keys.toList()..sort((a, b) => b.compareTo(a));
@@ -34,12 +70,13 @@ class ThoughtVersions {
     if (old == null || stamp > old) seen[stamp.nodeId] = stamp;
   }
 
-  ThoughtVersions write(HlcTimestamp stamp, String? value) {
+  ThoughtVersions write(HlcTimestamp stamp, String? value,
+      {String? sourcesJson}) {
     final past = Map.of(seen);
     for (final head in heads.keys) {
       _observe(past, head);
     }
-    return ThoughtVersions._({stamp: value}, past);
+    return ThoughtVersions._({stamp: value}, past).withSources(sourcesJson);
   }
 
   ThoughtVersions merge(ThoughtVersions other) {
@@ -75,10 +112,26 @@ class ThoughtVersions {
     if (active.isEmpty) {
       throw const FormatException('Inconsistent thought history');
     }
-    return ThoughtVersions._(active, past, unversioned);
+    if (sources.isEmpty && other.sources.isEmpty) {
+      return ThoughtVersions._(active, past, unversioned);
+    }
+    final retained = <HlcTimestamp, String>{};
+    for (final stamp in active.keys) {
+      // A 2.0.10 relay omits the optional map. Only restore information
+      // belonging to this exact revision, and never attach it to edited text.
+      final matches = {
+        for (final version in [this, other])
+          if (active[stamp] == version.heads[stamp] &&
+              version.sources[stamp] != null)
+            version.sources[stamp]!,
+      };
+      if (matches.length == 1) retained[stamp] = matches.single;
+    }
+    return ThoughtVersions._(active, past, unversioned, retained);
   }
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({bool includeSources = true}) => {
+        if (includeSources && sources.isNotEmpty) 'excerptSources': sourceMap,
         'heads': {for (final stamp in ordered) stamp.encode(): heads[stamp]},
         if (_unversioned.isNotEmpty)
           'unversioned': [
@@ -88,7 +141,7 @@ class ThoughtVersions {
         'seen': (seen.values.toList()..sort()).map((s) => s.encode()).toList(),
       };
 
-  factory ThoughtVersions.fromJson(Map json) {
+  factory ThoughtVersions.fromJson(Map json, {Object? excerptSources}) {
     final heads = <HlcTimestamp, String?>{};
     final seen = <String, HlcTimestamp>{};
     for (final entry in (json['heads'] as Map).entries) {
@@ -104,7 +157,17 @@ class ThoughtVersions {
       for (final raw in json['unversioned'] as List? ?? const [])
         HlcTimestamp.parse(raw as String),
     };
+    final raw = excerptSources ?? json['excerptSources'];
+    final sources = <HlcTimestamp, String>{};
+    if (raw is Map) {
+      for (final entry in heads.entries) {
+        final data = raw[entry.key.encode()];
+        if (data is! List) continue;
+        final valid = NoteExcerpts.validated(entry.value, jsonEncode(data));
+        if (valid != null) sources[entry.key] = valid;
+      }
+    }
     return ThoughtVersions._(
-        heads, seen, unversioned.intersection(heads.keys.toSet()));
+        heads, seen, unversioned.intersection(heads.keys.toSet()), sources);
   }
 }

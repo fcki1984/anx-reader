@@ -36,7 +36,7 @@ class ReadingCache {
 
   int _revision = 0;
   int get revision => _revision;
-  final _pending = <(String, String, int), Future<Uint8List>>{};
+  final _pending = <(String, String, int, Object?), Future<Uint8List>>{};
 
   int limit(ReadingCacheKind kind) =>
       Prefs().prefs.getInt('localReadingCache.${kind.name}') ??
@@ -250,11 +250,13 @@ class ReadingCache {
     }
   }
 
-  /// Concurrent prefetches of identical sentences share one synthesis.
+  /// Coalesce concurrent prefetches within a run. Reopening the same passage
+  /// may reuse saved bytes, but must never wait for a cancelled synthesizer.
   Future<Uint8List> audio(
-      String book, String digest, Future<Uint8List> Function() synthesize) {
+      String book, String digest, Future<Uint8List> Function() synthesize,
+      {Object? playback}) {
     if (limit(ReadingCacheKind.audio) == 0) return synthesize();
-    final key = (book, digest, _revision);
+    final key = (book, digest, _revision, playback);
     return _pending.putIfAbsent(key, () async {
       try {
         final cached = await _audio(book, digest);

@@ -128,9 +128,9 @@ class DeletionReview {
         continue;
       }
       merged.notes[n.noteKey] = n.tracksText
-          ? original.withHistory(n.history
-              .merge(original.history)
-              .write(clock.tick(), original.readerNote ?? ''))
+          ? original.withHistory(n.history.merge(original.history).write(
+              clock.tick(), original.readerNote ?? '',
+              sourcesJson: original.excerptSourcesJson))
           : original.copyWith(deleteHlc: clock.tick());
     }
   }

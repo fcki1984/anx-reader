@@ -3,6 +3,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/book_notes.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
+import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -23,7 +24,7 @@ final _devices = FutureProvider.autoDispose((ref) async {
   );
 });
 
-typedef ThoughtChoice = ({String? text, bool keepAll});
+typedef ThoughtChoice = ({String? text, bool keepAll, HlcTimestamp revision});
 
 Future<void> reviewThought(
     BuildContext context, ThoughtConflict conflict) async {
@@ -42,7 +43,7 @@ Future<void> reviewThought(
   if (choice == null || !context.mounted) return;
   try {
     await bookNoteDao.resolveThought(conflict, choice.text,
-        keepAll: choice.keepAll);
+        keepAll: choice.keepAll, revision: choice.revision);
     if (!context.mounted) return;
     container.invalidate(bookNotesControllerProvider);
     messenger.showSnackBar(SnackBar(content: Text(t.thoughtHandled)));
@@ -68,10 +69,11 @@ class ThoughtReviewDialog extends StatelessWidget {
     final t = L10n.of(context);
     final theme = Theme.of(context);
     final versions = conflict.versions;
-    final texts = <String?>{};
+    final texts = <(String?, String?)>{};
     final entries =
-        versions.ordered.where((s) => texts.add(versions.heads[s])).toList();
-    Future<void> choose(String? text, {bool all = false}) async {
+        versions.ordered.where((s) => texts.add(versions.identity(s))).toList();
+    Future<void> choose(HlcTimestamp stamp, {bool all = false}) async {
+      final text = versions.heads[stamp];
       if (text == null) {
         final yes = await showDialog<bool>(
             context: context,
@@ -86,7 +88,7 @@ class ThoughtReviewDialog extends StatelessWidget {
                 ]));
         if (yes != true || !context.mounted) return;
       }
-      Navigator.pop(context, (text: text, keepAll: all));
+      Navigator.pop(context, (text: text, keepAll: all, revision: stamp));
     }
 
     return Dialog(
@@ -138,15 +140,15 @@ class ThoughtReviewDialog extends StatelessWidget {
                         Align(
                             alignment: AlignmentDirectional.centerEnd,
                             child: TextButton(
-                                onPressed: () => choose(versions.heads[stamp]),
+                                onPressed: () => choose(stamp),
                                 child: Text(versions.heads[stamp] == null
                                     ? t.commonDelete
                                     : t.thoughtKeep))),
                       ],
-                      if (texts.whereType<String>().length > 1)
+                      if (texts.where((e) => e.$1 != null).length > 1)
                         FilledButton.tonal(
                             onPressed: () =>
-                                choose(versions.visible, all: true),
+                                choose(versions.primary, all: true),
                             child: Text(t.thoughtKeepAll,
                                 textAlign: TextAlign.center)),
                       TextButton(

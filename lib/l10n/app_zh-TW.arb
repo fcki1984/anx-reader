@@ -48,6 +48,7 @@
   "aiManageChats": "AI 會話管理",
   "aiReplyInterrupted": "回覆已中斷，已保留現有內容",
   "aiReplyInProgress": "正在回覆…",
+  "thoughtAppendToNote": "附加至已有筆記",
   "thoughtToNote": "存入筆記",
   "thoughtAsNote": "檢視筆記",
   "thoughtDismissReplies": "此操作將移除下方 {count} 則關聯回覆。",
@@ -600,6 +601,8 @@
   "exportTo": "匯出至 {path}",
   "importCannotGetFilePath": "無法取得檔案路徑",
   "importSuccessRestartApp": "匯入成功，請重新啟動 App。",
+  "importSkippedPreferences": "書庫已還原，已略過 {count} 項無效設定。請重新啟動 App。",
+  "importUnreadablePreferences": "書庫已還原，無法讀取備份中的設定。請重新啟動 App。",
   "importFailed": "匯入失敗：{error}",
   "filePickerFailed": "無法開啟檔案選擇器。Linux 請安裝 zenity 或 kdialog。\n{error}",
   "@filePickerFailed": {

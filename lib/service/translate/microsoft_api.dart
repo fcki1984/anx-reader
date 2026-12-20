@@ -26,9 +26,9 @@ class MicrosoftApiTranslateProvider extends ApiTranslateProvider {
   }) async {
     if (sentences.length > 1000) return null;
     final config = getConfig();
-    final apiKey = config['api_key']?.toString() ?? '';
+    final apiKey = config['api_key'];
     final region = config['region']?.toString() ?? '';
-    if (apiKey.isEmpty) {
+    if (apiKey is! String || apiKey.trim().isEmpty) {
       throw Exception('Please set Microsoft API Key in settings');
     }
     final response = await client.post(

@@ -6,6 +6,13 @@ import 'package:anx_reader/models/ai_provider.dart';
 
 enum AiScenario { chat, inline, translate, ocr, title, followUp }
 
+// A synced default is a choice, not a declaration that the model exists in
+// this device's catalog. Never add it to AiProvider.availableModels implicitly.
+String defaultAiModel(AiProvider provider) {
+  final selection = Prefs().prefs.get('$aiDefaultModelPrefix${provider.id}');
+  return selection is String ? selection.trim() : provider.model.trim();
+}
+
 class AiRoute {
   const AiRoute({required this.providerId, required this.model});
 
@@ -146,7 +153,7 @@ AiProvider? resolveAiProvider(
   }
   if (provider == null || !provider.enabled) return null;
   final model = route == null || route.model.isEmpty
-      ? provider.model.trim()
+      ? defaultAiModel(provider)
       : route.model.trim();
   if (!provider.availableModels.contains(model)) return null;
   final protocol = provider.protocolFor(model);

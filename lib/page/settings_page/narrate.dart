@@ -2,10 +2,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/tts_providers.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
-import 'package:anx_reader/service/tts/online_tts.dart';
 import 'package:anx_reader/service/tts/openai_tts_backend.dart';
-import 'package:anx_reader/service/tts/system_tts.dart';
-import 'package:anx_reader/service/tts/tts_factory.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/service/tts/tts_service.dart' as tts_svc;
 import 'package:anx_reader/utils/get_current_language_code.dart';
@@ -47,6 +44,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
 
   Future<void> _testSpeak(String text, String? voiceShortName,
       {bool isMainButton = false}) async {
+    if (text.trim().isEmpty) return;
     if (isMainButton) {
       if (_mainTestLoading) return;
       setState(() {
@@ -60,21 +58,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
     }
 
     try {
-      final tts = TtsFactory().current;
-      await tts.stop();
-      if (tts is OnlineTts) {
-        if (voiceShortName != null) {
-          await tts.speakWithVoice(text, voiceShortName);
-        } else {
-          await tts.speak(content: text);
-        }
-      } else if (tts is SystemTts) {
-        if (voiceShortName != null) {
-          await tts.speakWithVoice(text, voiceShortName);
-        } else {
-          await tts.speak(content: text);
-        }
-      }
+      await TtsHandler().preview(text, voiceShortName);
     } catch (e) {
       AnxLog.severe('TTS Test Speak Error: $e');
       if (mounted) {
@@ -333,6 +317,13 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
   Widget build(BuildContext context) {
     final ttsServiceId = ref.watch(ttsServiceProvider);
     final currentProvider = tts_svc.getTtsService(ttsServiceId).provider;
+    ref.listen(ttsServiceProvider, (_, service) {
+      _showVoiceList = false;
+      selectedVoiceModel =
+          tts_svc.getTtsService(service).provider.getSelectedVoice();
+      _currentModelDetails = null;
+      _currentModelLanguageGroup = null;
+    });
 
     // Listen to config changes to hide voice list
     ref.listen(onlineTtsConfigProvider(ttsServiceId), (prev, next) {
@@ -391,6 +382,10 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
                             });
                             final voices =
                                 await ref.refresh(ttsVoicesProvider.future);
+                            if (!context.mounted ||
+                                ttsServiceId != ref.read(ttsServiceProvider)) {
+                              return;
+                            }
                             if (selectedVoiceModel == null &&
                                 voices.isNotEmpty) {
                               final currentLocale =
@@ -431,6 +426,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
       child: DropdownButtonFormField<String>(
+        key: ValueKey(currentServiceId),
         initialValue: currentServiceId,
         decoration: InputDecoration(
           labelText: L10n.of(context).settingsNarrateTtsService,
@@ -453,16 +449,6 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
         onChanged: (value) async {
           if (value != null && value != currentServiceId) {
             await TtsHandler().switchTtsType(value);
-            ref.read(ttsServiceProvider.notifier).setService(value);
-
-            // Hide voice list when switching services, require manual fetch
-            _showVoiceList = false;
-
-            // Sync selected voice model for the new service
-            selectedVoiceModel =
-                tts_svc.getTtsService(value).provider.getSelectedVoice();
-
-            setState(() {});
           }
         },
       ),
@@ -666,22 +652,25 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
             FilledContainer(
               radius: 5,
               key: key,
-              child: ListTile(
-                title: Text(
-                  languageName,
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                    color: Theme.of(context).colorScheme.onSurface,
+              child: Material(
+                type: MaterialType.transparency,
+                child: ListTile(
+                  title: Text(
+                    languageName,
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: Theme.of(context).colorScheme.onSurface,
+                    ),
                   ),
+                  trailing: Icon(
+                    expandedGroups.contains(languageName)
+                        ? Icons.keyboard_arrow_up
+                        : Icons.keyboard_arrow_down,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  onTap: () => _toggleGroup(languageName),
                 ),
-                trailing: Icon(
-                  expandedGroups.contains(languageName)
-                      ? Icons.keyboard_arrow_up
-                      : Icons.keyboard_arrow_down,
-                  color: Theme.of(context).colorScheme.primary,
-                ),
-                onTap: () => _toggleGroup(languageName),
               ),
             ),
             if (expandedGroups.contains(languageName))

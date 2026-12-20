@@ -28,6 +28,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/excerpt_menu.dart';
+
 const quote = AiReadingQuoteContext(
   bookId: 1,
   bookTitle: 'Mock Book',
@@ -41,6 +43,8 @@ void main() {
   late Directory root;
 
   setUpAll(() async {
+    // Load the deferred Chinese library before entering the fake clock.
+    await L10n.delegate.load(const Locale('zh', 'CN'));
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
     root = await Directory.systemTemp.createTemp('anx_comments_');
@@ -562,6 +566,13 @@ void main() {
         await bookNoteDao.changeThought(n, null);
       }
     });
+  });
+
+  testWidgets('same-text posts keep separate note actions across locales',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await verifyExcerptMenu(tester, Book.mock());
   });
 
   testWidgets('Deleting a branch warns first and keeps the unfinished reply',

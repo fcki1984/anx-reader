@@ -15,6 +15,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/backup/backup_restore_service.dart';
+import 'package:anx_reader/service/backup/library_backup.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_diagnostics_sheet.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
@@ -38,8 +39,6 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:path/path.dart' as path;
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
-
-const String _prefsBackupFileName = 'anx_shared_prefs.json';
 
 class SyncSetting extends ConsumerStatefulWidget {
   const SyncSetting({super.key});
@@ -375,9 +374,6 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
         'destinationPath': extractPath,
       });
 
-      final String docPath = await getAnxDocumentsPath();
-      final Directory dbDir = await getAnxDataBasesDir();
-
       await SmartDialog.dismiss();
       showingProgress = false;
       if (!await DatabaseSyncManager.confirmRestore(
@@ -385,24 +381,19 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
           full: true)) return;
       _showDataDialog(L10n.of(navigatorKey.currentContext!).importing);
       showingProgress = true;
-      await Sync()
-          .restoreLibrary(() => BackupRestoreService.restoreFromExtractedDir(
-                extractedDir: Directory(extractPath),
-                documentsDir: Directory(docPath),
-                databasesDir: dbDir,
-                closeDatabase: () => DBHelper.close(),
-                openAndVerifyDatabase: () async {
-                  final db = await DBHelper().initDB();
-                  await db.rawQuery('SELECT COUNT(*) FROM tb_books');
-                },
-                restorePrefs: (dirPath) async {
-                  await _restorePrefsFromBackup(dirPath);
-                },
-              ));
+      int? skipped;
+      await Sync().restoreLibrary(() async {
+        skipped = await restoreLibraryBackup(Directory(extractPath));
+      });
 
       AnxLog.info('importData: import success');
-      AnxToast.show(
-          L10n.of(navigatorKey.currentContext!).importSuccessRestartApp);
+      final t = L10n.of(navigatorKey.currentContext!);
+      final message = switch (skipped) {
+        null => t.importUnreadablePreferences,
+        0 => t.importSuccessRestartApp,
+        final int count => t.importSkippedPreferences(count),
+      };
+      AnxToast.show(message, duration: skipped == 0 ? 2000 : 5000);
     } catch (e) {
       AnxLog.severe('importData: error while unzipping or restoring files: $e');
       AnxToast.show(
@@ -420,7 +411,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
 /// Resolve paths where the device preferences and plugins are available.
 /// The worker only needs these specific files, never another Prefs instance.
 Future<String> createLibraryBackup(Directory job) async {
-  final prefs = File(path.join(job.path, _prefsBackupFileName));
+  final prefs = File(path.join(job.path, libraryPreferencesFile));
   await prefs
       .writeAsString(jsonEncode(await Prefs().buildLibraryBackupPrefsMap()));
   final snapshot = File(await DBHelper.prepareUploadSnapshot());
@@ -466,8 +457,9 @@ Future<String> _createZipFile(
       if (await dir.exists())
         await encoder.addDirectory(dir, followLinks: false);
     }
-    await encoder.addFile(File(path.join(params.folder, _prefsBackupFileName)),
-        _prefsBackupFileName);
+    await encoder.addFile(
+        File(path.join(params.folder, libraryPreferencesFile)),
+        libraryPreferencesFile);
   } finally {
     await encoder.close();
   }
@@ -482,24 +474,6 @@ Future<void> extractZipFile(Map<String, String> params) async {
     zipFilePath: zipFilePath,
     destinationPath: destinationPath,
   );
-}
-
-Future<bool> _restorePrefsFromBackup(String extractPath) async {
-  final File backupFile = File('$extractPath/$_prefsBackupFileName');
-  if (!await backupFile.exists()) {
-    return false;
-  }
-  try {
-    final dynamic decoded = jsonDecode(await backupFile.readAsString());
-    if (decoded is Map<String, dynamic>) {
-      await Prefs().applyLibraryBackupPrefsMap(decoded);
-      return true;
-    }
-    AnxLog.info('importData: prefs backup has unexpected format');
-  } catch (e) {
-    AnxLog.info('importData: failed to restore prefs backup: $e');
-  }
-  return false;
 }
 
 Future<void> showWebdavDialog(BuildContext context) async {

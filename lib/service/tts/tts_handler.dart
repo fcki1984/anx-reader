@@ -3,11 +3,12 @@ import 'dart:async';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
-import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
-import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/service/tts/narration.dart';
+import 'package:anx_reader/service/tts/online_tts.dart';
 import 'package:anx_reader/service/tts/android_media_session.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/tts_factory.dart';
+import 'package:anx_reader/service/tts/tts_service.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:audio_service/audio_service.dart';
@@ -16,44 +17,137 @@ import 'package:flutter/widgets.dart';
 
 class TtsHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler, WidgetsBindingObserver {
-  final TtsFactory _ttsFactory = TtsFactory();
-
-  static final TtsHandler _instance = TtsHandler._internal();
-
-  factory TtsHandler() {
-    return _instance;
-  }
-
-  TtsHandler._internal() {
+  static final _instance = TtsHandler._internal();
+  factory TtsHandler() => _instance;
+  TtsHandler._internal()
+      : _currentEngine = (() => TtsFactory().current),
+        _activate = ((active) async =>
+            (await AudioSession.instance).setActive(active)) {
+    timer = NarrationTimer(_expire);
     _initAudioSession();
-    if (AnxPlatform.isAndroid) WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addObserver(this);
   }
 
-  BaseTts get tts => _ttsFactory.current;
+  @visibleForTesting
+  TtsHandler.forTesting({
+    required BaseTts Function() currentEngine,
+    required Future<bool> Function(bool) activate,
+    DateTime Function()? now,
+  })  : _currentEngine = currentEngine,
+        _activate = activate {
+    timer = NarrationTimer(_expire, now: now);
+  }
 
+  final BaseTts Function() _currentEngine;
+  final Future<bool> Function(bool) _activate;
+  final ttsStateNotifier = ValueNotifier(TtsStateEnum.stopped);
+  late final NarrationTimer timer;
+  BaseTts? _engine, _sample;
+  BaseTts get tts => _engine ?? _currentEngine();
+  TtsService get activeService {
+    final engine = tts;
+    return engine is OnlineTts
+        ? engine.backend.service as TtsService
+        : TtsService.system;
+  }
+
+  bool get isPlaying => ttsStateNotifier.value == TtsStateEnum.playing;
   bool _wasPlaying = false;
   int _control = 0;
-  Function? _getCurrentText;
-  Function? _getNextText;
-  Function? _getPrevText;
+  int _audition = 0;
+  Narration? _book;
+  Future<void> _focusCommands = Future.value();
+  Object? _focusOwner;
+  bool _hasFocus = false;
 
-  Future<void> init(Function getCurrentText, Function getNextText,
-      Function getPrevText) async {
-    _getCurrentText = getCurrentText;
-    _getNextText = getNextText;
-    _getPrevText = getPrevText;
-    await tts.init(getCurrentText, getNextText, getPrevText);
+  /// Serialize native focus requests. A late release must never revoke focus
+  /// from an active successor (including a settings audition).
+  Future<bool> _focus(Object? owner) {
+    _focusOwner = owner;
+    final request = _focusCommands.then((_) async {
+      if (!identical(owner, _focusOwner)) return false;
+      final active = owner != null;
+      if (_hasFocus != active) {
+        if (!await _activate(active)) return false;
+        _hasFocus = active;
+      }
+      return identical(owner, _focusOwner);
+    });
+    _focusCommands = request.then<void>((_) {}, onError: (Object _) {});
+    return request;
+  }
+
+  Future<void> _release() async {
+    if (_sample == null) await _focus(null);
+  }
+
+  Future<void> open(Narration book, {bool restart = false}) async {
+    if (!restart && identical(_book?.owner, book.owner)) return;
+    final pending = stop();
+    _book = book;
+    final control = _control;
+    await pending;
+    if (control == _control && _book == book) await play();
+  }
+
+  Future<void> close(Object owner) {
+    if (!identical(_book?.owner, owner)) return Future.value();
+    final stopping = _stop();
+    _book = null;
+    return stopping;
   }
 
   Future<void> switchTtsType(String serviceId) async {
-    if (Prefs().ttsService != serviceId && _getCurrentText != null) {
-      await stop();
+    final active = _engine != null;
+    if (Prefs().ttsService == serviceId &&
+        (!active || tts == _currentEngine())) {
+      return;
     }
-    await _ttsFactory.switchTtsType(serviceId);
-    if (_getCurrentText != null &&
-        _getNextText != null &&
-        _getPrevText != null) {
-      await tts.init(_getCurrentText!, _getNextText!, _getPrevText!);
+    final sample = _cancelSample();
+    ++_control;
+    _engine?.detachReader();
+    final pending = _engine?.stop();
+    _wasPlaying = false;
+    Prefs().ttsService = serviceId;
+    if (active) {
+      _engine = _currentEngine();
+      _state(TtsStateEnum.paused);
+    }
+    await _release();
+    await sample;
+    await pending;
+  }
+
+  Future<void> _cancelSample() async {
+    ++_audition;
+    final old = _sample;
+    _sample = null;
+    await old?.cancelSample();
+  }
+
+  Future<void> preview(String text, String? voice) async {
+    if (text.trim().isEmpty) return;
+    final old = _cancelSample();
+    final id = _audition;
+    final engine = _sample = _currentEngine();
+    ++_control;
+    _wasPlaying = false;
+    final pending = _engine?.stop();
+    if (_engine != null) _state(TtsStateEnum.paused);
+    try {
+      await old;
+      await pending;
+      if (_audition != id) return;
+      final active = await _focus(engine);
+      if (!active || _audition != id) return;
+      await engine.speakSample(text, voice);
+    } catch (_) {
+      if (_audition == id) rethrow;
+    } finally {
+      if (_audition == id) {
+        _sample = null;
+        await _release();
+      }
     }
   }
 
@@ -77,7 +171,7 @@ class TtsHandler extends BaseAudioHandler
       // Only resume a session that was active when the interruption began.
       // Headphone disconnects, manual pauses and stops must stay paused.
       if (event.begin) {
-        if (tts.isPlaying && event.type != AudioInterruptionType.duck) {
+        if (isPlaying && event.type != AudioInterruptionType.duck) {
           _wasPlaying = event.type == AudioInterruptionType.pause;
           pauseForInterruption();
         }
@@ -90,13 +184,16 @@ class TtsHandler extends BaseAudioHandler
       }
     });
     session.becomingNoisyEventStream.listen((_) {
-      if (tts.isPlaying) pause();
+      if (isPlaying) pause();
     });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused && playbackState.value.playing) {
+    timer.refresh();
+    if (AnxPlatform.isAndroid &&
+        state == AppLifecycleState.paused &&
+        playbackState.value.playing) {
       unawaited(_checkPlayback(_control));
     }
   }
@@ -114,146 +211,146 @@ class TtsHandler extends BaseAudioHandler
     return false;
   }
 
-  @override
-  Future<void> play() => _play();
-
-  Future<void> _play({Future<void> Function()? move}) async {
-    if (_getCurrentText == null || (tts.isPlaying && move == null)) return;
-    final control = ++_control;
-    final session = await AudioSession.instance;
-    final active = await session.setActive(true);
-    // Media keys and transient focus restoration can race a user action.
-    if (control != _control) return;
-    if (!active) {
-      await pauseForInterruption();
-      return;
-    }
-
-    final activeReader = ActiveReaderRegistry.current;
-    final epubState = epubPlayerKey.currentState;
-    final currentBook = activeReader?.book ?? epubState?.book;
-    final currentChapterTitle =
-        activeReader?.chapterTitle ?? epubState?.chapterTitle ?? '';
-
-    if (currentBook != null) {
-      final item = MediaItem(
-        id: currentChapterTitle,
-        title: currentChapterTitle,
-        album: currentBook.title,
-        artist: currentBook.author,
-        // Use -1 to tell system not to render a progress bar.
-        duration: const Duration(milliseconds: -1),
-        artUri: Uri.tryParse('file://${currentBook.coverFullPath}'),
-      );
-
-      // Ensure system receives queue + active index for control center metadata.
-      queue.add([item]);
-      mediaItem.add(item);
-    }
+  void _state(TtsStateEnum state) {
+    final playing = state == TtsStateEnum.playing;
+    final stopped = state == TtsStateEnum.stopped;
     playbackState.add(playbackState.value.copyWith(
-      controls: [
-        MediaControl.skipToPrevious,
-        MediaControl.pause,
-        MediaControl.stop,
-        MediaControl.skipToNext,
-      ],
-      processingState: AudioProcessingState.ready,
-      playing: true,
-      queueIndex: 0,
+      controls: stopped
+          ? []
+          : [
+              MediaControl.skipToPrevious,
+              playing ? MediaControl.pause : MediaControl.play,
+              MediaControl.stop,
+              MediaControl.skipToNext,
+            ],
+      processingState:
+          stopped ? AudioProcessingState.idle : AudioProcessingState.ready,
+      playing: playing,
+      queueIndex: !stopped && queue.value.isNotEmpty ? 0 : null,
       updatePosition: Duration.zero,
       bufferedPosition: Duration.zero,
     ));
-    if (AnxPlatform.isAndroid && !await _checkPlayback(control)) return;
-    if (control != _control) return;
-    if (move != null) return move();
-    if (tts.ttsStateNotifier.value == TtsStateEnum.paused) {
-      tts.updateTtsState(TtsStateEnum.playing);
-      await tts.resume();
-    } else {
-      tts.updateTtsState(TtsStateEnum.playing);
-      await tts.speak();
+    ttsStateNotifier.value = state;
+  }
+
+  @override
+  Future<void> play() => _play();
+
+  Future<void> _play({ReadPassage? move}) async {
+    final book = _book;
+    if (book == null || (isPlaying && move == null)) return;
+    final control = ++_control;
+    final engine = _engine ??= _currentEngine();
+    bool current() => control == _control && _book == book;
+    final sample = _cancelSample();
+    final stopping = move == null ? null : engine.stop();
+
+    ttsStateNotifier.value = TtsStateEnum.playing;
+    try {
+      final turn = move == null ? Future<String?>.value() : book.move(move);
+      final (_, _, text) =
+          await (sample, stopping ?? Future<void>.value(), turn).wait;
+      if (text != null && text.trim().isEmpty) {
+        if (current()) await pause();
+        return;
+      }
+      timer.refresh();
+      if (!current()) return;
+      if (!await _focus(engine)) {
+        if (current()) await pause();
+        return;
+      }
+      if (!current()) return;
+      Future<String> next() => book.move(book.next);
+      Future<String> prev() => book.move(book.previous);
+      if (engine is OnlineTts) {
+        await engine.init(book.current, next, prev, book: book);
+      } else {
+        await engine.init(book.current, next, prev);
+      }
+      if (!current()) return;
+      engine.onEnded = () {
+        if (current()) unawaited(stop());
+      };
+      engine.onFailed = () {
+        if (current()) unawaited(_stop(clear: false));
+      };
+      engine.onInterrupted = () {
+        if (current()) unawaited(pauseForInterruption());
+      };
+      final title = book.chapter();
+      final item = MediaItem(
+        id: title,
+        title: title,
+        album: book.book.title,
+        artist: book.book.author,
+        duration: const Duration(milliseconds: -1),
+        artUri: Uri.tryParse('file://${book.book.coverFullPath}'),
+      );
+      queue.add([item]);
+      mediaItem.add(item);
+      _state(TtsStateEnum.playing);
+      if (AnxPlatform.isAndroid && !await _checkPlayback(control)) return;
+      timer.refresh();
+      if (!current()) return;
+      if (engine.ttsStateNotifier.value == TtsStateEnum.paused) {
+        await engine.resume();
+      } else {
+        await engine.speak();
+      }
+    } catch (error) {
+      if (current()) {
+        debugPrint('Narration interrupted: ${error.runtimeType}');
+        await _stop(clear: false);
+      }
     }
   }
 
   @override
-  Future<void> pause() async {
+  Future<void> pause() {
     _wasPlaying = false;
-    await pauseForInterruption();
+    return pauseForInterruption();
   }
 
   Future<void> pauseForInterruption() async {
+    final engine = _engine;
+    if (engine == null || _sample != null) return;
     ++_control;
-    playbackState.add(playbackState.value.copyWith(
-      controls: [MediaControl.play, MediaControl.stop],
-      queueIndex: queue.value.isNotEmpty ? 0 : null,
-      processingState: AudioProcessingState.ready,
-      playing: false,
-    ));
-
-    await tts.pause();
+    _state(TtsStateEnum.paused);
+    final pending = engine.pause();
+    // Android delivers regain on the existing focus request. A manual pause
+    // or a permanent loss instead releases ownership immediately.
+    if (!_wasPlaying) await _release();
+    await pending;
   }
 
+  void _expire() => unawaited(stop());
+
   @override
-  Future<void> stop() async {
+  Future<void> stop() => _stop();
+
+  Future<void> _stop({bool clear = true}) async {
     ++_control;
     _wasPlaying = false;
-    playbackState.add(playbackState.value.copyWith(
-      controls: [],
-      queueIndex: null,
-      processingState: AudioProcessingState.idle,
-      playing: false,
-    ));
-
-    tts.updateTtsState(TtsStateEnum.stopped);
-    await tts.stop();
-    ActiveReaderRegistry.current?.ttsStop();
-    epubPlayerKey.currentState?.ttsStop();
-  }
-
-  /// Called by TTS engines when playback naturally reaches the end of the book.
-  /// Updates system media playback state and clears reader highlight without
-  /// re-entering `tts.stop()`.
-  void notifyPlaybackEnded() {
-    playbackState.add(playbackState.value.copyWith(
-      controls: [],
-      queueIndex: null,
-      processingState: AudioProcessingState.idle,
-      playing: false,
-    ));
-    tts.updateTtsState(TtsStateEnum.stopped);
-    ActiveReaderRegistry.current?.ttsStop();
-    epubPlayerKey.currentState?.ttsStop();
-  }
-
-  /// Stops the media session after a synthesis failure while preserving the
-  /// reader cursor so the next play action can retry the failed sentence.
-  void notifyPlaybackFailed() {
-    playbackState.add(playbackState.value.copyWith(
-      controls: [],
-      queueIndex: null,
-      processingState: AudioProcessingState.idle,
-      playing: false,
-    ));
-    tts.updateTtsState(TtsStateEnum.stopped);
+    timer.setMinutes(0);
+    final engine = _engine;
+    engine?.detachReader();
+    _engine = null;
+    _state(TtsStateEnum.stopped);
+    final pending = engine == _sample ? null : engine?.stop();
+    if (clear) _book?.reset();
+    await _release();
+    await pending;
   }
 
   @override
-  Future<void> skipToNext() async {
-    await playNext();
-  }
-
+  Future<void> skipToNext() => playNext();
   @override
-  Future<void> skipToPrevious() async {
-    await playPrevious();
-  }
-
-  Future<void> playPrevious() => _play(move: tts.prev);
-
-  Future<void> playNext() => _play(move: tts.next);
-
-  ValueNotifier<TtsStateEnum> get ttsStateNotifier => tts.ttsStateNotifier;
-
-  bool get isPlaying => tts.isPlaying;
+  Future<void> skipToPrevious() => playPrevious();
+  Future<void> playPrevious() => _play(move: _book?.previous);
+  Future<void> playNext() => _play(move: _book?.next);
+  Future<void> playPreviousSection() => _play(move: _book?.previousSection);
+  Future<void> playNextSection() => _play(move: _book?.nextSection);
 
   set volume(double volume) {
     tts.volume = volume;

@@ -40,6 +40,9 @@ class OpenAiTtsProvider extends TtsServiceProvider {
 
   OpenAiTtsProvider._internal();
 
+  // A stopped book may cancel only requests issued by its own player.
+  OpenAiTtsProvider.forPlayback();
+
   static const String _defaultUrl = 'https://api.openai.com/v1/audio/speech';
   static const String _defaultModel = 'gpt-4o-mini-tts';
   static const String _defaultVoice = 'alloy';

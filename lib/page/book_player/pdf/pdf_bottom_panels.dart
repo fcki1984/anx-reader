@@ -6,7 +6,6 @@ import 'package:anx_reader/models/pdf_config.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
-import 'package:anx_reader/service/tts/tts_factory.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/widgets/reading_page/progress_widget.dart';
 import 'package:flutter/material.dart';
@@ -516,9 +515,8 @@ class _PdfTtsPanelState extends State<PdfTtsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final tts = TtsFactory().current;
     return ValueListenableBuilder<TtsStateEnum>(
-      valueListenable: tts.ttsStateNotifier,
+      valueListenable: _ttsHandler.ttsStateNotifier,
       builder: (context, ttsState, _) {
         final isPlaying = ttsState == TtsStateEnum.playing;
         final isPaused = ttsState == TtsStateEnum.paused;
@@ -593,8 +591,7 @@ class _PdfTtsPanelState extends State<PdfTtsPanel> {
                       value: Prefs().ttsRate.clamp(0.2, 2.0),
                       onChanged: (v) {
                         setState(() {
-                          Prefs().ttsRate = v;
-                          tts.rate = v;
+                          _ttsHandler.rate = v;
                         });
                       },
                     ),

@@ -3,51 +3,24 @@ import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/online_tts.dart';
 import 'package:anx_reader/service/tts/system_tts.dart';
 import 'package:anx_reader/service/tts/tts_service.dart';
-import 'package:flutter/material.dart';
 
 class TtsFactory {
-  static final TtsFactory _instance = TtsFactory._internal();
-
-  factory TtsFactory() {
-    return _instance;
-  }
-
+  static final _instance = TtsFactory._internal();
+  factory TtsFactory() => _instance;
   TtsFactory._internal();
 
   BaseTts? _currentTts;
+  TtsService? _service;
 
+  /// A sync can change the preference without going through the settings UI.
+  /// The handler retains the playing instance until that narration ends.
   BaseTts get current {
-    _currentTts ??= createTts();
+    final service = getTtsService(Prefs().ttsService);
+    if (_service != service) {
+      _currentTts =
+          service == TtsService.system ? SystemTts() : OnlineTts(service);
+      _service = service;
+    }
     return _currentTts!;
-  }
-
-  BaseTts createTts() {
-    TtsService service = getTtsService(Prefs().ttsService);
-    return service == TtsService.system ? SystemTts() : OnlineTts();
-  }
-
-  Future<void> switchTtsType(String serviceId) async {
-    if (Prefs().ttsService == serviceId) return;
-
-    if (_currentTts != null) {
-      await _currentTts!.stop();
-      await _currentTts!.dispose();
-      _currentTts = null;
-    }
-
-    Prefs().ttsService = serviceId;
-    _currentTts = createTts();
-  }
-
-  Future<void> dispose() async {
-    if (_currentTts != null) {
-      await _currentTts!.stop();
-      await _currentTts!.dispose();
-      _currentTts = null;
-    }
-  }
-
-  ValueNotifier<TtsStateEnum> get ttsStateNotifier {
-    return current.ttsStateNotifier;
   }
 }

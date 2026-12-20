@@ -752,6 +752,15 @@ void main() {
     expect(find.text('Question 199'), findsOneWidget);
     expect(find.text('Question 0'), findsNothing);
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('chat-add-references')));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Chats');
+    await _tap(tester, 'Question 199\n\nAnswer 199');
+    await _tap(tester, 'Confirm · 1');
+    final citation = find.descendant(
+        of: find.byType(InputChip),
+        matching: find.text('Letters · ${long.id}'));
+    expect(citation, findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Draft for the long chat');
     await tester.drag(find.byType(ListView), const Offset(0, 620));
     await tester.pumpAndSettle();
@@ -763,10 +772,12 @@ void main() {
     await tester.pumpAndSettle();
     await _tap(tester, _general.id);
     expect(find.text('Draft for the long chat'), findsNothing);
+    expect(citation, findsNothing);
     await tester.tap(find.byIcon(Icons.forum_outlined).first);
     await tester.pumpAndSettle();
     await _tap(tester, long.id);
     expect(find.text('Draft for the long chat'), findsOneWidget);
+    expect(citation, findsOneWidget);
     expect(offset(), closeTo(previous, 1));
     await tester.tap(find.byIcon(Icons.arrow_downward));
     await tester.pumpAndSettle();
