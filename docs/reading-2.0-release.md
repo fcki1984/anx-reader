@@ -1,6 +1,25 @@
 # Anx Reader 2.0 发布与验收
 
-当前正式版为 [2.0.10](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.10-384eaaa)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+当前正式版为 [2.0.11](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.11-2cf497b)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+
+## 2.0.11 发布前复核
+
+[正式版下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.11-2cf497b) · [应用提交](https://github.com/fcki1984/anx-reader/tree/2cf497bbaa086339623ff765a718aff7971aceb3) · [构建与模拟器](https://github.com/fcki1984/anx-reader/actions/runs/50623176609) · [逐项复核](reading-2.0.11-plan.md#发布前逐项复核) · [10 轮与 200 轮测量](reading-2.0.11-chat.md#两端复测)
+
+本机回归 962 项通过，候选提交另跑 135 项专项检查。Windows 通过 197 项，含文件占用时的恢复。Android API 34 模拟器通过 32 项集成测试及 13 条升级路径，包含 2.0.10 安装后保留书架覆盖至 2.0.11。Android Debug 和 Windows Profile 各测 18 次问答。锁屏朗读使用模拟服务和离线音频，手机听感与流畅度另验。新旧版摘录用独立数据库和旧版同步代码验证。
+
+### 2.0.11 下载校验
+
+4 个 APK 的包名、架构、版本 2.0.11（6847）和原证书 v2 签名均已核对。Windows 安装包沿用 AppID，便携版主程序版本为 2.0.11+6847，均为 x64 应用，未签名。公开后从 GitHub 下载全部六份文件，逐份核对大小及 SHA-256，与本次构建文件一致。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| Anx-Reader-android-2.0.11-arm64-v8a.apk | `99bcaa02d32258e8d99e54b0326a1c95ca84f6e0ab769dae56d8bc0f77fcfa10` |
+| Anx-Reader-android-2.0.11-armeabi-v7a.apk | `118519ddfd5cdae191c60649cbdb5b2dae3d76f2e0395be931eb6ef4cd1530b0` |
+| Anx-Reader-android-2.0.11-universal.apk | `36eb708ef32317f9c055a36fd372246dcc65685d9bf802694c88798072243f7d` |
+| Anx-Reader-android-2.0.11-x86_64.apk | `8e4e93335c5effae759c9d0e0c1bc1e39c6f8f2a929a9317c88975c1153fc315` |
+| Anx-Reader-windows-2.0.11.exe | `c8c4056e1e7ddd2ff0e076f5fb36fbf3c104f7ee1a6020ecb6f3f838bc6e0a94` |
+| Anx-Reader-windows-2.0.11.zip | `38e92d6f53a814a66b13880bee561a5003d163cf481c4c3169546f33bd14b77d` |
 
 ## 2.0.10 发布前复核
 
