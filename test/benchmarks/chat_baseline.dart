@@ -30,7 +30,7 @@ import 'package:image/image.dart' as img;
 import 'package:langchain_core/chat_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const _size = Size(430, 920);
+const _desktopSize = Size(430, 920);
 const _period = Duration(milliseconds: 550);
 const _parts = [
   'At dusk ',
@@ -304,9 +304,20 @@ void registerChatBenchmark(LiveTestWidgetsFlutterBinding binding,
           testCacheDirOverride = null;
           await root.delete(recursive: true);
         });
-        await binding.setSurfaceSize(_size);
+        // Keep the Android render view and its semantics root in the device's
+        // own coordinates, including when Flutter replaces the test tree.
+        // Constrain the desktop window so comparisons there stay repeatable.
+        if (!Platform.isAndroid) {
+          await binding.setSurfaceSize(_desktopSize);
+          addTearDown(() => binding.setSurfaceSize(null));
+        }
+        await t.pumpAndSettle();
+        final size = Platform.isAndroid
+            ? t.view.physicalSize / t.view.devicePixelRatio
+            : _desktopSize;
+        expect(size.isEmpty, isFalse);
         report['platform'] = Platform.operatingSystem;
-        report['surface'] = _size.toString();
+        report['surface'] = size.toString();
         report['physicalSize'] = t.view.physicalSize.toString();
         report['devicePixelRatio'] = t.view.devicePixelRatio;
         report['refreshHz'] = t.view.display.refreshRate;
@@ -380,7 +391,7 @@ void registerChatBenchmark(LiveTestWidgetsFlutterBinding binding,
               t.element(find.byType(AiChatStream)),
               listen: false);
           expect(chat().currentSessionId, entry.id);
-          expect(t.getSize(find.byType(AiChatStream)), _size);
+          expect(t.getSize(find.byType(AiChatStream)), size);
           if (story == _Story.pictures) {
             expect(
                 find.byWidgetPredicate(
@@ -390,7 +401,8 @@ void registerChatBenchmark(LiveTestWidgetsFlutterBinding binding,
         }
 
         Future<void> exit() async {
-          await t.pumpWidget(const SizedBox.shrink());
+          await t.pumpWidget(const SizedBox.expand());
+          await settle();
           shown.dispose();
         }
 
