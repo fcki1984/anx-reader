@@ -1,6 +1,25 @@
 # Anx Reader 2.0 发布与验收
 
-当前正式版为 [2.0.9](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.9-f390336)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+当前正式版为 [2.0.10](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.10-384eaaa)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+
+## 2.0.10 发布前复核
+
+[正式版下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.10-384eaaa) · [应用提交](https://github.com/fcki1984/anx-reader/tree/384eaaa6c66f74c2b666aef5cf24dbd933128294) · [构建与模拟器](https://github.com/fcki1984/anx-reader/actions/runs/50587083450) · [逐项复核](reading-2.0.10-plan.md#发布前逐项复核)
+
+本机 Flutter 全量通过 906 项，发布前再跑本版相关的 37 项。Windows 通过 130 项，含本机跳过的文件占用恢复及本轮翻页输入测试。Android API 34 模拟器通过 12 条签名包覆盖升级和同提交测试包 30 项集成检查。2.0.9 直接覆盖到 2.0.10 后保留书架，重启正常。PDF 四向旋转、漫画快速切白边、EPUB 组合键翻页和并排返回均已复查。实体手机由读者升级后继续验证。
+
+### 2.0.10 下载校验
+
+4 个 Android 安装包的包名、架构、版本 2.0.10（6845）和原证书 v2 签名均已核对。Windows x64 安装包沿用 AppID，便携版程序版本为 2.0.10+6845，两者均未签名。下表来自发布构建，已核对草稿和正式附件，并重新下载六个公开文件进行校验。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| Anx-Reader-android-2.0.10-arm64-v8a.apk | `2814adb881b23adbd65807ba47aa5a4bdca7630e1b8e4cd246233a7e9bde5f86` |
+| Anx-Reader-android-2.0.10-armeabi-v7a.apk | `933795f1bcd8d1082c5b69791062996af1d4e5a98d90d8f75c4bd8c5b0f638d7` |
+| Anx-Reader-android-2.0.10-universal.apk | `fe9d900753a919465656c7f5e16028ff099e5aa777cde589b5ced114d3ce4d5b` |
+| Anx-Reader-android-2.0.10-x86_64.apk | `6ff7f9d871cdc2d897194745e6fe93985b7bfdf501ce95346892f111919246bd` |
+| Anx-Reader-windows-2.0.10.exe | `afaa7b49b0fbd4e1350a37d1aa417a508fb88968893848f4a5c6106869e2b276` |
+| Anx-Reader-windows-2.0.10.zip | `2e80f48e24b4953c5f093280b52922600059bf36b8290f1323611911c93862b9` |
 
 ## 2.0.9 发布前复核
 

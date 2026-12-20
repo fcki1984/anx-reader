@@ -4,7 +4,7 @@
 
 | 阶段 | 重点 | 怎么验收 |
 | --- | --- | --- |
-| 2.0.10 开发中 | 会话搜索、服务配置、Windows 翻页、阅读统计、重复查询、界面语言与 PDF 旋转菜单。WebDAV 整体重构继续暂停 | [8 项修复、3 项专项验证](reading-2.0.10-plan.md#编译前逐项复核) |
+| 2.0.10 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.10-384eaaa) · 会话搜索、服务配置、Windows 翻页、阅读统计、界面语言与 PDF 旋转菜单。WebDAV 整体重构继续暂停 | [11 项逐条复核](reading-2.0.10-plan.md#发布前逐项复核) · [下载校验](reading-2.0-release.md#2010-下载校验) |
 | 2.0.9 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.9-f390336) · 时长删除、缓存与凭据保护、EPUB 与 PDF 接读、朗读和漫画修复。WebDAV 整体重构继续暂停 | [16 项逐条复核](reading-2.0.9-plan.md#发布前逐项复核) · [下载校验](reading-2.0-release.md#209-下载校验) |
 | 2.0.8 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.8-8701869) · 书库同步、恢复、时长合并与导入保护 | [本版计划](reading-2.0.8-plan.md) · [发布复核和下载校验](reading-2.0-release.md#208-发布前复核) |
 | 2.0.7 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.7-6dc4746) · 后台朗读、漫画与 EPUB 续读、混合导入 | [本版计划](reading-2.0.7-plan.md) · [发布复核和下载校验](reading-2.0-release.md#207-发布前复核) |
