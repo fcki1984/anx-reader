@@ -382,6 +382,7 @@ class PdfSelectionMenuHost extends StatefulWidget {
   const PdfSelectionMenuHost({
     super.key,
     required this.params,
+    required this.quarterTurns,
     required this.controller,
     required this.book,
     required this.chapterTitle,
@@ -392,6 +393,7 @@ class PdfSelectionMenuHost extends StatefulWidget {
   });
 
   final PdfViewerContextMenuBuilderParams params;
+  final int quarterTurns;
   final PdfViewerController controller;
   final Book book;
   final String chapterTitle;
@@ -481,68 +483,63 @@ class _PdfSelectionMenuHostState extends State<PdfSelectionMenuHost> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_loaded || _selectedText.isEmpty) {
+    if (!_loaded || _selectedText.isEmpty || !widget.controller.isReady) {
       return const SizedBox.shrink();
     }
 
-    final Offset anchorTopCenter;
-    final double selectionBottomY;
-    final selA = widget.params.a;
-    final selB = widget.params.b;
-    if (widget.controller.isReady && selA != null && selB != null) {
-      final docTopLeft = Offset(
-        math.min(selA.rect.left, selB.rect.left),
-        math.min(selA.rect.top, selB.rect.top),
+    // PDFium reports selection bounds in the rotated viewer. Anchor the
+    // upright toolbar to the screen-space bounds, just like saved notes.
+    // During layout RotatedBox has not yet installed its paint transform.
+    // Use the viewer dimensions instead of reading last frame's transform.
+    final size = widget.controller.viewSize;
+    Offset toViewport(Offset p) => switch (widget.quarterTurns % 4) {
+          1 => Offset(size.height - p.dy, p.dx),
+          2 => Offset(size.width - p.dx, size.height - p.dy),
+          3 => Offset(p.dy, size.width - p.dx),
+          _ => p,
+        };
+    final a = widget.params.a;
+    final b = widget.params.b;
+    final Rect selection;
+    if (a != null && b != null) {
+      final doc = a.rect.expandToInclude(b.rect);
+      selection = Rect.fromPoints(
+        toViewport(widget.controller.documentToLocal(doc.topLeft)),
+        toViewport(widget.controller.documentToLocal(doc.bottomRight)),
       );
-      final docBottomRight = Offset(
-        math.max(selA.rect.right, selB.rect.right),
-        math.max(selA.rect.bottom, selB.rect.bottom),
-      );
-      final localTopLeft = widget.controller.documentToLocal(docTopLeft);
-      final localBottomRight =
-          widget.controller.documentToLocal(docBottomRight);
-      anchorTopCenter = Offset(
-        (localTopLeft.dx + localBottomRight.dx) / 2,
-        math.min(localTopLeft.dy, localBottomRight.dy),
-      );
-      selectionBottomY = math.max(localTopLeft.dy, localBottomRight.dy);
-    } else if (widget.params.anchorB != null) {
-      final a = widget.params.anchorA;
-      final b = widget.params.anchorB!;
-      anchorTopCenter = Offset(
-        (a.dx + b.dx) / 2,
-        math.min(a.dy, b.dy),
-      );
-      selectionBottomY = math.max(a.dy, b.dy);
     } else {
-      anchorTopCenter = widget.params.anchorA;
-      selectionBottomY = widget.params.anchorA.dy + 20.0;
+      final start = toViewport(widget.params.anchorA);
+      final end = widget.params.anchorB;
+      selection = Rect.fromPoints(
+          start, end == null ? start + const Offset(0, 20) : toViewport(end));
     }
 
-    return LayoutBuilder(
-      builder: (ctx, constraints) => PdfContextMenuOverlay(
-        key: ValueKey((_anchorCfi, _selectedText)),
-        book: widget.book,
-        chapterTitle: widget.chapterTitle,
-        selectedText: _selectedText,
-        anchorCfi: _anchorCfi,
-        anchorPoint: anchorTopCenter,
-        selectionBottomY: selectionBottomY,
-        viewportSize: constraints.biggest,
-        // Let pdfrx keep receiving handle-drag & tap-outside gestures cleanly.
-        dismissOnBackgroundTap: false,
-        contextText: _contextText,
-        allowCopy: widget.params.textSelectionDelegate.isCopyAllowed,
-        isCrossPageSelection: _isCrossPageSelection,
-        onNoteSaved: widget.onNoteSaved,
-        onNoteDeleted: widget.onNoteDeleted,
-        onAskAi: widget.onAskAi,
-        onNarrateFromHere: widget.onNarrateFromHere,
-        onDismiss: () {
-          widget.params.dismissContextMenu();
-          widget.params.textSelectionDelegate.clearTextSelection();
-        },
-      ),
+    return RotatedBox(
+      quarterTurns: -widget.quarterTurns,
+      child: LayoutBuilder(
+          builder: (ctx, constraints) => PdfContextMenuOverlay(
+                key: ValueKey((_anchorCfi, _selectedText)),
+                book: widget.book,
+                chapterTitle: widget.chapterTitle,
+                selectedText: _selectedText,
+                anchorCfi: _anchorCfi,
+                anchorPoint: selection.topCenter,
+                selectionBottomY: selection.bottom,
+                viewportSize: constraints.biggest,
+                // Let pdfrx keep receiving handle-drag & tap-outside gestures cleanly.
+                dismissOnBackgroundTap: false,
+                contextText: _contextText,
+                allowCopy: widget.params.textSelectionDelegate.isCopyAllowed,
+                isCrossPageSelection: _isCrossPageSelection,
+                onNoteSaved: widget.onNoteSaved,
+                onNoteDeleted: widget.onNoteDeleted,
+                onAskAi: widget.onAskAi,
+                onNarrateFromHere: widget.onNarrateFromHere,
+                onDismiss: () {
+                  widget.params.dismissContextMenu();
+                  widget.params.textSelectionDelegate.clearTextSelection();
+                },
+              )),
     );
   }
 }

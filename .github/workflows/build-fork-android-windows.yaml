@@ -310,6 +310,11 @@ jobs:
             --output stable208.apk
           echo '588b955d8919679c960c5c435588e89ebf4f06ed29f3a87dff6de8bd6548f9bb  stable208.apk' | sha256sum --check
 
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.9-f390336/Anx-Reader-android-2.0.9-x86_64.apk \
+            --output stable209.apk
+          echo '08650bad8add58ab3fb514ab1146ccdd65f655861b94c5ae3e79a5dcaa10cdfb  stable209.apk' | sha256sum --check
+
       - name: Enable KVM group permissions
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -391,7 +396,7 @@ jobs:
       - name: Check reading panels and library upgrades on Windows
         shell: pwsh
         run: |
-          flutter test --no-pub -r expanded test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_sync_test.dart test/service/comic_webdav_test.dart test/widgets/comic_reader_test.dart test/service/reading_data_sync_test.dart test/widgets/sync_center_test.dart test/service/search_delegate_test.dart
+          flutter test --no-pub -r expanded test/widgets/epub_page_input_test.dart test/service/reader_l10n_test.dart test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_sync_test.dart test/service/comic_webdav_test.dart test/widgets/comic_reader_test.dart test/service/reading_data_sync_test.dart test/widgets/sync_center_test.dart test/service/search_delegate_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'Book file integrity'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

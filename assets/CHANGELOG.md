@@ -1,3 +1,11 @@
+## 2.0.10
+- Find visible AI answers even when tools were used. Keep the cursor and unfinished input when editing translation and narration settings.
+- Use the mouse wheel alongside EPUB keyboard shortcuts. Keep the PDF selection menu upright when rotating the page.
+- Align near-completion statistics with the shelf. Reduce repeated reading time and battery queries and complete the Traditional Chinese translations.
+- 搜索会话时可找到用过工具的回答。编辑翻译与朗读服务时保留光标和未完成的输入。
+- EPUB 翻页快捷键和鼠标滚轮可同时使用。旋转 PDF 页面后，选文菜单保持正向。
+- 「即将读完」与书架使用相同的读完标准。减少重复查询阅读时长和电量，补齐繁体中文界面文案。
+
 ## 2.0.9
 - Swipe to delete only the reading time shown for that book and period. Undo on the statistics page. Update both devices to see the corrected time after syncing.
 - Clearing temporary files keeps translations, audio and chat images. Local backups omit service connections. Confirm self-signed certificates for each supported service in Advanced settings.

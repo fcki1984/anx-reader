@@ -38,6 +38,7 @@ import 'package:anx_reader/widgets/reading_page/progress_widget.dart';
 import 'package:anx_reader/widgets/reading_page/tts_fab.dart';
 import 'package:anx_reader/widgets/reading_page/translation_button.dart';
 import 'package:anx_reader/widgets/reading_page/tts_widget.dart';
+import 'package:anx_reader/widgets/reading_page/epub_page_input.dart';
 import 'package:anx_reader/widgets/reading_page/style_widget.dart';
 import 'package:anx_reader/widgets/reading_page/toc_widget.dart';
 import 'package:anx_reader/widgets/common/axis_flex.dart';
@@ -395,13 +396,6 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   //   }
   // }
 
-  bool _isEditingText() {
-    final focus = FocusManager.instance.primaryFocus;
-    final ctx = focus?.context;
-    if (ctx == null) return false;
-    return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
-  }
-
   /// CEF steals GTK focus after clicks into the reader, so Flutter [Focus]
   /// page-turn shortcuts stop after the first key. Handle them globally while
   /// chrome is hidden, but never when a text field is focused (search, etc.).
@@ -409,7 +403,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     // Only needed on Linux CEF; other desktops keep focus on the Flutter view.
     if (!AnxPlatform.isLinux) return false;
     if (!mounted || !bottomBarOffstage) return false;
-    if (_isEditingText()) return false;
+    if (readerIsEditingText) return false;
     // When Flutter still has focus, the Focus widget handles keys.
     if (_readerFocusNode.hasFocus) return false;
     if (event is! KeyDownEvent) return false;
@@ -426,7 +420,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
       return KeyEventResult.ignored;
     }
 
-    if (event is! KeyDownEvent) {
+    if (event is! KeyDownEvent || readerIsEditingText) {
       return KeyEventResult.ignored;
     }
 
@@ -453,27 +447,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
       return KeyEventResult.handled;
     }
 
-    // Handle Ctrl+[ and Ctrl+] for page turning when keyboard shortcut is enabled
-    if (Prefs().keyboardShortcutTurnPage) {
-      final isControlPressed = HardwareKeyboard.instance.isControlPressed;
-      if (isControlPressed && logicalKey == LogicalKeyboardKey.bracketLeft) {
-        _activePane?.prevPage();
-        return KeyEventResult.handled;
-      }
-      if (isControlPressed && logicalKey == LogicalKeyboardKey.bracketRight) {
-        _activePane?.nextPage();
-        return KeyEventResult.handled;
-      }
-      final bool isSimulatedCtrlLeft = event.character == '\u001b';
-      final bool isSimulatedCtrlRight = event.character == '\u001d';
-      if (isSimulatedCtrlLeft) {
-        _activePane?.prevPage();
-        return KeyEventResult.handled;
-      }
-      if (isSimulatedCtrlRight) {
-        _activePane?.nextPage();
-        return KeyEventResult.handled;
-      }
+    if (_activePane?.pageInput.onShortcut(event) == true) {
+      return KeyEventResult.handled;
     }
 
     if (Prefs().volumeKeyTurnPage) {

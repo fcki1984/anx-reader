@@ -181,6 +181,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   Widget _buildAppearanceSettings() {
     Widget buildLanguageSelector() {
+      final options = languageOptions(context);
       final currentLocale = Prefs().locale;
       final currentLanguageCode = currentLocale?.languageCode ?? 'System';
       final currentCountryCode = currentLocale?.countryCode ?? '';
@@ -220,10 +221,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             child: DropdownButton<String>(
               isExpanded: true,
               underline: const SizedBox(),
-              value: languageOptions.any(
+              value: options.any(
                       (option) => option.values.first == currentLanguageTag)
                   ? currentLanguageTag
-                  : 'system',
+                  : 'System',
               onChanged: (String? newValue) {
                 if (newValue != null) {
                   setState(() {
@@ -231,7 +232,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   });
                 }
               },
-              items: languageOptions
+              items: options
                   .map<DropdownMenuItem<String>>((Map<String, String> option) {
                 final displayName = option.keys.first;
                 final languageCode = option.values.first;

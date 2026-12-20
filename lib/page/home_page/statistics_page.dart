@@ -139,6 +139,7 @@ class _DateBooksState extends ConsumerState<DateBooks> {
       if (mounted) {
         ref.invalidate(heatmapDataProvider);
         ref.invalidate(totalReadingTimeProvider);
+        ref.invalidate(bookDetailTimesProvider);
         ref.invalidate(readingStreakProvider);
         ref.invalidate(readingDurationTrendProvider);
         ref.invalidate(

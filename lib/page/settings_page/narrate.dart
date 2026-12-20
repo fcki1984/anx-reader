@@ -488,6 +488,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
         onConfigChanged: (newConfig) {
           // Update config for each changed field
           for (var entry in newConfig.entries) {
+            if (config[entry.key] == entry.value) continue;
             ref
                 .read(onlineTtsConfigProvider(serviceId).notifier)
                 .updateConfig(entry.key, entry.value);

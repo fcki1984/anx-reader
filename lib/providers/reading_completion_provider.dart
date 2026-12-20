@@ -1,5 +1,6 @@
-import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/providers/book_filters.dart';
+import 'package:anx_reader/providers/book_list.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'reading_completion_provider.g.dart';
@@ -8,25 +9,16 @@ part 'reading_completion_provider.g.dart';
 class ReadingCompletion extends _$ReadingCompletion {
   @override
   Future<List<Book>> build() async {
-    return _fetch();
-  }
-
-  Future<List<Book>> _fetch() async {
-    final books = await bookDao.selectNotDeleteBooks();
-    final filtered = books
-        .where(
-          (book) =>
-              book.readingPercentage >= 0.6 && book.readingPercentage < 0.93,
-        )
+    // Listen for refreshed progress, but keep the dashboard independent of
+    // search, tag and status filters applied to the shelf.
+    final shelf = ref.watch(bookListProvider.notifier);
+    await ref.watch(bookListProvider.future);
+    final filtered = shelf.library
+        .where((book) =>
+            book.readingPercentage >= .6 &&
+            shelfStatus(book) == ReadingStatusFilter.reading)
         .toList();
-    filtered.sort(
-      (a, b) => b.readingPercentage.compareTo(a.readingPercentage),
-    );
+    filtered.sort((a, b) => b.readingPercentage.compareTo(a.readingPercentage));
     return filtered.take(5).toList();
-  }
-
-  Future<void> refresh() async {
-    state = const AsyncValue.loading();
-    state = AsyncValue.data(await _fetch());
   }
 }

@@ -13,8 +13,8 @@ import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/enums/bookshelf_folder_style.dart';
 
-const List<Map<String, String>> languageOptions = [
-  {'system': 'System'},
+List<Map<String, String>> languageOptions(BuildContext context) => [
+  {L10n.of(context).settingsLanguageFollowSystem: 'System'},
   {'English': 'en'},
   {'简体中文': 'zh-CN'},
   {'繁體中文': 'zh-TW'},
@@ -44,19 +44,11 @@ class _AppearanceSettingState extends State<AppearanceSetting> {
   Widget build(BuildContext context) {
     final prefs = context.watch<Prefs>();
     final l10n = L10n.of(context);
-    final languageSubtitle = Prefs().locale == null
-        ? languageOptions[0].values.first
-        : languageOptions
-            .firstWhere(
-                (element) =>
-                    element.values.first ==
-                    Prefs().locale!.languageCode +
-                        (Prefs().locale!.countryCode != null
-                            ? "-${Prefs().locale!.countryCode}"
-                            : ""),
-                orElse: () => languageOptions[0])
-            .keys
-            .first;
+    final options = languageOptions(context);
+    final languageSubtitle = options.firstWhere(
+      (option) => option.values.first == prefs.locale?.toLanguageTag(),
+      orElse: () => options.first,
+    ).keys.first;
 
     return settingsSections(
       sections: [
@@ -302,7 +294,7 @@ void showLanguagePickerDialog(BuildContext context) {
   final title = L10n.of(context).settingsAppearanceLanguage;
   final saveToPrefs = Prefs().saveLocaleToPrefs;
 
-  final children = languageOptions.map((e) {
+  final children = languageOptions(context).map((e) {
     final key = e.keys.first;
     final value = e[key]!;
     return dialogOption(key, value, saveToPrefs);

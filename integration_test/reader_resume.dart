@@ -3,6 +3,12 @@ import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/page/book_player/epub_player.dart';
+import 'package:anx_reader/providers/reading_completion_provider.dart';
+import 'package:anx_reader/widgets/reading_page/side_by_side.dart';
+import 'package:anx_reader/widgets/reading_page/style_widget.dart'
+    show PageTurn;
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/page/home_page/notes_page.dart';
 import 'package:anx_reader/page/search/library_results.dart';
@@ -30,12 +36,13 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart' as provider;
 
-Future<Book> _epub() async {
+Future<Book> _epub({bool longChapter = false}) async {
   final book = Book.mock().copyWith(
       id: -1,
-      title: 'Footnote and resume',
-      readingPercentage: 0,
-      filePath: 'file/ci-citation.epub');
+      title: longChapter ? 'Paging fixture' : 'Footnote and resume',
+      lastReadPosition: '',
+      readingPercentage: longChapter ? .979 : 0,
+      filePath: longChapter ? 'file/ci-paging.epub' : 'file/ci-citation.epub');
   final zip = Archive();
   for (final entry in {
     'mimetype': 'application/epub+zip',
@@ -43,8 +50,11 @@ Future<Book> _epub() async {
         '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
     'book.opf':
         '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
-    'a.xhtml':
-        '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>The letter was sealed. <a role="doc-noteref" href="b.xhtml#note">[1]</a></p></body></html>',
+    'a.xhtml': longChapter
+        ? '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            '${List.generate(120, (i) => "<p>The letter was sealed. These paragraphs span many pages. Paragraph $i.</p>").join()}'
+            '</body></html>'
+        : '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>The letter was sealed. <a role="doc-noteref" href="b.xhtml#note">[1]</a></p></body></html>',
     'b.xhtml':
         '<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="note">The letter was opened at midnight.</p></body></html>',
   }.entries) {
@@ -304,6 +314,73 @@ void registerReaderResumeTest(Book Function() pdfBook) {
       await t.pumpWidget(const SizedBox.shrink());
     });
 
+    testWidgets('EPUB page input and completion after parallel reading',
+        (t) async {
+      final oldStyle = Prefs().pageTurnStyle;
+      final oldShortcut = Prefs().keyboardShortcutTurnPage;
+      addTearDown(() {
+        Prefs().pageTurnStyle = oldStyle;
+        Prefs().keyboardShortcutTurnPage = oldShortcut;
+      });
+      Prefs().pageTurnStyle = PageTurn.noAnimation;
+      Prefs().keyboardShortcutTurnPage = true;
+      final primary = await _epub(longChapter: true);
+      final shelf = await _mount(t);
+      final listening =
+          shelf.ref.listenManual(readingCompletionProvider, (_, __) {});
+      Future<bool> listed() async =>
+          (await shelf.ref.read(readingCompletionProvider.future))
+              .any((b) => b.id == primary.id);
+      expect(await listed(), isTrue);
+      await shelf.open(primary);
+      final reader = epubPlayerKey.currentState!;
+      Future<void> page(int n) => shelf.wait(
+          'page $n of the first chapter',
+          () =>
+              reader.chapterCurrentPage == n &&
+              reader.chapterTotalPages >= 4 &&
+              reader.cfi.startsWith('epubcfi(/6/2'));
+      await page(1);
+      reader.nextPage();
+      await page(2);
+      reader.pageInput
+          .onSignal(const PointerScrollEvent(scrollDelta: Offset(0, 120)));
+      await page(3);
+      Future<void> shortcut(LogicalKeyboardKey key) async {
+        readingPageKey.currentState!.requestReaderFocus();
+        await t.pump();
+        await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await t.sendKeyEvent(key);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      }
+
+      await shortcut(LogicalKeyboardKey.bracketLeft);
+      await page(2);
+      await shortcut(LogicalKeyboardKey.bracketRight);
+      await page(3);
+      final other = await bookDao.selectBookById(epub.id);
+      final saved = other.lastReadPosition;
+      readingPageKey.currentState!
+          .openNoteReference(other, 'epubcfi(/6/2!/2/2,/1:0,/1:22)');
+      await shelf.wait(
+          'second pane',
+          () => t
+              .stateList<EpubPlayerState>(find.byType(EpubPlayer))
+              .any((p) => p.widget.reference && p.ready && p.cfi.isNotEmpty));
+      t.widget<ReferenceToolbar>(find.byType(ReferenceToolbar)).onClose();
+      await shelf.wait('close reference',
+          () => find.byType(ReferenceToolbar).evaluate().isEmpty);
+      await shelf.close();
+      expect((await bookDao.selectBookById(primary.id)).readingPercentage,
+          lessThan(.6));
+      expect((await bookDao.selectBookById(epub.id)).lastReadPosition, saved);
+      expect(await listed(), isFalse);
+      listening.close();
+      await t.pumpWidget(const SizedBox.shrink());
+      debugPrint(
+          'Android reader: PASS EPUB pages 2 3 2 3, parallel return and completion');
+    });
+
     testWidgets('system Back closes just the footnote', (t) async {
       final probe = _BackProbe();
       t.binding.addObserver(probe);
@@ -340,6 +417,11 @@ void registerReaderResumeTest(Book Function() pdfBook) {
       await wait('Flutter registered the open footnote',
           () => route.popDisposition == RoutePopDisposition.doNotPop);
       expect(await reader.isFootNoteOpen(), isTrue);
+      reader.pageInput
+          .onSignal(const PointerScrollEvent(scrollDelta: Offset(0, 120)));
+      await t.pump(const Duration(milliseconds: 400));
+      expect(await reader.isFootNoteOpen(), isTrue);
+      expect(reader.cfi, original);
       debugPrint('ANX_FOOTNOTE_BACK');
       await wait('Back dismisses only footnote', () async {
         if (!reader.mounted) fail('Back closed the reader');

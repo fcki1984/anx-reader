@@ -1,5 +1,6 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/reading_completion_provider.dart';
 import 'package:anx_reader/widgets/common/async_skeleton_wrapper.dart';
 import 'package:anx_reader/widgets/statistic/dashboard_tiles/dashboard_tile_base.dart';
@@ -77,9 +78,7 @@ class _CompletionContent extends StatelessWidget {
                           itemCount: books.length,
                           itemBuilder: (context, index) {
                             final book = books[index];
-                            final percent = (book.readingPercentage * 100)
-                                .clamp(0, 100)
-                                .toStringAsFixed(0);
+                            final percent = shelfPercent(book);
                             return Row(
                               children: [
                                 Expanded(
@@ -139,7 +138,7 @@ class _CompletionRing extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                '${(normalized * 100).toStringAsFixed(0)}%',
+                '${(normalized * 100 + 1e-9).floor()}%',
                 style: theme.textTheme.headlineSmall,
               ),
               Text(

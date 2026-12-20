@@ -2483,6 +2483,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                     buildContextMenu: (ctx, params) => Positioned.fill(
                       key: const Key('anxPdfContextMenuFill'),
                       child: PdfSelectionMenuHost(
+                        quarterTurns: _pdfConfig.rotationQuarterTurns,
                         params: params,
                         controller: _pdfController,
                         book: _book,

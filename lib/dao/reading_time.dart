@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:anx_reader/dao/base_dao.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/enums/chart_mode.dart';
@@ -7,6 +9,9 @@ import 'package:anx_reader/models/reading_time.dart';
 
 class ReadingTimeDao extends BaseDao {
   ReadingTimeDao();
+
+  final _recorded = StreamController<int>.broadcast();
+  Stream<int> recordedFor(int bookId) => _recorded.stream.where((id) => id == bookId);
 
   static const String table = 'tb_reading_time';
 
@@ -46,6 +51,7 @@ class ReadingTimeDao extends BaseDao {
         );
       }
     });
+    _recorded.add(readingTime.bookId);
   }
 
   Future<void> insertReadingSession({

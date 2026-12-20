@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 
 import 'package:anx_reader/page/settings_page/subpage/ai_chat_page.dart';
@@ -191,6 +192,47 @@ void main() {
     expect(_catalog.resolve(_entry('old', bookTitle: 'Another', bookId: 2)),
         isNull);
   });
+
+  for (final book in [null, 1]) {
+    testWidgets('searches only visible turns in scope $book', (t) async {
+      final encoded =
+          Uri.encodeComponent(base64.encode(utf8.encode('Torch River')));
+      final raw =
+          "<think>hiddenidea</think><tool-step name='lookupnovel' args='secretarg' result='rawresult' status='done'/><reply text_b64='$encoded'/>";
+      final plain = _entry('plain example',
+          key: 'md5:abc', bookId: 1, answer: 'Torch River');
+      final rich = _entry('encoded example', key: 'md5:abc', bookId: 1)
+          .copyWith(messages: [
+        ChatMessage.humanText('Question'),
+        ChatMessage.human(ChatMessageContent.image(data: 'imagepayload')),
+        ChatMessage.system('privatepolicy'),
+        ChatMessage.ai(raw),
+      ]);
+      await _show(t, items: [plain, rich], bookId: book);
+      for (final keyword in [
+        'Torch River',
+        'Question',
+        'lookupnovel',
+        'hiddenidea',
+        'secretarg',
+        'rawresult',
+        'privatepolicy',
+        'imagepayload',
+        encoded
+      ]) {
+        await t.enterText(find.byType(TextField), keyword);
+        await t.pumpAndSettle();
+        for (final entry in [plain, rich]) {
+          expect(
+              find.text(entry.id),
+              ['Torch River', 'Question'].contains(keyword)
+                  ? findsOneWidget
+                  : findsNothing,
+              reason: keyword);
+        }
+      }
+    });
+  }
 
   testWidgets('settings opens any book transcript and starts a clean free chat',
       (tester) async {

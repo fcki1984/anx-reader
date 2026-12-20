@@ -59,10 +59,10 @@ import 'package:anx_reader/utils/webView/webview_console_message.dart';
 import 'package:anx_reader/widgets/context_menu/context_menu.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/diagram.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/types_and_icons.dart';
+import 'package:anx_reader/widgets/reading_page/epub_page_input.dart';
 import 'package:anx_reader/widgets/reading_page/style_widget.dart';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -229,10 +229,18 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   bool _checkingPassage = false;
   RegisteredBookHandle? _registeredBookHandle;
 
-  // Scroll wheel debounce
-  Timer? _scrollDebounceTimer;
-  double _accumulatedScrollDelta = 0;
-  static const double _scrollThreshold = 50.0;
+  late final pageInput = EpubPageInput(
+    blocked: () =>
+        !mounted ||
+        !_pageReady ||
+        !_isTopOfNavigationStack ||
+        _footnoteOpen ||
+        focusedReading ||
+        hasSelection ||
+        readingPageKey.currentState?.bottomBarOffstage == false,
+    next: nextPage,
+    previous: prevPage,
+  );
 
   // to know anytime if we are on top of navigation stack
   bool get _isTopOfNavigationStack =>
@@ -1382,32 +1390,6 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     if (mounted && hasSelection) setState(() => _selection = null);
   }
 
-  Future<void> _handlePointerEvents(PointerEvent event) async {
-    if (focusedReading) return;
-    if (await isFootNoteOpen() || Prefs().pageTurnStyle == PageTurn.scroll) {
-      return;
-    }
-    // Disable scroll wheel page turning when keyboard shortcuts are enabled
-    if (Prefs().keyboardShortcutTurnPage) {
-      return;
-    }
-    if (event is PointerScrollEvent) {
-      _accumulatedScrollDelta += event.scrollDelta.dy;
-
-      _scrollDebounceTimer?.cancel();
-      _scrollDebounceTimer = Timer(const Duration(milliseconds: 80), () {
-        if (_accumulatedScrollDelta.abs() >= _scrollThreshold) {
-          if (_accumulatedScrollDelta > 0) {
-            nextPage();
-          } else {
-            prevPage();
-          }
-        }
-        _accumulatedScrollDelta = 0;
-      });
-    }
-  }
-
   @override
   void initState() {
     book = widget.book;
@@ -1470,7 +1452,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     _translation.close();
     Server().unregisterBookHandle(_registeredBookHandle?.handle);
     _registeredBookHandle = null;
-    _scrollDebounceTimer?.cancel();
+    pageInput.dispose();
     styleTimer?.cancel();
     saveReadingProgress();
     _selection = null;
@@ -1580,6 +1562,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     final readingInfoColor = Color(int.parse('0x$textColor')).withAlpha(150);
     final iconColor = Color(int.parse('0x$textColor'));
 
+    late final batteryLevel = Battery().batteryLevel;
+
     Widget getWidget(ReadingInfoEnum readingInfoEnum, TextStyle textStyle) {
       final batteryTextStyle = TextStyle(
         color: iconColor,
@@ -1602,8 +1586,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
 
       final timeWidget = MinuteClock(textStyle: textStyle);
 
-      final batteryWidget = FutureBuilder(
-          future: Battery().batteryLevel,
+      late final batteryWidget = FutureBuilder(
+          future: batteryLevel,
           builder: (context, snapshot) {
             if (snapshot.hasData) {
               return Stack(
@@ -1768,9 +1752,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
           }
         },
         child: Listener(
-          onPointerSignal: (event) {
-            _handlePointerEvents(event);
-          },
+          onPointerSignal: pageInput.onSignal,
           child: Scaffold(
             resizeToAvoidBottomInset: false,
             body: Stack(

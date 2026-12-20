@@ -388,8 +388,14 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
           (books?.resolve(entry)?.title ?? '').toLowerCase().contains(query) ||
           _chapters(entry)
               .any((chapter) => chapter.toLowerCase().contains(query)) ||
-          entry.messages.any((message) =>
-              chatMessageDisplayContent(message).toLowerCase().contains(query));
+          entry.messages.any((message) {
+            final visible = switch (message) {
+              HumanChatMessage() => chatMessageDisplayContent(message),
+              AIChatMessage() => chatAnswerForContext(message.content),
+              _ => '',
+            };
+            return visible.toLowerCase().contains(query);
+          });
     }).toList();
 
     if (filtered.isEmpty) {

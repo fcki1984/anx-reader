@@ -278,6 +278,7 @@ Future<bool?> _editService(BuildContext context, TranslateService service,
                         _translationModelTile()
                       else if (fields.isNotEmpty)
                         ServiceConfigForm(
+                            key: ValueKey(service),
                             configItems: fields,
                             initialConfig: initial,
                             onConfigChanged: (v) => draft = v),

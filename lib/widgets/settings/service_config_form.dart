@@ -35,18 +35,42 @@ class _ServiceConfigFormState extends State<ServiceConfigForm> {
   @override
   void didUpdateWidget(ServiceConfigForm oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialConfig != widget.initialConfig) {
-      setState(() {
-        _currentConfig = Map.from(widget.initialConfig);
-      });
+    for (final item in widget.configItems) {
+      final key = item.key;
+      final value = widget.initialConfig[key];
+      // Ignore a parent echo (including an empty number mapped to zero).
+      // A genuine external replacement should still reach the field.
+      if (value == oldWidget.initialConfig[key] || value == _currentConfig[key]) {
+        continue;
+      }
+      _currentConfig[key] = value;
+      _controllers[key]?.text = (value ?? item.defaultValue ?? '').toString();
     }
+  }
+
+  final _controllers = <String, TextEditingController>{};
+
+  TextEditingController _controller(ConfigItem item) =>
+      _controllers.putIfAbsent(
+          item.key,
+          () => TextEditingController(
+                text: (_currentConfig[item.key] ?? item.defaultValue ?? '')
+                    .toString(),
+              ));
+
+  @override
+  void dispose() {
+    for (final controller in _controllers.values) {
+      controller.dispose();
+    }
+    super.dispose();
   }
 
   void _updateConfig(String key, dynamic value) {
     setState(() {
       _currentConfig[key] = value;
     });
-    widget.onConfigChanged(_currentConfig);
+    widget.onConfigChanged(Map.of(_currentConfig));
   }
 
   void _togglePasswordVisibility(String key) {
@@ -61,6 +85,7 @@ class _ServiceConfigFormState extends State<ServiceConfigForm> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: widget.configItems.map((item) {
         return Padding(
+          key: ValueKey(item.key),
           padding: const EdgeInsets.only(bottom: 12.0),
           child: _buildConfigItem(item),
         );
@@ -77,12 +102,7 @@ class _ServiceConfigFormState extends State<ServiceConfigForm> {
             helperText: item.description,
             border: const OutlineInputBorder(),
           ),
-          controller: TextEditingController(
-            text: _currentConfig[item.key]?.toString() ??
-                item.defaultValue?.toString() ??
-                '',
-          )..selection = TextSelection.collapsed(
-              offset: _currentConfig[item.key]?.toString().length ?? 0),
+          controller: _controller(item),
           onChanged: (value) => _updateConfig(item.key, value),
         );
 
@@ -101,12 +121,7 @@ class _ServiceConfigFormState extends State<ServiceConfigForm> {
               onPressed: () => _togglePasswordVisibility(item.key),
             ),
           ),
-          controller: TextEditingController(
-            text: _currentConfig[item.key]?.toString() ??
-                item.defaultValue?.toString() ??
-                '',
-          )..selection = TextSelection.collapsed(
-              offset: _currentConfig[item.key]?.toString().length ?? 0),
+          controller: _controller(item),
           onChanged: (value) => _updateConfig(item.key, value),
         );
 
@@ -118,12 +133,7 @@ class _ServiceConfigFormState extends State<ServiceConfigForm> {
             border: const OutlineInputBorder(),
           ),
           keyboardType: TextInputType.number,
-          controller: TextEditingController(
-            text: _currentConfig[item.key]?.toString() ??
-                item.defaultValue?.toString() ??
-                '',
-          )..selection = TextSelection.collapsed(
-              offset: _currentConfig[item.key]?.toString().length ?? 0),
+          controller: _controller(item),
           onChanged: (value) =>
               _updateConfig(item.key, int.tryParse(value) ?? 0),
         );

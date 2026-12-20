@@ -5,6 +5,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/book_sync_status.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/providers/sync.dart';
@@ -128,7 +129,7 @@ class _BookItemState extends ConsumerState<BookItem> {
       _ => BookSyncStatusEnum.checking,
     };
     final isDownloading = status == BookSyncStatusEnum.downloading;
-    final percent = '${(book.readingPercentage.clamp(0, 1) * 100).round()}%';
+    final percent = '${shelfPercent(book)}%';
     final format =
         p.extension(book.filePath).replaceFirst('.', '').toUpperCase();
     final author =

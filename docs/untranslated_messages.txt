@@ -1,5 +1,6 @@
 {
   "ar": [
+    "settingsLanguageFollowSystem",
     "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
@@ -1165,6 +1166,7 @@
   ],
 
   "de": [
+    "settingsLanguageFollowSystem",
     "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
@@ -2330,6 +2332,7 @@
   ],
 
   "es": [
+    "settingsLanguageFollowSystem",
     "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
@@ -3495,6 +3498,7 @@
   ],
 
   "fr": [
+    "settingsLanguageFollowSystem",
     "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
@@ -4660,6 +4664,7 @@
   ],
 
   "it": [
+    "settingsLanguageFollowSystem",
     "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
@@ -5825,6 +5830,7 @@
   ],
 
   "ja": [
+    "settingsLanguageFollowSystem",
     "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
@@ -6990,6 +6996,7 @@
   ],
 
   "ko": [
+    "settingsLanguageFollowSystem",
     "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
@@ -8155,6 +8162,7 @@
   ],
 
   "pt": [
+    "settingsLanguageFollowSystem",
     "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
@@ -9320,6 +9328,7 @@
   ],
 
   "ro": [
+    "settingsLanguageFollowSystem",
     "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
@@ -10485,6 +10494,7 @@
   ],
 
   "ru": [
+    "settingsLanguageFollowSystem",
     "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",
@@ -11650,6 +11660,7 @@
   ],
 
   "tr": [
+    "settingsLanguageFollowSystem",
     "ttsMediaUnavailable",
     "aiManageChats",
     "aiReplyInterrupted",

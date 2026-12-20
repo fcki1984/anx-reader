@@ -3,13 +3,12 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:anx_reader/dao/book.dart';
-import 'package:anx_reader/dao/reading_time.dart';
+import 'package:anx_reader/providers/total_reading_time.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/models/reading_time.dart';
 import 'package:anx_reader/models/tag.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/book_list.dart';
@@ -65,6 +64,18 @@ class _BookDetailState extends ConsumerState<BookDetail> {
   }
 
   @override
+  void didUpdateWidget(BookDetail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.book.id != oldWidget.book.id) {
+      _book = widget.book;
+      rating = _book.rating;
+      isEditing = false;
+      _newTagController.clear();
+      _pendingTagColor = null;
+    }
+  }
+
+  @override
   void dispose() {
     _newTagController.dispose();
     super.dispose();
@@ -72,6 +83,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
 
   @override
   Widget build(BuildContext context) {
+    final times = ref.watch(bookDetailTimesProvider(widget.book.id));
     Widget buildBackground() {
       var bg = ShaderMask(
         shaderCallback: (rect) {
@@ -152,7 +164,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                             Positioned.fill(
                               child: Center(
                                 child: Text(
-                                  "${(widget.book.readingPercentage * 100).toStringAsFixed(0)}%",
+                                  "${shelfPercent(widget.book)}%",
                                   style: const TextStyle(
                                     fontSize: 15,
                                     fontWeight: FontWeight.bold,
@@ -433,11 +445,9 @@ class _BookDetailState extends ConsumerState<BookDetail> {
           fontSize: 15,
           color: Colors.grey,
         );
-        return FutureBuilder<int>(
-          future: readingTimeDao.selectTotalReadingTimeByBookId(widget.book.id),
-          builder: (BuildContext context, AsyncSnapshot<int> snapshot) {
-            if (snapshot.hasData) {
-              int totalReadingTime = snapshot.data!;
+        return times.when(
+          data: (rows) {
+              final totalReadingTime = rows.fold<int>(0, (total, row) => total + row.readingTime);
               int hours = totalReadingTime ~/ 3600;
               int minutes = totalReadingTime % 3600 ~/ 60;
               return Padding(
@@ -459,13 +469,12 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                   ],
                 ),
               );
-            } else {
-              return const Padding(
+          },
+          error: (_, __) => const Icon(Icons.error_outline),
+          loading: () => const Padding(
                 padding: EdgeInsets.only(left: 20, right: 20),
                 child: CircularProgressIndicator(),
-              );
-            }
-          },
+              ),
         );
       }
 
@@ -716,12 +725,8 @@ class _BookDetailState extends ConsumerState<BookDetail> {
 
     Widget buildMoreDetail() {
       Widget buildReadingDetail() {
-        return FutureBuilder<List<ReadingTime>>(
-          future: readingTimeDao.selectReadingTimeByBookId(widget.book.id),
-          builder: (BuildContext context,
-              AsyncSnapshot<List<ReadingTime>> snapshot) {
-            if (snapshot.hasData) {
-              List<ReadingTime> readingTimes = snapshot.data!;
+        return times.when(
+          data: (readingTimes) {
               return Column(
                 children: List.generate(readingTimes.length, (index) {
                   int totalReadingTime = readingTimes[index].readingTime;
@@ -746,10 +751,9 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                   );
                 }),
               );
-            } else {
-              return const CircularProgressIndicator();
-            }
           },
+          error: (_, __) => const Icon(Icons.error_outline),
+          loading: () => const CircularProgressIndicator(),
         );
       }
 
@@ -793,10 +797,9 @@ class _BookDetailState extends ConsumerState<BookDetail> {
       // backgroundColor: Colors.transparent,
       body: NotificationListener<ScrollNotification>(
         onNotification: (ScrollNotification notification) {
-          if (notification is ScrollUpdateNotification) {
-            setState(() {
-              _isCollapsed = notification.metrics.pixels > 0;
-            });
+          if (notification is ScrollUpdateNotification && notification.depth == 0) {
+            final collapsed = notification.metrics.pixels > 0;
+            if (collapsed != _isCollapsed) setState(() => _isCollapsed = collapsed);
           }
           return false;
         },

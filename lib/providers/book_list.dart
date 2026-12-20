@@ -21,6 +21,15 @@ part 'book_list.g.dart';
 // A null preference selects comics in a comics-only library on first launch.
 final comicsShelfProvider = StateProvider<bool?>((ref) => null);
 
+const _finishedPercent = 98;
+
+/// A rounded percentage must not move an unfinished book over its finish line.
+int shelfPercent(Book book) {
+  final rounded = (book.readingPercentage.clamp(0, 1) * 100).round();
+  if (shelfStatus(book) == ReadingStatusFilter.finished) return rounded;
+  return rounded.clamp(0, book.isComic ? 99 : _finishedPercent - 1);
+}
+
 ReadingStatusFilter shelfStatus(Book book) {
   if (book.isComic) {
     final progress = ComicProgress.parse(book.lastReadPosition);
@@ -29,7 +38,9 @@ ReadingStatusFilter shelfStatus(Book book) {
         ? ReadingStatusFilter.finished
         : ReadingStatusFilter.reading;
   }
-  if (book.readingPercentage >= .98) return ReadingStatusFilter.finished;
+  if (book.readingPercentage >= _finishedPercent / 100) {
+    return ReadingStatusFilter.finished;
+  }
   if (book.readingPercentage <= .02) return ReadingStatusFilter.notStarted;
   return ReadingStatusFilter.reading;
 }

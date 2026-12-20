@@ -415,7 +415,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
           ? groups.expand((group) => group).fold<Book?>(null, (latest, book) {
               if (book.isComic
                   ? shelfStatus(book) != ReadingStatusFilter.reading
-                  : book.readingPercentage >= .98 ||
+                  : shelfStatus(book) == ReadingStatusFilter.finished ||
                       (book.lastReadPosition.isEmpty &&
                           book.readingPercentage <= 0)) {
                 return latest;
