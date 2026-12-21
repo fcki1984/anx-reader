@@ -154,7 +154,9 @@ Future<void> main() async {
         .setCompletionHandler(() => mark('FAIL late completion during close'));
     mark('close');
   } catch (error) {
-    mark('FAIL ${error.runtimeType}');
+    // Only print the fixture's own invariant. OS failures can include paths.
+    final reason = error is StateError ? error.message : error.runtimeType;
+    mark('FAIL $reason');
     exitCode = 1;
   }
 }

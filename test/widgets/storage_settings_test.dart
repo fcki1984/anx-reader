@@ -119,7 +119,15 @@ void main() {
     await t.tap(find.byType(BackButton));
     await t.pumpAndSettle();
     final largest = find.text('atlas.epub');
-    await t.ensureVisible(largest);
+    // The Windows storage location section can put the lazily built file
+    // list beyond the viewport and its cache on short windows.
+    final sections = find
+        .descendant(
+          of: find.byType(StorageSettings),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await t.scrollUntilVisible(largest, 110, scrollable: sections);
     await t.pumpAndSettle();
     expect(t.getTopLeft(largest).dy,
         lessThan(t.getTopLeft(find.text('small.epub')).dy));

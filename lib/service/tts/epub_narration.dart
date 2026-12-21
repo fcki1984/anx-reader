@@ -19,6 +19,7 @@ class EpubNarration {
   AppLifecycleListener? _listener;
   bool _hidden = false;
   bool _loading = false;
+  bool _pendingFollow = false;
 
   String? get currentCfi => _window.isEmpty ? null : _window[_position].cfi;
 
@@ -39,8 +40,6 @@ class EpubNarration {
       if (generation != _generation) return '';
       // At a boundary the previous window and its hidden cursor remain valid.
       if (text.isEmpty) return '';
-      _listener?.dispose();
-      _listener = null;
       _window = const [];
       _position = 0;
       passages = await collect(windowSize);
@@ -50,20 +49,32 @@ class EpubNarration {
           passages.any((part) => part.cfi == null)) {
         return text;
       }
+      _window = passages;
+      _hidden =
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+      _listener ??= AppLifecycleListener(onStateChange: (state) {
+        _hidden = state != AppLifecycleState.resumed;
+        if (!_hidden) _follow();
+      });
+      return text;
     } finally {
-      if (generation == _generation) _loading = false;
+      if (generation == _generation) {
+        _loading = false;
+        if (_pendingFollow) {
+          _pendingFollow = false;
+          _follow();
+        }
+      }
     }
-    _window = passages;
-    _hidden =
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
-    _listener = AppLifecycleListener(onStateChange: (state) {
-      _hidden = state != AppLifecycleState.resumed;
-      if (!_hidden) _follow();
-    });
-    return text;
   }
 
   void _follow() {
+    // Highlighting a CFI also moves Foliate's iterator. A resume between
+    // advancing it and reading the new window must not seek back one sentence.
+    if (_loading) {
+      _pendingFollow = true;
+      return;
+    }
     final cfi = currentCfi;
     if (cfi == null || _hidden) return;
     // Rendering is best effort. A slow highlight must never become part of
@@ -94,6 +105,7 @@ class EpubNarration {
     _listener?.dispose();
     _listener = null;
     _loading = false;
+    _pendingFollow = false;
     _window = const [];
     _position = 0;
   }
