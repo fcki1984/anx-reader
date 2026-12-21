@@ -7,6 +7,7 @@ import 'package:anx_reader/models/sync_state_model.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/settings_source_view.dart';
+import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 import 'package:anx_reader/utils/reader_palette.dart';
 import 'package:anx_reader/widgets/bookshelf/settings_source_tile.dart';
 import 'package:flutter/material.dart';
@@ -201,6 +202,130 @@ void main() {
 
   Finder device(String id) => find.byKey(ValueKey('source-$id'));
   Finder follow(String group) => find.byKey(ValueKey('follow-$group'));
+
+  testWidgets('new groups follow independently with old sync disabled',
+      (tester) async {
+    prefs.syncGeneralSettings = false;
+    prefs.syncAppearanceSettings = false;
+    final access = PreferenceAccess.current();
+    await access.setEnabled(PreferenceGroup.narration, true);
+    await access.setEnabled(PreferenceGroup.search, true);
+    const groups = {PreferenceGroup.narration, PreferenceGroup.search};
+    sync.view = SettingsSourceView(
+      localId: 'tablet',
+      sourceId: 'phone',
+      devices: const [
+        SourceDevice(
+            id: 'tablet',
+            name: 'Tablet',
+            uploadedAt: null,
+            supported: true,
+            values: {},
+            preferenceCounts: {PreferenceGroup.search: 1}),
+        SourceDevice(
+            id: 'phone',
+            name: 'Phone',
+            uploadedAt: null,
+            supported: true,
+            values: {},
+            preferenceCounts: {
+              PreferenceGroup.narration: 2
+            },
+            comparison: {
+              PreferenceGroup.narration: {
+                'onlineTtsConfig_openai': {
+                  'value': 'https://audio.example:8443'
+                }
+              }
+            }),
+      ],
+      allowed: const {},
+      paused: const {},
+      preferenceGroups: groups,
+      followed: groups,
+      revision: 'etag',
+    );
+    final t = await show(tester, narrow: true);
+    await tap(tester, find.text(t.syncSourceTitle));
+    expect(find.text(t.syncSourceFollowCount(2)), findsOneWidget);
+    expect(find.text(t.syncSourceMissing), findsOneWidget);
+    expect(find.textContaining('${t.syncPreferenceItems} · 2'), findsOneWidget);
+    await tap(tester, find.byKey(const ValueKey('preview-narration-phone')));
+    expect(find.textContaining('https://audio.example:8443'), findsOneWidget);
+    await tap(tester, find.byKey(const ValueKey('follow-preference-search')));
+    expect(find.text(t.syncSourceFollowCount(1)), findsOneWidget);
+    await tap(tester, find.text(t.syncSourceSave));
+    expect(sync.saves.single.preview.selectedFollowing,
+        {PreferenceGroup.narration});
+    expect(sync.saves.single.paused, isEmpty);
+  });
+
+  testWidgets(
+      'layout comparison shows effective page turns and missing font fallback',
+      (tester) async {
+    prefs.syncGeneralSettings = false;
+    prefs.syncAppearanceSettings = false;
+    await PreferenceAccess.current().setEnabled(PreferenceGroup.reading, true);
+    const groups = {PreferenceGroup.reading};
+    sync.view = SettingsSourceView(
+      localId: 'tablet',
+      sourceId: 'phone',
+      allowed: const {},
+      paused: const {},
+      preferenceGroups: groups,
+      followed: groups,
+      revision: 'etag',
+      devices: const [
+        SourceDevice(
+            id: 'tablet',
+            name: 'Tablet',
+            uploadedAt: null,
+            supported: true,
+            values: {},
+            comparison: {
+              PreferenceGroup.reading: {
+                'pageTurnStyle': {'value': 'slide'}
+              }
+            }),
+        SourceDevice(
+            id: 'phone',
+            name: 'Phone',
+            uploadedAt: null,
+            supported: true,
+            values: {},
+            preferenceCounts: {
+              PreferenceGroup.reading: 3
+            },
+            comparison: {
+              PreferenceGroup.reading: {
+                'pageTurnStyle': {'value': 'scroll'},
+                'readTheme': {
+                  'value':
+                      '{"paper":"pine","textColor":"FF244238","backgroundColor":"FFF6F9F6"}'
+                }
+              }
+            },
+            unavailable: {
+              PreferenceGroup.reading: {'font'}
+            }),
+      ],
+    );
+    final t = await show(tester, narrow: true);
+    await tap(tester, find.text(t.syncSourceTitle));
+    expect(find.textContaining(t.syncPreferenceMissing), findsOneWidget);
+    await tap(tester, find.byKey(const ValueKey('preview-reading-phone')));
+    expect(find.textContaining('${t.slide} → ${t.scroll}'), findsOneWidget);
+    expect(find.textContaining('→ ${t.syncSourceKeep}'), findsOneWidget);
+    expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('preview-paper-ink')))
+            .style
+            ?.color,
+        const Color(0xFF244238));
+    await tap(tester, find.byKey(const ValueKey('follow-preference-reading')));
+    expect(find.textContaining(t.syncPreferenceMissing), findsNothing);
+    expect(sync.saves, isEmpty);
+  });
 
   testWidgets('only configured v2 accounts with permission load a preview',
       (tester) async {

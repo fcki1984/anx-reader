@@ -9,6 +9,7 @@ import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:path/path.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:uuid/uuid.dart';
 
 // Current app database version
 const int currentDbVersion = 7;
@@ -99,7 +100,7 @@ class DBHelper {
   static bool needsCoverRepair = false;
   static final DBHelper _instance = DBHelper._internal();
   static Database? _database;
-  static bool updatedDB = false;
+  static int? upgradedFrom;
 
   factory DBHelper() {
     return _instance;
@@ -366,6 +367,42 @@ class DBHelper {
     return dbTime;
   }
 
+  // v1/v2 already stored the extension. Keep usable paths intact. Timestamp
+  // names with colons are invalid on Windows and cannot be synced. Copy only
+  // referenced files, leaving originals usable if the upgrade rolls back.
+  static Future<void> _migrateLegacyPaths(Database db) async {
+    final rows =
+        await db.query('tb_books', columns: ['id', 'file_path', 'cover_path']);
+    for (final row in rows) {
+      for (final folder in ['file', 'cover']) {
+        final key = '${folder}_path';
+        final old = (row[key] as String?)?.replaceAll('\\', '/');
+        if (old == null ||
+            !old.contains(':') ||
+            old != '$folder/${posix.basename(old)}') {
+          continue;
+        }
+        final source = File(getBasePath(old));
+        if (await FileSystemEntity.type(source.path, followLinks: false) !=
+            FileSystemEntityType.file) {
+          continue;
+        }
+        final suffix = folder == 'file' ? 'epub' : 'png';
+        final path = '$folder/${const Uuid().v4()}.$suffix';
+        final copy = File(getBasePath(path));
+        await copy.create(exclusive: true);
+        try {
+          await source.copy(copy.path);
+          await db.update('tb_books', {key: path},
+              where: 'id = ?', whereArgs: [row['id']]);
+        } catch (_) {
+          await copy.delete();
+          rethrow;
+        }
+      }
+    }
+  }
+
   Future<void> onUpgradeDatabase(
       Database db, int oldVersion, int newVersion) async {
     AnxLog.info('Database: upgrade database from $oldVersion to $newVersion');
@@ -392,53 +429,7 @@ class DBHelper {
         continue case2;
       case2:
       case 2:
-        // replave ' ' with '_' in db and cut file name to 25
-        await db.execute(
-            "UPDATE tb_books SET file_path = REPLACE(file_path, ' ', '_')");
-        await db.execute(
-            "UPDATE tb_books SET cover_path = REPLACE(cover_path, ' ', '_')");
-        await db.execute(
-            "UPDATE tb_books SET file_path = SUBSTR(file_path, 0, 25)");
-        await db.execute(
-            "UPDATE tb_books SET cover_path = SUBSTR(cover_path, 0, 25)");
-        await db
-            .execute("UPDATE tb_books SET file_path = file_path || '.epub'");
-        await db
-            .execute("UPDATE tb_books SET cover_path = cover_path || '.png'");
-
-        if (oldVersion != 0) {
-          final basePath = getBasePath('');
-          final fileDir = Directory('$basePath/file');
-          final coverDir = Directory('$basePath/cover');
-          if (fileDir.existsSync()) {
-            fileDir.listSync().forEach((element) {
-              if (element is File) {
-                final path = element.path;
-                String pathAfterReplace = path.replaceAll(' ', '_');
-                int endIndex = (pathAfterReplace.length < 72)
-                    ? pathAfterReplace.length
-                    : 72;
-                final newPath =
-                    '${pathAfterReplace.substring(0, endIndex)}.epub';
-                element.rename(newPath);
-              }
-            });
-          }
-          if (coverDir.existsSync()) {
-            coverDir.listSync().forEach((element) {
-              if (element is File) {
-                final path = element.path;
-                String pathAfterReplace = path.replaceAll(' ', '_');
-                int endIndex = (pathAfterReplace.length < 72)
-                    ? pathAfterReplace.length
-                    : 72;
-                final newPath =
-                    '${pathAfterReplace.substring(0, endIndex)}.png';
-                element.rename(newPath);
-              }
-            });
-          }
-        }
+        if (oldVersion != 0) await _migrateLegacyPaths(db);
         continue case3;
       case3:
       case 3:
@@ -488,7 +479,7 @@ class DBHelper {
     }
 
     if (oldVersion != 0 && Prefs().webdavStatus) {
-      updatedDB = true;
+      upgradedFrom = oldVersion;
     }
   }
 }

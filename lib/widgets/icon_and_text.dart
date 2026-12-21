@@ -27,15 +27,18 @@ class IconAndText extends StatelessWidget {
         return SizedBox(
           width: width,
           height: height,
-          child: Center(child: icon),
+          child: Semantics(label: text, child: Center(child: icon)),
         );
       }
 
-      return IconButton(
-        onPressed: onTap,
-        padding: const EdgeInsets.all(8),
-        icon: icon,
-        tooltip: text,
+      return Tooltip(
+        message: text,
+        excludeFromSemantics: true,
+        child: IconButton(
+          onPressed: onTap,
+          padding: const EdgeInsets.all(8),
+          icon: Semantics(label: text, child: icon),
+        ),
       );
     }
 

@@ -6,6 +6,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
 import 'package:anx_reader/service/reading_cache.dart';
+import 'package:anx_reader/service/tts/aliyun/aliyun_tts_backend.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/models/tts_segment.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
@@ -17,11 +18,22 @@ import 'package:anx_reader/service/tts/tts_service_provider.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/widgets.dart';
 
 /// One transport per run. Late events and deferred native commands stay on
 /// their original player, including while its replacement is preparing.
 class _Transport {
+  _Transport(this.backend, {this.seeking = false})
+      : config = backend.getConfig();
+  final TtsServiceProvider backend;
+  final Map<String, dynamic> config;
+
+  void checkConfig() {
+    if (!mapEquals(config, backend.getConfig())) throw _SettingsChanged();
+  }
+
+  bool seeking;
   AudioPlayer? _player;
   StreamSubscription<void>? _events;
   Completer<void>? _clip;
@@ -67,6 +79,7 @@ class _Transport {
     final command = _nativeControl.then((_) async {
       if (cancelled || clip.isCompleted || _clip != clip) return;
       if (_paused == null) {
+        checkConfig();
         if (start || player.state != PlayerState.playing) await player.resume();
       } else if (player.state == PlayerState.playing) {
         await player.pause();
@@ -126,6 +139,8 @@ class _Transport {
   }
 }
 
+class _SettingsChanged implements Exception {}
+
 class OnlineTts extends BaseTts {
   OnlineTts([TtsService? service])
       : backend = _provider(service ?? getTtsService(Prefs().ttsService));
@@ -143,6 +158,18 @@ class OnlineTts extends BaseTts {
   _Transport? _sample;
   String? _currentVoiceText;
   bool _retryFromCursor = false;
+  bool _seeking = false;
+
+  bool get supportsRate =>
+      backend is! OpenAiTtsProvider ||
+      (backend as OpenAiTtsProvider).supportsRate;
+  bool get supportsPitch => backend is! OpenAiTtsProvider;
+  double get minimumRate => switch (backend.service) {
+        TtsService.azure => 0.5,
+        TtsService.openai => 0.25,
+        _ => 0,
+      };
+
   late Function _locate, _next, _previous;
   late Future<List<TtsSentence>> Function(int) _collect;
   late Future<void> Function(String) _highlight;
@@ -182,7 +209,7 @@ class OnlineTts extends BaseTts {
   }
 
   @override
-  double get rate => Prefs().ttsRate;
+  double get rate => Prefs().ttsRate.clamp(minimumRate, 2.0);
   @override
   set rate(double rate) {
     Prefs().ttsRate = rate;
@@ -195,7 +222,8 @@ class OnlineTts extends BaseTts {
   @override
   Future<void> init(
       Function getCurrentText, Function getNextText, Function getPrevText,
-      {Narration? book}) async {
+      {Narration? book, bool seeking = false}) async {
+    _seeking = seeking;
     _locate = getCurrentText;
     _next = getNextText;
     _previous = getPrevText;
@@ -216,16 +244,24 @@ class OnlineTts extends BaseTts {
   Future<Uint8List> _audio(String text, String? bookHash,
       {required bool Function() current, String? voice, _Transport? playback}) {
     final speed = rate, tone = pitch;
+    playback?.checkConfig();
     final digest = backend.voiceDigest(text, speed, tone);
     Future<Uint8List> load() async {
       if (!current() || digest != backend.voiceDigest(text, rate, pitch)) {
         return Uint8List(0);
       }
-      final request = backend.speak(text, voice, speed, tone);
+      playback?.checkConfig();
+      final request = switch (backend) {
+        AliyunTtsProvider aliyun =>
+          aliyun.speak(text, voice, speed, tone, current: current),
+        _ => backend.speak(text, voice, speed, tone),
+      };
       final result = backend is OpenAiTtsProvider
           ? await request
           : await request.timeout(const Duration(seconds: 10));
-      return current() ? result : Uint8List(0);
+      if (!current()) return Uint8List(0);
+      playback?.checkConfig();
+      return result;
     }
 
     return bookHash == null
@@ -249,6 +285,10 @@ class OnlineTts extends BaseTts {
         segment.audio = bytes;
         return;
       } catch (error) {
+        if (error is _SettingsChanged) {
+          segment.error = error;
+          return;
+        }
         if (attempt == _maxRetries && current()) {
           segment.error =
               error is Exception ? error : Exception('Speech request failed');
@@ -262,7 +302,10 @@ class OnlineTts extends BaseTts {
   /// Never key by text or retain a growing history of played positions.
   Future<void> _fill(_Transport run, String? current) async {
     if (_buffer.length > _capacity ~/ 2) return;
-    final passages = await _collect(_capacity);
+    // A jump is often followed by another one. Synthesize only the target
+    // until the reader has actually listened to that sentence.
+    final capacity = run.seeking ? 1 : _capacity;
+    final passages = await _collect(capacity);
     await run.ready();
     if (run.cancelled) return;
     final seen = <String>{};
@@ -271,7 +314,7 @@ class OnlineTts extends BaseTts {
           final id = s.cfi;
           return id == null || id.isEmpty || seen.add(id);
         })
-        .take(_capacity)
+        .take(capacity)
         .toList();
     // A renderer without positions may still have returned usable text.
     if (window.isEmpty &&
@@ -294,7 +337,8 @@ class OnlineTts extends BaseTts {
 
   @override
   Future<void> speak({String? content}) async {
-    final run = _run = _Transport();
+    final run = _run = _Transport(backend, seeking: _seeking);
+    _seeking = false;
     final locate = !_retryFromCursor && content == null;
     _retryFromCursor = false;
     updateTtsState(TtsStateEnum.playing);
@@ -304,6 +348,7 @@ class OnlineTts extends BaseTts {
       while (!run.cancelled) {
         await run.ready();
         if (run.cancelled) return;
+        run.checkConfig();
         await _fill(run, cursor);
         if (run.cancelled) return;
         if (_buffer.isEmpty) {
@@ -325,8 +370,10 @@ class OnlineTts extends BaseTts {
         }
         if (run.cancelled) return;
         if (_buffer.firstOrNull != segment) continue;
+        run.checkConfig();
         _buffer.removeAt(0);
         await run.play(segment.audio!, volume);
+        run.seeking = false;
         if (run.cancelled) return;
         cursor = (await _next())?.toString();
         if (cursor == null || cursor.trim().isEmpty) break;
@@ -346,9 +393,11 @@ class OnlineTts extends BaseTts {
           if (context != null && context.mounted) {
             final l10n = L10n.of(context);
             AnxToast.show(
-                failure is OpenAiTtsException
-                    ? failure.message(l10n)
-                    : l10n.onlineTtsRetrySentence,
+                switch (failure) {
+                  _SettingsChanged() => l10n.ttsServiceChanged,
+                  OpenAiTtsException error => error.message(l10n),
+                  _ => l10n.onlineTtsRetrySentence,
+                },
                 duration: 5000);
           }
         }
@@ -387,7 +436,10 @@ class OnlineTts extends BaseTts {
   Future<void> _move(Function fetch) async {
     await stop();
     final text = (await fetch())?.toString() ?? '';
-    if (text.isNotEmpty) await speak(content: text);
+    if (text.isNotEmpty) {
+      _seeking = true;
+      await speak(content: text);
+    }
   }
 
   @override
@@ -404,10 +456,10 @@ class OnlineTts extends BaseTts {
   @override
   Future<void> speakSample(String text, String? voice) async {
     if (text.trim().isEmpty) return;
-    final run = _sample = _Transport();
+    final run = _sample = _Transport(backend);
     try {
-      final bytes =
-          await _audio(text, null, current: () => !run.cancelled, voice: voice);
+      final bytes = await _audio(text, null,
+          current: () => !run.cancelled, voice: voice, playback: run);
       if (run.cancelled) return;
       if (bytes.isEmpty) throw Exception('Speech service returned empty audio');
       await run.play(bytes, volume);
@@ -430,11 +482,14 @@ class OnlineTts extends BaseTts {
   @override
   Future<void> speakPreview(String content, {String? bookHash}) async {
     if (content.trim().isEmpty) return;
-    final bytes = await _audio(content, bookHash, current: () => true);
-    if (bytes.isEmpty) return;
+    final run = _Transport(backend);
+    final bytes =
+        await _audio(content, bookHash, current: () => true, playback: run);
+    if (bytes.isEmpty || !mapEquals(run.config, backend.getConfig())) return;
     final previewPlayer = AudioPlayer();
     try {
       await previewPlayer.setReleaseMode(ReleaseMode.stop);
+      run.checkConfig();
       final complete = previewPlayer.onPlayerComplete.first;
       await previewPlayer.play(BytesSource(bytes, mimeType: 'audio/mp3'));
       await complete;

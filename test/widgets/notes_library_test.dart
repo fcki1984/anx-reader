@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
@@ -11,14 +13,45 @@ import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
 import 'package:anx_reader/page/home_page/notes_page.dart';
 import 'package:anx_reader/providers/book_notes.dart';
+import 'package:anx_reader/service/notes/import_notes.dart';
+import 'package:anx_reader/service/notes/notes_json.dart';
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/widgets/book_notes/book_note_tile.dart';
+import 'package:anx_reader/widgets/book_notes/book_notes_list.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _NotesPicker extends FilePicker {
+  _NotesPicker(this.json);
+  final String json;
+
+  @override
+  Future<FilePickerResult?> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    bool allowCompression = true,
+    int compressionQuality = 30,
+    bool allowMultiple = false,
+    bool withData = false,
+    bool withReadStream = false,
+    bool lockParentWindow = false,
+    bool readSequential = false,
+  }) async {
+    final bytes = Uint8List.fromList(utf8.encode(json));
+    return FilePickerResult([
+      PlatformFile(name: 'notes.json', size: bytes.length, bytes: bytes),
+    ]);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -114,6 +147,26 @@ void main() {
     expect(await library.page(), hasLength(2));
   });
 
+  test('standalone bookmarks appear in All and Annotations, never Thoughts',
+      () async {
+    await bookNoteDao.save(BookNote(
+        bookId: a.id,
+        content: '书签内容',
+        chapter: '第一部',
+        cfi: 'epubcfi(/6/12)',
+        type: 'bookmark',
+        color: '0.5',
+        updateTime: DateTime.now()));
+    for (final filter in NotesContentFilter.values) {
+      final results = await library.page(query: '书签内容', filter: filter);
+      if (filter == NotesContentFilter.comments) {
+        expect(results, isEmpty);
+      } else {
+        expect(results.single.post!.type, 'bookmark');
+      }
+    }
+  });
+
   test('selecting a discussion exports all posts and spares the mark',
       () async {
     final c = ProviderContainer();
@@ -129,6 +182,129 @@ void main() {
     expect(selection.every((n) => n.isThought), isTrue);
     await ctrl.deleteNotes(selection);
     expect((await library.page(query: '地下室')).single.post!.type, 'highlight');
+  });
+
+  test('pending nested reply blocks deletion of the entire selection',
+      () async {
+    final nested = await post(a, '继续讨论', parent: reply);
+    await ThoughtConflicts.put(
+        await bookNoteDao.database, nested.id!, a.id, nested.type, '{}');
+    final c = ProviderContainer();
+    addTearDown(c.dispose);
+    final provider = bookNotesControllerProvider(a);
+    c.listen(provider, (_, __) {});
+    await c.read(provider.future);
+    final ctrl = c.read(provider.notifier);
+    ctrl.selectAllVisible();
+    final selected = c.read(provider).requireValue.selectedNotes;
+    expect(selected, hasLength(5));
+    expect(selected.where((n) => n.replyTo != null), hasLength(2));
+    await expectLater(ctrl.deleteNotes(selected.reversed.toList()),
+        throwsA(isA<PendingThoughtReview>()));
+    expect(
+        await bookNoteDao.selectBookNotesByBookId(a.id, includeThoughts: true),
+        hasLength(5));
+  });
+
+  testWidgets(
+      'empty filtered list keeps conditions, reset and thread deletion counts',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final c = ProviderContainer();
+    addTearDown(c.dispose);
+    final provider = bookNotesControllerProvider(a);
+    await t.runAsync(() {
+      c.listen(provider, (_, __) {});
+      return c.read(provider.future);
+    });
+    await t.pumpWidget(UncontrolledProviderScope(
+        container: c,
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh', 'CN'),
+            home: Scaffold(body: BookNotesList(book: a, reading: false)))));
+    await t.pumpAndSettle();
+    final ctrl = c.read(provider.notifier);
+    ctrl.setContentFilter(NotesContentFilter.annotations);
+    ctrl.toggleShowBookmarks();
+    ctrl.toggleTypeColor('highlight', 'FFD700');
+    await t.pumpAndSettle();
+    final l = L10n.of(t.element(find.byType(BookNotesList)));
+    expect(find.text(l.notesNoMatch), findsOneWidget);
+    expect(find.byTooltip(l.notesBookmarksHidden), findsOneWidget);
+    expect(find.byIcon(Icons.format_underline), findsOneWidget);
+    await t.tap(find.text(l.notesPageFilterReset));
+    await t.pumpAndSettle();
+    expect(find.byType(BookNoteTile), findsNWidgets(2));
+    expect(find.byTooltip(l.notesBookmarksHidden), findsNothing);
+    await t.longPress(find.text(reply.readerNote!));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip(l.commonDelete));
+    await t.pumpAndSettle();
+    expect(find.text(l.notesDeleteSelection(3, 1)), findsOneWidget);
+    await t.tap(find.text(l.commonCancel));
+    await t.pumpAndSettle();
+    expect(c.read(provider).requireValue.selectedNotes, hasLength(3));
+    expect(c.read(provider).requireValue.allNotes, hasLength(4));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'JSON picker warns about another edition and reports committed results',
+      (t) async {
+    final bad = BookNote.fromDb(first.toMap())..cfi = '';
+    final incoming = BookNote.fromDb(first.toMap())
+      ..type = 'thought:v1:user:new'
+      ..readerNote = '新想法';
+    final payload =
+        buildNotesJsonExport(a.copyWith(md5: 'old'), [first, bad, incoming]);
+    FilePicker.platform = _NotesPicker(payload.encodePretty());
+    int? changed;
+    await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('zh', 'CN'),
+        home: Scaffold(
+            body: Builder(
+                builder: (context) => TextButton(
+                      onPressed: () async {
+                        changed = await importNotesJsonForBook(
+                            context, a.copyWith(md5: 'new'));
+                      },
+                      child: const Text('JSON'),
+                    )))));
+    await t.pumpAndSettle();
+    final l = L10n.of(t.element(find.text('JSON')));
+    for (final attempt in [0, 1, 2]) {
+      await t.tap(find.text('JSON'));
+      await t.pumpAndSettle();
+      await t.tap(find.text(l.commonConfirm));
+      await t.pumpAndSettle();
+      expect(find.text(l.notesJsonImportFuzzyWarn), findsOneWidget);
+      if (attempt == 0) {
+        await t.tap(find.text(l.commonCancel));
+        await t.pumpAndSettle();
+        expect(changed, isNull);
+        continue;
+      }
+      await t.tap(find.text(l.commonConfirm));
+      for (var i = 0; i < 20; i++) {
+        await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 12)));
+        await t.pump(const Duration(milliseconds: 100));
+        if (find.text(l.commonOk).evaluate().isNotEmpty) break;
+      }
+      await t.pumpAndSettle();
+      final added = attempt == 1 ? 1 : 0;
+      expect(find.textContaining(l.notesImportSummary(added, 0, attempt, 1)),
+          findsOneWidget);
+      expect(find.textContaining(l.notesImportLocatorHint), findsOneWidget);
+      await t.tap(find.text(l.commonOk));
+      await t.pumpAndSettle();
+      expect(changed, added);
+    }
   });
 
   testWidgets('recent, book list, search and persistent book layouts',
@@ -151,6 +327,7 @@ void main() {
             home: Scaffold(body: NotesPage()))));
     await wait();
     expect(find.byType(BookNoteTile), findsNWidgets(3));
+    expect(find.text('「全部」和「标注」均含独立书签。'), findsOneWidget);
     void checkReply() {
       expect(find.text('AI 回复'), findsOneWidget);
       final replyText = t.widget<Text>(find.text(reply.readerNote!));
@@ -189,7 +366,20 @@ void main() {
       expect(t.widget<BookNoteTile>(find.byType(BookNoteTile).first).layout,
           entry.value);
       expect(Prefs().noteLayout, entry.value);
-      checkReply();
+      if (entry.value == NoteLayout.journal) {
+        expect(find.text(first.readerNote!), findsOneWidget);
+        expect(find.text('他一直在和想象中的听众争辩。'), findsOneWidget);
+        expect(find.text(reply.content), findsOneWidget);
+        expect(t.widget<Text>(find.text(reply.content)).maxLines, isNull);
+        expect(t.widget<Text>(find.text(reply.readerNote!)).maxLines, isNull);
+        expect(find.text('1-1 · AI 回复'), findsOneWidget);
+        expect(t.getTopLeft(find.text(first.readerNote!)).dy,
+            lessThan(t.getTopLeft(find.text(reply.readerNote!)).dy));
+        expect(t.getTopLeft(find.text(reply.readerNote!)).dy,
+            lessThan(t.getTopLeft(find.text('他一直在和想象中的听众争辩。')).dy));
+      } else {
+        checkReply();
+      }
     }
     await t.binding.setSurfaceSize(const Size(680, 300));
     await wait();

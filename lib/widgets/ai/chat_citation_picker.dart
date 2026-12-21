@@ -72,6 +72,7 @@ class _CitationPickerState extends State<CitationPicker> {
           final reply = messages[i];
           if (reply is! AIChatMessage ||
               messages[i - 1] is! HumanChatMessage ||
+              entry.attachmentHashes.containsKey(i - 1) ||
               hasChatMessageImages(messages[i - 1])) continue;
           final answer = ChatCitation.answer(reply);
           if (answer.isEmpty) continue;

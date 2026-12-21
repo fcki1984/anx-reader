@@ -21,13 +21,14 @@ class StorageInfo extends _$StorageInfo {
     final cacheDir = await getAnxCacheDir();
     final cacheSize = await calculatePathSize(cacheDir, recursive: true);
     return StorageInfoModel(
-      databaseSize: await calculatePathSize(await getAnxDataBasesDir()),
-      booksSize: await calculatePathSize(getFileDir()),
-      fontSize: await calculatePathSize(getFontDir()),
+      databaseSize:
+          await calculatePathSize(await getAnxDataBasesDir(), recursive: true),
+      books: await listStorageFiles(getFileDir()),
+      fonts: await listStorageFiles(getFontDir()),
       cacheSize: cacheSize,
       clearableCacheSize: await calculateClearableCacheSize(cacheDir),
-      logSize: await calsulateFileSize(await getLogFile()),
-      coverSize: await calculatePathSize(getCoverDir()),
+      logSize: await (await getLogFile()).length(),
+      covers: await listStorageFiles(getCoverDir()),
     );
   }
 
@@ -46,8 +47,9 @@ class StorageInfo extends _$StorageInfo {
       // directory containing an old attachment, or follow a link out of cache.
       await for (final entity
           in cacheDir.list(recursive: true, followLinks: false)) {
-        if (entity is! File || _isExcludedFromClearableSize(cacheDir, entity))
+        if (entity is! File || _isExcludedFromClearableSize(cacheDir, entity)) {
           continue;
+        }
         try {
           await entity.delete();
         } on PathNotFoundException {
@@ -108,64 +110,32 @@ class StorageInfo extends _$StorageInfo {
     return totalSize;
   }
 
-  Future<int> calsulateFileSize(File file) async {
-    return await file.length();
-  }
-
-  Future<List<File>> listBookFiles() async {
-    final fileDir = getFileDir();
-    if (!fileDir.existsSync()) {
-      return [];
-    }
-
-    final files = <File>[];
-    final entities = await fileDir.list(recursive: true).toList();
-    for (var entity in entities) {
-      if (entity is File) {
-        files.add(entity);
-      }
-    }
-
-    return files;
-  }
-
-  Future<List<File>> listFontFiles() async {
-    final fontDir = getFontDir();
-    if (!fontDir.existsSync()) {
-      return [];
-    }
-
-    final files = <File>[];
-    final entities = await fontDir.list(recursive: true).toList();
-    for (var entity in entities) {
-      if (entity is File) {
-        files.add(entity);
-      }
-    }
-
-    return files;
-  }
-
-  Future<List<File>> listCoverFiles() async {
-    final coverDir = getCoverDir();
-    if (!coverDir.existsSync()) {
-      return [];
-    }
-
-    final files = <File>[];
-    final entities = await coverDir.list(recursive: true).toList();
-    for (var entity in entities) {
-      if (entity is File) {
-        files.add(entity);
-      }
-    }
-
-    return files;
-  }
-
   Future<void> deleteFile(File file) async {
     await file.delete();
-    state = AsyncData(await build());
-    ref.watch(fontListProvider.notifier).refresh();
+    ref.invalidate(fontListProvider);
+    ref.invalidateSelf();
   }
+}
+
+/// One asynchronous size lookup per file for both the totals and the list.
+Future<List<StorageFile>> listStorageFiles(
+  Directory dir, {
+  Future<int> Function(File file)? length,
+}) async {
+  final files = <StorageFile>[];
+  if (!await dir.exists()) return files;
+  await for (final entity in dir.list(recursive: true, followLinks: false)) {
+    if (entity is! File) continue;
+    try {
+      final bytes = await (length?.call(entity) ?? entity.length());
+      files.add((file: entity, bytes: bytes));
+    } on PathNotFoundException {
+      // A file can disappear during a refresh.
+    }
+  }
+  files.sort((a, b) {
+    final bySize = b.bytes.compareTo(a.bytes);
+    return bySize != 0 ? bySize : a.file.path.compareTo(b.file.path);
+  });
+  return files;
 }

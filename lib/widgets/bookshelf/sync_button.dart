@@ -1,6 +1,7 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/providers/preferences_sync.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_status_bottom_sheet.dart';
 import 'package:anx_reader/widgets/bookshelf/legacy_sync_permissions.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_local_changes.dart';
@@ -49,6 +50,9 @@ class _SyncButtonState extends ConsumerState<SyncButton>
     final reading = enabled ? ref.watch(readingConflictsProvider) : null;
     final thoughts = enabled ? ref.watch(pendingThoughtsProvider) : null;
     final deletion = enabled ? ref.watch(deletionReviewProvider) : null;
+    final issues = enabled ? ref.watch(preferenceIssuesProvider) : null;
+    final issueCount =
+        issues?.isLoading == false ? issues?.asData?.value.length ?? 0 : 0;
     final report = latest?.isLoading == false ? latest?.asData?.value : null;
     final needsDeletionReview =
         deletion?.isLoading == false && deletion?.asData?.value != null;
@@ -58,9 +62,14 @@ class _SyncButtonState extends ConsumerState<SyncButton>
         report?.errors[SyncV2Module.library] == SyncFailure.conflict) {
       failures.remove(SyncV2Module.library);
     }
-    final states = [latest, reading, thoughts, deletion];
+    if (issueCount > 0 &&
+        report?.errors[SyncV2Module.settings] == SyncFailure.conflict) {
+      failures.remove(SyncV2Module.settings);
+    }
+    final states = [latest, reading, thoughts, deletion, issues];
     final checking = states.any((s) => s?.isLoading == true);
     final pending = failures.length +
+        issueCount +
         (reading?.isLoading == false ? reading?.asData?.value.length ?? 0 : 0) +
         (thoughts?.isLoading == false
             ? thoughts?.asData?.value.length ?? 0

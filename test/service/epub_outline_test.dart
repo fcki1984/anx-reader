@@ -107,6 +107,26 @@ void main() {
     web = _Web();
   });
 
+  test('a book keeps the old outline after a synced edit or deletion',
+      () async {
+    final rule = getDefaultChapterSplitRule()
+        .copyWith(id: 'private', isBuiltin: false, name: 'Old heading');
+    Prefs().chapterSplitCustomRules = [rule];
+    final current = await EpubOutline.open(book, original, web);
+    await (await current.preview(web, EpubOutlineSource.rule, rule))
+        .apply(book);
+    expect(EpubOutline.outdatedRules([book]), isEmpty);
+    Prefs().chapterSplitCustomRules = [rule.copyWith(name: 'New label')];
+    expect(EpubOutline.outdatedRules([book]), isEmpty);
+    Prefs().chapterSplitCustomRules = [rule.copyWith(pattern: 'new heading')];
+    expect(EpubOutline.outdatedRules([book, book.copyWith(id: 9)]).single.title,
+        book.title);
+    Prefs().chapterSplitCustomRules = [];
+    expect(EpubOutline.outdatedRules([book]).single.rule, 'Old heading');
+    expect((await EpubOutline.open(book, original, web)).rule?.pattern,
+        rule.pattern);
+  });
+
   test(
       'preview builds volume and section trees without changing the existing outline or CFI',
       () async {

@@ -7,6 +7,7 @@ import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/note_excerpts.dart';
+import 'package:anx_reader/models/pdf_config.dart';
 import 'package:anx_reader/page/settings_page/sync.dart'
     show createLibraryBackup;
 import 'package:anx_reader/service/backup/backup_restore_service.dart';
@@ -26,6 +27,7 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:archive/archive_io.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -81,8 +83,11 @@ void main() {
     });
   });
 
-  Future<Database> device(
-      Map<String, Object> values, Map<int, String?> books) async {
+  String fingerprint(String value) =>
+      md5.convert(utf8.encode('Book $value')).toString();
+
+  Future<Database> device(Map<String, Object> values, Map<int, String?> books,
+      {bool verifyFiles = false}) async {
     await DBHelper.close();
     testDocumentsPathOverride = (await root.createTemp('library-')).path;
     SharedPreferences.setMockInitialValues(values);
@@ -91,8 +96,9 @@ void main() {
     await Directory(p.join(documentPath, 'databases')).create();
     final db = await DBHelper().initDB();
     for (final MapEntry(:key, :value) in books.entries) {
-      final book =
-          Book.mock().copyWith(id: key, md5: value, filePath: 'file/$key.epub');
+      final digest = verifyFiles && value != null ? fingerprint(value) : value;
+      final book = Book.mock()
+          .copyWith(id: key, md5: digest, filePath: 'file/$key.epub');
       await db.insert('tb_books', {'id': key, ...book.toMap()});
       await File(book.fileFullPath).writeAsString('Book $value');
     }
@@ -165,13 +171,109 @@ void main() {
         bookKey: glossaryBookKey(Book.fromDb(row)));
   }
 
+  const pdfBackup = 'localReadingCache.pdfBeforeRestore';
+  Future<void> pdfDevice(Map<int, String> editions) async {
+    final db = await device({}, {});
+    for (final MapEntry(key: id, value: content) in editions.entries) {
+      final digest = md5.convert(utf8.encode(content)).toString();
+      final book =
+          Book.mock().copyWith(id: id, md5: digest, filePath: 'file/$id.pdf');
+      await db.insert('tb_books', {'id': id, ...book.toMap()});
+      await File(book.fileFullPath).writeAsString(content);
+    }
+  }
+
+  for (final mode in ['complete', 'absent', 'no-file', 'damaged']) {
+    test('ZIP accepts only matching local PDF editions ($mode)', () async {
+      await pdfDevice({1: 'unrelated', 7: 'same', 9: 'other'});
+      final prefs = Prefs();
+      if (mode == 'complete') {
+        prefs.savePdfConfigForBook(1, const PdfConfig(reflowFontSize: 24));
+        prefs.savePdfConfigForBook(7, const PdfConfig(reflowFontSize: 19));
+      }
+      final extracted = await backup();
+      final prefsFile = File(p.join(extracted.path, libraryPreferencesFile));
+      if (mode == 'no-file') await prefsFile.delete();
+      if (mode == 'damaged') await prefsFile.writeAsString('not JSON');
+      // Keep the catalogue digest but invalidate this edition's original.
+      await File(p.join(extracted.path, 'file', '9.pdf'))
+          .writeAsString('changed');
+
+      await pdfDevice({1: 'same', 2: 'other', 3: 'unmatched'});
+      prefs.savePdfConfigForBook(1, const PdfConfig(reflowFontSize: 28));
+      prefs.savePdfConfigForBook(2, const PdfConfig(reflowFontSize: 23));
+      prefs.savePdfConfigForBook(3, const PdfConfig(reflowFontSize: 22));
+      final before = prefs.prefs.getString('pdfBookConfigs');
+      expect(
+          await restoreLibraryBackup(extracted), mode == 'damaged' ? null : 0);
+
+      expect(prefs.hasCustomPdfConfigForBook(1), mode == 'complete');
+      if (mode == 'complete') {
+        expect(prefs.pdfConfigForBook(1).reflowFontSize, 24);
+      }
+      expect(prefs.pdfConfigForBook(7).reflowFontSize,
+          mode == 'complete' ? 19 : 28);
+      for (final id in [2, 3, 9]) {
+        expect(prefs.hasCustomPdfConfigForBook(id), isFalse);
+      }
+      final recovery = jsonDecode(prefs.prefs.getString(pdfBackup)!);
+      expect(recovery['raw'], before);
+      expect(recovery['editions']['3'],
+          'md5:${md5.convert(utf8.encode('unmatched'))}');
+      expect(
+          await prefs.buildLibraryBackupPrefsMap(), isNot(contains(pdfBackup)));
+      expect(await prefs.buildPrefsBackupMap(), isNot(contains(pdfBackup)));
+    });
+  }
+
+  test('database-only swap preserves PDF rollback and detaches reused IDs',
+      () async {
+    await pdfDevice({1: 'unrelated', 7: 'same'});
+    final snapshot = await DBHelper.prepareUploadSnapshot();
+    await pdfDevice({1: 'same'});
+    // A DB-only swap retains this device's file directory.
+    await File(getBasePath('file/7.pdf')).writeAsString('same');
+    final prefs = Prefs();
+    prefs.savePdfConfigForBook(1, const PdfConfig(reflowFontSize: 27));
+    await prefs.prefs.setString(pdfBackup, 'prior-local-recovery');
+    final before = prefs.prefs.getString('pdfBookConfigs');
+    final path = p.join(documentPath, 'databases', 'app_database.db');
+    var stillCurrent = true;
+    final failed = await DatabaseSyncManager.replaceDatabaseSafely(
+        sourceDbPath: snapshot,
+        localDbPath: path,
+        remapLocalTranslations: true,
+        isCurrent: () => stillCurrent,
+        validateFn: (candidate) async {
+          if (candidate == path) stillCurrent = false;
+          return DatabaseValidationResult.valid();
+        });
+    expect(failed.isSuccess, isFalse);
+    expect(prefs.prefs.getString('pdfBookConfigs'), before);
+    expect(prefs.prefs.getString(pdfBackup), 'prior-local-recovery');
+    final restored = await DatabaseSyncManager.replaceDatabaseSafely(
+        sourceDbPath: snapshot,
+        localDbPath: path,
+        remapLocalTranslations: true);
+    expect(restored.isSuccess, isTrue, reason: restored.message);
+    expect(prefs.hasCustomPdfConfigForBook(1), isFalse);
+    expect(prefs.pdfConfigForBook(7).reflowFontSize, 27);
+    expect(jsonDecode(prefs.prefs.getString(pdfBackup)!)['raw'], before);
+  });
+
   test(
       'database-only restore remaps translation grants and undoes a failed swap',
       () async {
-    await device({}, {1: 'unrelated', 7: 'same'});
+    await device({}, {1: 'unrelated', 7: 'same'}, verifyFiles: true);
     final snapshot = await DBHelper.prepareUploadSnapshot();
-    await device({'bookTranslationModes': '{"1":"bilingual","3":"sentence"}'},
-        {1: 'same', 3: null});
+    await device({
+      'bookTranslationModes': '{"1":"bilingual","3":"sentence"}'
+    }, {
+      1: 'same',
+      3: null
+    }, verifyFiles: true);
+    // Database-only restores keep the current file directory.
+    await File(getBasePath('file/7.epub')).writeAsString('Book same');
     final path = p.join(documentPath, 'databases', 'app_database.db');
     final failed = await DatabaseSyncManager.replaceDatabaseSafely(
         sourceDbPath: snapshot,
@@ -202,7 +304,7 @@ void main() {
     await DBHelper.close();
     final live = await DBHelper().initDB();
     expect((await live.query('tb_books', where: 'id=1')).single['file_md5'],
-        'same');
+        fingerprint('same'));
     expect((await open(1)).active, isTrue);
     expect((await open(3)).active, isTrue);
 
@@ -216,6 +318,32 @@ void main() {
     expect((await open(1)).active, isFalse);
     expect((await open(7)).active, isTrue);
     expect(Prefs().bookTranslationModes, {'7': TranslationModeEnum.bilingual});
+  });
+
+  test('ZIP cannot transfer non-AI activation via stale or absent originals',
+      () async {
+    const books = {1: 'old', 2: 'new', 3: 'missing', 4: 'valid'};
+    await device({}, books, verifyFiles: true);
+    final extracted = await backup();
+    await File(p.join(extracted.path, 'file', '2.epub')).writeAsString('other');
+    await File(p.join(extracted.path, 'file', '3.epub')).delete();
+    await device({
+      'fullTextTranslateService': 'deepl',
+      'bookTranslationModes':
+          '{"1":"sentence","2":"sentence","3":"sentence","4":"bilingual"}',
+    }, books, verifyFiles: true);
+    await File(getBasePath('file/1.epub')).writeAsString('unrelated');
+    expect(await restoreLibraryBackup(extracted), 0);
+    final client = _OfflineClient();
+    await HttpOverrides.runZoned(() async {
+      for (final id in [1, 2, 3]) {
+        final session = await open(id);
+        expect(session.running, isFalse);
+        expect(await session.translate('new text'), isNull);
+      }
+    }, createHttpClient: (_) => client);
+    expect(client.requests, isEmpty);
+    expect(Prefs().bookTranslationModes, {'4': TranslationModeEnum.bilingual});
   });
 
   for (final legacy in [false, true]) {
@@ -245,8 +373,12 @@ void main() {
         3: null,
         5: 'duplicate',
         6: 'duplicate',
-        8: 'ABC'
-      });
+        8: 'abc'
+      }, verifyFiles: true);
+      // Case differences in database hex strings must not affect matching.
+      await source.update(
+          'tb_books', {'file_md5': fingerprint('abc').toUpperCase()},
+          where: 'id=8');
       final oldPrefs = await Prefs().buildPrefsBackupMap();
       await OcrStore.saveConfig(
         url: 'https://mineru.invalid',
@@ -325,7 +457,7 @@ void main() {
         1: 'abc',
         2: 'duplicate',
         3: null
-      });
+      }, verifyFiles: true);
       // A ZIP must preserve the destination's explicitly confirmed grants.
       expect(Prefs().syncGeneralSettings, isFalse);
       await Prefs().resolveLegacySyncPermissions(
@@ -477,6 +609,8 @@ void main() {
     await db.close();
     await device(
         {'bookTranslationModes': '{"1":"bilingual"}'}, {1: 'original'});
+    Prefs().savePdfConfigForBook(9, const PdfConfig(reflowFontSize: 22));
+    final priorPdf = Prefs().prefs.getString('pdfBookConfigs');
     await expectLater(
         restoreLibraryBackup(extracted), throwsA(isA<DatabaseException>()));
     await DBHelper.close();
@@ -484,6 +618,8 @@ void main() {
     expect((await dbAfterFailure.query('tb_books')).single['file_md5'],
         'original');
     expect((await open(1)).active, isTrue);
+    expect(Prefs().prefs.getString('pdfBookConfigs'), priorPdf);
+    expect(Prefs().prefs.containsKey(pdfBackup), isFalse);
     expect(
         await File(getBasePath('file/1.epub')).readAsString(), 'Book original');
   });

@@ -1,9 +1,9 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/utils/save_file_to_download.dart';
 import 'package:anx_reader/utils/get_path/log_file.dart';
-import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -29,7 +29,8 @@ class _LogPageState extends State<LogPage> {
     List<String> loaded = [];
     try {
       final File logFile = await getLogFile();
-      loaded = logFile.readAsLinesSync().reversed.toList();
+      loaded =
+          (await logFile.readAsLines()).reversed.map(AnxLog.redact).toList();
     } catch (e) {
       AnxLog.info('LogPage: failed to read log file: $e');
     }
@@ -56,8 +57,9 @@ class _LogPageState extends State<LogPage> {
               icon: const Icon(Icons.more_vert)),
         ],
       ),
-      body: ListView(
-        children: [for (final log in logs) logItem(log, context)],
+      body: ListView.builder(
+        itemCount: logs.length,
+        itemBuilder: (context, index) => logItem(logs[index], context),
       ),
     );
   }
@@ -97,27 +99,52 @@ class _LogPageState extends State<LogPage> {
 
   Future<void> exportLog() async {
     Navigator.pop(context);
+    final l = L10n.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l.settingsAdvancedLogExportLog),
+        scrollable: true,
+        content: Text(l.logExportHint),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(l.commonCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l.settingsAdvancedLogExportLog),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
     try {
-      File logFile = await getLogFile();
-      // SaveFileDialogParams params = SaveFileDialogParams(
-      //   sourceFilePath: logFile.path,
-      // );
-      // await FlutterFileDialog.saveFile(params: params);
-      String fileName =
-          'AnxReader-Log-${DateTime.now().year}-${DateTime.now().month}-${DateTime.now().day}.txt';
-      String? filePath = await saveFileToDownload(
-          bytes: await logFile.readAsBytes(),
-          fileName: fileName,
+      final logFile = await getLogFile();
+      final filePath = await saveFileToDownload(
+          bytes: await logExportBytes(logFile),
+          fileName:
+              'AnxReader-Log-${DateTime.now().millisecondsSinceEpoch}.txt',
           mimeType: 'text/plain');
-
-      AnxToast.show("saved $filePath");
+      if (mounted && filePath != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${l.commonSaved} · $filePath')),
+        );
+      }
     } catch (e) {
-      // 日志文件不可读（被占用/无权限）时给出提示即可，不要抛出异常
-      AnxLog.info('LogPage: failed to export log file: $e');
-      AnxToast.show('Failed to export log: $e');
+      AnxLog.info('LogPage: export failed (${e.runtimeType})');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(l.logExportFailed)),
+        );
+      }
     }
   }
 }
+
+/// Older installations may still contain entries predating redaction.
+Future<Uint8List> logExportBytes(File file) async =>
+    utf8.encode(AnxLog.redact(await file.readAsString()));
 
 Widget logItem(String logStr, BuildContext context) {
   final log = AnxLog.parse(logStr);

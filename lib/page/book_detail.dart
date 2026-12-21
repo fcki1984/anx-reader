@@ -14,7 +14,8 @@ import 'package:anx_reader/models/tag.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/tags.dart';
-import 'package:anx_reader/service/sync/book_files.dart' show syncFilePath;
+import 'package:anx_reader/service/sync/book_files.dart'
+    show isConvertedTxt, syncFilePath;
 import 'package:anx_reader/utils/date/convert_seconds.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -47,6 +48,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
   bool _saving = false;
   late Book _book;
   bool _isCollapsed = false;
+  late Future<bool> _convertedTxt;
   final TextEditingController _newTagController = TextEditingController();
   Color? _pendingTagColor;
 
@@ -63,6 +65,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
     super.initState();
     rating = widget.book.rating;
     _book = widget.book;
+    _convertedTxt = isConvertedTxt(_book);
   }
 
   @override
@@ -70,6 +73,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
     super.didUpdateWidget(oldWidget);
     if (widget.book.id != oldWidget.book.id) {
       _book = widget.book;
+      _convertedTxt = isConvertedTxt(_book);
       rating = _book.rating;
       isEditing = false;
       _newTagController.clear();
@@ -813,9 +817,16 @@ class _BookDetailState extends ConsumerState<BookDetail> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    '${L10n.of(context).bookDetailFileFormat}$_bookFileFormat',
-                    style: textStyle,
+                  FutureBuilder<bool>(
+                    future: _convertedTxt,
+                    builder: (context, result) {
+                      final l = L10n.of(context);
+                      final format = result.data == true
+                          ? l.importTxtConverted
+                          : _bookFileFormat;
+                      return Text('${l.bookDetailFileFormat}$format',
+                          style: textStyle);
+                    },
                   ),
                   Text(
                     '${L10n.of(context).bookDetailImportDate}${widget.book.createTime.toString().substring(0, 10)}',

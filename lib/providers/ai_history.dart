@@ -35,6 +35,22 @@ class AiHistoryNotifier
     state = AsyncValue.data(updated);
   }
 
+  Future<bool> deleteConfirmed(
+    List<AiChatHistoryEntry> targets, {
+    required String? accountScope,
+    required bool ordinary,
+    required bool Function(String id) isReplying,
+  }) async {
+    final updated = await AiHistoryStore.deleteConfirmed(targets,
+        accountScope: accountScope, ordinary: ordinary, isReplying: isReplying);
+    if (updated == null) {
+      await refresh();
+      return false;
+    }
+    if (mounted) state = AsyncValue.data(updated);
+    return true;
+  }
+
   Future<void> rename(String id, String? customTitle) async {
     final updated = await AiHistoryStore.renameEntry(id, customTitle);
     state = AsyncValue.data(updated);
@@ -79,11 +95,6 @@ class AiHistoryNotifier
     if (updated == null) return false;
     if (mounted) state = AsyncValue.data(updated);
     return true;
-  }
-
-  Future<void> clear() async {
-    await AiHistoryStore.clear();
-    state = const AsyncValue.data([]);
   }
 
   AiChatHistoryEntry? findById(String id) {

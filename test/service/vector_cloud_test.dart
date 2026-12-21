@@ -6,6 +6,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/service/sync/webdav_client.dart';
 import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:flutter/material.dart';
@@ -17,6 +18,8 @@ import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:anx_reader/service/book_index/passage_store.dart';
 import 'package:anx_reader/service/book_index/vector_jobs.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/sync_client_factory.dart';
+import 'package:anx_reader/widgets/reading_page/semantic_index.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/service/sync/v2/vector_cloud.dart';
@@ -28,6 +31,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Dav implements SyncClientBase {
+  @override
+  final config = {
+    'url': 'https://example.invalid/private/?token=hidden',
+    'username': 'Alice',
+    'password': 'secret'
+  };
+  final reject = <String>{};
   final files = <String, Uint8List>{};
   int reads = 0, writes = 0, listings = 0;
   bool offline = false, failDelete = false;
@@ -73,6 +83,7 @@ class _Dav implements SyncClientBase {
   Future<RemoteTransferMetadata?> writeBytesAtomic(String path, Uint8List data,
       {CancelToken? cancelToken}) async {
     check();
+    if (reject.contains(path)) throw const FormatException('bad data');
     writes++;
     files[path] = Uint8List.fromList(data);
     return null;
@@ -165,6 +176,273 @@ void main() {
     expect(VectorSettings.upload, isFalse);
     await VectorSettings.enable(false);
     expect(VectorSettings.enabled, isFalse);
+  });
+
+  Future<void> connect() async {
+    Prefs().saveWebdavStatus(true);
+    Prefs().setSyncInfo(SyncProtocol.webdav, server.config);
+    await VectorSettings.enable(true);
+    await VectorSettings.setFlag('wifi', false);
+    SyncClientFactory.setClientForTesting(server);
+    addTearDown(SyncClientFactory.resetCurrentClient);
+  }
+
+  test('estimate counts missing passages and one archive per edition', () {
+    for (final m in LocalModel.values) {
+      final bytes = VectorArchive.size(11, m.dimensions);
+      final estimate = VectorEstimate(m)
+        ..upload('same-edition', 11)
+        ..upload('same-edition', 11)
+        ..download(bytes, null, 0)
+        ..download(bytes, 11, 6);
+      expect(estimate.unknown, isFalse);
+      expect(estimate.cloudBytes, bytes);
+      expect(estimate.passages, 16);
+      expect(estimate.localBytes, 16 * m.dimensions * 4);
+      estimate.download(0, null, 0);
+      expect(estimate.unknown, isTrue);
+      expect(estimate.passages, 16);
+      expect((VectorEstimate(m)..download(bytes + 1, 11, 0)).unknown, isTrue);
+    }
+  });
+
+  test('retry just one failed book and keep other failures and successes',
+      () async {
+    final c = await sample(90, 'Second');
+    final d = await sample(91, 'Third');
+    for (final book in [a, c, d]) {
+      await seed(book);
+    }
+    for (final book in [a, d]) {
+      final digest = (await index.fileKey(book)).split(':').last;
+      server.reject.add(CloudIndex.forBook(digest, model, 0).path);
+    }
+    final first = await jobs
+        .run(VectorAction.upload, model: model, cloud: cloud, books: [a, c, d]);
+    expect(first.sent, 1);
+    expect(first.failed, 2);
+    expect(jobs.issues.values.map((e) => e.title), [a.title, d.title]);
+    expect(jobs.issues[a.id]?.failure, SyncFailure.data);
+    server.reject.clear();
+    await jobs.retryBook(c.id);
+    expect(server.listings, 1);
+    await jobs.retryBook(d.id);
+    expect(jobs.issues.keys, [a.id]);
+    expect(jobs.stats.sent, 2);
+    expect(jobs.stats.failed, 1);
+    expect(server.writes, 2);
+    expect(first.sent, 1);
+    expect(first.failed, 2);
+    await jobs.resume();
+    expect(server.writes, 3);
+    expect(jobs.stats.sent, 3);
+    expect(jobs.stats.skipped, 0);
+    expect(jobs.issues, isEmpty);
+    expect(jobs.canRetry, isFalse);
+  });
+
+  test('retrying a single batch failure cannot restore a cleared edition',
+      () async {
+    await seed(a);
+    await seed(b);
+    server.offline = true;
+    await jobs
+        .run(VectorAction.upload, model: model, cloud: cloud, books: [a, b]);
+    server.offline = false;
+    final digest = (await index.fileKey(a)).split(':').last;
+    final item = CloudIndex.forBook(digest, model, 0);
+    server.files[item.marker] = Uint8List.fromList([1]);
+    await jobs.retryBook(a.id);
+    expect(jobs.issues[a.id]?.skip, VectorSkip.cleared);
+    expect(jobs.stats.failed, 1);
+    expect(jobs.stats.skipped, 1);
+    await jobs.resume();
+    expect(server.files.keys, [item.marker]);
+    expect(server.writes, 0);
+    expect(jobs.stats.skipped, 2);
+    expect(jobs.canRetry, isFalse);
+  });
+
+  test(
+      'a different encoder is named, and a replaced file cannot use the archive',
+      () async {
+    await seed(a);
+    await jobs.run(VectorAction.upload, model: model, cloud: cloud, books: [a]);
+    await index.ensure(b);
+    await jobs.run(VectorAction.download,
+        model: LocalModel.e5, cloud: cloud, books: [b]);
+    expect(jobs.issues[b.id]?.skip, VectorSkip.model);
+    expect(jobs.issues[b.id]?.otherModel, model.title);
+    await jobs.run(VectorAction.download,
+        model: model, cloud: cloud, books: [b.copyWith(md5: '0' * 32)]);
+    expect(jobs.issues[b.id]?.skip, VectorSkip.edition);
+    expect(server.reads, 0);
+    final replacement = await sample(99, 'Different edition');
+    await File(replacement.fileFullPath).copy(b.fileFullPath);
+    await jobs
+        .run(VectorAction.download, model: model, cloud: cloud, books: [b]);
+    expect(jobs.issues[b.id]?.skip, VectorSkip.edition);
+    expect(server.reads, 0);
+    expect(jobs.stats.received, 0);
+  });
+
+  test(
+      'switching accounts discards a pending manual retry, even after returning',
+      () async {
+    await connect();
+    await seed(a);
+    server.offline = true;
+    await jobs.run(VectorAction.upload,
+        model: model, cloud: VectorCloud(VectorSettings.client()), books: [a]);
+    expect(jobs.canRetry, isTrue);
+    server.offline = false;
+    Prefs().setSyncInfo(
+        SyncProtocol.webdav, {...server.config, 'username': 'Bob'});
+    expect(VectorSettings.enabled, isFalse);
+    expect(jobs.currentSession, isFalse);
+    Prefs().setSyncInfo(SyncProtocol.webdav, server.config);
+    expect(jobs.canRetry, isFalse);
+    await jobs.retryBook(a.id);
+    await jobs.resume();
+    expect(server.writes, 0);
+    expect(server.listings, 0);
+  });
+
+  Future<void> waitFor(WidgetTester t, Finder finder) async {
+    for (int i = 0; i < 120; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+      await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)));
+      if (finder.evaluate().isNotEmpty) return;
+    }
+    fail('Missing $finder');
+  }
+
+  testWidgets('the fourth failed book is visible and retries independently',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(320, 680));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final batch = VectorJobs.instance;
+    addTearDown(batch.dismiss);
+    await t.runAsync(() async {
+      await seed(a);
+      server.offline = true;
+      await batch.run(VectorAction.upload, model: model, cloud: cloud, books: [
+        for (int i = 1; i < 4; i++) a.copyWith(id: i, title: 'Book $i'),
+        a
+      ]);
+      server.offline = false;
+    });
+    await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: const Scaffold(
+            body: SingleChildScrollView(child: IndexTaskCard()))));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Failed or skipped books'));
+    await t.pumpAndSettle();
+    expect(find.text(a.title), findsOneWidget);
+    expect(find.text('Retry all'), findsOneWidget);
+    final target = find.descendant(
+        of: find.widgetWithText(ListTile, a.title),
+        matching: find.text('Retry'));
+    await t.ensureVisible(target);
+    await t.pumpAndSettle();
+    await t.tap(target);
+    await waitFor(t, find.textContaining('Up 1'));
+    expect(batch.stats.failed, 3);
+    expect(batch.issues, hasLength(3));
+    expect(server.writes, 1);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'cloud preview includes the account, model, missing work and storage',
+      (t) async {
+    await connect();
+    await t.runAsync(() async {
+      await Directory('${dir.path}/databases').create(recursive: true);
+      await DBHelper().initDB();
+      final local = await sample(99, 'Local');
+      local.id = await bookDao.save(local.copyWith(id: -1));
+      await seed(local);
+      b.id = await bookDao.save(b.copyWith(id: -1));
+      await seed(b, limit: 1);
+      await seed(a);
+      await jobs
+          .run(VectorAction.upload, model: model, cloud: cloud, books: [a]);
+    });
+    await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: CloudIndexesPage(storage: cloud, model: () async => model)));
+    await waitFor(t, find.textContaining('Estimated extra cloud space'));
+    expect(find.textContaining('example.invalid · Alice · #'), findsOneWidget);
+    expect(find.textContaining(model.title), findsWidgets);
+    expect(find.textContaining('encoding · 1'), findsOneWidget);
+    expect(find.textContaining('local vectors · 2.0 KiB'), findsOneWidget);
+    expect(find.textContaining('cloud space · 4.1 KiB'), findsOneWidget);
+    expect(server.reads, 0);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.runAsync(DBHelper.close);
+  });
+
+  testWidgets('reader uploads one book with automatic upload off and reuses it',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(320, 680));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    addTearDown(VectorJobs.instance.dismiss);
+    await connect();
+    expect(VectorSettings.upload, isFalse);
+    await t.runAsync(() => seed(a));
+    Future<void> show(Book book) async {
+      await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+            body: ReaderIndex(
+                key: ValueKey(book.id),
+                dialog: true,
+                book: book,
+                model: () async => model)),
+      ));
+      await waitFor(t, find.text(model.title));
+      expect(
+          find.textContaining('example.invalid · Alice · #'), findsOneWidget);
+      expect(find.textContaining('hidden'), findsNothing);
+      expect(find.textContaining('secret'), findsNothing);
+    }
+
+    Future<void> tap(String label) async {
+      final target = find.text(label);
+      await t.ensureVisible(target);
+      await t.pumpAndSettle();
+      await t.tap(target);
+      await t.pump();
+    }
+
+    await show(a);
+    expect(server.listings, 0);
+    await tap('Upload index');
+    await tap('Cancel');
+    await t.pumpAndSettle();
+    expect(server.writes, 0);
+    await tap('Upload index');
+    await tap('Confirm');
+    await waitFor(t, find.textContaining('Up 1'));
+    expect(server.writes, 1);
+    expect(VectorSettings.upload, isFalse);
+    await show(b);
+    await tap('Download index');
+    await waitFor(t, find.text('100% · 2 / 2'));
+    expect(server.reads, 1);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   test('partial peer keeps existing vectors, repeated transfers do no work',

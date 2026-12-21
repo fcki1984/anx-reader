@@ -6,6 +6,7 @@ class _HistoryReviews {
   _HistoryReviews(this.file);
   final File file;
   final deleted = <String, Set<String>>{};
+  final ordinaryClears = <String, Set<String>>{};
   final resolved = <String>{};
   final pending = <String, AiChatHistoryEntry>{};
 
@@ -31,6 +32,9 @@ class _HistoryReviews {
         final current = await _readFile(file);
         for (final entry in older.deleted.entries) {
           (current.deleted[entry.key] ??= {}).addAll(entry.value);
+        }
+        for (final entry in older.ordinaryClears.entries) {
+          (current.ordinaryClears[entry.key] ??= {}).addAll(entry.value);
         }
         current.resolved.addAll(older.resolved);
         for (final entry in older.pending.entries) {
@@ -78,6 +82,9 @@ class _HistoryReviews {
     for (final item in (raw['deleted'] as Map).entries) {
       result.deleted[item.key] = Set<String>.from(item.value);
     }
+    for (final item in ((raw['ordinaryClears'] ?? const {}) as Map).entries) {
+      result.ordinaryClears[item.key] = Set<String>.from(item.value);
+    }
     result.resolved.addAll(List<String>.from(raw['resolved'] ?? const []));
     for (final item in (raw['pending'] as Map).entries) {
       result.pending[item.key] = AiChatHistoryEntry.fromSyncJson(item.value);
@@ -88,6 +95,10 @@ class _HistoryReviews {
   Future<void> save() async {
     await AiHistoryStore._writeJsonAtomically(file, {
       'deleted': {for (final e in deleted.entries) e.key: e.value.toList()},
+      if (ordinaryClears.isNotEmpty)
+        'ordinaryClears': {
+          for (final e in ordinaryClears.entries) e.key: e.value.toList()
+        },
       'resolved': resolved.toList(),
       'pending': {for (final e in pending.entries) e.key: e.value.toJson()},
     });

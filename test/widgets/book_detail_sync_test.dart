@@ -13,7 +13,9 @@ import 'package:anx_reader/models/sync_state_model.dart';
 import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/convert_to_epub/txt/convert_from_txt.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:file_picker/file_picker.dart';
@@ -96,6 +98,7 @@ void main() {
     await DBHelper.close();
     testDocumentsPathOverride = null;
     testCacheDirOverride = null;
+    testTempDirOverride = null;
     await root.delete(recursive: true);
   });
   for (final automatic in [false, true]) {
@@ -108,6 +111,16 @@ void main() {
         ..writeAsBytesSync(img.encodePng(img.Image(width: 20, height: 20)));
       final oldCover = image.copySync(book.coverFullPath);
       if (automatic) {
+        testTempDirOverride = root;
+        final original = File('${root.path}/story.txt')
+          ..writeAsStringSync('Chapter 1\nA harbour');
+        await t.runAsync(() async {
+          final epub = await convertFromTxt(original);
+          await epub.copy(book.fileFullPath);
+          await DBHelper.close();
+          await DBHelper().initDB();
+        });
+        expect(original.readAsStringSync(), 'Chapter 1\nA harbour');
         await t.runAsync(() => bookDao.save(book.copyWith(
             id: -1,
             filePath: 'file/archived.epub',
@@ -143,6 +156,10 @@ void main() {
       }
 
       await wait(() => find.byIcon(Icons.edit).evaluate().isNotEmpty);
+      final l = L10n.of(t.element(find.byType(BookDetail)));
+      final format = automatic ? l.importTxtConverted : 'EPUB';
+      await wait(() =>
+          find.text('${l.bookDetailFileFormat}$format').evaluate().isNotEmpty);
       AnxToast.fToast.init(t.element(find.byType(BookDetail)));
       await t.tap(find.byIcon(Icons.edit));
       await t.pump();

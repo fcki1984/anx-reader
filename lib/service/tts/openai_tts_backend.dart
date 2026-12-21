@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
 import 'package:anx_reader/service/tts/tts_service.dart';
 import 'package:anx_reader/service/tts/tts_service_provider.dart';
@@ -70,7 +71,8 @@ class OpenAiTtsProvider extends TtsServiceProvider {
         key: 'tip',
         label: L10n.of(context).translateTip,
         type: ConfigItemType.tip,
-        defaultValue: L10n.of(context).settingsNarrateOpenAiHelpText,
+        defaultValue: '${L10n.of(context).settingsNarrateOpenAiHelpText}\n'
+            '${L10n.of(context).ttsChatAudioFormat}',
         link: 'https://anx.anxcye.com/docs/tts/openai',
       ),
       ConfigItem(
@@ -129,18 +131,38 @@ class OpenAiTtsProvider extends TtsServiceProvider {
     Prefs().saveOnlineTtsConfig(serviceId, config);
   }
 
+  static bool _chat(Uri uri) =>
+      RegExp(r'/chat/completions/?$').hasMatch(uri.path);
+
+  bool get supportsRate {
+    final config = getConfig();
+    final uri =
+        serviceEndpoint(config['url'].toString().trim(), allowQuery: true);
+    return uri != null &&
+        !_chat(uri) &&
+        !config['model']
+            .toString()
+            .trim()
+            .toLowerCase()
+            .startsWith('grok-voice');
+  }
+
+  @override
+  String voiceDigest(String text, double rate, double pitch) =>
+      super.voiceDigest(
+          'speech-v2\u0000$text', supportsRate ? rate.clamp(0.25, 2.0) : 1, 1);
+
   @override
   Future<Uint8List> speak(
       String text, String? voice, double rate, double pitch) async {
     final config = getConfig();
-    var uri = Uri.tryParse(config['url'].toString().trim());
+    var uri =
+        serviceEndpoint(config['url'].toString().trim(), allowQuery: true);
     final key = config['key'].toString().trim();
     final model = config['model'].toString().trim();
     final resolvedVoice = resolveVoice(voice).trim();
 
     if (uri == null ||
-        !['http', 'https'].contains(uri.scheme) ||
-        uri.host.isEmpty ||
         model.isEmpty ||
         resolvedVoice.isEmpty ||
         (key.isEmpty && uri.host == 'api.openai.com')) {
@@ -152,12 +174,8 @@ class OpenAiTtsProvider extends TtsServiceProvider {
           path: uri.path.replaceFirst(RegExp(r'/?$'), '/audio/speech'));
     }
 
-    final instructions = _buildInstructions(
-      config['instructions']?.toString(),
-      rate,
-      pitch,
-    );
-    final chat = RegExp(r'/chat/completions/?$').hasMatch(uri.path);
+    final instructions = config['instructions'].toString().trim();
+    final chat = _chat(uri);
     final client = http.Client();
     _pending.add(client);
     final http.Response response;
@@ -187,7 +205,8 @@ class OpenAiTtsProvider extends TtsServiceProvider {
               } else ...{
                 'voice': resolvedVoice,
                 'input': text,
-                'instructions': instructions,
+                if (instructions.isNotEmpty) 'instructions': instructions,
+                if (supportsRate) 'speed': rate.clamp(0.25, 2.0),
                 'response_format': 'mp3',
               },
             }),
@@ -234,16 +253,6 @@ class OpenAiTtsProvider extends TtsServiceProvider {
       // Text-only replies, HTML and invalid base64 are not playable.
     }
     throw const OpenAiTtsException.audio();
-  }
-
-  String _buildInstructions(String? base, double rate, double pitch) {
-    final buffer = StringBuffer();
-    if (base != null && base.trim().isNotEmpty) {
-      buffer.writeln(base.trim());
-    }
-    buffer.writeln('Please speak at a speed of ${rate.toStringAsFixed(2)}x.');
-    buffer.writeln('Please use a pitch of ${pitch.toStringAsFixed(2)}x.');
-    return buffer.toString().trim();
   }
 
   @override

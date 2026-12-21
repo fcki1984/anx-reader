@@ -235,7 +235,23 @@ String composeReasoningEnvelope({
   return '<think>$reasoningContent</think>\n$answerContent';
 }
 
-String chatMessageDisplayContent(ChatMessage message) {
+// Sync v2 writes a separate text part in place of each withheld image.
+// Keep compatibility with existing snapshots, including image-only turns.
+const chatImagePlaceholder = '[Image attachment kept on origin device]';
+
+bool hasMissingChatImage(HumanChatMessage message, List<Uint8List> images) {
+  bool missing(ChatMessageContent part) =>
+      part is ChatMessageContentText && part.text == chatImagePlaceholder;
+  return switch (message.content) {
+    ChatMessageContentMultiModal(:final parts) => parts.any(missing) ||
+        parts.whereType<ChatMessageContentImage>().length != images.length,
+    ChatMessageContentImage() => images.isEmpty,
+    final ChatMessageContentText text => missing(text),
+  };
+}
+
+String chatMessageDisplayContent(ChatMessage message,
+    {bool hideImagePlaceholder = false}) {
   if (message is AIChatMessage && message.reasoningContent.isNotEmpty) {
     return composeReasoningEnvelope(
       answerContent: message.content,
@@ -244,12 +260,15 @@ String chatMessageDisplayContent(ChatMessage message) {
   }
   if (message is HumanChatMessage) {
     return switch (message.content) {
-      final ChatMessageContentText t => t.text,
+      final ChatMessageContentText t =>
+        hideImagePlaceholder && t.text == chatImagePlaceholder ? '' : t.text,
       ChatMessageContentImage() => '',
       final ChatMessageContentMultiModal mm => mm.parts
           .whereType<ChatMessageContentText>()
           .map((part) => part.text)
-          .where((text) => text.isNotEmpty)
+          .where((text) =>
+              text.isNotEmpty &&
+              (!hideImagePlaceholder || text != chatImagePlaceholder))
           .join('\n'),
     };
   }
@@ -268,18 +287,22 @@ bool hasChatMessageImages(ChatMessage message) {
   };
 }
 
-/// Extracts decoded raw image bytes from any inline base64
-/// [ChatMessageContentImage] parts inside a [HumanChatMessage] without throwing
-/// on URL or external cache-reference payloads.
-List<Uint8List> extractChatMessageImageBytes(ChatMessage message) {
-  ChatMeasurement.record?.call('extract');
+List<ChatMessageContentImage> chatImageParts(ChatMessage message) {
   if (message is! HumanChatMessage) return const [];
-  final imageParts = switch (message.content) {
+  return switch (message.content) {
     final ChatMessageContentImage img => [img],
     final ChatMessageContentMultiModal mm =>
       mm.parts.whereType<ChatMessageContentImage>().toList(growable: false),
     ChatMessageContentText() => const <ChatMessageContentImage>[],
   };
+}
+
+/// Extracts decoded raw image bytes from any inline base64
+/// [ChatMessageContentImage] parts inside a [HumanChatMessage] without throwing
+/// on URL or external cache-reference payloads.
+List<Uint8List> extractChatMessageImageBytes(ChatMessage message) {
+  ChatMeasurement.record?.call('extract');
+  final imageParts = chatImageParts(message);
   final result = <Uint8List>[];
   for (final img in imageParts) {
     final raw = img.data.trim();
@@ -296,7 +319,7 @@ List<Uint8List> extractChatMessageImageBytes(ChatMessage message) {
       final decoded = base64Decode(normalized);
       ChatMeasurement.record?.call('bubbleBase64',
           micros: timer?.elapsedMicroseconds, bytes: decoded.length);
-      result.add(decoded);
+      if (decoded.isNotEmpty) result.add(decoded);
     } catch (_) {}
   }
   return result;

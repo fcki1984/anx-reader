@@ -152,7 +152,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 "subtitles": [
                   L10n.of(context).chapterSplitting,
                   L10n.of(context).settingsAdvancedLog,
-                  L10n.of(context).duplicateFile,
+                  L10n.of(context).md5Management,
                   L10n.of(context).settingsAdvancedJavascript,
                   L10n.of(context).settingsAdvancedNetwork,
                 ],
@@ -214,6 +214,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ];
 
               return ListView(
+                key: const PageStorageKey('home-settings'),
                 controller: widget.controller,
                 padding: const EdgeInsets.only(bottom: 100),
                 children: children,

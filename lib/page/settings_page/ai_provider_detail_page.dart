@@ -4,6 +4,7 @@ import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/index.dart';
@@ -92,7 +93,6 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
     _apiKeys = _original.apiKeys.toList();
 
     _nameController.addListener(() => setState(() => _isModified = true));
-    _urlController.addListener(() => setState(() => _isModified = true));
   }
 
   @override
@@ -161,7 +161,20 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
             // API URL
             TextField(
               controller: _urlController,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              enableSuggestions: false,
+              onChanged: (_) => setState(() {
+                _isModified = true;
+                _apiKeys.clear();
+                _visibleKeyIds.clear();
+              }),
               decoration: InputDecoration(
+                errorMaxLines: 4,
+                errorText: _urlController.text.isEmpty ||
+                        validServiceAddress(_urlController.text)
+                    ? null
+                    : l10n.serviceEndpointInvalid,
                 labelText: l10n.settingsAiProviderUrl,
                 border: const OutlineInputBorder(),
                 helperText: _isOpenAi ? l10n.settingsAiProviderUrlHint : null,
@@ -169,6 +182,8 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
             ),
             const SizedBox(height: 16),
 
+            Text(l10n.serviceAddressKeyWarning,
+                style: Theme.of(context).textTheme.bodySmall),
             // API Keys Section
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -630,7 +645,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
   void _saveProvider() {
     final l10n = L10n.of(context);
     final provider = _draft();
-    if (provider.title.isEmpty || provider.url.isEmpty) {
+    if (provider.title.isEmpty || !validServiceAddress(provider.url)) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(l10n.commonFailed)));
       return;
@@ -655,7 +670,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
   Future<void> _testModel(String model) async {
     final l10n = L10n.of(context);
     final draft = _draft();
-    if (draft.url.isEmpty || !draft.hasValidKey) {
+    if (!validServiceAddress(draft.url) || !draft.hasValidKey) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.aiCatalogMissing)),
       );

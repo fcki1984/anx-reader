@@ -1,4 +1,5 @@
 import 'package:anx_reader/page/settings_page/appearance.dart';
+import 'package:anx_reader/widgets/settings/theme_mode.dart';
 import 'package:flutter/material.dart';
 import 'package:introduction_screen/introduction_screen.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -55,7 +56,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       nextFlex: 0,
       showBottomPart: true,
       curve: Curves.fastLinearToSlowEaseIn,
-      controlsMargin: const EdgeInsets.all(16),
+      isProgress: MediaQuery.sizeOf(context).width >= 360 &&
+          MediaQuery.textScalerOf(context).scale(14) < 21,
+      controlsMargin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
       controlsPadding: const EdgeInsets.fromLTRB(8.0, 4.0, 8.0, 4.0),
       dotsDecorator: DotsDecorator(
         size: const Size(10.0, 10.0),
@@ -74,13 +77,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         Icons.arrow_back,
         color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
       ),
-      done: Text(
-        L10n.of(context).onboardingDone,
-        style: TextStyle(
-          fontWeight: FontWeight.w600,
-          color: Theme.of(context).colorScheme.primary,
-        ),
-      ),
+      done: ConstrainedBox(
+          constraints:
+              BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * .44),
+          child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                L10n.of(context).onboardingDone,
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ))),
     );
   }
 
@@ -175,6 +183,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       ),
       bodyPadding: const EdgeInsets.fromLTRB(16.0, 0.0, 16.0, 16.0),
       pageColor: Theme.of(context).scaffoldBackgroundColor,
+      pageMargin: const EdgeInsets.only(bottom: 76),
+      safeArea: 0,
       imagePadding: const EdgeInsets.symmetric(vertical: 40.0),
     );
   }
@@ -199,14 +209,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 size: 20,
               ),
               const SizedBox(width: 8),
-              Text(
+              Expanded(
+                  child: Text(
                 L10n.of(context).settingsAppearanceLanguage,
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w600,
                   color: Theme.of(context).colorScheme.onSurface,
                 ),
-              ),
+              )),
             ],
           ),
           const SizedBox(height: 12),
@@ -238,7 +249,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 final languageCode = option.values.first;
                 return DropdownMenuItem<String>(
                   value: languageCode,
-                  child: Text(displayName),
+                  child: Text(displayName,
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
                 );
               }).toList(),
             ),
@@ -247,111 +259,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       );
     }
 
-    Widget buildThemeColorSelector() {
-      final List<Color> themeColors = [
-        Colors.purple,
-        Colors.indigo,
-        Colors.blue,
-        Colors.cyan,
-        Colors.teal,
-        Colors.green,
-        Colors.lime,
-        Colors.amber,
-        Colors.orange,
-        Colors.deepOrange,
-        Colors.pink,
-        Colors.red,
-      ]..reversed.toList();
-
-      final currentThemeColor = Prefs().themeColor;
-
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.palette,
-                color: Theme.of(context).colorScheme.primary,
-                size: 20,
-              ),
-              const SizedBox(width: 8),
-              Text(
-                L10n.of(context).settingsAppearanceThemeColor,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: Theme.of(context).colorScheme.onSurface,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 6,
-              mainAxisSpacing: 8,
-              crossAxisSpacing: 8,
-              childAspectRatio: 1,
-            ),
-            itemCount: themeColors.length,
-            itemBuilder: (context, index) {
-              final color = themeColors[index];
-              final isSelected =
-                  color.toARGB32() == currentThemeColor.toARGB32();
-
-              return GestureDetector(
-                onTap: () {
-                  setState(() {
-                    Prefs().saveThemeToPrefs(color.toARGB32());
-                  });
-                },
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: color,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: isSelected
-                          ? Theme.of(context).colorScheme.onSurface
-                          : Colors.transparent,
-                      width: 2,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withAlpha(30),
-                        blurRadius: 2,
-                        offset: const Offset(0, 1),
-                      ),
-                      if (isSelected)
-                        BoxShadow(
-                          color: color.withAlpha(100),
-                          blurRadius: 8,
-                          spreadRadius: 1,
-                        ),
-                    ],
-                  ),
-                  child: isSelected
-                      ? Icon(
-                          Icons.check,
-                          color: color.computeLuminance() > 0.5
-                              ? Colors.black
-                              : Colors.white,
-                          size: 20,
-                        )
-                      : null,
-                ),
-              );
-            },
-          ),
-        ],
-      );
-    }
-
     return Consumer<Prefs>(
       builder: (context, prefs, child) {
-        return SingleChildScrollView(
+        return ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
           child: Column(
             children: [
               Column(
@@ -398,55 +309,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               const SizedBox(height: 24),
               buildLanguageSelector(),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Icon(
-                    Icons.contrast,
-                    color: Theme.of(context).colorScheme.primary,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          L10n.of(context).eInkMode,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: Theme.of(context).colorScheme.onSurface,
-                          ),
-                        ),
-                        Text(
-                          L10n.of(context).optimizedForEInkDisplays,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSurface
-                                .withAlpha(150),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Switch(
-                    value: prefs.eInkMode,
-                    onChanged: (value) {
-                      setState(() {
-                        if (value) {
-                          prefs.saveThemeModeToPrefs('light');
-                        }
-                        prefs.eInkMode = value;
-                      });
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: 24),
-              buildThemeColorSelector(),
-              const SizedBox(height: 24),
+              const EInkModeTile(),
+              if (!prefs.eInkMode) ...[
+                const SizedBox(height: 12),
+                const ChangeThemeMode(),
+                const PalettePicker(),
+              ],
+              const SizedBox(height: 16),
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
@@ -525,7 +394,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  tipText,
+                  '${L10n.of(context).onboardingSetUpLater}\n$tipText',
                   style: TextStyle(
                     fontSize: 13,
                     color:

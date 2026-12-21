@@ -4,6 +4,7 @@ import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/book_notes_state.dart';
+import 'package:anx_reader/models/thought_thread.dart';
 import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -97,6 +98,8 @@ class BookNoteTile extends StatelessWidget {
     this.onBook,
     this.onSource,
     this.posts,
+    this.journalPosts,
+    this.onPostTap,
     this.activity,
   });
 
@@ -108,6 +111,8 @@ class BookNoteTile extends StatelessWidget {
   final NoteLayout layout;
   final String? bookTitle;
   final int? posts;
+  final List<BookNote>? journalPosts;
+  final ValueChanged<BookNote>? onPostTap;
   final DateTime? activity;
 
   @override
@@ -135,8 +140,12 @@ class BookNoteTile extends StatelessWidget {
         fontWeight: journal ? FontWeight.normal : FontWeight.w500);
     final radius = BorderRadius.circular(card ? 16 : 0);
     final source = Text(note.content,
-        maxLines: comment.isNotEmpty ? (compact ? 1 : 2) : (compact ? 3 : 5),
-        overflow: TextOverflow.ellipsis,
+        maxLines: journal
+            ? null
+            : comment.isNotEmpty
+                ? (compact ? 1 : 2)
+                : (compact ? 3 : 5),
+        overflow: journal ? null : TextOverflow.ellipsis,
         style: comment.isEmpty
             ? textStyle.copyWith(
                 backgroundColor: isMark && note.type != 'underline'
@@ -147,12 +156,39 @@ class BookNoteTile extends StatelessWidget {
                 decorationColor: ink,
                 decorationThickness: 2)
             : theme.textTheme.bodyMedium!.copyWith(
-                fontSize: compact ? 13 : 14,
-                height: 1.55,
+                fontSize: journal
+                    ? 16
+                    : compact
+                        ? 13
+                        : 14,
+                height: journal ? 1.8 : 1.55,
                 color: colors.onSurfaceVariant));
     final body =
         Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      if (comment.isNotEmpty) ...[
+      if (journal && journalPosts != null) ...[
+        source,
+        for (final row in ThoughtThread(journalPosts!).visible({}))
+          Padding(
+            padding: EdgeInsetsDirectional.only(
+                start: row.depth > 0 ? 14 : 0, top: 14),
+            child: InkWell(
+              onTap: onPostTap == null ? null : () => onPostTap!(row.post),
+              onLongPress: onLongPress,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                      '${row.number} · ${row.post.isAiThought ? t.thoughtAI : t.readerSelf}',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                          color: colors.primary, fontWeight: FontWeight.w600)),
+                  Text(row.post.readerNote ?? '', style: textStyle),
+                  if (row.post.reference case final passage?)
+                    NoteReferenceTile(passage),
+                ],
+              ),
+            ),
+          ),
+      ] else if (comment.isNotEmpty) ...[
         Row(children: [
           Icon(
               note.isAiThought
@@ -190,7 +226,8 @@ class BookNoteTile extends StatelessWidget {
             child: source),
       ] else
         source,
-      if (note.reference case final passage?) NoteReferenceTile(passage),
+      if (!journal || journalPosts == null)
+        if (note.reference case final passage?) NoteReferenceTile(passage),
       if (preview != null) preview!,
       SizedBox(height: compact ? 4 : 9),
       if (journal) const Divider(height: 12),

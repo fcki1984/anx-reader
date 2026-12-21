@@ -3,6 +3,7 @@ import 'package:anx_reader/widgets/bookshelf/legacy_sync_permissions.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
 import 'package:anx_reader/page/settings_page/reading_sync.dart';
+import 'package:anx_reader/page/settings_page/preference_sync.dart';
 import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -164,6 +165,15 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
         SettingsSection(
           title: Text(L10n.of(context).syncV2SectionTitle),
           tiles: [
+            SettingsTile.navigation(
+              title: Text(L10n.of(context).syncPreferenceTitle),
+              description: Text(L10n.of(context).syncPreferenceAbout),
+              leading: const Icon(Icons.tune),
+              enabled: ReadingData.account != null,
+              onPressed: (context) => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                      builder: (_) => const PreferenceSyncPage())),
+            ),
             const CustomSettingsTile(child: SettingsSourceTile()),
             SettingsTile.switchTile(
               title: Text(L10n.of(context).syncV2AiHistoryTitle),

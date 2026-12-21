@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
 import 'package:anx_reader/service/tts/tts_service.dart';
 import 'package:anx_reader/service/tts/tts_service_provider.dart';
@@ -55,11 +56,7 @@ class AzureTtsProvider extends TtsServiceProvider {
   @override
   Map<String, dynamic> getConfig() {
     final config = Prefs().getOnlineTtsConfig(serviceId);
-    // Apply defaults if config is empty
-    if (config.isEmpty || (config['key'] == null && config['region'] == null)) {
-      return {'key': '', 'region': 'global'};
-    }
-    return config;
+    return {'key': '', 'region': 'global', ...config};
   }
 
   @override
@@ -74,7 +71,10 @@ class AzureTtsProvider extends TtsServiceProvider {
     final String? key = config['key']?.toString();
     final String? region = config['region']?.toString();
 
-    if (key == null || key.isEmpty || region == null || region.isEmpty) {
+    if (key == null ||
+        key.isEmpty ||
+        region == null ||
+        !validAzureRegion(region)) {
       throw Exception('Azure TTS config missing (key or region)');
     }
 
@@ -96,34 +96,20 @@ class AzureTtsProvider extends TtsServiceProvider {
     if (response.statusCode == 200) {
       return response.bodyBytes;
     } else {
-      throw Exception(
-          'Azure TTS failed: ${response.statusCode} ${response.body}');
+      throw Exception('Azure TTS failed: ${response.statusCode}');
     }
   }
 
   String _createSsml(String text, String voice, double rate, double pitch) {
-    // Azure rate: relative value, e.g. +0.00%
-    // AnxReader rate: likely 0.5 to 2.0 range.
-    // Need to convert rate/pitch to SSML format if needed.
-    // Simple implementation for now.
-
-    // Convert rate (0.2 ~ 3.0) to percentage string
-    // 1.0 = 0%
-    // 1.5 = +50%
-    // 0.5 = -50%
-    int ratePercent = ((rate - 1.0) * 100).toInt();
-    String rateStr = ratePercent >= 0 ? "+$ratePercent%" : "$ratePercent%";
-
-    // Convert pitch (0.5 ~ 2.0 typically)
-    // Similar logic? Let's assume AnxReader passes standard 1.0 float base.
-    // If pitch comes from Prefs().ttsPitch which is double.
-    int pitchPercent = ((pitch - 1.0) * 100).toInt();
-    String pitchStr = pitchPercent >= 0 ? "+$pitchPercent%" : "$pitchPercent%";
+    String percent(double value) {
+      final delta = ((value - 1) * 100).round();
+      return '${delta >= 0 ? '+' : ''}$delta%';
+    }
 
     return '''
 <speak version='1.0' xml:lang='en-US'>
-<voice xml:lang='en-US' xml:gender='Female' name='$voice'>
-<prosody rate='$rateStr' pitch='$pitchStr'>
+<voice xml:lang='en-US' xml:gender='Female' name='${_escapeXml(voice)}'>
+<prosody rate='${percent(rate.clamp(0.5, 2.0))}' pitch='${percent(pitch)}'>
 ${_escapeXml(text)}
 </prosody>
 </voice>
@@ -144,7 +130,10 @@ ${_escapeXml(text)}
     final String? key = config['key']?.toString();
     final String? region = config['region']?.toString();
 
-    if (key == null || key.isEmpty || region == null || region.isEmpty) {
+    if (key == null ||
+        key.isEmpty ||
+        region == null ||
+        !validAzureRegion(region)) {
       return [];
     }
 

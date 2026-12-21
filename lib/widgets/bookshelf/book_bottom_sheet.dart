@@ -3,6 +3,8 @@ import 'dart:math';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
+import 'package:anx_reader/dao/book_note.dart';
+import 'package:anx_reader/service/kindle_import.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_detail.dart';
@@ -165,11 +167,15 @@ class BookBottomSheet extends ConsumerWidget {
       final source = File(sourcePath);
       final original = File(book.fileFullPath);
       final int newSize;
-      final int oldSize;
+      final int? oldSize;
+      final bool? sameFile;
+      final int annotations;
       final bool keepOriginal;
       try {
         newSize = await source.length();
-        oldSize = await original.exists() ? await original.length() : 0;
+        oldSize = await original.exists() ? await original.length() : null;
+        sameFile = await sameReplacementFile(original, source);
+        annotations = await bookNoteDao.annotationCount(book.id);
         keepOriginal = await keepBookOnReplacement(book);
       } catch (e) {
         if (context.mounted) {
@@ -191,10 +197,15 @@ class BookBottomSheet extends ConsumerWidget {
               Text(book.title, style: Theme.of(context).textTheme.titleMedium),
               Text(newFile.name, style: Theme.of(context).textTheme.bodySmall),
               const SizedBox(height: 8),
-              Text(L10n.of(context)
-                  .bookBottomSheetOriginalFileSize(formatSize(oldSize))),
-              Text(L10n.of(context)
-                  .bookBottomSheetNewFileSize(formatSize(newSize))),
+              Text(L10n.of(context).bookBottomSheetOriginalFileSize(
+                  "${p.extension(book.filePath).replaceFirst('.', '').toUpperCase()} · ${oldSize == null ? '—' : formatSize(oldSize)}")),
+              Text(L10n.of(context).bookBottomSheetNewFileSize(
+                  '${extension.toUpperCase()} · ${formatSize(newSize)}')),
+              Text(switch (sameFile) {
+                true => L10n.of(context).replaceSameFile,
+                false => L10n.of(context).replaceDifferentFile,
+                null => L10n.of(context).replaceUnknownFile,
+              }),
               const SizedBox(height: 10),
               Text(keepOriginal
                   ? L10n.of(context).bookBottomSheetReplaceAsCopy
@@ -202,10 +213,12 @@ class BookBottomSheet extends ConsumerWidget {
               Text(resetsReadingPosition(book, extension)
                   ? L10n.of(context).bookBottomSheetReplaceResetProgress
                   : L10n.of(context).bookBottomSheetReplaceKeepProgress),
-              Text(
-                L10n.of(context).bookBottomSheetReplaceWarning,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
+              Text(L10n.of(context).replaceAnnotationCount(annotations)),
+              if (annotations > 0)
+                Text(
+                  L10n.of(context).bookBottomSheetReplaceWarning,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
             ],
           ),
           actions: [
@@ -242,6 +255,9 @@ class BookBottomSheet extends ConsumerWidget {
           AnxToast.show(l10n.bookBottomSheetReplaceFailed(switch (e) {
             DuplicateReplacement() => l10n.duplicateOf(e.title),
             ReplacementChanged() => l10n.bookBottomSheetReplaceChanged,
+            KindleImportError() ||
+            MissingWebView2() =>
+              importErrorMessage(l10n, source, e),
             _ => e.toString(),
           }));
         }

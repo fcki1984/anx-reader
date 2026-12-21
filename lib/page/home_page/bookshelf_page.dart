@@ -1,5 +1,4 @@
 import 'package:anx_reader/utils/anx_ui.dart';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -73,21 +72,17 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
       return;
     }
 
-    List<PlatformFile> files = result.files;
-    List<File> fileList = [];
-    // FilePicker on Windows will return files with original path,
-    // but on Android it will return files with temporary path.
-    // So we need to save the files to the temp directory.
-    if (!AnxPlatform.isAndroid) {
-      fileList = await Future.wait(files.map((file) async {
-        return stageBookImport(sourcePath: file.path!, fileName: file.name);
-      }).toList());
-    } else {
-      fileList = files.map((file) => File(file.path!)).toList();
-    }
+    await _importSelection(
+        result.files.map((file) => (path: file.path, name: file.name)),
+        stage: !AnxPlatform.isAndroid);
+  }
 
-    if (!mounted) return releaseImportCopies(fileList);
-    importBookList(fileList, context, ref);
+  Future<void> _importSelection(Iterable<({String? path, String name})> items,
+      {required bool stage}) async {
+    final batch = await prepareBookImports(items, stage: stage);
+    if (!mounted) return releaseImportCopies(batch.files);
+    await importBookList(batch.files, context, ref,
+        unavailable: batch.unavailable);
   }
 
   @override
@@ -454,6 +449,7 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
         final margin = constraints.maxWidth < 390 ? 14.0 : 20.0;
         final width = constraints.maxWidth - 2 * margin;
         return CustomScrollView(
+          key: const PageStorageKey('home-bookshelf'),
           controller: _scrollController,
           slivers: [
             if (recent != null)
@@ -589,18 +585,10 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
 
     final body = DropTarget(
       onDragDone: (detail) async {
-        List<File> files = [];
-        for (var file in detail.files) {
-          files.add(await stageBookImport(
-            sourcePath: file.path,
-            fileName: file.name,
-          ));
-        }
-        if (!context.mounted) return;
-        importBookList(files, context, ref);
-        setState(() {
-          _dragging = false;
-        });
+        setState(() => _dragging = false);
+        await _importSelection(
+            detail.files.map((file) => (path: file.path, name: file.name)),
+            stage: true);
       },
       onDragEntered: (detail) {
         setState(() {

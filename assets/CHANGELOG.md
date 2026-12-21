@@ -1,3 +1,15 @@
+## 2.0.13
+- Choose WebDAV sync groups for narration, search, translation, reading, bookshelf, notes, comics and PDF, AI preferences, and individual books. Preview the changes before following a device. Sharing narration and search credentials requires a separate opt-in.
+- Check which controls your voice supports. Skip to a sentence without preloading the next few until playback resumes. Open audio cache management from narration settings.
+- Retry failed imports individually, compare replacement files, and check storage space before moving a Windows library.
+- See which replies were omitted from an AI discussion, retry a failed reply, and compare edits before saving. Keep the original question visible if a chat image is missing.
+- Undo edits or deletions in a discussion within 10 seconds, including replies. Batch cleanup skips pinned, archived, and active conversations.
+- WebDAV 可分别选择朗读、搜索、翻译、阅读、书架、笔记、漫画与 PDF、AI 偏好及单书设置。跟随主设备前可核对变化。朗读和搜索密钥需单独授权。
+- 朗读控制按服务能力显示，跳读先合成目标句，读完再预取后续内容。从朗读设置可直接清理语音缓存。
+- 混合导入后可只重试失败项。替换书籍前可比较文件，Windows 迁移书库前先核对可用空间。
+- 写想法时可查阅未送给 AI 的楼层、重试失败回复、对照编辑前后内容。会话图片缺失时仍显示原问题。
+- 想法编辑或删除后 10 秒内可恢复原楼层及回复。批量清理会话时保留置顶、归档及正在回复的会话。
+
 ## 2.0.12
 - Choose a settings source for your WebDAV account. Follow only the groups you want. Books, notes and progress still sync both ways.
 - Check pending changes, conflicts and individual file failures. Switching accounts keeps permissions and retries separate.

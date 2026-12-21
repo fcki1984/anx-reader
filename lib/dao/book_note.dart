@@ -7,8 +7,24 @@ import 'dart:async';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/dao/base_dao.dart';
 import 'package:uuid/uuid.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+
+/// One atomic edit or removal. Keep the actual rows, including original
+/// timestamps, attachment, excerpt metadata and the reply links in type.
+class ThoughtChange {
+  ThoughtChange._(this._before, this._after, this._replies);
+
+  final Map<String, Object?> _before;
+  final Map<String, Object?>? _after;
+  final List<Map<String, Object?>> _replies;
+
+  int get postId => _before['id'] as int;
+  int get bookId => _before['book_id'] as int;
+  int get replyCount => _replies.length;
+  bool get removed => _after?['reader_note'] == null;
+}
 
 class BookNoteDao extends BaseDao {
   BookNoteDao();
@@ -107,22 +123,27 @@ class BookNoteDao extends BaseDao {
 
   /// Compare with the version the reader actually saw. A synced edit or
   /// deletion while the sheet is open must not be overwritten by a stale form.
-  Future<void> changeThought(BookNote original, String? text,
+  Future<ThoughtChange> changeThought(BookNote original, String? text,
       {List<BookNote>? removeReplies,
       NoteReference? reference,
       bool clearReference = false}) async {
-    if (original.id == null || text != null && text.trim().isEmpty) {
+    if (original.id == null ||
+        text != null && (original.isAiThought || text.trim().isEmpty)) {
       throw ArgumentError('Invalid thought');
     }
-    final count = await transaction((txn) async {
+    final change = await transaction((txn) async {
       await ThoughtConflicts.checkEditable(txn, original.id!);
+      final before =
+          (await txn.query(table, where: 'id = ?', whereArgs: [original.id]))
+              .singleOrNull;
+      if (before == null) throw StateError('Thought has changed');
+      final removed = <Map<String, Object?>>[];
       if (original.isThought) {
         if (removeReplies != null) {
-          final rows = (await txn.query(table,
-                  where: "book_id = ? AND cfi = ? AND type GLOB 'thought:v1:*'",
-                  whereArgs: [original.bookId, original.cfi]))
-              .map(BookNote.fromDb)
-              .toList();
+          final raw = await txn.query(table,
+              where: "book_id = ? AND cfi = ? AND type GLOB 'thought:v1:*'",
+              whereArgs: [original.bookId, original.cfi]);
+          final rows = raw.map(BookNote.fromDb).toList();
           final parent = rows
               .where((n) =>
                   n.id == original.id &&
@@ -138,12 +159,15 @@ class BookNoteDao extends BaseDao {
             for (final n in removeReplies)
               n.id: (n.type, n.readerNote, n.updateTime, n.referenceJson)
           };
-          if (expected.length != descendants.length)
+          if (expected.length != descendants.length) {
             throw StateError('Replies changed');
+          }
+          removed.addAll(raw.where((row) => expected.containsKey(row['id'])));
           for (final n in descendants) {
             if (expected[n.id] !=
-                (n.type, n.readerNote, n.updateTime, n.referenceJson))
+                (n.type, n.readerNote, n.updateTime, n.referenceJson)) {
               throw StateError('Reply changed');
+            }
             await ThoughtConflicts.checkEditable(txn, n.id!);
             await txn.delete(table, where: 'id = ?', whereArgs: [n.id]);
           }
@@ -160,26 +184,67 @@ class BookNoteDao extends BaseDao {
         if (original.excerptSourcesJson != null) original.excerptSourcesJson,
         if (original.reference != null) original.referenceJson
       ];
-      if (text == null && original.isThought) {
-        return txn.delete(table, where: where, whereArgs: args);
-      }
-      return txn.update(
-          table,
-          {
-            'reader_note': text?.trim(),
-            'excerpt_sources_json': NoteExcerpts.reanchor(
-                original.readerNote, original.excerptSourcesJson, text?.trim()),
-            if (reference != null || clearReference || text == null)
-              'reference_json':
-                  text == null || clearReference ? null : jsonEncode(reference),
-            'update_time': DateTime.now().toIso8601String()
-          },
-          where: where,
-          whereArgs: args);
+      final delete = text == null && original.isThought;
+      final count = delete
+          ? await txn.delete(table, where: where, whereArgs: args)
+          : await txn.update(
+              table,
+              {
+                'reader_note': text?.trim(),
+                'excerpt_sources_json': NoteExcerpts.reanchor(
+                    original.readerNote,
+                    original.excerptSourcesJson,
+                    text?.trim()),
+                if (reference != null || clearReference || text == null)
+                  'reference_json': text == null || clearReference
+                      ? null
+                      : jsonEncode(reference),
+                'update_time': DateTime.now().toIso8601String()
+              },
+              where: where,
+              whereArgs: args);
+      if (count != 1) throw StateError('Thought has changed');
+      final after = delete
+          ? null
+          : (await txn.query(table, where: 'id = ?', whereArgs: [original.id]))
+              .single;
+      return ThoughtChange._(before, after, removed);
     });
-    if (count != 1) throw StateError('Thought has changed');
     SyncDirtyTracker.instance.markCoreDirty(bookId: original.bookId);
     _changes.add(original.bookId);
+    return change;
+  }
+
+  /// Undo only the rows changed by this action. Replies that arrived later
+  /// are untouched and attach automatically through their original UUID.
+  Future<void> undoThought(ThoughtChange change) async {
+    await writeTransaction((txn) async {
+      final rows = await txn.query(table,
+          where: 'book_id = ? AND cfi = ?',
+          whereArgs: [change.bookId, change._before['cfi']]);
+      final byType = {for (final row in rows) row['type']: row};
+      for (final before in [change._before, ...change._replies]) {
+        final current = byType[before['type']];
+        final expected = before == change._before ? change._after : null;
+        if (current != null) {
+          await ThoughtConflicts.checkEditable(txn, current['id'] as int);
+        }
+        if (!mapEquals(current, expected)) {
+          throw StateError('Thought has changed');
+        }
+        final values = {
+          ...before,
+          'update_time': DateTime.now().toIso8601String()
+        };
+        if (expected == null) {
+          await txn.insert(table, values);
+        } else {
+          await txn.update(table, values,
+              where: 'id = ?', whereArgs: [change.postId]);
+        }
+      }
+    }, changedBookId: change.bookId);
+    _changes.add(change.bookId);
   }
 
   /// Removing an EPUB underline must not discard the old handwritten note.
@@ -324,6 +389,11 @@ class BookNoteDao extends BaseDao {
       orderBy: 'update_time ASC',
     );
   }
+
+  Future<int> annotationCount(int bookId) async => (await rawQuerySingle<int>(
+      'SELECT COUNT(*) AS n FROM $table WHERE book_id = ? AND $_typeFilter',
+      arguments: [bookId],
+      mapper: (row) => row['n'] as int))!;
 
   Future<List<BookNote>> selectBookNotesByBookId(int bookId,
       {bool includeThoughts = false, Set<String>? anchors}) async {

@@ -18,6 +18,7 @@ import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/service/md5_service.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
@@ -31,9 +32,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:pdfrx/pdfrx.dart' show Pdfrx;
 import 'package:share_handler/share_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../../integration_test/pdf_fixture.dart';
 
 class _WindowsPlatform extends InAppWebViewPlatform {
   final environment = _WebViewEnvironment();
@@ -149,7 +153,8 @@ Future<void> _wait(WidgetTester t, bool Function() ready) async {
     await t
         .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
   }
-  fail('Timed out waiting for the local import');
+  fail('Timed out waiting for the local import. Visible labels: '
+      '${t.widgetList<Text>(find.byType(Text)).map((item) => item.data).toList()}');
 }
 
 void main() {
@@ -344,6 +349,7 @@ void main() {
       testTempDirOverride = null;
       await webViewEnvironment?.dispose();
       webViewEnvironment = null;
+      webView2Missing = false;
     });
     return windows.environment;
   }
@@ -378,8 +384,90 @@ void main() {
     expect(find.text(l.webview2NotInstalled), findsOneWidget);
     expect(find.text(l.webview2Install), findsOneWidget);
     sync.finished.complete();
-    unawaited(SmartDialog.dismiss());
+    await t.tap(find.text(l.navBarBookshelf));
     await t.pumpAndSettle();
+    expect(find.text('Shelf'), findsOneWidget);
+    final book = Book.mock().copyWith(id: -1, filePath: 'file/story.epub');
+    book.id = (await t.runAsync(() => bookDao.save(book)))!;
+    unawaited(pushToReadingPage(shelf, shelf.context, book));
+    await _wait(t, () => find.text(l.webview2Install).evaluate().isNotEmpty);
+    expect(sync.downloads, isEmpty);
+    expect(find.byType(EpubPlayer), findsNothing);
+    await t.tap(find.text(l.navBarBookshelf));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Mixed batch retries only failed files and keeps the raw sources',
+      (t) async {
+    await mount(t);
+    Pdfrx.cacheDirectoryPath = root.path;
+    final pdf = File('${root.path}/native.pdf')
+      ..writeAsBytesSync(buildThreePageTestPdf());
+    final source = File('${root.path}/first.cbz');
+    final bad = File('${root.path}/failed.cbz')..writeAsStringSync('broken');
+    final skip = File('${root.path}/no.xyz')..writeAsStringSync('unsupported');
+    final duplicate = File('${root.path}/already.epub')
+      ..writeAsStringSync('existing');
+    List<int> comic(int width) {
+      final image = img.encodePng(img.Image(width: width, height: 30));
+      return ZipEncoder()
+          .encodeBytes(Archive()..addFile(ArchiveFile.bytes('1.png', image)));
+    }
+
+    final original = comic(20);
+    source.writeAsBytesSync(original);
+    final existing = Book.mock().copyWith(
+        id: -1,
+        title: 'already on shelf',
+        md5: await t.runAsync<String?>(
+            () => MD5Service.calculateFileMd5(duplicate.path)),
+        filePath: 'file/existing.epub');
+    await t.runAsync(() => bookDao.save(existing));
+    webView2Missing = true;
+    addTearDown(() => webView2Missing = false);
+    final done = importBookList(
+        [pdf, source, bad, skip, duplicate], shelf.context, shelf);
+    await _wait(
+        t, () => find.text(l.importImportNBooks(3)).evaluate().isNotEmpty);
+    expect(find.text(l.importKindleLimit), findsOneWidget);
+    expect(find.text(l.importDuplicateHint), findsOneWidget);
+    expect(find.text(l.duplicateOf(existing.title)), findsOneWidget);
+    await t.tap(find.text(l.importImportNBooks(3)));
+    await _wait(
+        t, () => find.text(l.importBatchResult(1, 2)).evaluate().isNotEmpty);
+    expect(find.text(l.importRetryFailed), findsOneWidget);
+    expect(find.text(l.importNBooksNotSupport(1)), findsOneWidget);
+    expect(bad.readAsStringSync(), 'broken');
+    // If a successful item were run again its changed bytes would add a row.
+    final changed = comic(45);
+    source.writeAsBytesSync(changed);
+    final repaired = comic(31);
+    bad.writeAsBytesSync(repaired);
+    await t.tap(find.text(l.importRetryFailed));
+    await _wait(
+        t, () => find.text(l.importBatchResult(0, 3)).evaluate().isNotEmpty);
+    expect(find.text(l.importRetryFailed), findsNothing);
+    await t.tap(find.text(l.commonOk));
+    await t.pumpAndSettle();
+    await done;
+    await clearToast(t);
+    final books = await t.runAsync(bookDao.selectNotDeleteBooks);
+    expect(books, hasLength(4));
+    expect(
+        File(books!.singleWhere((book) => book.isPdf).fileFullPath)
+            .readAsBytesSync(),
+        pdf.readAsBytesSync());
+    final first = books.singleWhere((book) => book.title == 'first');
+    final second = books.singleWhere((book) => book.title == 'failed');
+    expect(File(first.fileFullPath).readAsBytesSync(), original);
+    expect(File(second.fileFullPath).readAsBytesSync(), repaired);
+    expect(second.md5,
+        await t.runAsync<String?>(() => MD5Service.calculateFileMd5(bad.path)));
+    expect(skip.readAsStringSync(), 'unsupported');
+    expect(duplicate.readAsStringSync(), 'existing');
+    expect(bad.readAsBytesSync(), repaired);
+    expect(source.readAsBytesSync(), changed);
     expect(t.takeException(), isNull);
   });
 

@@ -75,6 +75,8 @@ bool _localOnly(String key) =>
     _isLocalCertificatePreference(key) ||
     key == 'lastAppVersion' ||
     key == 'customStoragePath' ||
+    key == 'pendingStorageMove' ||
+    key.startsWith('localServiceKeys.') ||
     _syncPermissionKeys.contains(key) ||
     key == 'lastUploadBookDate' ||
     key == 'lastUploadBookEtag' ||
@@ -298,6 +300,9 @@ class Prefs extends ChangeNotifier {
         _ => false,
       };
       if (!saved) skipped++;
+    }
+    if (backup.containsKey('eInkMode') && !exclude('eInkMode')) {
+      _configureDialogs(eInkMode);
     }
     notifyListeners();
     return skipped;
@@ -624,6 +629,50 @@ class Prefs extends ChangeNotifier {
   String get _removedTranslationsKey =>
       syncRecordKey(_removedTranslations, syncAccountScope);
 
+  /// Only called with a validated patch from one of the allowlisted codecs.
+  /// Queue the whole patch in the same event turn so a later account change
+  /// cannot mix a new endpoint with an old credential.
+  Future<void> applyPreferencePatch(Map<String, dynamic> patch,
+      {required String scope,
+      Map<String, dynamic> connections = const {}}) async {
+    if (scope != syncAccountScope) throw StateError('Sync account changed');
+    final changes = {...patch};
+    if (connections.isNotEmpty) {
+      final providers = removedAiProviders;
+      final translations = removedTranslationServices;
+      for (final e in connections.entries) {
+        final ids = e.key.startsWith('provider.') ? providers : translations;
+        final id = e.key.substring(e.key.indexOf('.') + 1);
+        if (e.value == null) {
+          ids.add(id);
+        } else {
+          ids.remove(id);
+        }
+      }
+      changes[syncRecordKey(removedProviderKeys, scope)] = providers.toList();
+      changes[_removedTranslationsKey] = translations.toList();
+    }
+    if (patch.containsKey('localTavily'))
+      SearchAgent.delegates.clearKind(web: true);
+    if (patch.containsKey('aiProviders')) SearchAgent.delegates.dispose();
+    final pending = <Future<bool>>[];
+    for (final MapEntry(:key, :value) in changes.entries) {
+      pending.add(switch (value) {
+        null => prefs.remove(key),
+        String s => prefs.setString(key, s),
+        bool b => prefs.setBool(key, b),
+        int i => prefs.setInt(key, i),
+        double d => prefs.setDouble(key, d),
+        List l when l.every((item) => item is String) =>
+          prefs.setStringList(key, l.cast<String>()),
+        _ => throw const FormatException('Invalid preference patch'),
+      });
+    }
+    notifyListeners();
+    if ((await Future.wait(pending)).contains(false))
+      throw StateError('Preference write failed');
+  }
+
   Future<bool> setReadingDataSyncEnabled(String key, bool enabled) {
     // Revoke in-flight requests as soon as the in-memory preference changes.
     final saved = prefs.setBool(key, enabled);
@@ -919,12 +968,16 @@ class Prefs extends ChangeNotifier {
     if (status) {
       prefs.setBool('openBookAnimation', false);
     }
+    _configureDialogs(status);
+    notifyListeners();
+  }
+
+  void _configureDialogs(bool status) {
     SmartDialog.config.custom = SmartConfigCustom(
       maskColor: Colors.black.withAlpha(35),
       useAnimation: !status,
       animationType: SmartAnimationType.centerFade_otherSlide,
     );
-    notifyListeners();
   }
 
   bool get eInkMode {
@@ -1242,9 +1295,10 @@ class Prefs extends ChangeNotifier {
     }
   }
 
-  set windowInfo(WindowInfo info) {
-    prefs.setString('windowInfo', jsonEncode(info.toJson()));
-    notifyListeners();
+  Future<void> saveWindowInfo(WindowInfo info) async {
+    if (!await prefs.setString('windowInfo', jsonEncode(info.toJson()))) {
+      throw StateError('Window geometry write failed');
+    }
   }
 
   WindowInfo get windowInfo {

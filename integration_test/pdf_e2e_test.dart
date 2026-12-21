@@ -90,6 +90,11 @@ void main() {
     testBook.id = insertedId;
   });
 
+  if (const bool.fromEnvironment('TEST_ONLY_TTS')) {
+    registerTtsPlaybackTest();
+    return;
+  }
+
   if (const bool.fromEnvironment('TEST_MODEL_DOWNLOAD')) {
     testWidgets('BGE download and verify on Android', (tester) async {
       final directory = await Directory.systemTemp.createTemp('reader_bge_');

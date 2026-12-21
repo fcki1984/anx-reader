@@ -3,6 +3,8 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/page/settings_page/preference_sync.dart';
+import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 import 'package:anx_reader/service/sync/v2/sync_book_change.dart';
 import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
@@ -364,6 +366,8 @@ class _CurrentPermissions extends StatelessWidget {
       listenable: prefs,
       builder: (context, _) {
         if (prefs.syncAccountScope == null) return const SizedBox.shrink();
+        final access = PreferenceAccess.current();
+        final groups = syncPreferenceGroups.where(access.enabled);
         Widget permission(String title, bool enabled) => Padding(
             padding: const EdgeInsets.only(top: 5),
             child: Text(
@@ -375,12 +379,19 @@ class _CurrentPermissions extends StatelessWidget {
                   ?.copyWith(color: theme.colorScheme.primary)),
           permission(t.syncGeneralGroup, prefs.syncGeneralSettings),
           permission(t.syncAppearanceGroup, prefs.syncAppearanceSettings),
+          for (final group in groups)
+            permission(preferenceGroupLabel(group, t), true),
           const SizedBox(height: 4),
           Text(t.syncReportThemeScope, style: theme.textTheme.bodySmall),
           const SizedBox(height: 12),
           Text(t.syncGroupSecrets, style: theme.textTheme.titleMedium),
           permission(t.syncSecretsGroup,
               prefs.syncGeneralSettings && prefs.syncAiApiKeys),
+          permission(
+              t.syncPreferenceServiceKeys,
+              access.includeServiceKeys &&
+                  (groups.contains(PreferenceGroup.search) ||
+                      groups.contains(PreferenceGroup.narration))),
         ]);
       },
     );

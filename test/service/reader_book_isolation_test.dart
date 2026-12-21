@@ -12,6 +12,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test('desktop staging isolates a missing file and a pathless picker item',
+      () async {
+    final root = await Directory.systemTemp.createTemp('anx-stage-');
+    testTempDirOverride = root;
+    addTearDown(() async {
+      testTempDirOverride = null;
+      await root.delete(recursive: true);
+    });
+    final source = File(p.join(root.path, 'original.epub'))
+      ..writeAsStringSync('source');
+    final batch = await prepareBookImports([
+      (path: null, name: 'pathless.mobi'),
+      (path: source.path, name: 'original.epub'),
+      (path: p.join(root.path, 'missing.txt'), name: 'missing.txt'),
+    ], stage: true);
+    expect(batch.unavailable, ['pathless.mobi', 'missing.txt']);
+    expect(batch.files.single.readAsStringSync(), 'source');
+    await releaseImportCopies(batch.files);
+    expect(root.listSync().map((entry) => entry.path), [source.path]);
+    expect(source.readAsStringSync(), 'source');
+  });
+
   test(
       'simultaneous imports with the same filename keep both originals and separate working copies',
       () async {

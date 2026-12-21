@@ -41,6 +41,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
 
   Future<void> _loadMd5Statistics() async {
     final stats = await MD5Service.getMd5Statistics();
+    if (!mounted) return;
     setState(() {
       _md5Stats = stats;
     });
@@ -48,6 +49,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
 
   @override
   Widget build(BuildContext context) {
+    final proxy = AnxHttpProxyOverrides.normalizedHost(Prefs().httpProxyHost);
     return settingsSections(
       sections: [
         SettingsSection(
@@ -71,6 +73,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
           tiles: [
             SettingsTile.switchTile(
               title: Text(L10n.of(context).settingsAdvancedClearLogWhenStart),
+              description: Text(L10n.of(context).logClearStartHint),
               leading: const Icon(Icons.delete_forever_outlined),
               initialValue: Prefs().clearLogWhenStart,
               onToggle: (value) {
@@ -89,41 +92,34 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
           tiles: [
             if (_md5Stats != null)
               SettingsTile(
-                title: Row(
+                leading: const Icon(Icons.fingerprint),
+                title: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.fingerprint),
-                    SizedBox(width: 8),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(L10n.of(context).md5Statistics),
-                        const SizedBox(height: 4),
-                        Text(
-                          L10n.of(context).md5TotalBooks(_md5Stats!.totalBooks),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        Text(
-                          L10n.of(context)
-                              .md5BooksWithMd5(_md5Stats!.booksWithMd5),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        Text(
-                          L10n.of(context)
-                              .md5BooksWithoutMd5(_md5Stats!.booksWithoutMd5),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        Text(
-                          L10n.of(context)
-                              .md5LocalFiles(_md5Stats!.localFilesCount),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        Text(
-                          L10n.of(context).md5LocalFilesWithoutMd5(
-                              _md5Stats!.localFilesWithoutMd5),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
+                    Text(L10n.of(context).md5Statistics),
+                    const SizedBox(height: 4),
+                    Text(
+                      L10n.of(context).md5TotalBooks(_md5Stats!.totalBooks),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    Text(
+                      L10n.of(context).md5BooksWithMd5(_md5Stats!.booksWithMd5),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    Text(
+                      L10n.of(context)
+                          .md5BooksWithoutMd5(_md5Stats!.booksWithoutMd5),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    Text(
+                      L10n.of(context)
+                          .md5LocalFiles(_md5Stats!.localFilesCount),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    Text(
+                      L10n.of(context).md5LocalFilesWithoutMd5(
+                          _md5Stats!.localFilesWithoutMd5),
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
                 ),
@@ -149,8 +145,11 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
               SettingsTile.navigation(
                 title: Text(L10n.of(context).md5CalculateMissing),
                 leading: const Icon(Icons.calculate),
-                onPressed: _calculateMd5,
-                // enabled: _md5Stats?.booksWithoutMd5 != 0,
+                onPressed: (_) => _calculateMd5(context),
+                description: _md5Stats?.localFilesWithoutMd5 == 0
+                    ? Text(L10n.of(context).md5NoCalculationNeeded)
+                    : null,
+                enabled: (_md5Stats?.localFilesWithoutMd5 ?? 0) > 0,
               ),
           ],
         ),
@@ -174,6 +173,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
           tiles: [
             SettingsTile.switchTile(
               title: Text(L10n.of(context).settingsAdvancedHttpProxyEnabled),
+              description: Text(L10n.of(context).httpProxyScope),
               leading: const Icon(Icons.wifi_tethering),
               initialValue: Prefs().httpProxyEnabled,
               onToggle: (value) {
@@ -194,11 +194,9 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
             SettingsTile.navigation(
               title: Text(L10n.of(context).settingsAdvancedHttpProxyConfig),
               leading: const Icon(Icons.http),
-              value: Text(Prefs().httpProxyHost.isEmpty
+              value: Text(proxy == null
                   ? L10n.of(context).settingsAdvancedHttpProxyNotConfigured
-                  : Prefs().httpProxyEnabled
-                      ? '${Prefs().httpProxyHost}:${Prefs().httpProxyPort} (Test: ${Prefs().httpProxyTestUrl})'
-                      : '${Prefs().httpProxyHost}:${Prefs().httpProxyPort}'),
+                  : "${proxy.split('@').last}:${Prefs().httpProxyPort}"),
               onPressed: _showHttpProxyDialog,
             ),
           ],
@@ -247,16 +245,12 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
   }
 
   Future<void> _calculateMd5(BuildContext context) async {
-    if (_isCalculating) return;
-
-    if (_md5Stats?.localFilesWithoutMd5 == 0) {
-      AnxToast.show(L10n.of(context).md5NoCalculationNeeded);
-      return;
-    }
+    if (_isCalculating || (_md5Stats?.localFilesWithoutMd5 ?? 0) == 0) return;
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: Text(L10n.of(context).md5CalculateConfirmTitle),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -300,7 +294,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
       ),
     );
 
-    if (confirmed != true) return;
+    if (!mounted || confirmed != true) return;
 
     setState(() {
       _isCalculating = true;
@@ -314,6 +308,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
       final result = await MD5Service.batchCalculateMd5(
         booksToCalculate,
         onProgress: (current, total, currentFile) {
+          if (!mounted) return;
           setState(() {
             _progress = current / total;
             _currentFile = currentFile;
@@ -322,7 +317,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
       );
 
       await _loadMd5Statistics();
-
+      if (!mounted) return;
       setState(() {
         _isCalculating = false;
         _progress = 0.0;
@@ -333,6 +328,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
         showDialog(
           context: context,
           builder: (context) => AlertDialog(
+            scrollable: true,
             title: Text(L10n.of(context).md5CalculationComplete),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -367,6 +363,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
         );
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _isCalculating = false;
         _progress = 0.0;
@@ -410,7 +407,9 @@ class _HttpProxyDialogState extends State<_HttpProxyDialog> {
   @override
   void initState() {
     super.initState();
-    hostController = TextEditingController(text: Prefs().httpProxyHost);
+    hostController = TextEditingController(
+        text:
+            AnxHttpProxyOverrides.normalizedHost(Prefs().httpProxyHost) ?? '');
     portController =
         TextEditingController(text: Prefs().httpProxyPort.toString());
     testUrlController = TextEditingController(text: Prefs().httpProxyTestUrl);
@@ -425,26 +424,13 @@ class _HttpProxyDialogState extends State<_HttpProxyDialog> {
   }
 
   Future<void> _testConnection() async {
-    var host = hostController.text.trim();
+    final host = AnxHttpProxyOverrides.normalizedHost(hostController.text);
     final port = int.tryParse(portController.text.trim());
     final testUrl = testUrlController.text.trim();
 
-    if (host.isEmpty || port == null || port <= 0 || port > 65535) {
+    if (host == null || port == null || port <= 0 || port > 65535) {
       AnxToast.show(L10n.of(context).settingsAdvancedHttpProxyInvalidInput);
       return;
-    }
-
-    final hostLower = host.toLowerCase();
-    if (hostLower.startsWith('https://') ||
-        hostLower.startsWith('socks5://') ||
-        hostLower.startsWith('socks4://') ||
-        hostLower.startsWith('socks://')) {
-      AnxToast.show(L10n.of(context).settingsAdvancedHttpProxyInvalidInput);
-      return;
-    }
-
-    if (hostLower.startsWith('http://')) {
-      host = host.substring(7);
     }
 
     if (testUrl.isEmpty) {
@@ -468,12 +454,17 @@ class _HttpProxyDialogState extends State<_HttpProxyDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
       title: Text(L10n.of(context).settingsAdvancedHttpProxyConfig),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           TextField(
             controller: hostController,
+            obscureText: hostController.text.contains('@'),
+            autocorrect: false,
+            enableSuggestions: false,
+            onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               border: const OutlineInputBorder(),
               labelText: L10n.of(context).settingsAdvancedHttpProxyHost,
@@ -512,27 +503,14 @@ class _HttpProxyDialogState extends State<_HttpProxyDialog> {
         ),
         TextButton(
           onPressed: () {
-            var host = hostController.text.trim();
+            final host =
+                AnxHttpProxyOverrides.normalizedHost(hostController.text);
             final port = int.tryParse(portController.text.trim());
             final testUrl = testUrlController.text.trim();
-            if (host.isEmpty || port == null || port <= 0 || port > 65535) {
+            if (host == null || port == null || port <= 0 || port > 65535) {
               AnxToast.show(
                   L10n.of(context).settingsAdvancedHttpProxyInvalidInput);
               return;
-            }
-
-            final hostLower = host.toLowerCase();
-            if (hostLower.startsWith('https://') ||
-                hostLower.startsWith('socks5://') ||
-                hostLower.startsWith('socks4://') ||
-                hostLower.startsWith('socks://')) {
-              AnxToast.show(
-                  L10n.of(context).settingsAdvancedHttpProxyInvalidInput);
-              return;
-            }
-
-            if (hostLower.startsWith('http://')) {
-              host = host.substring(7);
             }
 
             Prefs().httpProxyHost = host;

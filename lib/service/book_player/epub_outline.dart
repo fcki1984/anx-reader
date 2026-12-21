@@ -41,6 +41,38 @@ class EpubOutline {
   static String _key(Book book) =>
       'localEpubOutline.${book.id}.${book.md5 ?? book.filePath}';
 
+  /// A saved book retains its applied copy even after another device edits
+  /// or deletes the shared rule. Only report known local associations.
+  static List<({String title, String rule})> outdatedRules(
+      Iterable<Book> books) {
+    final prefs = Prefs();
+    final known = {
+      for (final rule in prefs.chapterSplitCustomRules) rule.id: rule
+    };
+    final result = <({String title, String rule})>[];
+    for (final book in books) {
+      if (book.isDeleted) continue;
+      final data = prefs.prefs.get(_key(book));
+      if (data is! String || !data.startsWith('{')) continue;
+      try {
+        final saved = ChapterSplitRule.fromJson(data);
+        if (saved.isBuiltin) continue;
+        final now = known[saved.id];
+        if (now == null ||
+            now.pattern != saved.pattern ||
+            now.caseSensitive != saved.caseSensitive ||
+            now.multiLine != saved.multiLine) {
+          result.add((title: book.title, rule: saved.name));
+        }
+      } on FormatException {
+        continue;
+      } on TypeError {
+        continue;
+      }
+    }
+    return result;
+  }
+
   static final _changes = StreamController<(String, EpubOutline)>.broadcast();
   static Stream<EpubOutline> changesFor(Book book) =>
       _changes.stream.where((event) => event.$1 == _key(book)).map((e) => e.$2);

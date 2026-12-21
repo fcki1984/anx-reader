@@ -202,6 +202,13 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                         _byTitle = !_byTitle;
                         _refresh();
                       })))),
+      if (_filter != NotesContentFilter.comments)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(17, 0, 14, 8),
+          child: Text(t.notesLibraryBookmarkHint,
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: colors.onSurfaceVariant)),
+        ),
       Expanded(
           child: _items.isEmpty && !_loading && !_failed
               ? (_search.text.trim().isEmpty &&
@@ -209,6 +216,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                   ? const SingleChildScrollView(child: NotesTips())
                   : Center(child: Text(t.notesNoMatch)))
               : ListView.builder(
+                  key: const PageStorageKey('home-notes'),
                   controller: widget.controller,
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,

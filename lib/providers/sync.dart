@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/sync/v2/preference_groups.dart';
+import 'package:anx_reader/service/sync/v2/preference_sync.dart';
 import 'package:anx_reader/service/sync/v2/settings_source.dart';
 import 'package:anx_reader/service/sync/v2/settings_source_view.dart';
 import 'package:anx_reader/service/sync/v2/sync_change_monitor.dart';
@@ -296,6 +298,22 @@ class Sync extends _$Sync {
       _drainNextQueuedSyncIfIdle();
     }
   }
+
+  Future<List<PreferenceIssue>> pendingPreferences() =>
+      PreferenceSync(_metaStore, PreferenceAccess.current()).pending(
+          database: () => DBHelper().database,
+          guard: (apply) async {
+            if (busyWithLibrary) throw StateError('Sync busy');
+            _syncInFlight = true;
+            try {
+              await apply();
+              ref.invalidate(aiProvidersProvider);
+              ref.invalidate(syncV2ReportProvider);
+            } finally {
+              _syncInFlight = false;
+              _drainNextQueuedSyncIfIdle();
+            }
+          });
 
   Future<List<PendingReadingItem>> pendingReadingEdits(ReadingData kind) =>
       ReadingDataSync(_metaStore).localEdits(kind);
@@ -1012,6 +1030,7 @@ class Sync extends _$Sync {
       syncAiHistory: Prefs().syncAiHistory,
       readingData: ReadingData.enabled,
       readingAccount: ReadingData.account,
+      preferenceAccess: PreferenceAccess.current(),
       syncGeneralSettings: Prefs().syncGeneralSettings,
       syncAiApiKeys: Prefs().syncAiApiKeys,
       syncAppearanceSettings: Prefs().syncAppearanceSettings,
@@ -1038,6 +1057,19 @@ class Sync extends _$Sync {
       final localDb = await DBHelper().database;
       final engine = SyncV2Engine(
         metaStore: store,
+        applyGroup: (keys, write) async {
+          if (!current()) throw StateError('Sync account changed');
+          final monitor = SyncChangeMonitor.instance;
+          final before = monitor.capture(except: keys);
+          await write();
+          changeSnapshot = monitor.afterPull(changeSnapshot, before, keys);
+          if (!current()) throw StateError('Sync account changed');
+          if (keys.any((k) =>
+              k == 'aiProviders' ||
+              k == 'selectedAiService' ||
+              k.startsWith(aiDefaultModelPrefix) ||
+              k.startsWith('aiRoute_'))) ref.invalidate(aiProvidersProvider);
+        },
         applyLocalPrefsEntries: (entries) async {
           if (!current()) throw StateError('Sync account changed');
           final monitor = SyncChangeMonitor.instance;

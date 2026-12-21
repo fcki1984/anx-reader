@@ -2,6 +2,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/reader_palette.dart';
+import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
 import 'package:anx_reader/widgets/settings/settings_title.dart';
 import 'package:anx_reader/widgets/settings/simple_dialog.dart';
@@ -14,23 +15,23 @@ import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/enums/bookshelf_folder_style.dart';
 
 List<Map<String, String>> languageOptions(BuildContext context) => [
-  {L10n.of(context).settingsLanguageFollowSystem: 'System'},
-  {'English': 'en'},
-  {'简体中文': 'zh-CN'},
-  {'繁體中文': 'zh-TW'},
-  {'文言文': 'zh-LZH'},
-  {'Türkçe': 'tr'},
-  {'Deutsch': 'de'},
-  {'العربية': 'ar'},
-  {'Русский': 'ru'},
-  {'Français': 'fr'},
-  {'Español': 'es'},
-  {'Italiano': 'it'},
-  {'Português': 'pt'},
-  {'日本語': 'ja'},
-  {'한국어': 'ko'},
-  {'Română': 'ro'},
-];
+      {L10n.of(context).settingsLanguageFollowSystem: 'System'},
+      {'English': 'en'},
+      {'简体中文': 'zh-CN'},
+      {'繁體中文': 'zh-TW'},
+      {'文言文': 'zh-LZH'},
+      {'Türkçe': 'tr'},
+      {'Deutsch': 'de'},
+      {'العربية': 'ar'},
+      {'Русский': 'ru'},
+      {'Français': 'fr'},
+      {'Español': 'es'},
+      {'Italiano': 'it'},
+      {'Português': 'pt'},
+      {'日本語': 'ja'},
+      {'한국어': 'ko'},
+      {'Română': 'ro'},
+    ];
 
 class AppearanceSetting extends StatefulWidget {
   const AppearanceSetting({super.key});
@@ -45,16 +46,20 @@ class _AppearanceSettingState extends State<AppearanceSetting> {
     final prefs = context.watch<Prefs>();
     final l10n = L10n.of(context);
     final options = languageOptions(context);
-    final languageSubtitle = options.firstWhere(
-      (option) => option.values.first == prefs.locale?.toLanguageTag(),
-      orElse: () => options.first,
-    ).keys.first;
+    final languageSubtitle = options
+        .firstWhere(
+          (option) => option.values.first == prefs.locale?.toLanguageTag(),
+          orElse: () => options.first,
+        )
+        .keys
+        .first;
 
     return settingsSections(
       sections: [
         SettingsSection(
           title: Text(L10n.of(context).settingsAppearanceTheme),
           tiles: [
+            const CustomSettingsTile(child: EInkModeTile()),
             if (!prefs.eInkMode) ...[
               const CustomSettingsTile(
                 child: Padding(
@@ -75,16 +80,6 @@ class _AppearanceSettingState extends State<AppearanceSetting> {
                 });
               },
             ),
-            SettingsTile.switchTile(
-              title: Text(L10n.of(context).eInkMode),
-              leading: const Icon(Icons.contrast),
-              initialValue: Prefs().eInkMode,
-              onToggle: (bool value) {
-                setState(() {
-                  Prefs().eInkMode = value;
-                });
-              },
-            ),
           ],
         ),
         SettingsSection(
@@ -101,7 +96,8 @@ class _AppearanceSettingState extends State<AppearanceSetting> {
                 title:
                     Text(L10n.of(context).settingsAppearanceOpenBookAnimation),
                 leading: const Icon(Icons.animation),
-                initialValue: Prefs().openBookAnimation,
+                enabled: !prefs.eInkMode,
+                initialValue: !prefs.eInkMode && prefs.openBookAnimation,
                 onToggle: (bool value) {
                   setState(() {
                     Prefs().openBookAnimation = value;
@@ -240,21 +236,37 @@ class _AppearanceSettingState extends State<AppearanceSetting> {
                   });
                 },
               ),
-              // SettingsTile.switchTile(
-              //   title: Text(
-              //       L10n.of(context).settingsAdvancedUseOriginalCoverRatio),
-              //   leading: const Icon(Icons.photo_size_select_large_outlined),
-              //   initialValue: Prefs().useOriginalCoverRatio,
-              //   onToggle: (bool value) {
-              //     setState(() {
-              //       Prefs().useOriginalCoverRatio = value;
-              //     });
-              //   },
-              // ),
+              if (!prefs.showBookTitleOnDefaultCover &&
+                  !prefs.showAuthorOnDefaultCover)
+                CustomSettingsTile(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    child: Row(children: [
+                      SizedBox(
+                        width: 48,
+                        height: 68,
+                        child: GeneratedBookCover(
+                            title: l10n.bookshelfTitle,
+                            author: l10n.bookshelfAuthor),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                          child: Text(l10n.appearanceCoverNoText,
+                              style: Theme.of(context).textTheme.bodySmall)),
+                    ]),
+                  ),
+                ),
             ]),
         SettingsSection(
           title: Text(L10n.of(context).settingsAppearanceBottomNavigatorShow),
           tiles: [
+            CustomSettingsTile(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                child: Text(l10n.appearanceNavigationHint,
+                    style: Theme.of(context).textTheme.bodySmall),
+              ),
+            ),
             if (EnvVar.enableAIFeature)
               SettingsTile.switchTile(
                 title: Text(L10n.of(context).navBarAI),
@@ -302,46 +314,101 @@ void showLanguagePickerDialog(BuildContext context) {
   showSimpleDialog(title, saveToPrefs, children);
 }
 
+class EInkModeTile extends StatelessWidget {
+  const EInkModeTile({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final prefs = context.watch<Prefs>();
+    final t = L10n.of(context);
+    return SettingsTile.switchTile(
+      title: Text(t.eInkMode),
+      leading: const Icon(Icons.contrast),
+      initialValue: prefs.eInkMode,
+      description: Text(!prefs.eInkMode && !prefs.openBookAnimation
+          ? t.appearanceAnimationOff
+          : t.optimizedForEInkDisplays),
+      onToggle: (value) => prefs.eInkMode = value,
+    );
+  }
+}
+
 Future<void> showColorPickerDialog(BuildContext context) async {
-  final prefsProvider = Provider.of<Prefs>(context, listen: false);
-  final currentColor = prefsProvider.themeColor;
-
-  Color pickedColor = currentColor;
-
-  await showDialog<void>(
+  final prefs = context.read<Prefs>();
+  final color = ValueNotifier(prefs.themeColor);
+  final t = L10n.of(context);
+  final picked = await showDialog<Color>(
     context: context,
-    builder: (BuildContext context) {
-      return AlertDialog(
-        title: Text(L10n.of(context).settingsAppearanceThemeColor),
-        content: SingleChildScrollView(
-          child: ColorPicker(
-            pickerColor: pickedColor,
-            onColorChanged: (color) {
-              pickedColor = color;
-            },
+    builder: (context) => AlertDialog(
+      insetPadding: const EdgeInsets.all(16),
+      scrollable: true,
+      title: Text(t.settingsAppearanceThemeColor),
+      content: SizedBox(
+        width: 300,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ColorPicker(
+            pickerColor: color.value,
+            onColorChanged: (c) => color.value = c,
             enableAlpha: false,
             displayThumbColor: true,
-            pickerAreaHeightPercent: 0.8,
+            pickerAreaHeightPercent: 0.6,
+            portraitOnly: true,
           ),
-        ),
-        actions: <Widget>[
-          TextButton(
-            child: Text(L10n.of(context).commonCancel),
-            onPressed: () {
-              Navigator.of(context).pop();
-            },
+          ValueListenableBuilder<Color>(
+            valueListenable: color,
+            builder: (context, seed, _) => Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final mode in [Brightness.light, Brightness.dark])
+                  Expanded(
+                      child: _ColorPreview(
+                    colors: ReaderPalette.scheme(seed, mode,
+                        oled: prefs.trueDarkMode),
+                  )),
+              ],
+            ),
           ),
-          TextButton(
-            child: Text(L10n.of(context).commonOk),
-            onPressed: () {
-              prefsProvider.saveThemeToPrefs(pickedColor.toARGB32());
-              Navigator.of(context).pop();
-            },
-          ),
-        ],
-      );
-    },
+        ]),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(t.commonCancel)),
+        TextButton(
+            onPressed: () => Navigator.pop(context, color.value),
+            child: Text(t.commonOk)),
+      ],
+    ),
   );
+  color.dispose();
+  if (picked != null) await prefs.saveThemeToPrefs(picked.toARGB32());
+}
+
+class _ColorPreview extends StatelessWidget {
+  const _ColorPreview({required this.colors});
+  final ColorScheme colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = L10n.of(context);
+    return ColoredBox(
+      color: colors.surface,
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(
+              colors.brightness == Brightness.light
+                  ? t.settingsLightMode
+                  : t.settingsDarkMode,
+              style: TextStyle(
+                  color: colors.primary, fontWeight: FontWeight.w600)),
+          Text(t.bookshelfTitle, style: TextStyle(color: colors.onSurface)),
+          Text(t.bookshelfAuthor,
+              style: TextStyle(color: colors.onSurfaceVariant)),
+        ]),
+      ),
+    );
+  }
 }
 
 class PalettePicker extends StatelessWidget {

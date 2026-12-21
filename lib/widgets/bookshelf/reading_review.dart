@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/book_player/text_replacement.dart';
+import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/sync/v2/reading_data_sync.dart';
@@ -17,6 +19,10 @@ class ReadingReview extends ConsumerWidget {
       for (final stamp in versions.ordered.reversed)
         versions.heads[stamp]: stamp
     };
+    final rules = kind == ReadingData.replacements
+        ? TextReplacement.load()
+        : const <TextReplacement>[];
+    final at = rules.indexWhere((r) => r.id == id);
     final choice = await showDialog<int>(
         context: context,
         builder: (ctx) {
@@ -28,6 +34,21 @@ class ReadingReview extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(l.syncReadingReview),
+                  if (kind == ReadingData.replacements) ...[
+                    const SizedBox(height: 12),
+                    Text(at < 0 ? l.syncRuleRestored : l.syncRuleOrder),
+                    if (at >= 0)
+                      for (final i in [at - 1, at, at + 1])
+                        if (i >= 0 && i < rules.length)
+                          Text(
+                              '${i + 1}. ${rules[i].enabled ? "✓" : "–"} ${rules[i].find} → ${rules[i].replacement}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: i == at
+                                  ? theme.textTheme.titleSmall?.copyWith(
+                                      color: theme.colorScheme.primary)
+                                  : theme.textTheme.bodySmall),
+                  ],
                   for (final (index, v) in options.keys.indexed)
                     Container(
                       margin: const EdgeInsets.only(top: 12),

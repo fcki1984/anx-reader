@@ -8,8 +8,9 @@ import 'package:flutter/services.dart';
 
 /// Query the volume that will receive the books, including custom locations.
 /// An unsupported device or a failed query must not look like a full drive.
-Future<int?> availableBookBytes() async {
-  final path = getFileDir().path;
+Future<int?> availableBookBytes() => availableStorageBytes(getFileDir().path);
+
+Future<int?> availableStorageBytes(String path) async {
   try {
     if (Platform.isWindows) {
       return await Isolate.run(() => _windowsAvailableBytes(path));

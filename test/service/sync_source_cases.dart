@@ -18,6 +18,7 @@ void _settingsSourceCases(Directory Function() root,
         localDb: dbs[id]!,
         options: SyncV2Options(
             enableCalibreBridge: false,
+            preferenceAccess: PreferenceAccess.current(),
             syncGeneralSettings: prefs.syncGeneralSettings,
             syncAppearanceSettings: prefs.syncAppearanceSettings,
             syncAiApiKeys: prefs.syncAiApiKeys));
@@ -97,6 +98,37 @@ void _settingsSourceCases(Directory Function() root,
     for (final store in stores.values) {
       await store.close();
     }
+  });
+
+  test(
+      'new settings only in the full metadata engine, stale legacy snapshot and paused group',
+      () async {
+    for (final id in devices.keys) {
+      use(id);
+      prefs.syncGeneralSettings = false;
+      prefs.syncAppearanceSettings = false;
+      await PreferenceAccess.current()
+          .setEnabled(PreferenceGroup.reading, true);
+    }
+    await ok('phone');
+    await choose('phone', 'phone');
+    await ok('phone');
+    await ok('pc');
+    expect(prefs.prefs.getString('pageTurnStyle'), 'slide');
+    await PreferenceAccess.current().setFollow(PreferenceGroup.reading, false);
+    await edit('pc', 'scroll');
+    await ok('pc');
+    await ok('phone');
+    expect(prefs.prefs.getString('pageTurnStyle'), 'slide');
+    expect(devices['pc']!.getString('pageTurnStyle'), 'scroll');
+    await legacy();
+    await ok('pad');
+    expect(prefs.prefs.getString('pageTurnStyle'), 'slide');
+    await PreferenceAccess.current().setEnabled(PreferenceGroup.reading, false);
+    prefs.syncAppearanceSettings = true;
+    await edit('pad', 'none');
+    await ok('pad');
+    expect(prefs.prefs.getString('pageTurnStyle'), 'none');
   });
 
   test(

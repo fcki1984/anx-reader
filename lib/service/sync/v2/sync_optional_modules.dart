@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:anx_reader/service/sync/v2/preference_groups.dart';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/service/sync/v2/provider_settings_sync.dart';
@@ -37,8 +39,6 @@ class SyncOptionalModules {
   static const String _kvAiLastHash = 'opt_ai_last_hash';
   static const String _kvSettingsMeta = 'opt_settings_hlc_json';
   static const String _kvSettingsLastHash = 'opt_settings_last_hash';
-
-  static const int _maxSyncedInlineDataUrlChars = 32 * 1024;
 
   // ---- Key allowlists for grouped settings sync ----
 
@@ -144,6 +144,8 @@ class SyncOptionalModules {
     final deletedMessages =
         snapshot?.deletedMessages ?? <String, Set<String>>{};
 
+    final ordinaryClears = snapshot?.ordinaryClears ?? <String, Set<String>>{};
+
     // A numeric book ID belongs only to its originating installation.
     // Once we have a stable key, never fall back to another book's local ID.
     AiChatHistoryEntry mapBook(AiChatHistoryEntry entry,
@@ -174,7 +176,7 @@ class SyncOptionalModules {
         (prevIds.isEmpty && lastHash != null)) {
       devices.add(localDeviceId);
     }
-    var localChanged = false;
+    final beforeMerge = Map.of(merged);
     for (final devId in devices) {
       final decoded = await _readOptionalFile(
         client,
@@ -198,40 +200,53 @@ class SyncOptionalModules {
         }
       }
 
+      final clears = decoded['ordinaryClears'];
+      if (clears != null) {
+        for (final e in (clears as Map).entries) {
+          (ordinaryClears[e.key] ??= <String>{})
+              .addAll(List<String>.from(e.value));
+        }
+      }
       final seen = decoded['deletedMessages'];
       if (seen is Map) {
         for (final entry in seen.entries) {
-          if (tombstones.containsKey(entry.key)) {
-            (deletedMessages[entry.key] ??= <String>{})
-                .addAll(List<String>.from(entry.value));
-          }
+          // A different device snapshot may carry the tombstone. Resolve
+          // its presence only after reading all peers, in either order.
+          (deletedMessages[entry.key] ??= <String>{})
+              .addAll(List<String>.from(entry.value));
         }
       }
 
       for (final item in remoteItems) {
-        final incoming =
-            mapBook(AiChatHistoryEntry.fromSyncJson(item), local: false);
+        final incoming = mapBook(
+            _sanitizeAiEntryForSync(AiChatHistoryEntry.fromSyncJson(item),
+                incoming: true),
+            local: false);
         if (tombstones.containsKey(incoming.id)) continue;
 
         final existing = merged[incoming.id];
         final result = existing == null
             ? incoming
             : _mergeConversation(existing, incoming);
-        if (!identical(result, existing)) {
-          merged[incoming.id] = result;
-          localChanged = true;
-        }
+        merged[incoming.id] = result;
       }
     }
 
-    final beforeDeletion = merged.length;
+    deletedMessages.removeWhere((key, _) => !tombstones.containsKey(key));
     // A later timestamp does not prove that the deletion was observed.
     // Review only this device's own transcript, never a stale forwarded copy.
     for (final id in tombstones.keys) {
       deletedMessages.putIfAbsent(id, () => <String>{});
       merged.remove(id);
     }
-    if (merged.length != beforeDeletion) localChanged = true;
+    // Resolve only after all peers have contributed edits and branches.
+    // Older clients ignore this optional field and never see a hard delete.
+    merged.removeWhere((id, item) =>
+        !item.pinned &&
+        !item.archived &&
+        ordinaryClears[id]?.contains(item.cleanupVersion) == true);
+    final localChanged = beforeMerge.length != merged.length ||
+        merged.entries.any((e) => !identical(beforeMerge[e.key], e.value));
     final sortedMerged = merged.values.toList()
       ..sort((a, b) {
         final time = b.updatedAt.compareTo(a.updatedAt);
@@ -253,6 +268,11 @@ class SyncOptionalModules {
         'deletedMessages': {
           for (final key in tombstones.keys.toList()..sort())
             key: deletedMessages[key]!.toList()..sort(),
+        },
+      if (ordinaryClears.isNotEmpty)
+        'ordinaryClears': {
+          for (final key in ordinaryClears.keys.toList()..sort())
+            key: ordinaryClears[key]!.toList()..sort(),
         },
       'conversations': sanitizedConversations,
     };
@@ -278,6 +298,7 @@ class SyncOptionalModules {
       await AiHistoryStore.completeSync(
           snapshot: snapshot,
           entries: entries,
+          ordinaryClears: ordinaryClears,
           deletedMessages: deletedMessages);
     } else if (entries != null) {
       await (replaceLocalHistory ?? AiHistoryStore.replaceAllHistory)(entries);
@@ -524,7 +545,13 @@ class SyncOptionalModules {
     );
   }
 
-  static AiChatHistoryEntry _sanitizeAiEntryForSync(AiChatHistoryEntry entry) {
+  static AiChatHistoryEntry _sanitizeAiEntryForSync(AiChatHistoryEntry entry,
+      {bool incoming = false}) {
+    // Older snapshots can contain real inline images. A cache path, on
+    // the other hand, can never identify a file on a different device.
+    bool omit(ChatMessageContentImage image) => incoming
+        ? image.data.trim().startsWith(AiHistoryStore.imageCacheScheme)
+        : AiHistoryStore.excludesImageFromSync(image);
     bool changed = false;
     final sanitizedMessages = <ChatMessage>[];
     for (final msg in entry.messages) {
@@ -534,13 +561,11 @@ class SyncOptionalModules {
       }
       final content = msg.content;
       if (content is ChatMessageContentImage) {
-        if (_shouldStripImage(content)) {
+        if (omit(content)) {
           changed = true;
           sanitizedMessages.add(
             HumanChatMessage(
-              content: ChatMessageContent.text(
-                '[Image attachment kept on origin device]',
-              ),
+              content: ChatMessageContent.text(chatImagePlaceholder),
             ),
           );
         } else {
@@ -550,12 +575,10 @@ class SyncOptionalModules {
         bool partsChanged = false;
         final nextParts = <ChatMessageContent>[];
         for (final part in content.parts) {
-          if (part is ChatMessageContentImage && _shouldStripImage(part)) {
+          if (part is ChatMessageContentImage && omit(part)) {
             partsChanged = true;
             nextParts.add(
-              ChatMessageContent.text(
-                '[Image attachment kept on origin device]',
-              ),
+              ChatMessageContent.text(chatImagePlaceholder),
             );
           } else {
             nextParts.add(part);
@@ -583,12 +606,6 @@ class SyncOptionalModules {
                 i: entry.messageHash(i),
           })
         : entry;
-  }
-
-  static bool _shouldStripImage(ChatMessageContentImage image) {
-    final raw = image.data.trim();
-    return raw.length > _maxSyncedInlineDataUrlChars ||
-        raw.startsWith(AiHistoryStore.imageCacheScheme);
   }
 
   static Future<Map<String, int>> _loadAiTombstones(
@@ -637,10 +654,11 @@ class SyncOptionalModules {
     required bool syncGeneral,
     required bool syncApiKeys,
     required bool syncAppearance,
+    PreferenceAccess? access,
     Future<Map<String, dynamic>> Function()? readLocalPrefsBackup,
     Future<void> Function(Map<String, dynamic> entries)? applyLocalPrefsEntries,
   }) async {
-    if (!syncGeneral && !syncAppearance) {
+    if (!syncGeneral && !syncAppearance && access?.active.isNotEmpty != true) {
       return null;
     }
 
@@ -694,6 +712,8 @@ class SyncOptionalModules {
       if (active || (decoded['sourceGeneration'] ?? '') != source.generation) {
         entries.removeWhere((k, _) => managedPreference(k));
       }
+      if (access != null)
+        entries.removeWhere((k, _) => !access.legacyAllows(k));
       remoteEntriesList.add(entries);
     }
 
@@ -714,7 +734,8 @@ class SyncOptionalModules {
         ? Prefs().removedAiProviders
         : const <String>{};
     // Preserve unmigrated legacy settings until the app has read them.
-    final providerSync = syncGeneral &&
+    final providerSync = access?.enabled(PreferenceGroup.credentials) != true &&
+            syncGeneral &&
             syncApiKeys &&
             (rawEntries.containsKey('aiProviders') || !hasLegacy)
         ? await ProviderSettingsSync.merge(
@@ -767,6 +788,8 @@ class SyncOptionalModules {
       }
     }
 
+    if (access != null)
+      localEntries.removeWhere((k, _) => !access.legacyAllows(k));
     if (owner) {
       final prior = source.revision;
       source = await source.publish(client, metaStore, localEntries, groups,
@@ -778,6 +801,8 @@ class SyncOptionalModules {
         owner || (!active && !joiningEpoch)
             ? {}
             : (active ? groups.difference(source.paused) : groups));
+    if (access != null)
+      authoritative.removeWhere((k, _) => !access.legacyAllows(k));
     if (active && !owner) {
       final missing = localEntries.keys
           .where((key) =>

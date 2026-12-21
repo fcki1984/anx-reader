@@ -12,9 +12,11 @@ import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
+import 'package:anx_reader/service/ai/chat_citation.dart';
 import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
@@ -79,6 +81,19 @@ class _History extends StateNotifier<AsyncValue<List<AiChatHistoryEntry>>>
       for (final entry in state.requireValue)
         if (entry.id == id) change(entry) else entry,
     ]);
+  }
+
+  @override
+  Future<bool> deleteConfirmed(
+    List<AiChatHistoryEntry> targets, {
+    required String? accountScope,
+    required bool ordinary,
+    required bool Function(String id) isReplying,
+  }) async {
+    final ids = targets.map((e) => e.id).toSet();
+    state = AsyncData(
+        state.requireValue.where((e) => !ids.contains(e.id)).toList());
+    return true;
   }
 
   @override
@@ -153,8 +168,7 @@ Future<void> _show(
             bookId: bookId,
             bookTitle: bookId == null ? null : 'Letters',
             onNewTopic: () => actions?.add('new'),
-            onClear: () async => actions?.add('clear'),
-            onDelete: (e) async => actions?.add('delete ${e.id}'),
+            onDeleted: (ids, _) => actions?.add('delete ${ids.join(",")}'),
             onOpen: (e) async => actions?.add('open ${e.id}'),
           ),
         ),
@@ -474,6 +488,144 @@ void main() {
         findsNothing);
   });
 
+  testWidgets(
+      'a synced missing photo blocks edit and retry without replacing the draft',
+      (t) async {
+    final entry = _general.copyWith(messages: [
+      ChatMessage.human(ChatMessageContent.multiModal([
+        ChatMessageContent.text('Explain this picture'),
+        ChatMessageContent.text(chatImagePlaceholder),
+      ])),
+      ChatMessage.ai('Reply'),
+    ], attachmentHashes: {
+      0: 'a' * 64
+    });
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    await t.pumpWidget(ProviderScope(
+      overrides: [
+        aiHistoryProvider.overrideWith((ref) => _History([entry])),
+        conversationBooksProvider.overrideWith((ref) async => _catalog),
+      ],
+      child: const MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: Locale('en'),
+        home: AiChatStream(),
+      ),
+    ));
+    await t.pumpAndSettle();
+    final scope =
+        ProviderScope.containerOf(t.element(find.byType(AiChatStream)));
+    scope.read(aiChatProvider.notifier).loadHistoryEntry(entry);
+    await t.pumpAndSettle();
+    expect(find.textContaining('Image missing on this device'), findsOneWidget);
+    expect(find.textContaining(chatImagePlaceholder), findsNothing);
+    await t.enterText(find.byType(TextField), 'Unsent question');
+    for (final action in ['Edit', 'Regenerate']) {
+      await t.tap(find.byTooltip(action));
+      await t.pumpAndSettle();
+      expect(find.text('Unsent question'), findsOneWidget);
+      expect(scope.read(aiChatProvider).requireValue, entry.messages);
+      expect(find.byType(SnackBar), findsOneWidget);
+      await t.pump(const Duration(seconds: 5));
+      await t.pumpAndSettle();
+    }
+  });
+
+  testWidgets(
+      'only ordinary chats are cleared, pinned and archived are individual actions',
+      (t) async {
+    final actions = <String>[];
+    await _show(t,
+        items: [
+          _letters.copyWith(pinned: true),
+          _general.copyWith(archived: true),
+          _other,
+        ],
+        actions: actions);
+    Future<void> open() async {
+      await t.tap(find.byTooltip('Show menu').first);
+      await t.pumpAndSettle();
+      expect(find.text('Delete all chats'), findsNothing);
+      await _tap(t, 'Clear ordinary chats');
+      expect(find.text('Clear ordinary chats (1)'), findsOneWidget);
+      expect(find.textContaining('Older versions may keep'), findsOneWidget);
+    }
+
+    await open();
+    await _tap(t, 'Cancel');
+    expect(actions, isEmpty);
+    await open();
+    await _tap(t, 'Confirm');
+    expect(actions, ['delete ${_other.id}']);
+    for (final (label, entry) in [
+      ('Pinned', _letters),
+      ('Archived', _general)
+    ]) {
+      await _tap(t, label);
+      await _options(t, entry);
+      await _tap(t, 'Delete');
+      expect(
+          find.textContaining('other devices on this account'), findsOneWidget);
+      await _tap(t, 'Confirm');
+      expect(actions.last, 'delete ${entry.id}');
+    }
+  });
+
+  testWidgets(
+      'ordinary cleanup leaves a pinned draft and background reply intact',
+      (t) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    await t.pumpWidget(ProviderScope(
+      overrides: [
+        aiHistoryProvider.overrideWith((ref) => _History([
+              _letters.copyWith(pinned: true),
+              _other,
+              _general,
+            ])),
+        conversationBooksProvider.overrideWith((ref) async => _catalog),
+      ],
+      child: const MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: Locale('en'),
+        home: AiChatStream(),
+      ),
+    ));
+    await t.pumpAndSettle();
+    final scope =
+        ProviderScope.containerOf(t.element(find.byType(AiChatStream)));
+    final chat = scope.read(aiChatProvider.notifier);
+    final stream = StreamController<List<ChatMessage>>();
+    chat.loadHistoryEntry(_other);
+    final job = chat.startReply(
+        stream.stream, const AiRoute(providerId: 'test', model: 'test'));
+    await t.pumpAndSettle();
+    await t.tap(find.byIcon(Icons.forum_outlined).first);
+    await t.pumpAndSettle();
+    await _tap(t, _letters.id);
+    await t.enterText(find.byType(TextField), 'Keep this draft');
+    await t.tap(find.byIcon(Icons.forum_outlined).first);
+    await t.pumpAndSettle();
+    await _tap(t, _general.id);
+    await t.tap(find.byIcon(Icons.forum_outlined).first);
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Show menu').first);
+    await t.pumpAndSettle();
+    await _tap(t, 'Clear ordinary chats');
+    expect(find.text('Clear ordinary chats (1)'), findsOneWidget);
+    await _tap(t, 'Confirm');
+    expect(chat.currentSessionId, isNull);
+    expect(chat.isSessionReplying(_other.id), isTrue);
+    expect(scope.read(aiHistoryProvider).requireValue.map((e) => e.id),
+        unorderedEquals([_letters.id, _other.id]));
+    await _tap(t, _letters.id);
+    expect(find.text('Keep this draft'), findsOneWidget);
+    stream.add([ChatMessage.ai('Done')]);
+    await stream.close();
+    await job;
+  });
+
   testWidgets('pin, archive, restore, rename and confirm delete',
       (tester) async {
     final actions = <String>[];
@@ -543,6 +695,34 @@ void main() {
     expect(find.text(topic.id), findsNWidgets(2));
     await tester.tap(find.text(topic.id).last);
     expect(actions, ['open ${topic.id}']);
+  });
+
+  testWidgets(
+      'details list omitted photos and quote pins, without showing local paths',
+      (t) async {
+    const quote = ChatCitation('Letter 4', 'Quoted words');
+    await ChatPins(_general.id).update({quote.id});
+    final entry = _general.copyWith(messages: [
+      ChatMessage.humanText(ChatCitation.attach('Question', [quote])),
+      ChatMessage.ai('Answer'),
+      ChatMessage.human(ChatMessageContent.multiModal([
+        ChatMessageContent.text('Explain this page'),
+        ChatMessageContent.image(data: 'anx-img-cache://private.jpg'),
+      ])),
+      ChatMessage.ai('Answer'),
+      ChatMessage.humanText(chatImagePlaceholder),
+    ], attachmentHashes: {
+      4: 'a' * 64
+    });
+    await _show(t, items: [entry]);
+    await _options(t, entry);
+    await _tap(t, 'Chat details');
+    expect(find.text('Images excluded from sync by message'), findsOneWidget);
+    expect(find.text('#3  Explain this page\n#5'), findsOneWidget);
+    expect(find.text('Quotes pinned only on this device'), findsOneWidget);
+    expect(find.text('Letter 4'), findsOneWidget);
+    expect(find.textContaining('private.jpg'), findsNothing);
+    expect(find.textContaining(chatImagePlaceholder), findsNothing);
   });
 
   testWidgets('global tags can be edited, searched, cleared and inspected',

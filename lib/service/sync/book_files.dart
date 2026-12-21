@@ -147,6 +147,18 @@ Future<bool> matchesLibraryEdition(Book book, File file) async {
       await _textSource(file.path) == expected;
 }
 
+/// Show TXT provenance only for a local conversion with a source marker.
+/// A released file or an older template alone cannot establish its origin.
+Future<bool> isConvertedTxt(Book book) async {
+  if (!book.filePath.toLowerCase().endsWith('.epub')) return false;
+  try {
+    final marker = await _textSource(book.fileFullPath);
+    return marker != null && RegExp(r'^[a-f0-9]{32}$').hasMatch(marker);
+  } on FileSystemException {
+    return false;
+  }
+}
+
 // An old conversion can be recognized for recovery instructions, but an
 // empty source marker is never a successful checksum match.
 Future<String?> _textSource(String path) => Isolate.run(() {

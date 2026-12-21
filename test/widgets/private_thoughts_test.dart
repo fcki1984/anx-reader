@@ -25,6 +25,7 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/widgets/ai/reading_memory_dialog.dart';
 import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
+import 'package:anx_reader/widgets/book_notes/thought_undo.dart';
 import 'package:anx_reader/widgets/book_notes/thought_review.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
@@ -199,6 +200,74 @@ void main() {
         throwsStateError);
   });
   test(
+      'Undoing a nested edit restores its attachment and replies without overwriting later posts',
+      () async {
+    addTearDown(() async {
+      for (final n in await all()) {
+        await bookNoteDao.changeThought(n, null);
+      }
+    });
+    final parent = await post('parent');
+    const reference = NoteReference(
+        bookKey: 'book',
+        bookTitle: 'Another book',
+        chapter: 'Two',
+        cfi: 'second',
+        content: 'Another quote');
+    final edited = await bookNoteDao.addThought(
+        bookId: 1,
+        cfi: quote.cfi!,
+        content: quote.selectedText!,
+        chapter: 'A',
+        text: '@AI an idea',
+        reference: reference,
+        replyTo: parent.thoughtId);
+    final sibling = await post('sibling', replyTo: parent.thoughtId);
+    final child =
+        await post('existing AI reply', ai: true, replyTo: edited.thoughtId);
+    await expectLater(
+        bookNoteDao.changeThought(child, 'changed AI'), throwsArgumentError);
+    final change = await bookNoteDao.changeThought(edited, 'edited',
+        clearReference: true, removeReplies: [child]);
+    final later = await post('later', replyTo: edited.thoughtId);
+    await bookNoteDao.changeThought(sibling, 'new sibling');
+    await bookNoteDao.undoThought(change);
+    final rows = await all();
+    expect(rows, hasLength(5));
+    final tree = ThoughtThread(rows);
+    final restored = rows.singleWhere((n) => n.id == edited.id);
+    expect(restored.readerNote, edited.readerNote);
+    expect(restored.referenceJson, edited.referenceJson);
+    expect(restored.replyTo, parent.thoughtId);
+    expect(tree.branch(restored).map((n) => n.id),
+        unorderedEquals([edited.id, later.id, child.id]));
+    expect(
+        rows.singleWhere((n) => n.id == sibling.id).readerNote, 'new sibling');
+    expect(rows.singleWhere((n) => n.isAiThought).readerNote, child.readerNote);
+    await expectLater(bookNoteDao.undoThought(change), throwsStateError);
+    final changed = await bookNoteDao.changeThought(restored, 'edited again',
+        removeReplies: tree.branch(restored).skip(1).toList());
+    final latest = await bookNoteDao.selectBookNoteById(restored.id!);
+    await bookNoteDao.changeThought(latest, 'newer edit');
+    await expectLater(bookNoteDao.undoThought(changed), throwsStateError);
+    expect((await all()).map((n) => n.readerNote),
+        unorderedEquals(['parent', 'new sibling', 'newer edit']));
+  });
+
+  test('Undo on an old annotation restores only its text and reference',
+      () async {
+    final old = await editSelectionNote(quote, (_) => 'original text');
+    final change = await bookNoteDao.changeThought(old, null);
+    expect((await bookNoteDao.selectBookNoteById(old.id!)).readerNote, isNull);
+    await bookNoteDao.undoThought(change);
+    final restored = await bookNoteDao.selectBookNoteById(old.id!);
+    expect(restored.readerNote, old.readerNote);
+    expect(restored.type, old.type);
+    expect(restored.content, old.content);
+    await bookNoteDao.deleteBookNoteById(old.id!);
+  });
+
+  test(
       'AI sees other floors and replies, keeping the target when context is limited',
       () async {
     addTearDown(() async {
@@ -221,8 +290,10 @@ void main() {
     final posts = ThoughtThread.atSelection(
         [other, second, first, ai, target, note, elsewhere], {target.cfi});
     expect(posts, isNot(contains(elsewhere)));
+    List<String>? omitted;
     List<dynamic> prompt(int budget) {
       final messages = thoughtDiscussion(
+          onOmitted: (numbers) => omitted = numbers,
           title: 'Mock Book',
           target: target,
           posts: posts,
@@ -248,6 +319,7 @@ void main() {
     expect(jsonDecode(latest.last.contentAsString)['text'], '@AI Check this');
     expect(jsonDecode(latest.last.contentAsString)['replyTo'], '1-1');
     final full = prompt(8000);
+    expect(omitted, isNull);
     expect(full.first,
         {'book': 'Mock Book', 'chapter': 'A', 'selection': 'An idea'});
     expect(full.skip(1).map((r) => r['text']),
@@ -256,6 +328,7 @@ void main() {
     expect(full[4]['replyTo'], '1-1');
     expect(prompt(400).skip(1).map((r) => r['text']),
         ['First', 'Second', 'Context', '@AI Check this']);
+    expect(omitted, ['2-1']);
     expect(() => prompt(50), throwsA(isA<AiContextTooLong>()));
   });
 
@@ -630,12 +703,199 @@ void main() {
     });
   });
 
+  testWidgets(
+      'A failed @AI reply retries just the request and identifies omitted floors',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    const anchor = 'test:retry';
+    final passage = quote.copyWith(cfi: anchor);
+    final calls = <String>[];
+    final other = await tester.runAsync(() => bookNoteDao.addThought(
+        bookId: 1,
+        cfi: anchor,
+        content: 'An idea',
+        chapter: 'A',
+        text: 'Context'));
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        thoughtReplyProvider
+            .overrideWithValue((ref, book, target, posts, onOmitted) async {
+          calls.add(target.thoughtId!);
+          expect(posts.map((n) => n.thoughtId),
+              unorderedEquals([other!.thoughtId, target.thoughtId]));
+          onOmitted(['1']);
+          if (calls.length == 1) throw StateError('Error: Network error');
+          return '<think>private</think>Answer';
+        }),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+            body:
+                ThoughtSheet(book: Book.mock(), quote: passage, allowAI: true)),
+      ),
+    ));
+    Future<void> waitFor(Finder finder) async {
+      for (int i = 0; i < 30 && finder.evaluate().isEmpty; i++) {
+        await tester.runAsync(all);
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(finder, findsOneWidget);
+      await tester.pumpAndSettle();
+    }
+
+    await waitFor(find.text('Post 1'));
+    final l = L10n.of(tester.element(find.byType(ThoughtSheet)));
+    await tester.tap(find.byTooltip(l.thoughtHelp));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(l.thoughtDraftHelp), findsOneWidget);
+    expect(find.textContaining(l.thoughtReplyHelp), findsOneWidget);
+    expect(find.textContaining(l.thoughtEvidenceHelp), findsOneWidget);
+    await tester.tap(find.text(l.commonOk));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '@AI can you explain?');
+    await tester.pump();
+    await tester.tap(find.byType(FilledButton));
+    await waitFor(find.text(l.thoughtFailedNetwork));
+    expect(find.text('${l.thoughtOmitted} · 1'), findsOneWidget);
+    await tester.tap(find.text(l.commonRetry));
+    await waitFor(find.text('Answer', findRichText: true));
+    expect(find.text(l.thoughtFailedNetwork), findsNothing);
+    expect(calls, hasLength(2));
+    expect(calls.toSet(), hasLength(1));
+    final saved = (await tester.runAsync(all))!.where((n) => n.cfi == anchor);
+    expect(saved, hasLength(3));
+    expect(saved.singleWhere((n) => n.isAiThought).replyTo, calls.first);
+    expect(saved.singleWhere((n) => n.isAiThought).readerNote, 'Answer');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() async {
+      for (final n in saved) {
+        await bookNoteDao.changeThought(n, null);
+      }
+    });
+  });
   testWidgets('same-text posts keep separate note actions across locales',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(430, 1100));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await verifyExcerptMenu(tester, Book.mock());
   });
+
+  for (final skipWarning in [false, true]) {
+    testWidgets(
+        'Before/after and descendant counts when editing with skipWarning=$skipWarning',
+        (tester) async {
+      await Prefs().prefs.setBool('skipThoughtReplyWarning', skipWarning);
+      final anchor = 'test:compare-$skipWarning';
+      final passage = quote.copyWith(cfi: anchor);
+      final parent = await tester.runAsync(() async {
+        Future<BookNote> add(String text,
+                {BookNote? parent, bool ai = false}) =>
+            bookNoteDao.addThought(
+                bookId: 1,
+                cfi: anchor,
+                content: 'An idea',
+                chapter: 'One',
+                text: text,
+                ai: ai,
+                replyTo: parent?.thoughtId);
+        final parent = await add('@AI original');
+        final child = await add('AI answer', parent: parent, ai: true);
+        await add('follow-up', parent: child);
+        return parent;
+      });
+      var calls = 0;
+      await tester.pumpWidget(ProviderScope(
+          overrides: [
+            thoughtReplyProvider
+                .overrideWithValue((_, book, target, posts, onOmitted) async {
+              calls++;
+              return 'unwanted AI answer';
+            }),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('en'),
+            home: Scaffold(
+                body: ThoughtSheet(
+                    book: Book.mock(), quote: passage, allowAI: true)),
+          )));
+      Future<void> waitFor(Finder finder) async {
+        for (int i = 0; i < 30 && finder.evaluate().isEmpty; i++) {
+          await tester.runAsync(all);
+          await tester.pump(const Duration(milliseconds: 60));
+        }
+        expect(finder, findsOneWidget);
+        await tester.pumpAndSettle();
+      }
+
+      await waitFor(find.text('Post 1'));
+      final l = L10n.of(tester.element(find.byType(ThoughtSheet)));
+      final count = find.text(l.thoughtDismissReplies(2));
+      await tester.tap(find.byIcon(Icons.more_horiz).first);
+      await tester.pumpAndSettle();
+      expect(count, findsOneWidget);
+      await tester.tap(find.text(l.commonEdit));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '@AI revised');
+      await tester.pump();
+      expect(count, findsOneWidget);
+      await tester.tap(find.text(l.thoughtBeforeEdit));
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      void expectComparison() {
+        for (final text in [
+          l.thoughtBeforeEdit,
+          l.thoughtAfterEdit,
+          '@AI original',
+          '@AI revised'
+        ]) {
+          expect(find.descendant(of: dialog, matching: find.text(text)),
+              findsOneWidget);
+        }
+      }
+
+      expectComparison();
+      await tester.tap(find.text(l.commonOk));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(FilledButton));
+      await tester.pumpAndSettle();
+      if (!skipWarning) {
+        expectComparison();
+        expect(find.descendant(of: dialog, matching: count), findsOneWidget);
+        await tester.tap(find.text(l.commonSave));
+      } else {
+        expect(dialog, findsNothing);
+      }
+      await waitFor(find.descendant(
+          of: find.byKey(ValueKey('thought-post-${parent!.id}')),
+          matching: find.text('@AI revised', findRichText: true)));
+      expect((await tester.runAsync(all))!.where((n) => n.cfi == anchor),
+          hasLength(1));
+      expect(calls, 0);
+      expect(find.textContaining(l.thoughtUndoEdit('1')), findsOneWidget);
+      expect(find.textContaining(l.thoughtUndoReplies(2)), findsOneWidget);
+      await tester.tap(find.textContaining('Undo ('));
+      await waitFor(find.text('AI answer', findRichText: true));
+      expect(find.text('follow-up', findRichText: true), findsOneWidget);
+      expect(calls, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        final saved = (await all()).where((n) => n.cfi == anchor);
+        final original = saved.singleWhere((n) => n.id == parent.id);
+        expect(original.readerNote, '@AI original');
+        final ai = saved.singleWhere((n) => n.isAiThought);
+        expect(ai.replyTo, parent.thoughtId);
+        expect(saved.singleWhere((n) => n.readerNote == 'follow-up').replyTo,
+            ai.thoughtId);
+        await bookNoteDao.changeThought(original, null,
+            removeReplies: saved.where((n) => n != original).toList());
+      });
+    });
+  }
 
   testWidgets('Deleting a branch warns first and keeps the unfinished reply',
       (tester) async {
@@ -677,7 +937,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('remove 1 replies'), findsOneWidget);
+    expect(find.textContaining('remove 1 reply'), findsOneWidget);
     expect(find.text('Do not ask again'), findsOneWidget);
     await tester.tap(find.text('Delete'));
     for (int i = 0; i < 20 && find.text('Post 1').evaluate().isNotEmpty; i++) {
@@ -691,6 +951,144 @@ void main() {
     expect(
         (await tester.runAsync(all))!.where((n) => n.cfi == anchor), isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Deleting without a reminder can undo the branch after closing the sheet',
+      (tester) async {
+    await Prefs().prefs.setBool('skipThoughtReplyWarning', true);
+    const anchor = 'test:close-after-delete';
+    final passage = quote.copyWith(cfi: anchor);
+    final original = await tester.runAsync(() async {
+      final original = await bookNoteDao.addThought(
+          bookId: 1,
+          cfi: anchor,
+          content: 'An idea',
+          chapter: 'A',
+          text: 'Root');
+      await bookNoteDao.addThought(
+          bookId: 1,
+          cfi: anchor,
+          content: 'An idea',
+          chapter: 'A',
+          text: 'AI reply',
+          ai: true,
+          replyTo: original.thoughtId);
+      return original;
+    });
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      locale: const Locale('en'),
+      home: Scaffold(
+          body: Builder(
+              builder: (ctx) => TextButton(
+                  onPressed: () => showThoughts(ctx, Book.mock(), passage),
+                  child: const Text('Open discussion')))),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open discussion'));
+    await tester.pump(const Duration(milliseconds: 320));
+    for (int i = 0; i < 30 && find.text('Post 1').evaluate().isEmpty; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_horiz).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    for (int i = 0; i < 30 && find.text('Post 1').evaluate().isNotEmpty; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.textContaining('Deleted post 1'), findsOneWidget);
+    expect(find.textContaining('1 reply removed'), findsOneWidget);
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(ThoughtSheet), findsNothing);
+    await tester.tap(find.textContaining('Undo ('));
+    for (int i = 0;
+        i < 30 && find.textContaining('Undo (').evaluate().isNotEmpty;
+        i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final saved =
+        (await tester.runAsync(all))!.where((n) => n.cfi == anchor).toList();
+    expect(saved, hasLength(2));
+    expect(
+        saved.singleWhere((n) => n.isAiThought).replyTo, original!.thoughtId);
+    expect(saved.singleWhere((n) => !n.isAiThought).id, original.id);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Each undo expires at exactly 10 seconds, with a stale edit protected',
+      (tester) async {
+    final changes = await tester.runAsync(() async {
+      final one = await post('one');
+      final two = await post('two');
+      final three = await post('three');
+      final edit = await bookNoteDao.changeThought(three, 'third edit');
+      await bookNoteDao.changeThought(
+          await bookNoteDao.selectBookNoteById(three.id!), 'other device');
+      return [
+        await bookNoteDao.changeThought(one, null),
+        await bookNoteDao.changeThought(two, null),
+        edit
+      ];
+    });
+    await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: const Scaffold()));
+    await tester.pumpAndSettle();
+    final overlay = Overlay.of(tester.element(find.byType(Scaffold)));
+    offerThoughtUndo(overlay, changes![0], '1');
+    await tester.pump();
+    expect(find.text('Undo (10s)'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    offerThoughtUndo(overlay, changes[1], '2');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 8999));
+    expect(find.text('Undo (1s)'), findsOneWidget);
+    expect(find.text('Undo (2s)'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(find.text('Deleted post 1'), findsNothing);
+    expect(find.text('Deleted post 2'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 999));
+    await tester.tap(find.text('Undo (1s)'));
+    for (int i = 0;
+        i < 30 && find.text('Deleted post 2').evaluate().isNotEmpty;
+        i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final rows = (await tester.runAsync(all))!;
+    expect(rows.any((n) => n.readerNote == 'one'), isFalse);
+    expect(rows.any((n) => n.readerNote == 'two'), isTrue);
+    offerThoughtUndo(overlay, changes[2], '3');
+    await tester.pump();
+    await tester.tap(find.text('Undo (10s)'));
+    final l = L10n.of(tester.element(find.byType(Scaffold)));
+    for (int i = 0;
+        i < 30 && find.text(l.thoughtUndoChanged).evaluate().isEmpty;
+        i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text(l.thoughtUndoChanged), findsOneWidget);
+    expect(
+        (await tester.runAsync(all))!
+            .any((n) => n.readerNote == 'other device'),
+        isTrue);
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text(l.thoughtUndoChanged), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   test('Memory follows confirmed personal text, with local tags, no stale copy',

@@ -214,7 +214,11 @@ jobs:
           if-no-files-found: error
 
   android-smoke-test:
-    name: Android Emulator Smoke & PDF E2E Test
+    name: Android Emulator (API ${{ matrix.api }})
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34, 33, 35, 36]
     needs: [meta, build-android]
     if: ${{ inputs.build_android && inputs.run_android_smoke_test }}
     runs-on: ubuntu-latest
@@ -251,7 +255,7 @@ jobs:
           path: android-artifacts
 
       - name: Fetch and verify the signed upgrade baseline
-        if: ${{ inputs.test_reading16_upgrade }}
+        if: ${{ matrix.api == 34 && inputs.test_reading16_upgrade }}
         run: |
           curl --fail --location --retry 3 --silent --show-error \
             https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.0-rc.2-f56ab10/Anx-Reader-android-2.0.0-rc.2-x86_64.apk \
@@ -327,6 +331,10 @@ jobs:
             https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.11-2cf497b/Anx-Reader-android-2.0.11-x86_64.apk \
             --output stable2011.apk
           echo '8e4e93335c5effae759c9d0e0c1bc1e39c6f8f2a929a9317c88975c1153fc315  stable2011.apk' | sha256sum --check
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.12-4211d8b/Anx-Reader-android-2.0.12-x86_64.apk \
+            --output stable2012.apk
+          echo 'b8a3118386ab22e36d990eb328c55d5f29b8deb1d878112ee9fafa2afeaa0df3  stable2012.apk' | sha256sum --check
 
       - name: Enable KVM group permissions
         run: |
@@ -334,32 +342,32 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run Release APK smoke test & native PDF E2E tests on Android API 34 emulator
+      - name: Check installed APK and narration (full reader suite on API 34)
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          RUN_CHAT_BENCHMARK: ${{ inputs.run_chat_benchmark }}
-          TEST_MODEL_DOWNLOAD: ${{ inputs.test_model_download }}
-          TEST_READING16_UPGRADE: ${{ inputs.test_reading16_upgrade }}
+          RUN_CHAT_BENCHMARK: ${{ matrix.api == 34 && inputs.run_chat_benchmark }}
+          TEST_MODEL_DOWNLOAD: ${{ matrix.api == 34 && inputs.test_model_download }}
+          TEST_READING16_UPGRADE: ${{ matrix.api == 34 && inputs.test_reading16_upgrade }}
           EXPECTED_VERSION: ${{ needs.meta.outputs.version }}
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
           disable-animations: true
           script: |
-            bash scripts/android_smoke_test.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk" --run-pdf-e2e
+            bash scripts/android_smoke_test.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk" ${{ matrix.api == 34 && '--run-pdf-e2e' || '--tts-only' }}
             if [ "$RUN_CHAT_BENCHMARK" = true ]; then bash scripts/android_chat_benchmark.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk"; fi
 
       - name: Summarize Android chat operations (Debug)
-        if: ${{ inputs.run_chat_benchmark }}
+        if: ${{ matrix.api == 34 && inputs.run_chat_benchmark }}
         shell: bash
         run: |
           python3 test/benchmarks/chat_report.py chat-android-debug/integration_response_data.json --require-mode debug --events | tee chat-android-debug/summary.txt
 
       - name: Upload Android chat measurements
-        if: ${{ always() && inputs.run_chat_benchmark }}
+        if: ${{ always() && matrix.api == 34 && inputs.run_chat_benchmark }}
         uses: actions/upload-artifact@v4
         with:
           name: chat-android-debug
@@ -367,7 +375,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Android smoke test diagnostics
-        if: always()
+        if: ${{ always() && matrix.api == 34 }}
         uses: actions/upload-artifact@v4
         with:
           name: android-smoke-diagnostics
@@ -448,6 +456,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter test --no-pub -r expanded test/service/sync_account_scope_test.dart test/widgets/backup_and_legacy_sync_test.dart test/widgets/settings_source_tile_test.dart test/widgets/startup_and_stale_reader_test.dart test/widgets/recently_deleted_test.dart test/service/settings_source_webdav_test.dart test/widgets/book_download_card_test.dart test/widgets/book_replacement_test.dart test/service/sync_change_monitor_test.dart
 
+      - name: Check 2.0.13 library moves, settings sync, conversation cleanup and undo on Windows
+        shell: pwsh
+        run: |
+          flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'H10 H11 undo'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test --no-pub -r expanded test/service/storage_move_test.dart test/service/window_geometry_test.dart test/service/library_upgrade_import_test.dart test/service/preference_sync_test.dart test/service/settings_source_preferences_test.dart test/service/book_settings_codec_test.dart test/service/chat_cleanup_sync_test.dart test/widgets/preference_sync_page_test.dart test/widgets/storage_settings_test.dart
+
       - name: Verify PDFium native library packaged in Windows build
         shell: pwsh
         run: |
@@ -481,6 +496,11 @@ jobs:
             build/windows/*.zip
             build/windows/*.exe
           if-no-files-found: error
+
+      - name: Check native Windows narration, handle counts and window exit (Debug)
+        timeout-minutes: 20
+        shell: pwsh
+        run: ./scripts/windows_tts_smoke.ps1
 
       # The installer and portable ZIP are already archived. The driver
       # builds a separate Profile runner and never repackages the Release app.

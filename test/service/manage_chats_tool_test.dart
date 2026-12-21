@@ -37,6 +37,26 @@ class _Edits extends Fake implements AiHistoryNotifier {
   }
 }
 
+class _StaleEdits extends _Edits {
+  _StaleEdits(this.latest);
+  final AiChatHistoryEntry latest;
+  bool refreshed = false;
+  @override
+  Future<void> refresh() async {
+    refreshed = true;
+  }
+
+  @override
+  AiChatHistoryEntry? findById(String id) =>
+      refreshed && id == latest.id ? latest : null;
+  @override
+  Future<List<ChatMetadataEdit>?> editMetadataBatch(
+      List<ChatMetadataEdit> edits, bool Function() authorized) async {
+    if (!refreshed) return null;
+    return super.editMetadataBatch(edits, authorized);
+  }
+}
+
 AiChatHistoryEntry _entry(String id, {String? title}) => AiChatHistoryEntry(
     id: id,
     serviceId: 'private-service',
@@ -174,6 +194,24 @@ void main() {
       await expectLater(tool.run({'action': 'search'}), throwsStateError);
     });
 
+    test('a pin or a reverted metadata change invalidates the whole batch',
+        () async {
+      final edits = [
+        for (final item in [a, b])
+          (before: item, after: item.copyWith(archived: true))
+      ];
+      var checks = 0;
+      expect(
+          await history.editMetadataBatch(edits, () => ++checks == 1), isNull);
+      expect(
+          (await AiHistoryStore.readHistory()).any((e) => e.archived), isFalse);
+      await history.setPinned(a.id, true);
+      expect(await history.editMetadataBatch(edits, () => true), isNull);
+      await history.setPinned(a.id, false);
+      expect(await history.editMetadataBatch(edits, () => true), isNull);
+      expect(history.findById(b.id)!.archived, isFalse);
+    });
+
     test('batch and undo preserve transcripts, automatic tags and sync stamps',
         () async {
       final changes = [
@@ -263,7 +301,47 @@ void main() {
     expect(history.commits.single.single.before.id, 'a');
     await t.tap(find.text('撤销'));
     await t.pumpAndSettle();
-    expect((await changed)['undone'], true);
+    final result = await changed;
+    expect(result['undone'], true);
+    expect(result['undoCount'], 1);
+    expect(find.textContaining('已撤销会话修改 · 1'), findsOneWidget);
     expect(history.commits.last.single.after.displayTitle, '春雨');
+  });
+
+  testWidgets(
+      'a changed preview reloads and requires an explicit new selection',
+      (t) async {
+    await t.pumpWidget(const MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: Locale('zh', 'CN'),
+        home: Scaffold()));
+    await t.pumpAndSettle();
+    final host = t.element(find.byType(Scaffold));
+    final old = _entry('a', title: 'Spring');
+    final latest = old.copyWith(customTitle: 'Rain', customTags: ['Manual']);
+    final history = _StaleEdits(latest);
+    ChatMetadataEdit addTag(AiChatHistoryEntry item) => (
+          before: item,
+          after: item.copyWith(customTags: [...item.tags, 'Keep'])
+        );
+    final pending = reviewChatChanges(host, [addTag(old)], history, () => true,
+        replan: addTag);
+    await t.pumpAndSettle();
+    await t.tap(find.text('应用 (1)'));
+    await t.pumpAndSettle();
+    expect(find.text('Rain'), findsOneWidget);
+    expect(find.textContaining('Manual → Manual · Keep'), findsOneWidget);
+    expect(find.textContaining('已刷新预览'), findsOneWidget);
+    expect(t.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
+    expect(history.commits, isEmpty);
+    await t.tap(find.text('Rain'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('应用 (1)'));
+    await t.pumpAndSettle();
+    expect(history.commits.single.single.after.tags, ['Manual', 'Keep']);
+    await t.tap(find.byType(FilledButton));
+    await t.pumpAndSettle();
+    expect((await pending)['applied'], 1);
   });
 }

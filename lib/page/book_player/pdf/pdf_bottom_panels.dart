@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/pdf_config.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
@@ -584,19 +583,25 @@ class _PdfTtsPanelState extends State<PdfTtsPanel> {
                   const Icon(Icons.speed, size: 18),
                   Expanded(
                     child: Slider(
-                      min: 0.2,
+                      min: _ttsHandler.minimumRate.clamp(0.2, 2.0),
                       max: 2.0,
-                      divisions: 18,
-                      label: '${Prefs().ttsRate.toStringAsFixed(1)}x',
-                      value: Prefs().ttsRate.clamp(0.2, 2.0),
-                      onChanged: (v) {
-                        setState(() {
-                          _ttsHandler.rate = v;
-                        });
-                      },
+                      divisions: _ttsHandler.minimumRate == 0.25
+                          ? 35
+                          : ((2 - _ttsHandler.minimumRate.clamp(0.2, 2.0)) * 10)
+                              .round(),
+                      label: '${_ttsHandler.rate.toStringAsFixed(2)}x',
+                      value: _ttsHandler.rate.clamp(0.2, 2.0),
+                      onChanged: !_ttsHandler.supportsRate
+                          ? null
+                          : (v) {
+                              setState(() {
+                                _ttsHandler.rate = v;
+                              });
+                            },
                     ),
                   ),
-                  Text('${Prefs().ttsRate.toStringAsFixed(1)}x'),
+                  if (_ttsHandler.supportsRate)
+                    Text('${_ttsHandler.rate.toStringAsFixed(2)}x'),
                 ],
               ),
             ],

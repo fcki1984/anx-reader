@@ -8,7 +8,7 @@ import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/models/window_info.dart';
+import 'package:anx_reader/utils/window_geometry.dart';
 import 'package:anx_reader/page/home_page.dart';
 import 'package:anx_reader/page/migration_page.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
@@ -18,6 +18,7 @@ import 'package:anx_reader/service/sync/v2/sync_change_monitor.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/utils/get_path/macos_migration.dart';
+import 'package:anx_reader/utils/get_path/storage_migration.dart';
 import 'package:anx_reader/utils/color_scheme.dart';
 import 'package:anx_reader/utils/error/common.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
@@ -38,7 +39,7 @@ final navigatorKey = GlobalKey<NavigatorState>();
 late AudioHandler audioHandler;
 final heroineController = HeroineController();
 
-/// Whether macOS data migration is needed (checked at startup)
+/// Whether desktop data migration is needed (checked at startup)
 bool _needsMigration = false;
 MigrationCheckResult? _migrationCheckResult;
 
@@ -80,6 +81,9 @@ Future<void> main() async {
   // Check if migration is needed before initializing paths
   if (AnxPlatform.isMacOS) {
     _migrationCheckResult = await checkMigrationNeeded();
+    _needsMigration = _migrationCheckResult?.needsMigration ?? false;
+  } else if (AnxPlatform.isWindows) {
+    _migrationCheckResult = pendingStorageMove();
     _needsMigration = _migrationCheckResult?.needsMigration ?? false;
   }
 
@@ -127,6 +131,7 @@ bool shouldSyncOnPause() {
 
 class _MyAppState extends ConsumerState<MyApp>
     with WidgetsBindingObserver, WindowListener {
+  final _geometry = WindowGeometry();
   static const Locale _englishFallbackLocale = Locale('en');
 
   @override
@@ -134,8 +139,9 @@ class _MyAppState extends ConsumerState<MyApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     windowManager.addListener(this);
+    if (AnxPlatform.isDesktop) windowManager.addListener(_geometry);
     SyncChangeMonitor.instance.start(() {
-      if (!mounted) return;
+      if (!mounted || _needsMigration) return;
       unawaited(ref
           .read(syncProvider.notifier)
           .syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto));
@@ -144,6 +150,9 @@ class _MyAppState extends ConsumerState<MyApp>
 
   @override
   void dispose() {
+    windowManager.removeListener(this);
+    if (AnxPlatform.isDesktop) windowManager.removeListener(_geometry);
+    _geometry.dispose();
     SyncChangeMonitor.instance.stop();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -154,8 +163,11 @@ class _MyAppState extends ConsumerState<MyApp>
     // 关闭窗口时先立即隐藏窗口：原先要等 Server/WebView2/数据库全部释放完
     // 才真正关闭窗口，期间窗口会长时间「无响应」（实测十几秒）。
     // 现在每一步都带超时兜底，任何一步卡住都不再拖住关闭流程。
-    await _shutdownStep('hide window',
-        () => windowManager.hide(), const Duration(seconds: 2));
+    final saving = _shutdownStep(
+        'save window bounds', _geometry.flush, const Duration(seconds: 2));
+    await _shutdownStep(
+        'hide window', () => windowManager.hide(), const Duration(seconds: 2));
+    await saving;
 
     await _shutdownStep(
         'stop local server', () => Server().stop(), const Duration(seconds: 3));
@@ -203,47 +215,11 @@ class _MyAppState extends ConsumerState<MyApp>
     }
   }
 
-  @override
-  Future<void> onWindowMoved() async {
-    await _updateWindowInfo();
-  }
-
-  @override
-  Future<void> onWindowMaximize() async {
-    await _updateWindowInfo();
-  }
-
-  @override
-  Future<void> onWindowUnmaximize() async {
-    await _updateWindowInfo();
-  }
-
-  @override
-  Future<void> onWindowResized() async {
-    await _updateWindowInfo();
-  }
-
-  Future<void> _updateWindowInfo() async {
-    if (!AnxPlatform.isDesktop) {
-      return;
-    }
-    final windowOffset = await windowManager.getPosition();
-    final windowSize = await windowManager.getSize();
-    final isMaximized = await windowManager.isMaximized();
-
-    Prefs().windowInfo = WindowInfo(
-        x: windowOffset.dx,
-        y: windowOffset.dy,
-        width: windowSize.width,
-        height: windowSize.height,
-        isMaximized: isMaximized);
-    AnxLog.info('onWindowClose: Offset: $windowOffset, Size: $windowSize');
-  }
-
   bool _wasBackgrounded = false;
 
   @override
   Future<void> didChangeAppLifecycleState(AppLifecycleState state) async {
+    if (_needsMigration) return;
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       if (_wasBackgrounded) return;
@@ -341,7 +317,7 @@ class _MyAppState extends ConsumerState<MyApp>
   }
 }
 
-/// Widget that wraps the migration flow on macOS.
+/// Widget that wraps the desktop migration flow.
 /// Shows MigrationPage during migration, then navigates to HomePage.
 class _MigrationWrapper extends StatefulWidget {
   final MigrationCheckResult migrationCheckResult;
@@ -358,7 +334,7 @@ class _MigrationWrapperState extends State<_MigrationWrapper> {
   Future<void> _onMigrationComplete(bool migrationSucceeded) async {
     // When migration fails, keep all document/database/log paths anchored to
     // the original intact Documents root instead of opening a partial target.
-    macosUseLegacyDocumentsPath = !migrationSucceeded;
+    if (AnxPlatform.isMacOS) macosUseLegacyDocumentsPath = !migrationSucceeded;
 
     // Initialize paths and DB after migration decision
     await initBasePath();
@@ -366,6 +342,7 @@ class _MigrationWrapperState extends State<_MigrationWrapper> {
     AnxError.init();
     await DBHelper().initDB();
 
+    _needsMigration = false;
     if (mounted) {
       setState(() {
         _migrationComplete = true;

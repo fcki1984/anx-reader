@@ -111,6 +111,38 @@ void main() {
   });
 
   test(
+      'explicit draft test sends only a fixed query and never grants permission',
+      () async {
+    final old = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = old);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final service = 'http://127.0.0.1:${server.port}/proxy';
+    final requests = <Object?>[];
+    server.listen((request) async {
+      requests.add([
+        request.uri.path,
+        request.headers.value(HttpHeaders.authorizationHeader),
+        jsonDecode(await utf8.decoder.bind(request).join()),
+      ]);
+      request.response.write('{"results":[]}');
+      await request.response.close();
+    });
+    final draft = TavilySettings(url: service, apiKey: 'draft-key');
+    await TavilySearchTool.testConnection(draft);
+    expect(requests, [
+      [
+        '/proxy/search',
+        'Bearer draft-key',
+        {'query': 'Anx Reader', 'max_results': 5}
+      ]
+    ]);
+    expect(Prefs().prefs.containsKey('localTavily'), isFalse);
+    expect(TavilySettings.load().available, isFalse);
+  });
+
+  test(
       'posts only keywords and limit, sanitizes results and protects credentials',
       () async {
     final old = HttpOverrides.current;
@@ -488,6 +520,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(TavilySettings.load().available, isTrue);
     expect(TavilySettings.load().apiKey, isEmpty);
+  });
+
+  testWidgets(
+      'every new search destination clears both draft key and permission',
+      (tester) async {
+    await const TavilySettings(enabled: true, apiKey: 'original').save();
+    await tester.pumpWidget(_app(const TavilySearchPage()));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).last, 'edited');
+    await tester.enterText(
+        find.byType(TextFormField).first, 'https://other.test/api');
+    await tester.pumpAndSettle();
+    expect(
+        find.textContaining('Search terms go to  other.test'), findsOneWidget);
+    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        false);
+    expect(
+        tester.widget<TextField>(find.byType(TextField).last).controller!.text,
+        isEmpty);
+    await tester.enterText(find.byType(TextFormField).first, 'file:///path');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(TavilySettings.load().apiKey, 'original');
   });
 
   testWidgets('history shows separately labelled, validated web links',

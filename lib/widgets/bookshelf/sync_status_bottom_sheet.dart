@@ -5,6 +5,8 @@ import 'dart:io';
 
 import 'package:anx_reader/widgets/book_notes/thought_review.dart';
 import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
+import 'package:anx_reader/page/settings_page/preference_sync.dart';
+import 'package:anx_reader/providers/preferences_sync.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/book_sync_status.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
@@ -79,6 +81,9 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     final report = latest?.isLoading == true ? null : latest?.asData?.value;
     final removal = v2 ? ref.watch(deletionReviewProvider) : null;
     final pending = v2 ? ref.watch(pendingThoughtsProvider) : null;
+    final preferences = v2 ? ref.watch(preferenceIssuesProvider) : null;
+    final issues =
+        preferences?.isLoading == false ? preferences?.asData?.value : null;
     final List<ThoughtConflict> reviews =
         (pending?.isLoading == true ? null : pending?.asData?.value) ??
             const [];
@@ -147,6 +152,9 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                       ref.invalidate(syncV2HistoryProvider);
                     }),
                   if (v2 && index == 0) const SettingsSourceTile(),
+                  if (v2 && index != 2 && issues != null)
+                    for (final issue in issues)
+                      PreferenceReview(issue: issue, busy: syncState.isSyncing),
                   if (index != 2 &&
                       removal?.isLoading == false &&
                       removal?.asData?.value != null)
@@ -163,6 +171,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                       index != 2 &&
                       (removal?.hasError == true ||
                           pending?.hasError == true ||
+                          preferences?.hasError == true ||
                           reading?.hasError == true))
                     Text(l10n.syncV2ReadError),
                   if (v2 && index == 0) const IndexTaskCard(inSyncCenter: true),
@@ -176,6 +185,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                       (report == null || report.success)) ...[
                     if (localChanges.isEmpty &&
                         reviews.isEmpty &&
+                        issues?.isEmpty == true &&
                         removal?.isLoading == false &&
                         removal?.asData != null &&
                         removal?.asData?.value == null &&
@@ -197,6 +207,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                       report: report,
                       awaitingReview: {
                         if (reviews.isNotEmpty) SyncV2Module.library,
+                        if (issues?.isNotEmpty == true) SyncV2Module.settings,
                         if (reading?.isLoading == false)
                           for (final conflict
                               in reading?.asData?.value ?? const [])

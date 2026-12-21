@@ -249,6 +249,7 @@ Future<bool?> _editService(BuildContext context, TranslateService service,
   final l = L10n.of(context);
   final fields = getTranslateServiceConfigItems(context, service);
   final initial = getTranslateServiceConfig(service);
+  final address = fields.where((field) => field.key == 'api_url').firstOrNull;
   var draft = Map<String, dynamic>.of(initial);
   final inUse = prefs.translateService == service ||
       prefs.fullTextTranslateService == service;
@@ -258,9 +259,14 @@ Future<bool?> _editService(BuildContext context, TranslateService service,
       useSafeArea: true,
       isScrollControlled: true,
       builder: (ctx) {
-        void save() {
+        bool save() {
+          if (address != null &&
+              !ServiceConfigForm.validAddress(address, draft)) {
+            return false;
+          }
           saveTranslateServiceConfig(service, draft);
           prefs.addTranslationService(service);
+          return true;
         }
 
         return SafeArea(
@@ -280,6 +286,7 @@ Future<bool?> _editService(BuildContext context, TranslateService service,
                         ServiceConfigForm(
                             key: ValueKey(service),
                             configItems: fields,
+                            addressField: address?.key,
                             initialConfig: initial,
                             onConfigChanged: (v) => draft = v),
                       if (inUse && !adding)
@@ -319,7 +326,7 @@ Future<bool?> _editService(BuildContext context, TranslateService service,
                         if (!service.isWebView)
                           OutlinedButton(
                               onPressed: () async {
-                                save();
+                                if (!save()) return;
                                 await showDialog<void>(
                                     context: ctx,
                                     builder: (c) => AlertDialog(
@@ -341,7 +348,7 @@ Future<bool?> _editService(BuildContext context, TranslateService service,
                               child: Text(l.translationSaveTest)),
                         FilledButton(
                             onPressed: () {
-                              save();
+                              if (!save()) return;
                               Navigator.pop(ctx, true);
                             },
                             child: Text(adding

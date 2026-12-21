@@ -81,7 +81,10 @@ class _BookIndexesPageState extends State<BookIndexesPage> {
   Future<void> _run(Book book, _Action action) async {
     if (_busy) return;
     if (action == _Action.upload || action == _Action.download) {
-      await _start([book], action, single: true);
+      if (_cloud) {
+        await transferBookIndex(context, book, widget.model!,
+            upload: action == _Action.upload);
+      }
       return;
     }
     final l = L10n.of(context);
@@ -140,23 +143,23 @@ class _BookIndexesPageState extends State<BookIndexesPage> {
     }
   }
 
-  Future<void> _start(List<Book> books, _Action action,
-      {bool single = false}) async {
+  Future<void> _start(List<Book> books, _Action action) async {
     if (_busy || books.isEmpty) return;
     final l = L10n.of(context);
     final model = widget.model;
+    final cloud = action == _Action.build || !_cloud
+        ? null
+        : VectorCloud(VectorSettings.client());
     if (action != _Action.download) {
       final title = action == _Action.build ? l.vectorBatch : l.vectorUpload;
-      final hint = action == _Action.build
-          ? l.vectorBatchHint
-          : single
-              ? l.vectorReplace
-              : l.vectorPrivacy;
+      final hint =
+          action == _Action.build ? l.vectorBatchHint : l.vectorPrivacy;
       if (!await confirmIndexAction(
           context,
           title,
           [
-            if (single) books.first.title else l.vectorSelected(books.length),
+            l.vectorSelected(books.length),
+            if (cloud != null && vectorAccount != null) vectorAccount!,
             model?.title ?? l.vectorOnlyText,
             hint,
             if (action == _Action.build && _cloud && VectorSettings.upload)
@@ -172,15 +175,14 @@ class _BookIndexesPageState extends State<BookIndexesPage> {
     });
     if (action == _Action.build) {
       await _batch.build(books, model);
-    } else if (_cloud) {
+    } else if (_cloud && cloud != null && cloud.currentSession) {
       await _batch.run(
           action == _Action.upload
               ? VectorAction.upload
               : VectorAction.download,
           model: model,
           books: books,
-          cloud: VectorCloud(VectorSettings.client()),
-          restore: single);
+          cloud: cloud);
     }
   }
 
@@ -257,6 +259,8 @@ class _BookIndexesPageState extends State<BookIndexesPage> {
       ]),
       if (widget.model != null)
         Text(widget.model!.title, style: Theme.of(context).textTheme.bodySmall),
+      if (_cloud && vectorAccount != null)
+        Text(vectorAccount!, style: Theme.of(context).textTheme.bodySmall),
       if (!_selecting)
         TextButton.icon(
             onPressed: _busy || _books!.isEmpty

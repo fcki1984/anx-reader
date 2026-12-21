@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:anx_reader/service/sync/v2/preference_groups.dart';
+import 'package:anx_reader/service/sync/v2/preference_sync.dart';
 
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
@@ -25,6 +27,7 @@ class SyncV2Options {
     this.syncAiHistory = false,
     this.readingData = const {},
     this.readingAccount,
+    this.preferenceAccess,
     this.syncGeneralSettings = false,
     this.syncAiApiKeys = false,
     this.syncAppearanceSettings = false,
@@ -36,6 +39,11 @@ class SyncV2Options {
   final bool syncAiHistory;
   final Set<ReadingData> readingData;
   final String? readingAccount;
+  final PreferenceAccess? preferenceAccess;
+  bool get anySettings =>
+      syncGeneralSettings ||
+      syncAppearanceSettings ||
+      preferenceAccess?.active.isNotEmpty == true;
   final bool syncGeneralSettings;
   final bool syncAiApiKeys;
   final bool syncAppearanceSettings;
@@ -50,8 +58,7 @@ class SyncV2Options {
       SyncV2Module.aiHistory: optional(syncAiHistory),
       for (final kind in ReadingData.values)
         kind.module: optional(readingData.contains(kind)),
-      SyncV2Module.settings:
-          optional(syncGeneralSettings || syncAppearanceSettings),
+      SyncV2Module.settings: optional(anySettings),
       SyncV2Module.calibre: optional(enableCalibreBridge),
       SyncV2Module.manifest: SyncV2Status.skipped,
       SyncV2Module.files: SyncV2Status.skipped,
@@ -105,6 +112,7 @@ class SyncV2RunResult {
 class SyncV2Engine {
   SyncV2Engine({
     required this.metaStore,
+    this.applyGroup,
     Future<List<AiChatHistoryEntry>> Function()? readLocalAiHistory,
     Future<void> Function(List<AiChatHistoryEntry> entries)?
         replaceLocalAiHistory,
@@ -116,6 +124,7 @@ class SyncV2Engine {
         _applyLocalPrefsEntries = applyLocalPrefsEntries;
 
   final SyncMetaStore metaStore;
+  final Future<void> Function(Set<String>, Future<void> Function())? applyGroup;
   final Future<List<AiChatHistoryEntry>> Function()? _readLocalAiHistory;
   final Future<void> Function(List<AiChatHistoryEntry> entries)?
       _replaceLocalAiHistory;
@@ -195,9 +204,7 @@ class SyncV2Engine {
       } catch (e) {
         await failed(SyncV2Module.library, e);
         if (accessDenied() ||
-            !(options.syncGeneralSettings ||
-                options.syncAppearanceSettings ||
-                options.readingData.isNotEmpty)) {
+            !(options.anySettings || options.readingData.isNotEmpty)) {
           return;
         }
       }
@@ -444,7 +451,7 @@ class SyncV2Engine {
         }
       }
 
-      if (options.syncGeneralSettings || options.syncAppearanceSettings) {
+      if (options.anySettings) {
         try {
           settingsHash = await SyncOptionalModules.syncSettings(
             onSourceMissing: (count) => sourceMissing = count,
@@ -459,6 +466,7 @@ class SyncV2Engine {
               for (final e in manifests.entries)
                 if (e.value.settingsHash?.isNotEmpty == true) e.key,
             },
+            access: options.preferenceAccess,
             syncGeneral: options.syncGeneralSettings,
             syncApiKeys: options.syncAiApiKeys,
             syncAppearance: options.syncAppearanceSettings,
@@ -466,6 +474,18 @@ class SyncV2Engine {
             applyLocalPrefsEntries: _applyLocalPrefsEntries,
           );
           await metaStore.saveClock(clock);
+          final access = options.preferenceAccess;
+          if (access != null && access.active.isNotEmpty) {
+            await PreferenceSync(metaStore, access).sync(
+                client: client,
+                clock: clock,
+                device: deviceId,
+                peers: remoteDeviceIds,
+                database: localDb,
+                onUploaded: () => uploaded.add(SyncV2Module.settings),
+                onApplied: () => appliedModules.add(SyncV2Module.settings),
+                apply: applyGroup ?? (_, write) => write());
+          }
           modules[SyncV2Module.settings] = SyncV2Status.completed;
         } catch (e) {
           settingsHash = previousManifest?.settingsHash;

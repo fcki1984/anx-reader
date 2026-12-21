@@ -164,6 +164,27 @@ Future<void> openAboutDialog() async {
                   },
                 ),
                 ListTile(
+                  title: Text(L10n.of(context).serviceDataTitle),
+                  onTap: () => showDialog<void>(
+                    context: context,
+                    builder: (context) {
+                      final l = L10n.of(context);
+                      return AlertDialog(
+                        scrollable: true,
+                        title: Text(l.serviceDataTitle),
+                        content: Text(
+                            '${l.serviceDataRequests}\n\n${l.serviceDataSync}'),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: Text(l.commonOk),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+                ListTile(
                   title: Text(L10n.of(context).aboutPrivacyPolicy),
                   onTap: () async {
                     launchUrl(

@@ -45,6 +45,7 @@ class AiChat extends _$AiChat {
   final _usedMemories = <String, Set<String>>{};
   Set<String> get usedMemories => _usedMemories[_currentSessionId] ?? const {};
   final _jobs = <String, _ReplyJob>{};
+  bool isSessionReplying(String id) => _jobs.containsKey(id);
   bool get isReplying => _jobs.containsKey(_currentSessionId);
   AiRoute? get sendingRoute => _jobs[_currentSessionId]?.route;
   AiMessageUsage? usageForMessage(int index) {
@@ -64,8 +65,9 @@ class AiChat extends _$AiChat {
     final id = _ensureSessionId();
     if (_jobs.containsKey(id)) return;
     final job = _jobs[id] = _ReplyJob(route);
-    ref.notifyListeners();
+    final release = AiHistoryStore.protectPendingReply(id);
     try {
+      ref.notifyListeners();
       await for (final messages in stream) {
         if (_deletedSessionIds.contains(id)) break;
         job.latest = messages;
@@ -75,6 +77,7 @@ class AiChat extends _$AiChat {
         }
       }
     } finally {
+      release();
       _jobs.remove(id);
       if (_currentSessionId == id) ref.notifyListeners();
     }
@@ -151,22 +154,23 @@ class AiChat extends _$AiChat {
     _jobs[sessionId]?.stop();
   }
 
-  void markAllSessionsDeleted() {
-    for (final key in Prefs()
-        .prefs
-        .getKeys()
-        .where((k) => k.startsWith(ChatPins.prefix))) {
-      unawaited(Prefs().prefs.remove(key));
+  Future<bool> deleteHistory(
+    List<AiChatHistoryEntry> targets, {
+    required String? accountScope,
+    required bool ordinary,
+  }) async {
+    final deleted = await ref.read(aiHistoryProvider.notifier).deleteConfirmed(
+          targets,
+          accountScope: accountScope,
+          ordinary: ordinary,
+          isReplying: isSessionReplying,
+        );
+    if (!deleted) return false;
+    for (final item in targets) {
+      markSessionDeleted(item.id);
+      if (item.id == currentSessionId) clear();
     }
-    _suggestions.clearAll();
-    unawaited(SessionTools.clearAll());
-    unawaited(SessionRole.clearAll());
-    for (final id in _jobs.keys.toList()) {
-      markSessionDeleted(id);
-    }
-    if (_currentSessionId != null) {
-      _deletedSessionIds.add(_currentSessionId!);
-    }
+    return true;
   }
 
   @override

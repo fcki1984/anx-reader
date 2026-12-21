@@ -43,6 +43,38 @@ void main() {
     expect(Prefs().bookTranslationModes.containsKey('4'), isFalse);
   });
 
+  test('DeepL rejects unsafe targets and never follows redirects with its key',
+      () async {
+    final provider = TranslateService.deepl.provider as ApiTranslateProvider;
+    final requests = <RequestOptions>[];
+    provider.client.interceptors.add(InterceptorsWrapper(
+      onRequest: (options, handler) {
+        requests.add(options);
+        handler.resolve(Response(requestOptions: options, data: {
+          'translations': [
+            {'text': '一。'}
+          ]
+        }));
+      },
+    ));
+    for (final address in [
+      'file:///tmp',
+      'https://other.example?key=secret',
+      'https://user:pass@other.example'
+    ]) {
+      provider.saveConfig({'api_key': 'demo', 'api_url': address});
+      await expectLater(provider.translateSentences(['one'], _from, _to),
+          throwsFormatException);
+    }
+    expect(requests, isEmpty);
+    provider.saveConfig(
+        {'api_key': 'new-key', 'api_url': 'https://other.example/translate'});
+    await provider.translateSentences(['one'], _from, _to);
+    expect(requests.single.uri.host, 'other.example');
+    expect(requests.single.followRedirects, isFalse);
+    expect(requests.single.headers['Authorization'], 'DeepL-Auth-Key new-key');
+  });
+
   for (final service in [
     TranslateService.microsoftApi,
     TranslateService.googleApi,

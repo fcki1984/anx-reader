@@ -102,6 +102,17 @@ class ManageChatsTool extends RepositoryTool<JsonMap, JsonMap> {
     }
     final seen = <String>{};
     final edits = <ChatMetadataEdit>[];
+    final requested = <String, JsonMap>{};
+    ChatMetadataEdit? preview(AiChatHistoryEntry before) {
+      final after = _edit(before, requested[before.id]!);
+      if (before.customTitle == after.customTitle &&
+          listEquals(before.customTags, after.customTags) &&
+          before.archived == after.archived) {
+        return null;
+      }
+      return (before: before, after: after);
+    }
+
     for (final item in raw) {
       if (item is! JsonMap ||
           !item.keys.every(const {
@@ -118,19 +129,16 @@ class ManageChatsTool extends RepositoryTool<JsonMap, JsonMap> {
       if (before == null || !seen.add(before.id)) {
         throw const FormatException('Search again for fresh, distinct ids.');
       }
-      final after = _edit(before, item);
-      if (before.customTitle != after.customTitle ||
-          !listEquals(before.customTags, after.customTags) ||
-          before.archived != after.archived) {
-        edits.add((before: before, after: after));
-      }
+      requested[before.id] = item;
+      if (preview(before) case final edit?) edits.add(edit);
     }
     _results.clear();
     if (edits.isEmpty) return {'applied': 0};
     final host = navigatorKey.currentState?.overlay?.context;
     if (host == null || !host.mounted) throw StateError('Review unavailable.');
     return reviewChatChanges(
-        host, edits, context.ref.read(aiHistoryProvider.notifier), _authorized);
+        host, edits, context.ref.read(aiHistoryProvider.notifier), _authorized,
+        replan: preview);
   }
 
   Future<JsonMap> _search(JsonMap input) async {

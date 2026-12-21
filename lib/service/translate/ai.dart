@@ -91,9 +91,9 @@ class AiTranslateProvider extends TranslateServiceProvider {
       )) {
         yield splitReasoningEnvelope(result).answerContent;
       }
-    } catch (e) {
+    } catch (_) {
       if (isFullText) rethrow;
-      yield L10n.of(navigatorKey.currentContext!).translateError + e.toString();
+      yield L10n.of(navigatorKey.currentContext!).readerTranslationMissing;
     }
   }
 

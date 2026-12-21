@@ -6,12 +6,17 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 Future<Map<String, dynamic>> reviewChatChanges(
-    BuildContext host,
-    List<ChatMetadataEdit> edits,
-    AiHistoryNotifier history,
-    bool Function() authorized) async {
+  BuildContext host,
+  List<ChatMetadataEdit> edits,
+  AiHistoryNotifier history,
+  bool Function() authorized, {
+  ChatMetadataEdit? Function(AiChatHistoryEntry)? replan,
+  bool refreshed = false,
+}) async {
   final l = L10n.of(host);
-  final selected = <ChatMetadataEdit>{if (edits.length == 1) edits.single};
+  final selected = <ChatMetadataEdit>{
+    if (!refreshed && edits.length == 1) edits.single
+  };
   String tags(AiChatHistoryEntry e) =>
       e.tags.isEmpty ? l.chatManageNoTags : e.tags.join(' · ');
   Widget row(ChatMetadataEdit edit, StateSetter refresh) {
@@ -53,7 +58,9 @@ Future<Map<String, dynamic>> reviewChatChanges(
               content: SizedBox(
                   width: 460,
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text(l.chatManagePreview),
+                    Text(refreshed
+                        ? l.chatManageRefreshed
+                        : l.chatManagePreview),
                     if (edits.length > 1)
                       CheckboxListTile(
                         contentPadding: EdgeInsets.zero,
@@ -84,12 +91,37 @@ Future<Map<String, dynamic>> reviewChatChanges(
   );
   if (apply != true || !host.mounted) return {'cancelled': true};
   final undo = await history.editMetadataBatch(selected.toList(), authorized);
+  if (undo == null && replan != null && authorized()) {
+    await history.refresh();
+    if (host.mounted && authorized()) {
+      // Apply the original operations to the new tags, not the old result.
+      // A replacement chat with a reused id is never a valid target.
+      final current = <ChatMetadataEdit>[];
+      for (final edit in edits) {
+        final latest = history.findById(edit.before.id);
+        if (latest == null || latest.createdAt != edit.before.createdAt) {
+          continue;
+        }
+        if (replan(latest) case final next?) current.add(next);
+      }
+      if (current.isNotEmpty) {
+        return reviewChatChanges(host, current, history, authorized,
+            replan: replan, refreshed: true);
+      }
+    }
+  }
   final saved = undo != null;
   final result = {'applied': saved ? selected.length : 0};
   if (!host.mounted) return result;
+  String names(Iterable<AiChatHistoryEntry> chats) => chats.map((chat) {
+        final title = ConversationTitle.display(chat);
+        return title.isEmpty ? l.aiHistoryUntitled : title;
+      }).join('\n');
   final revert = await showDialog<bool>(
     context: host,
     builder: (ctx) => AlertDialog(
+      scrollable: true,
+      content: saved ? Text(names(selected.map((e) => e.after))) : null,
       title: Text(
           saved ? '${l.commonSaved} · ${selected.length}' : l.chatManageStale),
       actions: [
@@ -104,12 +136,15 @@ Future<Map<String, dynamic>> reviewChatChanges(
   );
   if (!saved) return {'applied': 0, 'stale': true};
   if (revert != true) return result;
-  if (await history.editMetadataBatch(undo, authorized) != null) {
-    return {'applied': 0, 'undone': true};
-  }
+  final reverted = await history.editMetadataBatch(undo, authorized) != null;
+  if (!reverted) await history.refresh();
   if (host.mounted) {
-    ScaffoldMessenger.of(host)
-        .showSnackBar(SnackBar(content: Text(l.chatManageStale)));
+    ScaffoldMessenger.of(host).showSnackBar(SnackBar(
+        content: Text(reverted
+            ? '${l.chatManageUndone} · ${undo.length}'
+            : l.chatManageUndoFailed)));
   }
-  return {...result, 'undoFailed': true};
+  return reverted
+      ? {'applied': 0, 'undone': true, 'undoCount': undo.length}
+      : {...result, 'undoFailed': true};
 }

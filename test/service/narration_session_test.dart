@@ -120,6 +120,7 @@ class _Audio {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   static const channel = 'xyz.luan/audioplayers';
   String? player;
+  int nativeCommands = 0;
   Completer<int>? utterance;
   Completer<void>? stopping;
   Completer<void>? hold;
@@ -159,6 +160,7 @@ class _Audio {
     }
     messenger.setMockMethodCallHandler(const MethodChannel(channel),
         (call) async {
+      nativeCommands++;
       final id = call.arguments['playerId'] as String;
       switch (call.method) {
         case 'create':
@@ -502,6 +504,49 @@ void main() {
             }
           }));
 
+  test(
+      'a change of credentials invalidates outstanding speech and holds the cursor',
+      () => offline(() async {
+            await handler.switchTtsType('openai');
+            audio.heldText = '*';
+            audio.hold = Completer<void>();
+            final playing = handler.open(book.reader);
+            await audio.wait(() => audio.requests.length == 5);
+            OpenAiTtsProvider().saveConfig({
+              ...OpenAiTtsProvider().getConfig(),
+              'key': 'new-local-key',
+            });
+            audio.hold!.complete();
+            await playing;
+            expect(audio.requests.length, 5);
+            expect(audio.spoken, isEmpty);
+            expect(handler.isPlaying, isFalse);
+            expect(book.highlight, 'cfi-4');
+            unawaited(handler.play());
+            await audio.wait(() => audio.spoken.isNotEmpty);
+            expect(audio.spoken.single, 'openai:2-2');
+          }));
+
+  test(
+      'successive skips synthesize only their targets, then resume lookahead',
+      () => offline(() async {
+            await handler.switchTtsType('openai');
+            book = _Book(index: 0);
+            unawaited(handler.open(book.reader));
+            await audio.wait(() => audio.spoken.isNotEmpty);
+            expect(audio.requests.length, 5);
+            for (var i = 1; i < 4; i++) {
+              unawaited(handler.playNext());
+              await audio.wait(() => audio.spoken.length == i + 1);
+              expect(audio.requests.length, 5 + i);
+              expect(audio.requests.last.text, book.lines[i]);
+            }
+            await audio.emit('onComplete');
+            await audio.wait(() => audio.spoken.length == 5);
+            expect(audio.requests.length, 13);
+            expect(audio.spoken.last, 'openai:2-2');
+          }));
+
   for (final positions in [true, false]) {
     test(
         'overlapping lookahead, equal short sentences and backward replay, positions=$positions',
@@ -715,6 +760,46 @@ void main() {
             expect(audio.focus.last, isFalse);
           }));
 
+  test('a paused online buffer schedules no polling over five minutes',
+      () async {
+    final timers = <Timer>[];
+    final clock = ZoneSpecification(
+      createTimer: (_, parent, zone, duration, callback) {
+        final timer = parent.createTimer(zone, duration, callback);
+        if (duration <= const Duration(minutes: 5)) timers.add(timer);
+        return timer;
+      },
+      createPeriodicTimer: (_, parent, zone, duration, callback) {
+        final timer = parent.createPeriodicTimer(zone, duration, callback);
+        if (duration <= const Duration(minutes: 5)) timers.add(timer);
+        return timer;
+      },
+    );
+    await handler.switchTtsType('openai');
+    await offline(() async {
+      final reading =
+          runZoned(() => handler.open(book.reader), zoneSpecification: clock);
+      await audio.wait(() => audio.spoken.isNotEmpty);
+      await runZoned(handler.pause, zoneSpecification: clock);
+      final requests = audio.requests.length;
+      final commands = audio.nativeCommands;
+      await pumpEventQueue();
+      expect(timers, isNotEmpty, reason: 'synthesis timeouts were observed');
+      expect(timers.where((timer) => timer.isActive), isEmpty,
+          reason:
+              'no pending one-shot or periodic wakeups within five minutes');
+      advance(5);
+      await pumpEventQueue();
+      expect(audio.requests.length, requests);
+      expect(audio.nativeCommands, commands);
+      expect(audio.spoken, ['openai:2-2']);
+      expect(book.highlight, 'cfi-4');
+      expect(handler.isPlaying, isFalse);
+      await handler.stop();
+      await reading;
+    });
+  });
+
   testWidgets(
       'EPUB, PDF and settings controls stay attached when switching service and auditioning voices',
       (tester) async {
@@ -748,7 +833,31 @@ void main() {
         find.descendant(of: find.byType(type), matching: find.byIcon(icon));
     await offline(() async {
       await real.switchTtsType('openai');
+      final speech = OpenAiTtsProvider().getConfig();
+      OpenAiTtsProvider().saveConfig({
+        ...speech,
+        'url': 'https://reader.invalid/v1/chat/completions',
+      });
       await display(true);
+      await tester.pumpAndSettle();
+      expect(find.byType(Slider), findsNWidgets(5));
+      expect(
+          tester
+              .widgetList<Slider>(find.byType(Slider))
+              .where((s) => s.onChanged == null),
+          hasLength(3),
+          reason: 'Chat disables pitch and rate in EPUB, plus rate in PDF');
+      await display(false);
+      OpenAiTtsProvider().saveConfig(speech);
+      await display(true);
+      await tester.pumpAndSettle();
+      expect(find.byType(Slider), findsNWidgets(5));
+      expect(
+          tester
+              .widgetList<Slider>(find.byType(Slider))
+              .where((s) => s.onChanged == null),
+          hasLength(1),
+          reason: 'Speech supports numeric speed but no pitch');
       await tester.pump();
       expect(audio.requests, isEmpty);
       debugDefaultTargetPlatformOverride = TargetPlatform.android;

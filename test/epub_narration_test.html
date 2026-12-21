@@ -13,10 +13,11 @@ async function exercise() {
   const fetch = window.fetch
   // Supply an in-memory book below instead of the application's startup URL.
   window.fetch = url => url === null ? new Promise(() => {}) : fetch(url)
-  window.flutter_inappwebview = { callHandler: async () => {} }
+  window.flutter_inappwebview ??= { callHandler: async () => {} }
   await import(bundle ? '../assets/foliate-js/dist/bundle.js' : '../assets/foliate-js/src/book.js')
   window.fetch = fetch
-  const chapters = [0, 1, 0, 2, 3, 0]
+  const longRun = new URLSearchParams(location.search).has('long')
+  const chapters = longRun ? [1, 2] : [0, 1, 0, 2, 3, 0]
   const resources = {
     'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
     'book.opf': '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest>' +
@@ -25,7 +26,9 @@ async function exercise() {
   }
   chapters.forEach((n, i) => {
     resources[i+'.xhtml'] = '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body>' +
-      (n ? [1, 2, 3].map(x => '<p>'+n+'-'+x+'。</p>').join('') : '<p> </p>') + '</body></html>'
+      (longRun ? Array.from({length: 136}, (_, j) =>
+        '<p>“第' + (i * 136 + j) + '句。”</p>').join('') :
+       n ? [1, 2, 3].map(x => '<p>'+n+'-'+x+'。</p>').join('') : '<p> </p>') + '</body></html>'
   })
   const book = await new EPUB({
     loadText: async path => resources[path],
@@ -37,6 +40,11 @@ async function exercise() {
   document.body.append(view)
   await view.open(book)
   view.renderer.setAttribute("flow", "paginated")
+  if (longRun) {
+    await view.goTo(0)
+    window.narrationReady = true
+    return new Promise(() => {})
+  }
   await view.goTo(3)
   initTts()
   const verify = (text, expected) => {

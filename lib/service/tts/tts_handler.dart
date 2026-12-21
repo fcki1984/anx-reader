@@ -264,7 +264,8 @@ class TtsHandler extends BaseAudioHandler
       Future<String> next() => book.move(book.next);
       Future<String> prev() => book.move(book.previous);
       if (engine is OnlineTts) {
-        await engine.init(book.current, next, prev, book: book);
+        await engine.init(book.current, next, prev,
+            book: book, seeking: move != null);
       } else {
         await engine.init(book.current, next, prev);
       }
@@ -357,6 +358,21 @@ class TtsHandler extends BaseAudioHandler
   }
 
   double get volume => tts.volume;
+
+  bool get supportsPitch => switch (tts) {
+        OnlineTts engine => engine.supportsPitch,
+        _ => true,
+      };
+
+  bool get supportsRate => switch (tts) {
+        OnlineTts engine => engine.supportsRate,
+        _ => true,
+      };
+
+  double get minimumRate => switch (tts) {
+        OnlineTts engine => engine.minimumRate,
+        _ => 0,
+      };
 
   set pitch(double pitch) {
     tts.pitch = pitch;

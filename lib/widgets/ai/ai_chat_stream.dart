@@ -486,27 +486,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     }
   }
 
-  Future<void> _confirmDeleteHistory(AiChatHistoryEntry entry) async {
-    final aiChatNotifier = ref.read(aiChatProvider.notifier);
-    final currentSessionId = aiChatNotifier.currentSessionId;
-    _drafts.remove(entry.id);
-    aiChatNotifier.markSessionDeleted(entry.id);
-    if (currentSessionId == entry.id) {
-      aiChatNotifier.clear();
-      setState(_resetComposer);
-    }
-    await ref.read(aiHistoryProvider.notifier).remove(entry.id);
-  }
-
-  Future<void> _confirmClearHistory() async {
-    _drafts.clear();
-    ref.read(aiChatProvider.notifier)
-      ..markAllSessionsDeleted()
-      ..clear();
-    setState(_resetComposer);
-    await ref.read(aiHistoryProvider.notifier).clear();
-  }
-
   // ==================== Sending & Contextual Actions ====================
 
   Future<void> _sendMessage({
@@ -723,8 +702,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           _pendingImageBytes = bytes;
         });
       }
-    } catch (e) {
-      AnxToast.show('${L10n.of(context).commonFailed}: $e');
+    } catch (_) {
+      if (mounted) AnxToast.show(L10n.of(context).commonFailed);
     }
   }
 
@@ -737,8 +716,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           _pendingImageBytes = bytes;
         });
       }
-    } catch (e) {
-      AnxToast.show('${L10n.of(context).commonFailed}: $e');
+    } catch (_) {
+      if (mounted) AnxToast.show(L10n.of(context).commonFailed);
     }
   }
 
@@ -758,9 +737,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   }
 
   bool _missingImage(HumanChatMessage message, List<Uint8List> images) {
-    if (images.isNotEmpty || !hasChatMessageImages(message)) return false;
-    ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(L10n.of(context).aiChatImageMissing)));
+    final missing = hasMissingChatImage(message, images);
+    if (!missing && images.length <= 1) return false;
+    final l = L10n.of(context);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(missing ? l.aiChatImageMissing : l.aiHistoryManyImages)));
     return true;
   }
 
@@ -1378,8 +1359,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             _clearMessage();
             _scaffoldKey.currentState?.closeDrawer();
           },
-          onDelete: _confirmDeleteHistory,
-          onClear: _confirmClearHistory,
+          onDeleted: (ids, currentRemoved) {
+            _drafts.removeWhere((id, _) => ids.contains(id));
+            if (currentRemoved) setState(_resetComposer);
+          },
         ),
       ),
       body: EnvVar.isAppStore &&
@@ -1597,7 +1580,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         ?.call('row', index: index, length: allMessages.length);
     final l10n = L10n.of(context);
     final saved = _activeHistory;
-    final content = chatMessageDisplayContent(message);
+    final content =
+        chatMessageDisplayContent(message, hideImagePlaceholder: true);
     if (message is HumanChatMessage) {
       final time = saved?.sentAt[index];
       final colors = Theme.of(context).colorScheme;
@@ -1639,6 +1623,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                                 ),
                               ),
                             ),
+                          if (hasMissingChatImage(message, images))
+                            Text(l10n.aiChatImageMissing,
+                                style: Theme.of(context).textTheme.bodySmall),
                           if (content.isNotEmpty)
                             _buildCollapsibleText(
                                 content, content.length > 300),

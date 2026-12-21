@@ -1,3 +1,4 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/storage_info.dart';
@@ -7,7 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class ReadingCacheTile extends AbstractSettingsTile {
-  const ReadingCacheTile({super.key});
+  const ReadingCacheTile({super.key, this.audioFirst = false});
+
+  final bool audioFirst;
 
   @override
   Widget build(BuildContext context) {
@@ -15,15 +18,27 @@ class ReadingCacheTile extends AbstractSettingsTile {
     return SettingsTile.navigation(
       leading: const Icon(Icons.offline_pin_outlined),
       title: Text(l.readingCacheTitle),
-      description: Text(l.readingCacheSummary),
-      onPressed: (context) => Navigator.push(
-          context, MaterialPageRoute(builder: (_) => const ReadingCachePage())),
+      description:
+          Text(audioFirst ? l.readingCacheAudio : l.readingCacheSummary),
+      onPressed: (context) {
+        final page = ReadingCachePage(audioFirst: audioFirst);
+        Navigator.push<void>(
+            context,
+            Prefs().eInkMode
+                ? PageRouteBuilder<void>(
+                    transitionDuration: Duration.zero,
+                    reverseTransitionDuration: Duration.zero,
+                    pageBuilder: (_, __, ___) => page)
+                : MaterialPageRoute<void>(builder: (_) => page));
+      },
     );
   }
 }
 
 class ReadingCachePage extends ConsumerStatefulWidget {
-  const ReadingCachePage({super.key});
+  const ReadingCachePage({super.key, this.audioFirst = false});
+
+  final bool audioFirst;
 
   @override
   ConsumerState<ReadingCachePage> createState() => _ReadingCacheState();
@@ -90,9 +105,12 @@ class _ReadingCacheState extends ConsumerState<ReadingCachePage> {
     final available = ReadingCacheKind.values
         .where((kind) => _value(kind, usage) > 0)
         .toSet();
-    final selected = {...available};
+    final selected = widget.audioFirst
+        ? available.where((kind) => kind == ReadingCacheKind.audio).toSet()
+        : {...available};
     final confirmed = await showDialog<bool>(
       context: context,
+      animationStyle: Prefs().eInkMode ? AnimationStyle.noAnimation : null,
       builder: (context) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
           scrollable: true,
@@ -143,6 +161,7 @@ class _ReadingCacheState extends ConsumerState<ReadingCachePage> {
       final l = L10n.of(context);
       final yes = await showDialog<bool>(
           context: context,
+          animationStyle: Prefs().eInkMode ? AnimationStyle.noAnimation : null,
           builder: (context) => AlertDialog(
                   scrollable: true,
                   title: Text(l.readingCacheReduce),

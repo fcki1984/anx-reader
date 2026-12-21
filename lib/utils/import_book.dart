@@ -25,6 +25,31 @@ Future<void> releaseImportCopies(Iterable<File> files) async {
   }
 }
 
+/// Keep the rest of a selection usable if one desktop file disappears
+/// before it can be copied. Never treat its external path as a working copy.
+Future<({List<File> files, List<String> unavailable})> prepareBookImports(
+    Iterable<({String? path, String name})> selected,
+    {required bool stage}) async {
+  final files = <File>[];
+  final unavailable = <String>[];
+  for (final item in selected) {
+    final path = item.path;
+    if (path == null || path.isEmpty) {
+      unavailable.add(item.name);
+      continue;
+    }
+    try {
+      files.add(stage
+          ? await stageBookImport(sourcePath: path, fileName: item.name)
+          : File(path));
+    } catch (error) {
+      AnxLog.warning('Cannot stage selected book (${error.runtimeType})');
+      unavailable.add(item.name);
+    }
+  }
+  return (files: files, unavailable: unavailable);
+}
+
 Future<File> stageBookImport({
   required String sourcePath,
   required String fileName,

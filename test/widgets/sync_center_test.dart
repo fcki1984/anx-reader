@@ -19,6 +19,8 @@ import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/sync_state_model.dart';
 import 'package:anx_reader/models/sync_status.dart';
+import 'package:anx_reader/providers/preferences_sync.dart';
+import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/service/sync/v2/sync_book_change.dart';
@@ -251,6 +253,10 @@ void main() {
       home: const ReadingSyncPage(),
     )));
     Future<void> tap(String label) async {
+      if (find.text(label).evaluate().isEmpty) {
+        await t.scrollUntilVisible(find.text(label), 180,
+            scrollable: find.byType(Scrollable).first);
+      }
       final item = find.text(label).last;
       await t.ensureVisible(item);
       await t.pumpAndSettle();
@@ -427,6 +433,21 @@ void main() {
     prefs.syncGeneralSettings = false;
     await tester.pumpAndSettle();
     expect(find.text('AI and translation keys · Not allowed'), findsOneWidget);
+    final access = PreferenceAccess.current();
+    await access.setEnabled(PreferenceGroup.search, true);
+    await tester.pumpAndSettle();
+    expect(find.text('Web search settings · Allowed'), findsOneWidget);
+    expect(find.text('Include narration and search keys · Not allowed'),
+        findsOneWidget);
+    await access.setIncludeServiceKeys(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Include narration and search keys · Allowed'),
+        findsOneWidget);
+    expect(find.text('AI and translation keys · Not allowed'), findsOneWidget);
+    await access.setEnabled(PreferenceGroup.search, false);
+    await tester.pumpAndSettle();
+    expect(find.text('Include narration and search keys · Not allowed'),
+        findsOneWidget);
     await show(pending: true);
     for (final name in ['old-tablet', 'chapter.epub', 'cover.jpg']) {
       expect(find.text(name), findsOneWidget);
@@ -575,6 +596,7 @@ void main() {
       {int? space,
       Widget? body,
       List<ThoughtConflict> thoughts = const [],
+      List<PreferenceIssue> issues = const [],
       DeletionReview? deletion}) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = Prefs();
@@ -598,6 +620,7 @@ void main() {
         syncStatusProvider.overrideWith(() => _ChangingFiles(files)),
         availableBookBytesProvider.overrideWith((ref) async => space),
         pendingThoughtsProvider.overrideWith((ref) async => thoughts),
+        preferenceIssuesProvider.overrideWith((ref) async => issues),
         deletionReviewProvider.overrideWith((ref) async => deletion),
         readingConflictsProvider.overrideWith((ref) async => []),
         syncV2ReportProvider.overrideWith((ref) async => SyncV2Report(
@@ -738,6 +761,27 @@ void main() {
     expect(find.textContaining('2.0 KiB'), findsNothing);
     await tapLabel(tester, 'Cancel');
     expect(sync.downloads, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a missing setting appears in the cloud badge and pending tab',
+      (tester) async {
+    await showCenter(tester, () async => emptyFiles,
+        issues: [
+          PreferenceIssue(PreferenceGroup.narration,
+              PreferenceGroup.narration.name, const [], (_) async {})
+        ],
+        body: const Column(children: [
+          SyncButton(),
+          Expanded(child: SyncStatusBottomSheet(dbPath: '/not-used')),
+        ]));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('1 need attention'), findsOneWidget);
+    await tapLabel(tester, 'Pending');
+    expect(find.text('Narration settings'), findsOneWidget);
+    expect(find.text('Source · Not provided. Keep current value.'),
+        findsOneWidget);
+    expect(find.text('Nothing needs a retry.'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

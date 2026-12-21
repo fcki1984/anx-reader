@@ -14,6 +14,7 @@ List<ChatMessage> thoughtDiscussion({
   required BookNote target,
   required List<BookNote> posts,
   required int inputTokens,
+  void Function(List<String> numbers)? onOmitted,
 }) {
   final thread = ThoughtThread(posts);
   final rows = thread.visible({}).where((r) => r.post.isThought).toList();
@@ -84,6 +85,10 @@ List<ChatMessage> thoughtDiscussion({
     remaining -= cost;
     keep.add(row);
   }
+  onOmitted?.call([
+    for (final row in rows)
+      if (!keep.contains(row)) row.number,
+  ]);
   return message(keep);
 }
 

@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/book.dart';
@@ -25,6 +27,16 @@ class ReplacementChanged extends StateError {
   ReplacementChanged() : super('Book or sync state changed');
 }
 
+/// A TXT import stores the digest of the *source*, not the generated EPUB.
+/// Compare the selected bytes with the actual local file when sizes match.
+Future<bool?> sameReplacementFile(File original, File source) async {
+  if (!await original.exists()) return null;
+  if (await original.length() != await source.length()) return false;
+  final oldDigest = await MD5Service.calculateFileMd5(original.path);
+  final newDigest = await MD5Service.calculateFileMd5(source.path);
+  return oldDigest == null || newDigest == null ? null : oldDigest == newDigest;
+}
+
 bool resetsReadingPosition(Book book, String extension) =>
     // A selected TXT is split into new chapters. Its generated EPUB must
     // not inherit a CFI from an unrelated EPUB layout.
@@ -42,6 +54,18 @@ Future<bool> _wasShared(Book book, SyncMetaStore? metaStore,
   } finally {
     if (metaStore == null) await store.close();
   }
+}
+
+Map<String, dynamic>? _translationModes(Object? raw) {
+  if (raw is String) {
+    try {
+      final modes = jsonDecode(raw);
+      if (modes is Map<String, dynamic>) return modes;
+    } on FormatException {
+      // An unreadable map cannot start translation. Keep it intact.
+    }
+  }
+  return null;
 }
 
 /// The library row is the commit point. Never write into the original path,
@@ -67,6 +91,7 @@ Future<int> replaceBookFile(Book book, File source, String extension,
   final candidate = File(getBasePath(path));
   File? converted;
   bool committed = false;
+  Future<void> Function()? undoTranslation;
   try {
     if (extension == 'txt') converted = await convertFromTxt(source);
     await candidate.parent.create(recursive: true);
@@ -157,6 +182,28 @@ Future<int> replaceBookFile(Book book, File source, String extension,
             [savedId, book.id]);
         return (savedId, false);
       }
+      if (originalDigest != digest) {
+        // Non-AI translation resumes by row ID. Detach this one permission
+        // before the new bytes become visible, and reverse it on rollback.
+        const key = 'bookTranslationModes';
+        final prefs = Prefs().prefs;
+        final modes = _translationModes(prefs.get(key));
+        final id = book.id.toString();
+        if (modes != null && modes[id] is String) {
+          final mode = modes.remove(id);
+          undoTranslation = () async {
+            final latest = _translationModes(prefs.get(key));
+            if (latest == null || latest.containsKey(id)) return;
+            latest[id] = mode;
+            if (!await prefs.setString(key, jsonEncode(latest))) {
+              throw StateError('Cannot restore translation mode');
+            }
+          };
+          if (!await prefs.setString(key, jsonEncode(modes))) {
+            throw StateError('Cannot detach translation mode');
+          }
+        }
+      }
       await txn.update(BookDao.table, changes,
           where: 'id = ?', whereArgs: [book.id]);
       final remaining = await txn.query(BookDao.table,
@@ -168,13 +215,20 @@ Future<int> replaceBookFile(Book book, File source, String extension,
     }, changedBookFromResult: (value) => value.$1);
     committed = true;
     if (savedId == book.id) {
+      // This override is keyed by the reused row ID. Clear it only after
+      // commit, before any async cleanup or sync can observe the new edition.
+      if (originalDigest != digest) Prefs().resetPdfConfigForBook(savedId);
       await BookIndex.instance.remove(book.id, replacedPath: book.fileFullPath);
       if (removeOriginal) await _discard(original);
     }
     return savedId;
   } finally {
-    if (!committed) await _discard(candidate);
-    if (converted != null) await _discard(converted);
+    try {
+      if (!committed) await undoTranslation?.call();
+    } finally {
+      if (!committed) await _discard(candidate);
+      if (converted != null) await _discard(converted);
+    }
   }
 }
 

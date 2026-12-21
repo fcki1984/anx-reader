@@ -1,3 +1,5 @@
+import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/service/book_player/epub_outline.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
@@ -77,6 +79,30 @@ class _ReadingSyncPageState extends ConsumerState<ReadingSyncPage> {
                   note(l.syncReadingDefinitions),
                   const Divider(),
                   toggle(ReadingData.chapters),
+                  if (scope != null &&
+                      ReadingData.chapters.allowed(scope) &&
+                      Prefs()
+                          .prefs
+                          .getKeys()
+                          .any((key) => key.startsWith('localEpubOutline.')))
+                    FutureBuilder(
+                        future: BookDao().selectNotDeleteBooks(),
+                        builder: (ctx, snap) {
+                          if (snap.hasError) return note(l.commonFailed);
+                          if (!snap.hasData) return const SizedBox.shrink();
+                          final changed = EpubOutline.outdatedRules(snap.data!);
+                          if (changed.isEmpty) return const SizedBox.shrink();
+                          return ExpansionTile(
+                              title: Text(l.syncOutlineReview),
+                              trailing: Text('${changed.length} ▾'),
+                              children: [
+                                note(l.syncOutlineHint),
+                                for (final book in changed)
+                                  ListTile(
+                                      title: Text(book.title),
+                                      subtitle: Text(book.rule)),
+                              ]);
+                        }),
                   toggle(ReadingData.replacements),
                   note(l.syncReadingRulesInfo),
                   const Divider(),

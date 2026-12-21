@@ -1,3 +1,7 @@
+import 'package:anx_reader/service/sync/v2/preference_groups.dart';
+import 'package:anx_reader/dao/book_note.dart';
+import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/models/thought_thread.dart';
 import 'package:anx_reader/service/sync/v2/settings_source_view.dart';
 import 'package:anx_reader/service/sync/v2/settings_source.dart';
 import 'dart:async';
@@ -82,6 +86,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 part 'recently_deleted_cases.dart';
 part 'sync_excerpt_cases.dart';
+part 'sync_thought_undo_cases.dart';
 part 'sync_file_cases.dart';
 part 'sync_source_cases.dart';
 part 'sync_notification_cases.dart';
@@ -697,6 +702,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
     group('2.0.12 snapshots', () => _snapshotCases(() => tempRoot));
 
     group('H12 excerpts', () => _excerptCases(() => tempRoot, () => server));
+    group(
+        'Thought undo', () => _thoughtUndoCases(() => tempRoot, () => server));
 
     group('A27 recently deleted',
         () => _recentlyDeletedCases(() => tempRoot, () => server));

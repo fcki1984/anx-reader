@@ -76,6 +76,30 @@ void main() {
     await Prefs().initPrefs();
   });
 
+  testWidgets('changing a provider endpoint clears every draft key before save',
+      (tester) async {
+    await _edit(
+        tester,
+        _provider.copyWith(apiKeys: [
+          ..._provider.apiKeys,
+          const AiApiKey(id: 'disabled', key: 'secret', enabled: false),
+        ]));
+    final field = find.byType(TextField).at(1);
+    await tester.enterText(field, 'https://account:password@other.example');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Enter an HTTP'), findsOneWidget);
+    expect(find.byKey(const ValueKey('key:k')), findsNothing);
+    expect(find.byKey(const ValueKey('key:disabled')), findsNothing);
+    await _tap(tester, find.text('Save'));
+    expect(_readProvider().url, _provider.url);
+    expect(_readProvider().apiKeys, hasLength(2));
+    await tester.enterText(field, 'https://other.example/v1');
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Save'));
+    expect(_readProvider().url, 'https://other.example/v1');
+    expect(_readProvider().apiKeys, isEmpty);
+  });
+
   testWidgets('model windows validate independently and follow provider save',
       (tester) async {
     await _edit(

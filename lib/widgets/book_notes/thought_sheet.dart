@@ -17,6 +17,7 @@ import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/service/ai/thought_discussion.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anx_reader/widgets/book_notes/thought_review.dart';
+import 'package:anx_reader/widgets/book_notes/thought_undo.dart';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book_note.dart';
@@ -32,6 +33,30 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+
+final thoughtReplyProvider = Provider((ref) => _requestThoughtReply);
+
+Future<String> _requestThoughtReply(WidgetRef ref, Book book, BookNote current,
+        List<BookNote> discussion, ValueChanged<List<String>> onOmitted) =>
+    aiGenerateStream(
+      const [],
+      useAgent: true,
+      ref: ref,
+      sources: ChatBookSources(book.id, skillBook: book),
+      scenario: AiScenario.inline,
+      toolQuery: ReadingQuestion.text(current),
+      discussion: true,
+      sessionId: 'thought:${book.id}:${current.cfi}',
+      runner: CancelableLangchainRunner(),
+      prepareChat: (provider, overhead) async => thoughtDiscussion(
+        title: book.title,
+        target: current,
+        posts: discussion,
+        onOmitted: onOmitted,
+        inputTokens:
+            AiContextWindow.forProvider(provider).inputTokens - overhead,
+      ),
+    ).last;
 
 Future<void> showThoughts(
     BuildContext context, Book book, AiReadingQuoteContext quote,
@@ -125,7 +150,8 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
 
   final collapsed = <String>{};
   final waiting = <String>{};
-  final failed = <String>{};
+  final failed = <(String?, String?), String>{};
+  final omitted = <(String?, String?), List<String>>{};
   bool busy = false;
   bool get canAsk =>
       widget.allowAI &&
@@ -307,6 +333,36 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     unawaited(clearDraft(oldKey));
   }
 
+  Widget comparison(L10n l, BookNote original, String text) {
+    final label = Theme.of(context).textTheme.labelLarge;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(l.thoughtBeforeEdit, style: label),
+        SelectableText(ReadingQuestion.text(original)),
+        if (original.reference case final passage?) NoteReferenceTile(passage),
+        const Divider(),
+        Text(l.thoughtAfterEdit, style: label),
+        SelectableText(text),
+        if (reference case final passage?) NoteReferenceTile(passage),
+      ],
+    );
+  }
+
+  Future<void> previewEdit(L10n l, BookNote original) => showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: Text(l.commonEdit),
+          content: comparison(l, original, input.text.trim()),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx), child: Text(l.commonOk))
+          ],
+        ),
+      );
+
   Future<void> save({BookNote? remove}) async {
     if (busy) return;
     final l = L10n.of(context);
@@ -340,6 +396,10 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                           Text(remove == null ? l.commonEdit : l.thoughtDelete),
                       content:
                           Column(mainAxisSize: MainAxisSize.min, children: [
+                        if (remove == null) ...[
+                          comparison(l, original!, text),
+                          const Divider(),
+                        ],
                         if (branch.isNotEmpty)
                           Text(l.thoughtDismissReplies(branch.length)),
                         CheckboxListTile(
@@ -380,11 +440,18 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
         posted = post.id;
         if (canAsk && mention.hasMatch(text)) unawaited(ask(post, l));
       } else {
-        await bookNoteDao.changeThought(original,
+        final overlay = Overlay.of(context, rootOverlay: true);
+        final floor = ThoughtThread(notes ?? const [])
+            .visible({})
+            .where((row) => row.post.id == original.id)
+            .firstOrNull
+            ?.number;
+        final change = await bookNoteDao.changeThought(original,
             remove == null ? ReadingQuestion.withText(original, text) : null,
             reference: remove == null ? reference : null,
             clearReference: reference == null,
             removeReplies: referenceOnly ? null : branch);
+        offerThoughtUndo(overlay, change, floor ?? '–');
       }
       if (original != null) await clearDraft(editKey(original));
       if (remove == null && original == null) {
@@ -419,8 +486,11 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   Future<void> ask(BookNote post, L10n l) async {
     final id = post.thoughtId!;
     if (!canAsk || !waiting.add(id)) return;
-    failed.remove(id);
+    final request = (id, post.readerNote);
+    failed.remove(request);
+    omitted.remove(request);
     if (mounted) setState(() => error = null);
+    var requesting = false;
     try {
       final rows = await bookNoteDao.selectBookNotesByBookId(post.bookId,
           includeThoughts: true, anchors: anchors);
@@ -430,27 +500,14 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
           n.cfi == post.cfi &&
           n.thoughtId == id &&
           n.readerNote == post.readerNote);
-      final book = widget.book;
-      final response = await aiGenerateStream(
-        const [],
-        useAgent: true,
-        ref: ref,
-        sources: ChatBookSources(book.id, skillBook: book),
-        scenario: AiScenario.inline,
-        toolQuery: ReadingQuestion.text(current),
-        discussion: true,
-        sessionId: 'thought:${book.id}:${current.cfi}',
-        runner: CancelableLangchainRunner(),
-        prepareChat: (provider, overhead) async => thoughtDiscussion(
-          title: book.title,
-          target: current,
-          posts: discussion,
-          inputTokens:
-              AiContextWindow.forProvider(provider).inputTokens - overhead,
-        ),
-      ).last;
+      requesting = true;
+      final response = await ref.read(thoughtReplyProvider)(
+          ref, widget.book, current, discussion, (numbers) {
+        if (mounted) setState(() => omitted[request] = numbers);
+      });
       final answer = thoughtAnswer(response);
       if (answer.isEmpty) throw const FormatException();
+      requesting = false;
       await bookNoteDao.addThought(
           bookId: post.bookId,
           cfi: post.cfi,
@@ -464,14 +521,34 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          failed.add(id);
-          error = e is AiContextTooLong ? l.aiContextTooLong : l.commonFailed;
+          failed[request] = requesting
+              ? _requestFailure(e, l)
+              : e is PendingThoughtReview
+                  ? l.thoughtReviewFirst
+                  : e is StateError
+                      ? l.thoughtConflict
+                      : l.inlineCompanionSaveFailed;
         });
       }
     } finally {
       waiting.remove(id);
       if (mounted) setState(() {});
     }
+  }
+
+  // Only surface known failure categories. Raw provider exceptions may
+  // contain credentials, request data, or model reasoning.
+  String _requestFailure(Object error, L10n l) {
+    if (error is AiContextTooLong) return l.aiContextTooLong;
+    if (error is FormatException) return l.thoughtFailedEmpty;
+    final message = error.toString().toLowerCase();
+    if (error is TimeoutException || message.contains('timed out')) {
+      return l.aiCatalogTestTimeout;
+    }
+    if (message.contains('network')) return l.thoughtFailedNetwork;
+    if (message.contains('rate limit')) return l.thoughtFailedLimit;
+    if (message.contains('unexpected response')) return l.aiCatalogTestFailed;
+    return l.aiServiceNotConfigured;
   }
 
   void insertMention() {
@@ -556,6 +633,30 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     }
   }
 
+  Future<void> showHelp(L10n l, {List<String>? numbers}) => showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: Text(numbers != null
+              ? l.thoughtOmitted
+              : widget.allowAI
+                  ? l.thoughtHelp
+                  : l.thoughtDraft),
+          content: Text([
+            if (numbers == null) ...[
+              l.thoughtDraftHelp,
+              if (widget.allowAI) l.thoughtReplyHelp,
+            ] else
+              numbers.join(', '),
+            if (widget.allowAI) l.thoughtEvidenceHelp,
+          ].join('\n\n')),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx), child: Text(l.commonOk))
+          ],
+        ),
+      );
+
   Widget original(String text, int lines) {
     final colors = Theme.of(context).colorScheme;
     final l = L10n.of(context);
@@ -600,7 +701,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
           ? l.readerSelf
           : l.thoughtOld;
 
-  Widget actions(ThoughtRow row, L10n l) {
+  Widget actions(ThoughtRow row, L10n l, ThoughtThread tree) {
     final note = row.post;
     if (pending[note.id] case final review?) {
       return IconButton(
@@ -630,18 +731,31 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
             setState(() => start(note, edit: true));
         }
       },
-      itemBuilder: (_) => [
-        if (canAsk && note.isThought)
-          PopupMenuItem(value: 'mention', child: Text(l.thoughtInviteAI)),
-        if (note.isThought)
-          PopupMenuItem(value: 'note', child: Text(_noteAction(note, l))),
-        if (!note.isAiThought)
-          PopupMenuItem(value: 'edit', child: Text(l.commonEdit)),
-        PopupMenuItem(
-            value: 'delete',
-            child: Text(l.commonDelete,
-                style: TextStyle(color: Theme.of(context).colorScheme.error))),
-      ],
+      itemBuilder: (_) {
+        final count = tree.branch(note).length - 1;
+        return [
+          if (canAsk && note.isThought)
+            PopupMenuItem(value: 'mention', child: Text(l.thoughtInviteAI)),
+          if (note.isThought)
+            PopupMenuItem(value: 'note', child: Text(_noteAction(note, l))),
+          if (!note.isAiThought)
+            PopupMenuItem(value: 'edit', child: Text(l.commonEdit)),
+          PopupMenuItem(
+              value: 'delete',
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(l.commonDelete,
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.error)),
+                  if (count > 0)
+                    Text(l.thoughtDismissReplies(count),
+                        style: Theme.of(context).textTheme.bodySmall),
+                ],
+              )),
+        ];
+      },
     );
   }
 
@@ -705,7 +819,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                           color: colors.primary, fontWeight: FontWeight.w600))),
-              actions(row, l),
+              actions(row, l, tree),
             ]),
             if (ReadingQuestion.isQuestion(note))
               Text(
@@ -724,9 +838,25 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
               ),
             if (note.reference case final passage?) NoteReferenceTile(passage),
             if (waiting.contains(id)) Text(l.aiReplyInProgress),
-            if (canAsk && failed.contains(id))
+            if (omitted[(id, note.readerNote)] case final numbers?)
               TextButton(
-                  onPressed: () => ask(note, l), child: Text(l.commonRetry)),
+                style: TextButton.styleFrom(
+                    alignment: AlignmentDirectional.centerStart),
+                onPressed: () => showHelp(l, numbers: numbers),
+                child: Text('${l.thoughtOmitted} · ${numbers.join(', ')}',
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
+              ),
+            if (failed[(id, note.readerNote)] case final reason?)
+              Row(children: [
+                Expanded(
+                    child: Text(reason, style: TextStyle(color: colors.error))),
+                if (canAsk &&
+                    !pending.containsKey(note.id) &&
+                    mention.hasMatch(body))
+                  TextButton(
+                      onPressed: busy ? null : () => ask(note, l),
+                      child: Text(l.commonRetry)),
+              ]),
             Row(children: [
               Expanded(
                 child: Text(date,
@@ -771,7 +901,8 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   }
 
   Widget composer(L10n l, ColorScheme colors,
-      {required List<ThoughtRow> rows,
+      {required ThoughtThread tree,
+      required List<ThoughtRow> rows,
       required bool compact,
       required bool keyboardOnly,
       required int maxLines}) {
@@ -780,6 +911,8 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
         ? null
         : rows.where((r) => r.post.id == target.id).firstOrNull;
     final canMention = canAsk && editing == null;
+    final edited = tree.posts.where((n) => n.id == editing?.id).firstOrNull;
+    final toRemove = edited == null ? 0 : tree.branch(edited).length - 1;
     final hint = reply != null
         ? l.thoughtReplyHint
         : notes?.isNotEmpty == true
@@ -813,11 +946,24 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                           color: colors.primary, fontWeight: FontWeight.w600),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis)),
+              if (editing != null)
+                TextButton(
+                    onPressed: busy ? null : () => previewEdit(l, target),
+                    child: Text(l.thoughtBeforeEdit)),
               IconButton(
                   tooltip: l.commonCancel,
                   icon: const Icon(Icons.close, size: 19),
                   onPressed: busy ? null : () => setState(restoreDraft)),
             ]),
+          if (toRemove > 0 && !keyboardOnly)
+            ValueListenableBuilder(
+              valueListenable: input,
+              builder: (_, value, child) =>
+                  input.text.trim() == ReadingQuestion.text(edited!)
+                      ? const SizedBox.shrink()
+                      : Text(l.thoughtDismissReplies(toRemove),
+                          style: TextStyle(color: colors.error)),
+            ),
           if (reference case final passage?)
             IgnorePointer(
                 ignoring: busy,
@@ -902,11 +1048,23 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                   ? const SizedBox.shrink()
                   : Padding(
                       padding: const EdgeInsets.only(top: 5),
-                      child: Text(l.thoughtMentionHint,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style:
-                              TextStyle(color: colors.primary, fontSize: 13))),
+                      child: InkWell(
+                        onTap: () => showHelp(l),
+                        child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Flexible(
+                                  child: Text(l.thoughtMentionHint,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          color: colors.primary,
+                                          fontSize: 13))),
+                              const SizedBox(width: 4),
+                              Icon(Icons.info_outline,
+                                  color: colors.primary, size: 16),
+                            ]),
+                      )),
             ),
         ]),
       ),
@@ -959,6 +1117,10 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                             color: colors.onSurfaceVariant, fontSize: 13))),
+                IconButton(
+                    tooltip: widget.allowAI ? l.thoughtHelp : l.thoughtDraft,
+                    icon: const Icon(Icons.info_outline, size: 20),
+                    onPressed: () => showHelp(l)),
                 const CloseButton(),
               ]),
             ),
@@ -1002,6 +1164,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
             child: SingleChildScrollView(
               reverse: true,
               child: composer(l, colors,
+                  tree: tree,
                   rows: rows,
                   compact: compact,
                   keyboardOnly: keyboardOnly,

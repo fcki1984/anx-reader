@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/font_model.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -24,10 +26,24 @@ bool isSupportedFontFile(FileSystemEntity entity) {
   return supportedFontExtensions.contains(ext);
 }
 
+/// A synced selection can refer to a font installed only on another device.
+/// Keep the preference so installing that font here restores the selection.
+FontModel localReadingFont() {
+  final saved = Prefs().font;
+  if (saved.name == 'book' || saved.name == 'system') return saved;
+  final file = File(p.join(getFontDir().path, saved.litePath));
+  if (isSupportedFontFile(file) && file.existsSync()) return saved;
+  return FontModel(
+      label: L10n.of(navigatorKey.currentContext!).followBook,
+      name: 'book',
+      path: 'book');
+}
+
 List<File> listLocalFontFiles() {
   final fontDir = getFontDir();
   if (!fontDir.existsSync()) return const [];
-  final files = fontDir.listSync().where(isSupportedFontFile).cast<File>().toList();
+  final files =
+      fontDir.listSync().where(isSupportedFontFile).cast<File>().toList();
   files.sort(
     (a, b) => p.basename(a.path).toLowerCase().compareTo(
           p.basename(b.path).toLowerCase(),
@@ -85,7 +101,7 @@ Future<List<File>> importFont() async {
   }
 
   final ctx = navigatorKey.currentContext;
-  if (ctx != null) {
+  if (ctx != null && ctx.mounted) {
     if (imported.isNotEmpty) {
       AnxToast.show(L10n.of(ctx).commonSuccess);
     } else {

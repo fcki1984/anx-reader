@@ -1,5 +1,6 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/page/settings_page/reading_cache.dart';
 import 'package:anx_reader/providers/tts_providers.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
 import 'package:anx_reader/service/tts/openai_tts_backend.dart';
@@ -38,6 +39,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
   final Map<String, GlobalKey> _languageKeys = {};
   final TextEditingController _testTextController = TextEditingController();
   bool _showVoiceList = false;
+  bool _invalidAddress = false;
 
   final Map<String, bool> _modelLoadingStates = {};
   bool _mainTestLoading = false;
@@ -60,7 +62,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
     try {
       await TtsHandler().preview(text, voiceShortName);
     } catch (e) {
-      AnxLog.severe('TTS Test Speak Error: $e');
+      AnxLog.severe('TTS Test Speak Error: ${e.runtimeType}');
       if (mounted) {
         final errorColor = Theme.of(context).colorScheme.error;
         SmartDialog.show(
@@ -76,7 +78,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
             ),
             content: Text(e is OpenAiTtsException
                 ? e.message(L10n.of(dialogContext))
-                : e.toString()),
+                : L10n.of(dialogContext).onlineTtsRetrySentence),
             actions: [
               TextButton(
                 onPressed: () => SmartDialog.dismiss(),
@@ -318,6 +320,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
     final ttsServiceId = ref.watch(ttsServiceProvider);
     final currentProvider = tts_svc.getTtsService(ttsServiceId).provider;
     ref.listen(ttsServiceProvider, (_, service) {
+      _invalidAddress = false;
       _showVoiceList = false;
       selectedVoiceModel =
           tts_svc.getTtsService(service).provider.getSelectedVoice();
@@ -329,6 +332,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
     ref.listen(onlineTtsConfigProvider(ttsServiceId), (prev, next) {
       if (prev != next) {
         setState(() {
+          _invalidAddress = false;
           _showVoiceList = false;
           selectedVoiceModel = currentProvider.getSelectedVoice();
         });
@@ -350,74 +354,82 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
                   Prefs().allowMixWithOtherAudio = value;
                   setState(() {});
                 }),
+            const ReadingCacheTile(audioFirst: true),
           ],
         ),
         SettingsSection(
           title: Text(L10n.of(context).ttsType),
           tiles: [
             CustomSettingsTile(child: _buildServiceSelection(ttsServiceId)),
-            if (ttsServiceId != 'system')
+            if (ttsServiceId != 'system') ...[
+              CustomSettingsTile(
+                  child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text(L10n.of(context).ttsPrefetchNotice),
+              )),
               CustomSettingsTile(child: _buildConfigSection(ttsServiceId)),
+            ],
           ],
         ),
 
         // Voice List Section - Inlined
-        SettingsSection(
-          title: Text(L10n.of(context).settingsNarrateTtsVoiceModels),
-          tiles: [
-            if (ttsServiceId == 'openai')
-              CustomSettingsTile(child: _buildVoiceTest()),
-            CustomSettingsTile(
-              child: Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: _showVoiceList
-                    ? Column(
-                        children: [..._buildVoiceListContent()],
-                      )
-                    : Center(
-                        child: AnxButton(
-                          onPressed: () async {
-                            setState(() {
-                              _showVoiceList = true;
-                            });
-                            final voices =
-                                await ref.refresh(ttsVoicesProvider.future);
-                            if (!context.mounted ||
-                                ttsServiceId != ref.read(ttsServiceProvider)) {
-                              return;
-                            }
-                            if (selectedVoiceModel == null &&
-                                voices.isNotEmpty) {
-                              final currentLocale =
-                                  Localizations.localeOf(context);
-                              final currentLangCode =
-                                  currentLocale.languageCode;
+        if (!_invalidAddress)
+          SettingsSection(
+            title: Text(L10n.of(context).settingsNarrateTtsVoiceModels),
+            tiles: [
+              if (ttsServiceId == 'openai')
+                CustomSettingsTile(child: _buildVoiceTest()),
+              CustomSettingsTile(
+                child: Padding(
+                  padding: const EdgeInsets.all(8.0),
+                  child: _showVoiceList
+                      ? Column(
+                          children: [..._buildVoiceListContent()],
+                        )
+                      : Center(
+                          child: AnxButton(
+                            onPressed: () async {
+                              setState(() {
+                                _showVoiceList = true;
+                              });
+                              final voices =
+                                  await ref.refresh(ttsVoicesProvider.future);
+                              if (!context.mounted ||
+                                  ttsServiceId !=
+                                      ref.read(ttsServiceProvider)) {
+                                return;
+                              }
+                              if (selectedVoiceModel == null &&
+                                  voices.isNotEmpty) {
+                                final currentLocale =
+                                    Localizations.localeOf(context);
+                                final currentLangCode =
+                                    currentLocale.languageCode;
 
-                              // Try to find a voice matching current language
-                              TtsVoice? match = voices.firstWhere(
-                                (v) => v.locale
-                                    .toLowerCase()
-                                    .startsWith(currentLangCode.toLowerCase()),
-                                orElse: () => voices.firstWhere(
-                                  // Fallback to English
-                                  (v) =>
-                                      v.locale.toLowerCase().startsWith('en'),
-                                  // Fallback to first available
-                                  orElse: () => voices.first,
-                                ),
-                              );
+                                // Try to find a voice matching current language
+                                TtsVoice? match = voices.firstWhere(
+                                  (v) => v.locale.toLowerCase().startsWith(
+                                      currentLangCode.toLowerCase()),
+                                  orElse: () => voices.firstWhere(
+                                    // Fallback to English
+                                    (v) =>
+                                        v.locale.toLowerCase().startsWith('en'),
+                                    // Fallback to first available
+                                    orElse: () => voices.first,
+                                  ),
+                                );
 
-                              _selectVoiceModel(match.shortName);
-                            }
-                          },
-                          child: Text(
-                              L10n.of(context).settingsNarrateGetVoiceList),
+                                _selectVoiceModel(match.shortName);
+                              }
+                            },
+                            child: Text(
+                                L10n.of(context).settingsNarrateGetVoiceList),
+                          ),
                         ),
-                      ),
-              ),
-            )
-          ],
-        )
+                ),
+              )
+            ],
+          )
       ],
     );
   }
@@ -464,6 +476,9 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
     if (configItems.isEmpty) return const SizedBox.shrink();
 
     final config = ref.watch(onlineTtsConfigProvider(serviceId));
+    final address = configItems
+        .where((item) => item.key == 'url' || item.key == 'region')
+        .firstOrNull;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16.0, 8.0, 16.0, 16.0),
@@ -471,13 +486,19 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
         key: ValueKey(serviceId),
         configItems: configItems,
         initialConfig: config,
+        addressField: address?.key,
         onConfigChanged: (newConfig) {
-          // Update config for each changed field
-          for (var entry in newConfig.entries) {
-            if (config[entry.key] == entry.value) continue;
+          final invalid = address != null &&
+              !ServiceConfigForm.validAddress(address, newConfig);
+          if (_invalidAddress != invalid) {
+            setState(() => _invalidAddress = invalid);
+          }
+          // Persist address and cleared credentials together. During editing
+          // an incomplete address must not test or save against the old host.
+          if (!invalid) {
             ref
                 .read(onlineTtsConfigProvider(serviceId).notifier)
-                .updateConfig(entry.key, entry.value);
+                .replaceConfig(newConfig);
           }
         },
       ),
@@ -528,7 +549,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
         ];
       },
       loading: () => [const Center(child: CircularProgressIndicator())],
-      error: (err, stack) => [Center(child: Text('Error: $err'))],
+      error: (_, __) => [Center(child: Text(L10n.of(context).commonFailed))],
     );
   }
 

@@ -23,9 +23,8 @@ Future<bool> _isPathAccessible(String path) async {
     if (!dir.existsSync()) return false;
 
     // Try to create and delete a test file to verify write permission
-    final testFile = File('$path${Platform.pathSeparator}.anx_permission_test');
-    await testFile.writeAsString('test');
-    await testFile.delete();
+    final probe = await dir.createTemp('.anx-check-');
+    await probe.delete();
     return true;
   } catch (e) {
     AnxLog.warning('Path not accessible: $path, error: $e');

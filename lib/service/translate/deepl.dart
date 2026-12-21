@@ -1,4 +1,5 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/service/config/config_item.dart';
@@ -48,15 +49,21 @@ class DeepLTranslateProvider extends ApiTranslateProvider {
     if (apiKey is! String || apiKey.trim().isEmpty) {
       throw Exception('Invalid DeepL API key');
     }
+    final url = config['api_url'] ?? _deeplApiUrl;
+    if (url is! String || !validServiceAddress(url)) {
+      throw const FormatException('Invalid DeepL URL');
+    }
     final response = await client.post(
-      config['api_url'] ?? _deeplApiUrl,
+      url.trim(),
       data: {
         'text': sentences,
         if (contextText != null) 'context': contextText,
         'target_lang': mapLanguageCode(to),
         if (from != LangListEnum.auto) 'source_lang': mapLanguageCode(from),
       },
-      options: Options(headers: {'Authorization': 'DeepL-Auth-Key $apiKey'}),
+      options: Options(
+          followRedirects: false,
+          headers: {'Authorization': 'DeepL-Auth-Key $apiKey'}),
     );
     if (response.data case {'translations': List rows}) {
       return [

@@ -5,8 +5,10 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/models/pdf_config.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
@@ -17,6 +19,8 @@ import 'package:anx_reader/service/book_replacement.dart';
 import 'package:anx_reader/service/md5_service.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
+import 'package:anx_reader/service/translate/epub_translation.dart';
+import 'package:anx_reader/service/translate/index.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
@@ -110,6 +114,21 @@ void main() {
     expect(note.content, oldText);
     expect(note.cfi, cfi);
   }
+
+  test(
+      'replacement preview checks bytes even at equal size and counts local marks',
+      () async {
+    final bytes = await original.readAsBytes();
+    await replacement.writeAsBytes(bytes);
+    expect(await sameReplacementFile(original, replacement), isTrue);
+    bytes[bytes.length - 1] ^= 1;
+    await replacement.writeAsBytes(bytes);
+    expect(await sameReplacementFile(original, replacement), isFalse);
+    expect(await bookNoteDao.annotationCount(book.id), 1);
+    expect(await bookNoteDao.annotationCount(book.id + 1), 0);
+    await original.delete();
+    expect(await sameReplacementFile(original, replacement), isNull);
+  });
 
   test(
       'replacement invalidates text, embeddings and citations, retains the latest compatible progress and notes',
@@ -288,6 +307,114 @@ void main() {
     expect(await index.search(epub, 'UNIQUE_SECOND_EDITION'), isEmpty);
     expect(await index.search(epub, newText), hasLength(1));
     await checkNote();
+  });
+
+  test('a reused row cannot resume non-AI translation for different bytes',
+      () async {
+    final prefs = Prefs();
+    prefs.fullTextTranslateService = TranslateService.deepl;
+    prefs.setBookTranslationMode(book.id, TranslationModeEnum.sentence);
+    prefs.setBookTranslationMode(999, TranslationModeEnum.bilingual);
+    EpubTranslationSession session(Book current) =>
+        EpubTranslationSession(current.id, bookKey: glossaryBookKey(current));
+    expect(session(book).running, isTrue);
+
+    // Replacing with the same bytes must preserve this device's permission.
+    await replaceBookFile(book, original, 'epub');
+    final same = await bookDao.selectBookById(book.id);
+    expect(same.md5, book.md5);
+    expect(session(same).mode, TranslationModeEnum.sentence);
+    final db = await bookDao.database;
+    await db.execute(
+        "CREATE TRIGGER blocked_translation BEFORE UPDATE OF file_path ON tb_books "
+        "BEGIN SELECT RAISE(ABORT, 'no room'); END");
+    await expectLater(
+        replaceBookFile(same, replacement, 'epub'), throwsA(anything));
+    expect(session(same).mode, TranslationModeEnum.sentence);
+    await db.execute('DROP TRIGGER blocked_translation');
+
+    await replaceBookFile(same, replacement, 'epub');
+    await prefs.initPrefs();
+    final revised = await bookDao.selectBookById(book.id);
+    expect(revised.md5, isNot(same.md5));
+    expect(session(revised).running, isFalse);
+    expect(await session(revised).translate('do not send'), isNull);
+    expect(prefs.fullTextTranslateService, TranslateService.deepl);
+    expect(prefs.bookTranslationModes, {'999': TranslationModeEnum.bilingual});
+  });
+
+  test('a separate edition leaves the original translation selection alone',
+      () async {
+    final meta = SyncMetaStore(accountScope: 'translation');
+    addTearDown(meta.close);
+    await meta.rememberSharedBooks(['md5:${book.md5}']);
+    Prefs().setBookTranslationMode(book.id, TranslationModeEnum.sentence);
+    final next = await replaceBookFile(book, replacement, 'epub',
+        keepOriginal: true, metaStore: meta);
+    expect(
+        Prefs().getBookTranslationMode(book.id), TranslationModeEnum.sentence);
+    expect(Prefs().getBookTranslationMode(next), TranslationModeEnum.off);
+  });
+
+  test('only an in-place change of edition detaches its PDF overrides',
+      () async {
+    final pdf = await File('${root.path}/book.pdf')
+        .writeAsBytes(buildThreePageTestPdf());
+    await replaceBookFile(book, pdf, 'pdf');
+    final first = await bookDao.selectBookById(book.id);
+    final prefs = Prefs();
+    prefs.pdfConfig = const PdfConfig(reflowFontSize: 14);
+    prefs.savePdfConfigForBook(first.id, const PdfConfig(reflowFontSize: 28));
+    prefs.savePdfConfigForBook(999, const PdfConfig(reflowFontSize: 20));
+
+    await replaceBookFile(first, pdf, 'pdf');
+    final identical = await bookDao.selectBookById(book.id);
+    expect(identical.md5, first.md5);
+    expect(prefs.pdfConfigForBook(first.id).reflowFontSize, 28);
+
+    await pdf.writeAsBytes(buildThreePageTestPdf(
+        secondPage: 'BT /F1 14 Tf 60 720 Td (NEW_EDITION) Tj ET'));
+    await expectLater(
+        replaceBookFile(first, pdf, 'pdf'), throwsA(isA<ReplacementChanged>()));
+    expect(prefs.pdfConfigForBook(first.id).reflowFontSize, 28);
+    await replaceBookFile(identical, pdf, 'pdf');
+    final revised = await bookDao.selectBookById(book.id);
+    expect(revised.md5, isNot(first.md5));
+    expect(prefs.hasCustomPdfConfigForBook(first.id), isFalse);
+    expect(prefs.pdfConfigForBook(first.id).reflowFontSize, 14);
+    expect(prefs.pdfConfigForBook(999).reflowFontSize, 20);
+
+    prefs.savePdfConfigForBook(revised.id, const PdfConfig(reflowFontSize: 26));
+    final meta = SyncMetaStore(accountScope: 'pdf');
+    addTearDown(meta.close);
+    await meta.rememberSharedBooks(['md5:${revised.md5}']);
+    await pdf.writeAsBytes(buildThreePageTestPdf());
+    final nextId = await replaceBookFile(revised, pdf, 'pdf',
+        keepOriginal: true, metaStore: meta);
+    expect(nextId, isNot(revised.id));
+    expect(prefs.pdfConfigForBook(revised.id).reflowFontSize, 26);
+    expect(prefs.hasCustomPdfConfigForBook(nextId), isFalse);
+  });
+
+  test('a failed PDF replacement keeps settings and the saved edition',
+      () async {
+    final pdf = await File('${root.path}/book.pdf')
+        .writeAsBytes(buildThreePageTestPdf());
+    await replaceBookFile(book, pdf, 'pdf');
+    final first = await bookDao.selectBookById(book.id);
+    Prefs().savePdfConfigForBook(first.id, const PdfConfig(reflowFontSize: 28));
+    final raw = Prefs().prefs.getString('pdfBookConfigs');
+    final db = await bookDao.database;
+    await db.execute(
+        "CREATE TRIGGER blocked_pdf BEFORE UPDATE OF file_path ON tb_books "
+        "BEGIN SELECT RAISE(ABORT, 'no room'); END");
+    await expectLater(
+        replaceBookFile(first, replacement, 'epub'), throwsA(anything));
+    expect(Prefs().prefs.getString('pdfBookConfigs'), raw);
+    expect((await bookDao.selectBookById(first.id)).md5, first.md5);
+    await db.execute('DROP TRIGGER blocked_pdf');
+    await replaceBookFile(first, replacement, 'epub');
+    expect(Prefs().hasCustomPdfConfigForBook(first.id), isFalse);
   });
 
   test('replacement as a second edition keeps the first index, time and notes',

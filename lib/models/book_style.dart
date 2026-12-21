@@ -86,91 +86,100 @@ class BookStyle {
     };
   }
 
-  String toJson() {
-    return '''
-    {
-      "fontSize": $fontSize,
-      "fontFamily": "$fontFamily",
-      "fontWeight": $fontWeight,
-      "lineHeight": $lineHeight,
-      "letterSpacing": $letterSpacing,
-      "wordSpacing": $wordSpacing,
-      "paragraphSpacing": $paragraphSpacing,
-      "sideMargin": $sideMargin,
-      "topMargin": $topMargin,
-      "bottomMargin": $bottomMargin,
-      "indent": $indent,
-      "maxColumnCount": $maxColumnCount,
-      "headingFontSize": $headingFontSize,
-      "columnThreshold": $columnThreshold
+  String toJson() => jsonEncode(toMap());
+
+  // Read legacy numeric strings and integers per property. A partial style
+  // received during sync must not reset unrelated properties on this device.
+  static Map<String, Object> validFields(String json,
+      {bool legacyDefaults = false}) {
+    final dynamic data;
+    try {
+      data = jsonDecode(json);
+    } on FormatException {
+      // The old writer interpolated this name without escaping it. Repair
+      // only that one value in its known location, then parse the whole JSON.
+      final match = RegExp(r'"fontFamily"\s*:\s*"(.*)"\s*,\s*"fontWeight"\s*:')
+          .firstMatch(json);
+      if (match == null) return {};
+      final escaped = jsonEncode(match[1]);
+      final repaired = json.replaceRange(
+          match.start, match.end, '"fontFamily":$escaped,"fontWeight":');
+      try {
+        final decoded = jsonDecode(repaired);
+        return decoded is Map<String, dynamic>
+            ? _fields(decoded, legacyDefaults)
+            : {};
+      } on FormatException {
+        return {};
+      }
     }
-    ''';
+    return data is Map<String, dynamic> ? _fields(data, legacyDefaults) : {};
+  }
+
+  static Map<String, Object> _fields(
+      Map<String, dynamic> data, bool legacyDefaults) {
+    final result = <String, Object>{};
+    final family = data['fontFamily'];
+    if (family is String && family.trim().isNotEmpty) {
+      result['fontFamily'] = family;
+    }
+    void number(String key, num min, num max) {
+      final raw = data[key];
+      final value = raw is num
+          ? raw.toDouble()
+          : raw is String
+              ? double.tryParse(raw)
+              : null;
+      if (value == null || !value.isFinite || value < min || value > max) {
+        return;
+      }
+      if (key == 'maxColumnCount') {
+        if (value == value.toInt()) result[key] = value.toInt();
+      } else {
+        result[key] = value;
+      }
+    }
+
+    number('fontSize', 0.5, 3);
+    number('fontWeight', 100, 900);
+    number('lineHeight', 0, 3);
+    number('letterSpacing', -3, 7);
+    number('wordSpacing', -100, 100);
+    number('paragraphSpacing', 0, 5);
+    number('sideMargin', 0, 20);
+    number('topMargin', 0, 200);
+    number('bottomMargin', 0, 200);
+    number('indent', -0.5, 8);
+    number('maxColumnCount', 0, 2);
+    number('headingFontSize', 0.5, 2);
+    number('columnThreshold', 400, 1200);
+    // Keep the legacy multiplier only when the old record predates this field.
+    if (legacyDefaults &&
+        result.isNotEmpty &&
+        !data.containsKey('headingFontSize')) {
+      result['headingFontSize'] = 1.5;
+    }
+    return result;
   }
 
   factory BookStyle.fromJson(String json) {
-    Map<String, dynamic> data = jsonDecode(json);
-    double fontsSize = data['fontSize'] is String
-        ? double.parse(data['fontSize'])
-        : data['fontSize'];
-    double paragraphSpacing = data['paragraphSpacing'] is String
-        ? double.parse(data['paragraphSpacing'])
-        : data['paragraphSpacing'];
-    double fontWeight = data['fontWeight'] == null
-        ? 400
-        : data['fontWeight'] is String
-            ? double.parse(data['fontWeight'])
-            : data['fontWeight'];
-
-    if (fontsSize > 3 || fontsSize < 0.5) {
-      fontsSize = 1.4;
-    }
-    if (paragraphSpacing > 5 || paragraphSpacing < 0) {
-      paragraphSpacing = BookStyle().paragraphSpacing;
-    }
-
-    return BookStyle(
-      fontSize: fontsSize,
-      fontFamily: data['fontFamily'],
-      fontWeight: fontWeight,
-      lineHeight: data['lineHeight'] is String
-          ? double.parse(data['lineHeight'])
-          : data['lineHeight'],
-      letterSpacing: data['letterSpacing'] is String
-          ? double.parse(data['letterSpacing'])
-          : data['letterSpacing'],
-      wordSpacing: data['wordSpacing'] is String
-          ? double.parse(data['wordSpacing'])
-          : data['wordSpacing'],
-      paragraphSpacing: paragraphSpacing,
-      sideMargin: data['sideMargin'] is String
-          ? double.parse(data['sideMargin'])
-          : data['sideMargin'],
-      topMargin: data['topMargin'] is String
-          ? double.parse(data['topMargin'])
-          : data['topMargin'],
-      bottomMargin: data['bottomMargin'] is String
-          ? double.parse(data['bottomMargin'])
-          : data['bottomMargin'],
-      indent: data['indent'] == null
-          ? 0
-          : data['indent'] is String
-              ? double.parse(data['indent'])
-              : data['indent'],
-      maxColumnCount: data['maxColumnCount'] == null
-          ? 0
-          : data['maxColumnCount'] is String
-              ? int.parse(data['maxColumnCount'])
-              : data['maxColumnCount'],
-      headingFontSize: data['headingFontSize'] == null
-          ? 1.5
-          : data['headingFontSize'] is String
-              ? double.parse(data['headingFontSize'])
-              : data['headingFontSize'],
-      columnThreshold: data['columnThreshold'] == null
-          ? 720.0
-          : data['columnThreshold'] is String
-              ? double.parse(data['columnThreshold'])
-              : data['columnThreshold'],
+    final data = validFields(json, legacyDefaults: true);
+    if (data.isEmpty) return BookStyle();
+    return BookStyle().copyWith(
+      fontSize: data['fontSize'] as double?,
+      fontFamily: data['fontFamily'] as String?,
+      fontWeight: data['fontWeight'] as double?,
+      lineHeight: data['lineHeight'] as double?,
+      letterSpacing: data['letterSpacing'] as double?,
+      wordSpacing: data['wordSpacing'] as double?,
+      paragraphSpacing: data['paragraphSpacing'] as double?,
+      sideMargin: data['sideMargin'] as double?,
+      topMargin: data['topMargin'] as double?,
+      bottomMargin: data['bottomMargin'] as double?,
+      indent: data['indent'] as double?,
+      maxColumnCount: data['maxColumnCount'] as int?,
+      headingFontSize: data['headingFontSize'] as double?,
+      columnThreshold: data['columnThreshold'] as double?,
     );
   }
 }

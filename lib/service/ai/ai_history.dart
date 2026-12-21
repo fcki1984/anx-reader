@@ -179,6 +179,28 @@ class AiChatHistoryEntry {
     return ids;
   }
 
+  /// An ordinary cleanup removes only the version the reader confirmed.
+  /// Branch order, local book ids and cached image paths differ by device.
+  String get cleanupVersion => sha256
+      .convert(utf8.encode(jsonEncode([
+        id,
+        createdAt,
+        updatedAt,
+        completed,
+        customTitle,
+        generatedTitle,
+        customTags,
+        generatedTags,
+        pinned,
+        archived,
+        {
+          for (final key in fieldUpdates.keys.toList()..sort())
+            key: fieldUpdates[key]
+        },
+        messageVersions..sort(),
+      ])))
+      .toString();
+
   /// Citations attached to assistant messages by their transcript index.
   final Map<int, BookEvidence> evidence;
 
@@ -456,13 +478,21 @@ typedef AiHistorySyncSnapshot = ({
   List<AiChatHistoryEntry> entries,
   Map<String, int> deletes,
   Map<String, Set<String>> deletedMessages,
+  Map<String, Set<String>> ordinaryClears,
   int revision,
 });
+
+class _ChatPermissionChanged implements Exception {}
 
 class AiHistoryStore {
   static const String historyFileName = 'ai_history.json';
   static const String imageCacheDirName = 'ai_history_images';
   static const String imageCacheScheme = 'anx-img-cache://';
+  static bool excludesImageFromSync(ChatMessageContentImage image) {
+    final raw = image.data.trim();
+    return raw.length > 32 * 1024 || raw.startsWith(imageCacheScheme);
+  }
+
   static const int maxHistoryImageDimension = 1280;
   static const int historyImageJpegQuality = 80;
 
@@ -471,6 +501,15 @@ class AiHistoryStore {
   /// deletion can never lose conversations or resurrect deleted entries.
   static Future<void> _serialTail = Future<void>.value();
   static int _revision = 0;
+
+  // Replies can start while sync is in flight, before the first checkpoint
+  // has changed the on-disk transcript. Each live job owns its own guard.
+  static final _replies = <Object, String>{};
+  static void Function() protectPendingReply(String id) {
+    final token = Object();
+    _replies[token] = id;
+    return () => _replies.remove(token);
+  }
 
   static Future<T> _serialized<T>(Future<T> Function() action) {
     final completer = Completer<T>();
@@ -597,6 +636,7 @@ class AiHistoryStore {
         entries: entries,
         deletes: _pendingDeletes(scope),
         deletedMessages: reviews.deleted,
+        ordinaryClears: reviews.ordinaryClears,
         revision: _revision,
       );
     });
@@ -758,25 +798,73 @@ class AiHistoryStore {
 
   static Future<List<AiChatHistoryEntry>> removeEntry(String id) {
     final scope = Prefs().syncAccountScope;
-    SearchAgent.delegates.forget(id);
-    MemoryBackground.cancelSession(id);
     return _serialized(() async {
-      final file = await _resolveFile();
-      final imageDir = await _resolveImageDir(create: false);
-      final history = List<AiChatHistoryEntry>.from(
-        await _readHistoryUnlocked(backupOnCorrupt: true),
-      );
-      final filtered =
-          history.where((element) => element.id != id).toList(growable: false);
-      if (filtered.length == history.length) return history;
-      await _recordDeletes(history.where((element) => element.id == id), scope);
-      await _writeHistoryAtomically(file, filtered);
-      await _pruneOrphanImages(filtered, imageDir);
-      SyncDirtyTracker.instance.markAiHistoryDirty(
-          titles: {id: history.firstWhere((e) => e.id == id).displayTitle},
-          removed: true);
-      return filtered;
+      final history = await _readHistoryUnlocked(backupOnCorrupt: true);
+      return _deleteUnlocked(history, {id}, scope);
     });
+  }
+
+  /// Refuse the entire selection if any of the versions shown in the
+  /// confirmation dialog changed. A chat created later is never a target.
+  static Future<List<AiChatHistoryEntry>?> deleteConfirmed(
+    List<AiChatHistoryEntry> targets, {
+    required String? accountScope,
+    required bool ordinary,
+    required bool Function(String id) isReplying,
+  }) {
+    return _serialized(() async {
+      final history =
+          await _readHistoryUnlocked(backupOnCorrupt: true, forSync: true);
+      final current = {for (final item in history) item.id: item};
+      final ids = <String>{};
+      if (targets.isEmpty ||
+          (!ordinary && targets.length != 1) ||
+          current.length != history.length ||
+          accountScope != Prefs().syncAccountScope) {
+        return null;
+      }
+      for (final item in targets) {
+        final saved = current[item.id];
+        if (saved == null ||
+            item.id.isEmpty ||
+            !ids.add(item.id) ||
+            (ordinary &&
+                (saved.pinned || saved.archived || isReplying(item.id))) ||
+            jsonEncode(item.toJson()) != jsonEncode(saved.toJson())) {
+          return null;
+        }
+      }
+      return _deleteUnlocked(history, ids, accountScope, ordinary: ordinary);
+    });
+  }
+
+  static Future<List<AiChatHistoryEntry>> _deleteUnlocked(
+      List<AiChatHistoryEntry> history, Set<String> ids, String? scope,
+      {bool ordinary = false}) async {
+    final removed = history.where((item) => ids.contains(item.id)).toList();
+    if (removed.isEmpty) return history;
+    final retained = history.where((item) => !ids.contains(item.id)).toList();
+    _checkScope(scope);
+    if (ordinary) {
+      final reviews = await _HistoryReviews.read(scope);
+      for (final item in removed) {
+        (reviews.ordinaryClears[item.id] ??= {}).add(item.cleanupVersion);
+      }
+      _checkScope(scope);
+      await reviews.save();
+    } else {
+      await _recordDeletes(removed, scope);
+    }
+    await _writeHistoryAtomically(await _resolveFile(), retained);
+    for (final item in removed) {
+      SearchAgent.delegates.forget(item.id);
+      MemoryBackground.cancelSession(item.id);
+    }
+    await _pruneOrphanImages(retained, await _resolveImageDir(create: false));
+    SyncDirtyTracker.instance.markAiHistoryDirty(
+        titles: {for (final item in removed) item.id: item.displayTitle},
+        removed: true);
+    return retained;
   }
 
   static Future<List<AiChatHistoryEntry>> renameEntry(
@@ -844,6 +932,9 @@ class AiHistoryStore {
             current.bookKey != before.bookKey ||
             current.bookId != before.bookId ||
             current.bookTitle != before.bookTitle ||
+            current.pinned != before.pinned ||
+            current.updatedAt != before.updatedAt ||
+            !mapEquals(current.fieldUpdates, before.fieldUpdates) ||
             current.customTitle != before.customTitle ||
             current.generatedTitle != before.generatedTitle ||
             !listEquals(current.generatedTags, before.generatedTags) ||
@@ -857,7 +948,6 @@ class AiHistoryStore {
           if (!listEquals(current.customTags, after.customTags)) 'customTags',
           if (current.archived != after.archived) 'archived',
         ]) {
-          if (stamps[key] != before.fieldUpdates[key]) return null;
           final last = stamps[key] ?? 0;
           stamps[key] = now > last ? now : last + 1;
         }
@@ -871,7 +961,13 @@ class AiHistoryStore {
         );
       }
       if (pending.isNotEmpty) return null;
-      await _writeHistoryAtomically(file, history);
+      try {
+        await _writeHistoryAtomically(file, history, beforeCommit: () {
+          if (!authorized()) throw _ChatPermissionChanged();
+        });
+      } on _ChatPermissionChanged {
+        return null;
+      }
       SyncDirtyTracker.instance.markAiHistoryDirty(titles: {
         for (final edit in edits) edit.after.id: edit.after.displayTitle
       });
@@ -924,10 +1020,10 @@ class AiHistoryStore {
     final previous =
         await _readHistoryUnlocked(backupOnCorrupt: true, forSync: true);
     final retained = entries.map((entry) => entry.id).toSet();
+    await _writeHistoryAtomically(file, entries, beforeCommit: beforeCommit);
     for (final entry in previous) {
       if (!retained.contains(entry.id)) SearchAgent.delegates.forget(entry.id);
     }
-    await _writeHistoryAtomically(file, entries, beforeCommit: beforeCommit);
     await _pruneOrphanImages(entries, imageDir);
   }
 
@@ -970,6 +1066,7 @@ class AiHistoryStore {
     required AiHistorySyncSnapshot snapshot,
     required List<AiChatHistoryEntry>? entries,
     required Map<String, Set<String>> deletedMessages,
+    Map<String, Set<String>> ordinaryClears = const {},
   }) {
     return _serialized(() async {
       // Neither a late response nor an edit during network I/O may
@@ -980,14 +1077,17 @@ class AiHistoryStore {
           !mapEquals(snapshot.deletes, _pendingDeletes(scope))) {
         throw StateError('AI history changed during sync');
       }
-      if (deletedMessages.isNotEmpty) {
+      if (deletedMessages.isNotEmpty || ordinaryClears.isNotEmpty) {
         for (final session in deletedMessages.keys) {
           SearchAgent.delegates.forget(session);
           MemoryBackground.cancelSession(session);
         }
         final reviews = await _HistoryReviews.read(scope);
         final changed = deletedMessages.entries
-            .any((e) => reviews.deleted[e.key]?.length != e.value.length);
+                .any((e) => reviews.deleted[e.key]?.length != e.value.length) ||
+            ordinaryClears.entries.any(
+                (e) => reviews.ordinaryClears[e.key]?.length != e.value.length);
+        reviews.ordinaryClears.addAll(ordinaryClears);
         reviews.deleted.addAll(deletedMessages);
         final hasDeleted =
             snapshot.entries.any((e) => deletedMessages.containsKey(e.id));
@@ -998,8 +1098,31 @@ class AiHistoryStore {
         if (changed || hasDeleted) await reviews.save();
       }
       if (entries != null && !listEquals(entries, snapshot.entries)) {
-        await _replaceHistoryUnlocked(entries,
-            beforeCommit: () => _checkScope(scope));
+        // Preserve an active reply only on this device. A cancelled request
+        // without a new checkpoint must not send the old copy back to peers.
+        final cleared = {
+          for (final entry in snapshot.entries)
+            if (ordinaryClears.containsKey(entry.id) &&
+                !deletedMessages.containsKey(entry.id))
+              entry.id,
+        }..removeAll(entries.map((e) => e.id));
+        final active = snapshot.entries
+            .where(
+                (e) => cleared.contains(e.id) && _replies.containsValue(e.id))
+            .toList();
+        cleared.removeAll(active.map((e) => e.id));
+        final local = active.isEmpty
+            ? entries
+            : ([...entries, ...active]
+              ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)));
+        if (!listEquals(local, snapshot.entries)) {
+          await _replaceHistoryUnlocked(local, beforeCommit: () {
+            _checkScope(scope);
+            if (_replies.values.any(cleared.contains)) {
+              throw StateError('AI reply started during history sync');
+            }
+          });
+        }
       }
       _checkScope(scope);
       final prefs = Prefs().prefs;
@@ -1221,10 +1344,9 @@ class AiHistoryStore {
     final content = message.content;
     if (content is ChatMessageContentImage) {
       final hydrated = await _hydrateImagePart(content, imageDir);
-      if (hydrated == null) {
-        return HumanChatMessage(content: ChatMessageContent.text(''));
-      }
-      if (identical(hydrated, content)) return message;
+      // A missing file must stay identifiable, including after another
+      // checkpoint. The composer cannot resend a cache reference as bytes.
+      if (hydrated == null || identical(hydrated, content)) return message;
       return HumanChatMessage(content: hydrated);
     }
     if (content is ChatMessageContentMultiModal) {
@@ -1232,11 +1354,7 @@ class AiHistoryStore {
       final newParts = <ChatMessageContent>[];
       for (final part in content.parts) {
         if (part is ChatMessageContentImage) {
-          final hydrated = await _hydrateImagePart(part, imageDir);
-          if (hydrated == null) {
-            changed = true;
-            continue;
-          }
+          final hydrated = await _hydrateImagePart(part, imageDir) ?? part;
           if (!identical(hydrated, part)) changed = true;
           newParts.add(hydrated);
         } else {
@@ -1244,9 +1362,6 @@ class AiHistoryStore {
         }
       }
       if (!changed) return message;
-      if (newParts.isEmpty) {
-        return HumanChatMessage(content: ChatMessageContent.text(''));
-      }
       return HumanChatMessage(
         content: ChatMessageContentMultiModal(parts: newParts),
       );
@@ -1272,6 +1387,13 @@ class AiHistoryStore {
       ChatMeasurement.record?.call('imageRead',
           micros: read?.elapsedMicroseconds, bytes: bytes.length);
       if (bytes.isEmpty) return null;
+      final digest = RegExp(r'^img_([a-f0-9]{16})\.(jpg|png)$')
+          .firstMatch(fileName)
+          ?.group(1);
+      if (digest != null &&
+          !sha256.convert(bytes).toString().startsWith(digest)) {
+        return null;
+      }
       final fallbackMime =
           fileName.endsWith('.jpg') ? 'image/jpeg' : 'image/png';
       return ChatMessageContentImage(

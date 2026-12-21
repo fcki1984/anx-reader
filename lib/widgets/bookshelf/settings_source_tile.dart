@@ -2,8 +2,12 @@ import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/lang_list.dart';
+import 'package:anx_reader/enums/sort_field.dart';
+import 'package:anx_reader/enums/sort_order.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/page/settings_page/preference_sync.dart';
+import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/settings_source.dart';
 import 'package:anx_reader/service/sync/v2/settings_source_view.dart';
@@ -22,7 +26,12 @@ final _sourceName = FutureProvider.autoDispose.family<String?, String>(
   },
 );
 
-typedef _Access = ({String account, bool general, bool appearance});
+typedef _Access = ({
+  String account,
+  bool general,
+  bool appearance,
+  String groups
+});
 
 _Access? _access() {
   final prefs = Prefs();
@@ -34,6 +43,10 @@ _Access? _access() {
     account: account,
     general: prefs.syncGeneralSettings,
     appearance: prefs.syncAppearanceSettings,
+    groups: syncPreferenceGroups
+        .where(PreferenceAccess.current().enabled)
+        .map((group) => group.name)
+        .join(','),
   );
 }
 
@@ -47,7 +60,8 @@ class SettingsSourceTile extends StatelessWidget {
           final access = _access();
           if (access == null) return const SizedBox.shrink();
           final t = L10n.of(context);
-          final enabled = access.general || access.appearance;
+          final enabled =
+              access.general || access.appearance || access.groups.isNotEmpty;
           return Consumer(builder: (context, ref, _) {
             final name =
                 enabled ? ref.watch(_sourceName(access.account)) : null;
@@ -106,6 +120,7 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
   SettingsSourceView? _view;
   String? _selected;
   final _paused = <SourceGroup>{};
+  final _following = <PreferenceGroup>{};
   bool _expired = false;
   _SourceFailure? _failure;
   bool _conflict = false;
@@ -157,6 +172,9 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
         _paused
           ..clear()
           ..addAll(view.paused);
+        _following
+          ..clear()
+          ..addAll(view.followed);
       });
     } catch (error) {
       _showFailure(error);
@@ -206,6 +224,9 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
     }
     setState(() => _saving = true);
     try {
+      if (id != null && id != view.localId) {
+        view.selectFollowing(Set.of(_following));
+      }
       await ref.read(syncProvider.notifier).saveSettingsSource(
             view,
             sourceId: id,
@@ -302,11 +323,19 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
     final groups = SourceGroup.values.where(view.allowed.contains);
     final followed = groups.where((g) => !_paused.contains(g));
     final ready = selected != null && _eligible(view, selected);
-    final missing =
-        current && selected != null && !here && _groups(selected, view).isEmpty;
+    final preferenceGroups =
+        syncPreferenceGroups.where(view.preferenceGroups.contains);
+    final missing = current &&
+        selected != null &&
+        !here &&
+        _groups(selected, view).isEmpty &&
+        !_hasPreferences(selected);
     final peers = view.devices
         .where((d) => d.id != view.localId && d.id != _selected && d.supported);
-    final changed = !current || (!here && !setEquals(_paused, view.paused));
+    final changed = !current ||
+        (!here &&
+            (!setEquals(_paused, view.paused) ||
+                !setEquals(_following, view.followed)));
     final colors = theme.colorScheme;
     final note =
         theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant);
@@ -367,43 +396,88 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
               child: Text(
                   here
                       ? t.syncSourceProvides
-                      : t.syncSourceFollowCount(followed.length),
+                      : t.syncSourceFollowCount(
+                          followed.length + _following.length),
                   style: theme.textTheme.titleSmall),
             ),
-            if (!here) Text(t.syncSourceCompare, style: note),
+            if (!here && groups.isNotEmpty)
+              Text(t.syncSourceCompare, style: note),
           ],
         ),
         const SizedBox(height: 8),
-        Material(
-          color: colors.surfaceContainerLow,
-          clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            side: BorderSide(color: colors.outlineVariant),
-            borderRadius: BorderRadius.circular(16),
+        if (groups.isNotEmpty)
+          Material(
+            color: colors.surfaceContainerLow,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              side: BorderSide(color: colors.outlineVariant),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(children: [
+              for (final group in groups) ...[
+                if (group != groups.first)
+                  const Divider(height: 1, indent: 14, endIndent: 14),
+                _GroupPreview(
+                  key: ValueKey((selected.id, group)),
+                  local: local,
+                  source: selected,
+                  group: group,
+                  enabled: here || !_paused.contains(group),
+                  onChanged: here
+                      ? null
+                      : (value) => setState(() {
+                            if (value) {
+                              _paused.remove(group);
+                            } else {
+                              _paused.add(group);
+                            }
+                          }),
+                ),
+              ],
+            ]),
           ),
-          child: Column(children: [
-            for (final group in groups) ...[
-              if (group != groups.first)
-                const Divider(height: 1, indent: 14, endIndent: 14),
-              _GroupPreview(
-                key: ValueKey((selected.id, group)),
-                local: local,
-                source: selected,
-                group: group,
-                enabled: here || !_paused.contains(group),
-                onChanged: here
-                    ? null
-                    : (value) => setState(() {
-                          if (value) {
-                            _paused.remove(group);
-                          } else {
-                            _paused.add(group);
-                          }
-                        }),
-              ),
+        if (preferenceGroups.isNotEmpty) ...[
+          if (!here)
+            Padding(
+              padding: const EdgeInsets.only(top: 14, bottom: 6),
+              child: Text(t.syncPreferenceFollow,
+                  style: theme.textTheme.titleSmall),
+            ),
+          if (!here && !current) Text(t.syncPreferenceFirstUpload, style: note),
+          for (final group in preferenceGroups) ...[
+            SwitchListTile.adaptive(
+              key: ValueKey('follow-preference-${group.name}'),
+              contentPadding: EdgeInsets.zero,
+              title: Text(preferenceGroupLabel(group, t)),
+              subtitle: Text((selected.preferenceCounts[group] ?? 0) > 0
+                  ? '${t.syncPreferenceItems} · ${selected.preferenceCounts[group]}'
+                  : here
+                      ? t.syncSourceNoValues
+                      : t.syncSourceMissing),
+              value: here || _following.contains(group),
+              onChanged: here
+                  ? null
+                  : (value) => setState(() {
+                        if (value) {
+                          _following.add(group);
+                        } else {
+                          _following.remove(group);
+                        }
+                      }),
+            ),
+            if (!here && _following.contains(group)) ...[
+              if (selected.unavailable[group] case final fields?)
+                Text(
+                    '${fields.map((key) => preferenceFieldLabel(key, t)).join(" · ")} · ${t.syncPreferenceMissing}',
+                    style: note),
+              if (selected.comparison.containsKey(group) ||
+                  (group == PreferenceGroup.reading &&
+                      selected.unavailable.containsKey(group)))
+                _PreferenceComparison(
+                    group: group, local: local, source: selected),
             ],
-          ]),
-        ),
+          ],
+        ],
         const SizedBox(height: 12),
         Text(here ? t.syncSourceLocalHint : t.syncSourceFollowHint,
             style: theme.textTheme.bodyMedium),
@@ -428,7 +502,11 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
       else ...[
         if (ready && (!here || !current))
           FilledButton(
-            onPressed: changed && (here || current || followed.isNotEmpty)
+            onPressed: changed &&
+                    (here ||
+                        current ||
+                        followed.isNotEmpty ||
+                        _following.isNotEmpty)
                 ? _save
                 : null,
             child: Text(
@@ -448,12 +526,16 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
     ];
   }
 
+  bool _hasPreferences(SourceDevice device) =>
+      device.preferenceCounts.values.any((count) => count > 0);
+
   bool _eligible(SettingsSourceView view, SourceDevice device) =>
-      view.allowed.isNotEmpty &&
+      (view.allowed.isNotEmpty || view.preferenceGroups.isNotEmpty) &&
       (device.id == view.localId ||
           (device.supported &&
               (device.id == view.sourceId ||
-                  _groups(device, view).isNotEmpty)));
+                  _groups(device, view).isNotEmpty ||
+                  _hasPreferences(device))));
 
   Set<SourceGroup> _groups(SourceDevice device, SettingsSourceView view) => {
         for (final key in device.values.keys)
@@ -520,11 +602,13 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
                 Text(
                     '${dates.formatCompactDate(time)}\n${t.syncSourceUploaded(dates.formatTimeOfDay(TimeOfDay.fromDateTime(time), alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context)))}',
                     style: theme.textTheme.bodySmall)
-              else if (device.supported && !local && groups.isNotEmpty)
+              else if (device.supported &&
+                  !local &&
+                  (groups.isNotEmpty || _hasPreferences(device)))
                 Text(t.syncSourceNoUpload, style: summary),
               if (!local && !device.supported)
                 Text(t.syncSourceOld, style: summary)
-              else if (groups.isEmpty)
+              else if (groups.isEmpty && !_hasPreferences(device))
                 Text(
                     local || current
                         ? t.syncSourceNoValues
@@ -534,6 +618,10 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
                 Wrap(spacing: 8, runSpacing: 2, children: [
                   for (final group in groups)
                     Text(_label(t, group), style: summary),
+                  for (final entry in device.preferenceCounts.entries)
+                    if (entry.value > 0 &&
+                        view.preferenceGroups.contains(entry.key))
+                      Text(preferenceGroupLabel(entry.key, t), style: summary),
                 ]),
             ]),
           ),
@@ -549,6 +637,82 @@ String _label(L10n t, SourceGroup group) => switch (group) {
       SourceGroup.translation => t.translationServiceConfiguration,
       SourceGroup.appearance => t.syncSourceStyle,
     };
+
+class _PreferenceComparison extends StatelessWidget {
+  const _PreferenceComparison(
+      {required this.group, required this.local, required this.source});
+  final PreferenceGroup group;
+  final SourceDevice local;
+  final SourceDevice source;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = L10n.of(context);
+    final old = local.comparison[group] ?? const <String, dynamic>{};
+    final incoming = source.comparison[group] ?? const <String, dynamic>{};
+    final next = {...old, ...incoming};
+    final missing = source.unavailable[group] ?? const <String>{};
+    final keys = {
+      ...incoming.keys,
+      if (group == PreferenceGroup.reading) ...missing
+    };
+    if (keys.contains('pageTurnStyle')) keys.remove('pageCurlEnabled');
+    return ExpansionTile(
+      key: ValueKey('preview-${group.name}-${source.id}'),
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: const EdgeInsetsDirectional.only(bottom: 8),
+      expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+      title: Text(t.syncSourceCompare,
+          style: Theme.of(context).textTheme.titleSmall),
+      children: [
+        if (group == PreferenceGroup.reading && next.containsKey('readTheme'))
+          _PaperSample(values: next),
+        for (final key in keys)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(
+                '${preferenceFieldLabel(key, t)} · ${_describe(context, old, key)} → '
+                '${missing.contains(key) && !incoming.containsKey(key) ? t.syncSourceKeep : _describe(context, next, key)}'),
+          ),
+      ],
+    );
+  }
+}
+
+/// Show only the effective ink and paper. This must not load a path from
+/// the remote snapshot, even when the background image is missing locally.
+class _PaperSample extends StatelessWidget {
+  const _PaperSample({required this.values});
+  final Map<String, dynamic> values;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = values['readTheme'];
+    if (theme is! Map || theme['value'] is! String)
+      return const SizedBox.shrink();
+    final data = jsonDecode(theme['value'] as String);
+    if (data is! Map ||
+        data['backgroundColor'] is! String ||
+        data['textColor'] is! String) return const SizedBox.shrink();
+    final background = int.tryParse(data['backgroundColor'], radix: 16);
+    final ink = int.tryParse(data['textColor'], radix: 16);
+    if (background == null || ink == null) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+      decoration: BoxDecoration(
+          border:
+              Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+          borderRadius: BorderRadius.circular(12),
+          color: Color(background)),
+      child: Text('Aa    ·    ${L10n.of(context).readingPageTheme}',
+          key: const ValueKey('preview-paper-ink'),
+          style: Theme.of(context)
+              .textTheme
+              .titleMedium
+              ?.copyWith(color: Color(ink))),
+    );
+  }
+}
 
 class _GroupPreview extends StatelessWidget {
   const _GroupPreview({
@@ -772,7 +936,13 @@ String _describe(
     try {
       final json = jsonDecode(raw);
       if (json is! Map) return t.syncSourcePrivate;
-      if (key == 'font' && json['label'] is String) return json['label'];
+      if (key == 'font' && json['label'] is String) {
+        return switch (json['label']) {
+          'book' => t.followBook,
+          'system' => t.systemFont,
+          _ => json['label'] as String,
+        };
+      }
       if (key == 'readTheme') {
         final paper = ReaderPalette.values
             .where((p) => p.name == json['paper'])
@@ -798,6 +968,29 @@ String _describe(
     }
     return t.syncSourcePrivate;
   }
+  final localized = switch ((key, raw)) {
+    ('pageTurnMode', 'simple') => t.pageTurnModeSimple,
+    ('pageTurnMode', 'custom') => t.pageTurnModeCustom,
+    ('notesLayout', 'cards') => t.notesCard,
+    ('notesLayout', 'journal') => t.notesJournal,
+    ('notesLayout', 'compact') => t.notesCompact,
+    ('comicDefaultMode', 'ltr') => t.comicReadLtr,
+    ('comicDefaultMode', 'rtl') => t.comicReadRtl,
+    ('comicDefaultMode', 'strip') => t.comicReadStrip,
+    ('comicDefaultLayout', 'single') => t.comicSinglePage,
+    ('comicDefaultLayout', 'split') => t.comicSplitSpreads,
+    ('comicDefaultLayout', 'pair') => t.comicPairedPages,
+    ('sortField', _) => SortFieldEnum.values
+        .where((e) => e.name == raw)
+        .firstOrNull
+        ?.getL10n(context),
+    ('sortOrder', _) => SortOrderEnum.values
+        .where((e) => e.name == raw)
+        .firstOrNull
+        ?.getL10n(context),
+    _ => null
+  };
+  if (localized != null) return localized;
   if (key == 'translateService' || key == 'fullTextTranslateService') {
     if (raw == 'microsoft' ||
         TranslateService.values.any((s) => s.name == raw)) {
@@ -805,7 +998,11 @@ String _describe(
     }
     return t.syncSourceNoValues;
   }
-  if (key == 'locale' || key == 'translateFrom' || key == 'translateTo') {
+  if (key == 'locale' ||
+      key == 'translateFrom' ||
+      key == 'translateTo' ||
+      key == 'fullTextTranslateFrom' ||
+      key == 'fullTextTranslateTo') {
     if (raw.toLowerCase() == 'system') return t.settingsLanguageFollowSystem;
     return LangListEnum.values
             .where((v) => v.code.toLowerCase() == raw.toLowerCase())

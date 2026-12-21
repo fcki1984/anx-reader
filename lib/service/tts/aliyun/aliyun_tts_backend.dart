@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/service/tts/aliyun/aliyun_voices.dart';
 import 'package:anx_reader/service/tts/models/tts_voice.dart';
 import 'package:anx_reader/service/tts/tts_service.dart';
@@ -11,6 +12,9 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
+
+typedef _Account = ({String url, String app, String id, String secret});
+typedef _Token = ({String id, int expires});
 
 class AliyunTtsProvider extends TtsServiceProvider {
   static final AliyunTtsProvider _instance = AliyunTtsProvider._internal();
@@ -29,9 +33,19 @@ class AliyunTtsProvider extends TtsServiceProvider {
   static const int _tokenRefreshBufferSeconds = 300;
   static const _uuid = Uuid();
 
-  String? _cachedToken;
-  int? _tokenExpireTimeSec;
-  Future<void>? _refreshingToken;
+  _Account? _account;
+  _Token? _cachedToken;
+  Future<_Token>? _refreshingToken;
+
+  _Account _credentials() {
+    final config = getConfig();
+    return (
+      url: config['url'].toString().trim(),
+      app: config['appkey'].toString().trim(),
+      id: config['accessKeyId'].toString().trim(),
+      secret: config['accessKeySecret'].toString().trim(),
+    );
+  }
 
   @override
   TtsService get service => TtsService.aliyun;
@@ -53,13 +67,13 @@ class AliyunTtsProvider extends TtsServiceProvider {
       ConfigItem(
         key: 'appkey',
         label: 'App Key',
-        type: ConfigItemType.text,
+        type: ConfigItemType.password,
         defaultValue: '',
       ),
       ConfigItem(
         key: 'accessKeyId',
         label: 'Access Key ID',
-        type: ConfigItemType.text,
+        type: ConfigItemType.password,
         defaultValue: '',
       ),
       ConfigItem(
@@ -126,35 +140,31 @@ class AliyunTtsProvider extends TtsServiceProvider {
   }
 
   @override
-  Future<Uint8List> speak(
-      String text, String? voice, double rate, double pitch) async {
-    final config = getConfig();
-    final String? appkey = config['appkey']?.toString().trim();
-    final String? accessKeyId = config['accessKeyId']?.toString().trim();
-    final String? accessKeySecret =
-        config['accessKeySecret']?.toString().trim();
-    final String url = config['url']?.toString().trim() ?? _defaultUrl;
-
-    if (appkey == null || appkey.isEmpty) {
-      throw Exception('Aliyun TTS config missing (appkey)');
+  Future<Uint8List> speak(String text, String? voice, double rate, double pitch,
+      {bool Function()? current}) async {
+    final account = _credentials();
+    if (account.app.isEmpty ||
+        account.id.isEmpty ||
+        account.secret.isEmpty ||
+        !validAliyunEndpoint(account.url)) {
+      throw Exception('Invalid Aliyun TTS configuration');
     }
-    if (accessKeyId == null || accessKeyId.isEmpty) {
-      throw Exception('Aliyun TTS config missing (accessKeyId)');
-    }
-    if (accessKeySecret == null || accessKeySecret.isEmpty) {
-      throw Exception('Aliyun TTS config missing (accessKeySecret)');
-    }
-
-    final token = await _ensureToken(accessKeyId, accessKeySecret);
     final resolvedVoice = resolveVoice(voice);
+    final token = await _ensureToken(account);
+    // Stopping a player while a shared token request is pending must not
+    // send that player's text to the synthesis endpoint.
+    if (current != null && !current()) return Uint8List(0);
+    if (_account != account || _credentials() != account) {
+      throw Exception('Aliyun TTS configuration changed');
+    }
     final response = await http.post(
-      Uri.parse(url),
+      Uri.parse(account.url),
       headers: {
         'Content-Type': 'application/json',
       },
       body: jsonEncode({
-        'appkey': appkey,
-        'token': token,
+        'appkey': account.app,
+        'token': token.id,
         'text': text,
         'format': 'mp3',
         'sample_rate': 16000,
@@ -165,12 +175,13 @@ class AliyunTtsProvider extends TtsServiceProvider {
     );
 
     final contentType = response.headers['content-type'];
-    if (contentType != null && contentType.toLowerCase().startsWith('audio/')) {
+    if (response.statusCode == 200 &&
+        contentType != null &&
+        contentType.toLowerCase().startsWith('audio/')) {
       return response.bodyBytes;
     }
 
-    final errorBody = utf8.decode(response.bodyBytes, allowMalformed: true);
-    throw Exception('Aliyun TTS failed: ${response.statusCode} $errorBody');
+    throw Exception('Aliyun TTS failed: ${response.statusCode}');
   }
 
   int _toAliyunRate(double value) {
@@ -180,33 +191,35 @@ class AliyunTtsProvider extends TtsServiceProvider {
     return scaled;
   }
 
-  Future<String> _ensureToken(
-      String accessKeyId, String accessKeySecret) async {
-    final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
-    final expireTime = _tokenExpireTimeSec ?? 0;
-    if (_cachedToken != null &&
-        nowSec + _tokenRefreshBufferSeconds < expireTime) {
-      return _cachedToken!;
-    }
-
-    if (_refreshingToken != null) {
-      await _refreshingToken;
-      if (_cachedToken != null) return _cachedToken!;
-    }
-
-    _refreshingToken = _requestToken(accessKeyId, accessKeySecret);
-    try {
-      await _refreshingToken;
-    } finally {
+  Future<_Token> _ensureToken(_Account account) async {
+    if (_account != account) {
+      _account = account;
+      _cachedToken = null;
       _refreshingToken = null;
     }
-    if (_cachedToken == null) {
-      throw Exception('Aliyun TTS token request failed');
+    final cached = _cachedToken;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (cached != null && now + _tokenRefreshBufferSeconds < cached.expires) {
+      return cached;
     }
-    return _cachedToken!;
+    final request = _refreshingToken ??=
+        _requestToken(account.id, account.secret)
+            .timeout(const Duration(seconds: 10));
+    try {
+      final token = await request;
+      // Another account may already be refreshing, including an A→B→A switch.
+      if (_refreshingToken == request) _cachedToken = token;
+      if (_cachedToken != token || _account != account) {
+        throw Exception('Aliyun token refresh superseded');
+      }
+      return token;
+    } finally {
+      if (_refreshingToken == request) _refreshingToken = null;
+    }
   }
 
-  Future<void> _requestToken(String accessKeyId, String accessKeySecret) async {
+  Future<_Token> _requestToken(
+      String accessKeyId, String accessKeySecret) async {
     final timestamp = _iso8601Time();
     final nonce = _uuid.v4();
     final params = <String, String>{
@@ -223,7 +236,7 @@ class AliyunTtsProvider extends TtsServiceProvider {
 
     final queryString = _canonicalizedQuery(params);
     final stringToSign = _createStringToSign('GET', '/', queryString);
-    final signature = _sign(stringToSign, '${accessKeySecret}&');
+    final signature = _sign(stringToSign, '$accessKeySecret&');
     final signedQuery = 'Signature=$signature&$queryString';
     final url = Uri.parse('https://$_tokenHost/?$signedQuery');
 
@@ -233,8 +246,7 @@ class AliyunTtsProvider extends TtsServiceProvider {
 
     final responseBody = utf8.decode(response.bodyBytes, allowMalformed: true);
     if (response.statusCode != 200) {
-      throw Exception(
-          'Aliyun token request failed: ${response.statusCode} $responseBody');
+      throw Exception('Aliyun token request failed: ${response.statusCode}');
     }
 
     final data = jsonDecode(responseBody) as Map<String, dynamic>;
@@ -245,12 +257,10 @@ class AliyunTtsProvider extends TtsServiceProvider {
       final expireTime =
           expire is int ? expire : int.tryParse(expire?.toString() ?? '');
       if (token != null && token.isNotEmpty && expireTime != null) {
-        _cachedToken = token;
-        _tokenExpireTimeSec = expireTime;
-        return;
+        return (id: token, expires: expireTime);
       }
     }
-    throw Exception('Aliyun token response invalid: $responseBody');
+    throw Exception('Aliyun token response invalid');
   }
 
   String _iso8601Time() {

@@ -178,12 +178,12 @@ abstract class TranslateServiceProvider {
       } catch (e) {
         if (attempt < maxRetries) {
           AnxLog.warning(
-              'Translation attempt ${attempt + 1} failed with exception: $e. Retrying...');
+              'Translation attempt ${attempt + 1} failed (${e.runtimeType}). Retrying...');
           await Future.delayed(Duration(milliseconds: 100 * (attempt + 1)));
           continue;
         } else {
           throw Exception(
-              'Translation failed after ${maxRetries + 1} attempts: $e');
+              'Translation failed after ${maxRetries + 1} attempts (${e.runtimeType})');
         }
       }
     }
@@ -206,7 +206,8 @@ abstract class TranslateServiceProvider {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Text('...');
           } else if (snapshot.hasError) {
-            return Text('Error: ${snapshot.error}');
+            // Network errors may include a URL, credentials or response body.
+            return Text(L10n.of(context).readerTranslationMissing);
           } else if (snapshot.hasData) {
             return Text(snapshot.data!);
           } else {

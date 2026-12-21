@@ -5,6 +5,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:anx_reader/service/book_index/passage_store.dart';
+import 'package:anx_reader/service/sync/account_sync_client.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -122,9 +123,17 @@ class VectorCloud {
   final files = <String, CloudIndex>{};
   final deleted = <String>{};
 
+  // Never expose a previous login's task or resume a revoked transfer.
+  bool get currentSession =>
+      client is! AccountSyncClient ||
+      identical(client, SyncClientFactory.currentClient);
+
   Future<void> check() async {
     if (!await allowed(client)) throw const VectorNetworkBlocked();
   }
+
+  final _byFingerprint = <String, String>{};
+  String? modelFor(String fingerprint) => _byFingerprint[fingerprint];
 
   Future<void> refresh() async {
     await check();
@@ -146,6 +155,12 @@ class VectorCloud {
         deleted.add(id);
       } else {
         files[id] = CloudIndex._(id, file.size ?? 0);
+      }
+    }
+    _byFingerprint.clear();
+    for (final entry in files.values) {
+      if (!deleted.contains(entry.id)) {
+        _byFingerprint[entry.fingerprint] = entry.modelName;
       }
     }
   }
@@ -197,5 +212,39 @@ class VectorCloud {
     await check();
     if (await client.isExist(index.path)) await client.remove(index.path);
     files.remove(index.id);
+  }
+}
+
+/// Approximate vector bytes only. No extraction, encoding, or extra network
+/// requests are needed to preview a transfer. The payload is verified later.
+class VectorEstimate {
+  VectorEstimate(this.model);
+  final LocalModel model;
+  final _uploads = <String>{};
+  int cloudBytes = 0, passages = 0;
+  bool unknown = false;
+
+  int get localBytes =>
+      passages * model.dimensions * Float32List.bytesPerElement;
+
+  void upload(String id, int total) {
+    final bytes = VectorArchive.size(total, model.dimensions);
+    if (total > 0 && bytes <= VectorArchive.maxBytes && _uploads.add(id)) {
+      cloudBytes += bytes;
+    }
+  }
+
+  void download(int bytes, int? total, int done) {
+    final header = VectorArchive.size(0, model.dimensions);
+    final row = VectorArchive.size(1, model.dimensions) - header;
+    total ??= (bytes - header) ~/ row;
+    final expected = VectorArchive.size(total, model.dimensions);
+    if (total <= done ||
+        expected > VectorArchive.maxBytes ||
+        (bytes != 0 && bytes != expected)) {
+      unknown = true;
+      return;
+    }
+    passages += total - done;
   }
 }

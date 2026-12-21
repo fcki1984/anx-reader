@@ -1,5 +1,7 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/utils/get_path/macos_migration.dart';
+import 'package:anx_reader/utils/get_path/storage_migration.dart';
+import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:flutter/material.dart';
 
 class MigrationPage extends StatefulWidget {
@@ -41,19 +43,25 @@ class _MigrationPageState extends State<MigrationPage> {
         return;
       }
 
-      final success = await performMigration(
-        oldPath: checkResult.oldPath!,
-        newPath: checkResult.newPath!,
-        onProgress: (currentItem, progress, total) {
-          if (mounted) {
-            setState(() {
-              _currentItem = currentItem;
-              _progress = progress;
-              _total = total;
-            });
-          }
-        },
-      );
+      void update(String currentItem, int progress, int total) {
+        if (mounted) {
+          setState(() {
+            _currentItem = currentItem;
+            _progress = progress;
+            _total = total;
+          });
+        }
+      }
+
+      final success = AnxPlatform.isWindows
+          ? await performStorageMigration(
+              sourcePath: checkResult.oldPath!,
+              destinationPath: checkResult.newPath!,
+              onProgress: update)
+          : await performMigration(
+              oldPath: checkResult.oldPath!,
+              newPath: checkResult.newPath!,
+              onProgress: update);
 
       if (mounted) {
         if (success) {
@@ -66,7 +74,7 @@ class _MigrationPageState extends State<MigrationPage> {
         } else {
           setState(() {
             _hasFailed = true;
-            _errorMessage = 'Migration failed. Using original data location.';
+            _errorMessage = L10n.of(context).storageMoveFailed;
           });
           // Stay on original Documents path on failure
           await Future.delayed(const Duration(seconds: 2));
@@ -77,7 +85,7 @@ class _MigrationPageState extends State<MigrationPage> {
       if (mounted) {
         setState(() {
           _hasFailed = true;
-          _errorMessage = e.toString();
+          _errorMessage = L10n.of(context).storageMoveFailed;
         });
         await Future.delayed(const Duration(seconds: 2));
         await widget.onMigrationComplete(false);
@@ -91,7 +99,7 @@ class _MigrationPageState extends State<MigrationPage> {
 
     return Scaffold(
       body: Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(32.0),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,

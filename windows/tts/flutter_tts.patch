@@ -1,0 +1,133 @@
+--- a/flutter_tts_plugin.cpp
++++ b/flutter_tts_plugin.cpp
+@@ -285 +285,5 @@
+-    	HANDLE addWaitHandle;
++		flutter::PluginRegistrarWindows* registrar_ = nullptr;
++		int delegate_ = -1;
++		UINT message_ = RegisterWindowMessageW(L"AnxReader.SapiEndStream");
++		std::optional<ULONG> stream_;
++		void drainEvents();
+@@ -294,0 +299 @@
++		plugin->registrar_ = registrar;
+@@ -304 +308,0 @@
+-		addWaitHandle = NULL;
+@@ -317,0 +322 @@
++			::CoUninitialize();
+@@ -320 +325,16 @@
+-		pitch = 0;
++		pitch = 1;
++#ifdef _DEBUG
++		// Headless CI can lack an audio endpoint. Keep native SAPI synthesis,
++		// directing only the dedicated debug smoke run to its temporary WAV.
++		wchar_t path[MAX_PATH];
++		const DWORD len = GetEnvironmentVariableW(L"ANX_TTS_TEST_WAV", path, MAX_PATH);
++		if (len && len < MAX_PATH) {
++			WAVEFORMATEX format = {WAVE_FORMAT_PCM, 1, 22050, 44100, 2, 16, 0};
++			CComPtr<ISpStream> output;
++			if (SUCCEEDED(output.CoCreateInstance(CLSID_SpStream)) &&
++					SUCCEEDED(output->BindToFile(path, SPFM_CREATE_ALWAYS,
++						&SPDFID_WaveFormatEx, &format, 0))) {
++				pVoice->SetOutput(output, TRUE);
++			}
++		}
++#endif
+@@ -323,0 +344,4 @@
++		if (delegate_ != -1) registrar_->UnregisterTopLevelWindowProcDelegate(delegate_);
++		pVoice->SetNotifySink(nullptr);
++		pVoice->Speak(nullptr, SPF_PURGEBEFORESPEAK, nullptr);
++		pVoice->Release();
+@@ -327,18 +351,14 @@
+-    void CALLBACK setResult(PVOID lpParam, BOOLEAN TimerOrWaitFired)
+-    {
+-        flutter::MethodResult<flutter::EncodableValue>* p = (flutter::MethodResult<flutter::EncodableValue>*) lpParam;
+-        p->Success(1);
+-    }
+-
+-    void CALLBACK onCompletion(PVOID lpParam, BOOLEAN TimerOrWaitFired)
+-    {
+-        methodChannel->InvokeMethod("speak.onComplete", NULL);
+-    }
+-
+-	bool FlutterTtsPlugin::speaking()
+-	{
+-		SPVOICESTATUS status;
+-		pVoice->GetStatus(&status, NULL);
+-		if (status.dwRunningState == SPRS_IS_SPEAKING) return true;
+-		return false;
+-	}
++	// SAPI posts to the Flutter platform thread. Purged streams can still
++	// report completion after the next utterance has already started.
++	void FlutterTtsPlugin::drainEvents() {
++		CSpEvent event;
++		while (event.GetFrom(pVoice) == S_OK) {
++			if (event.eEventId != SPEI_END_INPUT_STREAM || stream_ != event.ulStreamNum) continue;
++			stream_.reset();
++			auto result = std::move(speakResult);
++			methodChannel->InvokeMethod("speak.onComplete", nullptr);
++			if (result) result->Success(1);
++		}
++	}
++
++	bool FlutterTtsPlugin::speaking() { return stream_.has_value(); }
+@@ -347 +366,0 @@
+-
+@@ -349,15 +368,36 @@
+-		HRESULT hr;
+-		const std::string arg = "<PITCH MIDDLE = '" + std::to_string(int((pitch - 1) * 10 * (1 + (pitch < 1)) )) + "'/>" + text;
+-
+-		int wchars_num = MultiByteToWideChar(CP_UTF8, 0, arg.c_str(), -1, NULL, 0);
+-		wchar_t* wstr = new wchar_t[wchars_num];
+-		MultiByteToWideChar(CP_UTF8, 0, arg.c_str(), -1, wstr, wchars_num);
+-		hr = pVoice->Speak(wstr, 1, NULL);
+-		delete[] wstr;
+-		HANDLE speakCompletionHandle = pVoice->SpeakCompleteEvent();
+-		methodChannel->InvokeMethod("speak.onStart", NULL);
+-		RegisterWaitForSingleObject(&addWaitHandle, speakCompletionHandle, (WAITORTIMERCALLBACK)&onCompletion, speakResult.get(), INFINITE, WT_EXECUTEONLYONCE);
+-		if (awaitSpeakCompletion){
+-		    speakResult = std::move(result);
+-		    RegisterWaitForSingleObject(&addWaitHandle, speakCompletionHandle, (WAITORTIMERCALLBACK)&setResult, speakResult.get(), INFINITE, WT_EXECUTEONLYONCE);
+-		}
++		if (delegate_ == -1) {
++			const auto hwnd = GetAncestor(registrar_->GetView()->GetNativeWindow(), GA_ROOT);
++			const ULONGLONG interest = SPFEI(SPEI_END_INPUT_STREAM);
++			if (!hwnd || !message_ ||
++					FAILED(pVoice->SetNotifyWindowMessage(hwnd, message_, 0, 0)) ||
++					FAILED(pVoice->SetInterest(interest, interest))) {
++				result->Success(0);
++				return;
++			}
++			delegate_ = registrar_->RegisterTopLevelWindowProcDelegate(
++				[this](HWND, UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
++					if (message != message_) return std::nullopt;
++					drainEvents();
++					return 0;
++				});
++		}
++		std::string xml = "<pitch middle='" +
++			std::to_string(int((pitch - 1) * 10 * (1 + (pitch < 1)))) + "'>";
++		for (char ch : text) {
++			if (ch == '&') xml += "&amp;";
++			else if (ch == '<') xml += "&lt;";
++			else if (ch == '>') xml += "&gt;";
++			else if (static_cast<unsigned char>(ch) >= 32 || ch == '\t' || ch == '\n' || ch == '\r') xml += ch;
++		}
++		xml += "</pitch>";
++		const int len = MultiByteToWideChar(CP_UTF8, 0, xml.c_str(), -1, nullptr, 0);
++		std::wstring wide(len, L'\0');
++		ULONG stream = 0;
++		if (!len || !MultiByteToWideChar(CP_UTF8, 0, xml.c_str(), -1, wide.data(), len) ||
++				FAILED(pVoice->Speak(wide.c_str(), SPF_ASYNC | SPF_IS_XML, &stream))) {
++			result->Success(0);
++			return;
++		}
++		stream_ = stream;
++		methodChannel->InvokeMethod("speak.onStart", nullptr);
++		if (awaitSpeakCompletion) speakResult = std::move(result);
+@@ -383,2 +423,5 @@
+-		pVoice->Speak(L"", 2, NULL);
+-		pVoice->Resume();
++		stream_.reset();
++		auto pending = std::move(speakResult);
++		pVoice->Speak(nullptr, SPF_PURGEBEFORESPEAK, nullptr);
++		if (pending) pending->Success(0);
++		if (isPaused) pVoice->Resume();

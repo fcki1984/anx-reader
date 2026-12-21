@@ -7,6 +7,7 @@ import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import 'preference_groups.dart';
 import 'provider_settings_sync.dart';
 import 'reading_data.dart';
 import 'sync_dirty_tracker.dart';
@@ -91,20 +92,31 @@ class SyncChangeMonitor {
     final credentials = general && prefs.syncAiApiKeys;
     final appearance = prefs.syncAppearanceSettings;
     final local = prefs.prefs;
+    final access = PreferenceAccess.current();
     final entries = <String, Object?>{
       // Newly authorized groups may need to pull data even on a fresh device.
-      'groups': [general, credentials, appearance],
-      if (general && !credentials && local.containsKey('aiProviders'))
+      'groups': [
+        general,
+        credentials,
+        appearance,
+        ...access.grants.map((e) => e.toString())
+      ],
+      if ((general && access.legacyAllows('selectedAiService') ||
+              access.enabled(PreferenceGroup.ai)) &&
+          !credentials &&
+          local.containsKey('aiProviders'))
         for (final model in ProviderSettingsSync.defaultModels({
           'type': 'string',
           'value': local.get('aiProviders'),
         }).entries)
           '$aiDefaultModelPrefix${model.key}': model.value,
       for (final key in local.getKeys())
-        if (SyncOptionalModules.isKeySelectedForSync(key,
-            syncGeneral: general,
-            syncApiKeys: credentials,
-            syncAppearance: appearance))
+        if (access.active.any((g) => g.matches(key)) ||
+            access.legacyAllows(key) &&
+                SyncOptionalModules.isKeySelectedForSync(key,
+                    syncGeneral: general,
+                    syncApiKeys: credentials,
+                    syncAppearance: appearance))
           key: local.get(key),
     };
     if (except != null) entries.removeWhere((k, _) => except.contains(k));
@@ -118,7 +130,9 @@ class SyncChangeMonitor {
     final values = <SyncV2Module, String>{};
     if (account == null) return SyncChangeSnapshot._(null, values, false);
     final prefs = Prefs();
-    if (prefs.syncGeneralSettings || prefs.syncAppearanceSettings) {
+    if (prefs.syncGeneralSettings ||
+        prefs.syncAppearanceSettings ||
+        PreferenceAccess.current().active.isNotEmpty) {
       try {
         values[SyncV2Module.settings] = _settings(prefs);
       } on JsonUnsupportedObjectError {

@@ -11,6 +11,15 @@ import 'passage_store.dart';
 
 enum VectorAction { build, upload, download, sync, remove }
 
+enum VectorSkip { model, edition, cleared, incomplete, missing, unmatched }
+
+typedef VectorIssue = ({
+  String title,
+  SyncFailure? failure,
+  VectorSkip? skip,
+  String? otherModel,
+});
+
 /// One book at a time across the batch UI and Sync v2. Each completed book
 /// is committed independently. A retry lists the server again and skips work
 /// already present at the destination.
@@ -30,9 +39,15 @@ class VectorJobs extends ChangeNotifier {
   VectorAction? action;
   VectorSummary stats = VectorSummary();
   SyncFailure? error;
-  final problems = <String>[];
-  Future<void> Function()? _retry;
-  bool get canRetry => !running && _retry != null;
+  final issues = <int, VectorIssue>{};
+  final _pending = <int, Book>{};
+  Future<void> Function(int?)? _retry;
+  VectorCloud? _cloud;
+  LocalModel? currentModel;
+  int? singleBook;
+  bool get currentSession => _cloud?.currentSession ?? true;
+  bool get canRetry => !running && _retry != null && currentSession;
+  bool get multiplePending => _pending.length > 1;
 
   void pause() {
     _pauseRequested = true;
@@ -41,12 +56,21 @@ class VectorJobs extends ChangeNotifier {
   }
 
   Future<void> resume() async {
-    if (canRetry) await _retry!();
+    if (canRetry) await _retry!(null);
+  }
+
+  Future<void> retryBook(int id) async {
+    if (canRetry && issues[id]?.failure != null && _pending.containsKey(id)) {
+      await _retry!(id);
+    }
   }
 
   void dismiss() {
     if (running) return;
     action = null;
+    _cloud = null;
+    issues.clear();
+    _pending.clear();
     _retry = null;
     paused = false;
     notifyListeners();
@@ -61,6 +85,27 @@ class VectorJobs extends ChangeNotifier {
     bool upload = false,
     bool download = false,
     bool restore = false,
+  }) {
+    return _run(mode,
+        model: model,
+        books: books,
+        cloud: cloud,
+        removing: removing,
+        upload: upload,
+        download: download,
+        restore: restore && mode == VectorAction.upload && books.length == 1);
+  }
+
+  Future<VectorSummary> _run(
+    VectorAction mode, {
+    required LocalModel? model,
+    required List<Book> books,
+    required VectorCloud? cloud,
+    required List<CloudIndex> removing,
+    required bool upload,
+    required bool download,
+    required bool restore,
+    bool retry = false,
   }) async {
     if (running || (mode == VectorAction.build && _builder.busy))
       throw StateError('Index job busy');
@@ -72,12 +117,29 @@ class VectorJobs extends ChangeNotifier {
     running = true;
     paused = blocked = _pauseRequested = false;
     _retry = null;
-    problems.clear();
-    stats = VectorSummary();
+    final transfer = mode != VectorAction.build && mode != VectorAction.remove;
+    if (!retry) {
+      issues.clear();
+      _pending.clear();
+      if (transfer) _pending.addEntries(books.map((b) => MapEntry(b.id, b)));
+      singleBook = books.length == 1 ? books.first.id : null;
+      currentModel = model;
+      _cloud = cloud;
+    }
+    // A report may still reference the preceding summary. Keep its snapshot.
+    stats = retry
+        ? (VectorSummary()
+          ..sent = stats.sent
+          ..received = stats.received
+          ..bytes = stats.bytes
+          ..skipped = stats.skipped)
+        : VectorSummary();
     action = mode;
     error = null;
-    done = 0;
-    total = mode == VectorAction.remove ? removing.length : books.length;
+    if (!retry) {
+      total = mode == VectorAction.remove ? removing.length : books.length;
+    }
+    done = retry ? total - _pending.length : 0;
     notifyListeners();
     try {
       if (mode == VectorAction.remove) {
@@ -92,7 +154,7 @@ class VectorJobs extends ChangeNotifier {
         }
       } else {
         final cache = await _index.inventory();
-        if (cloud != null && mode != VectorAction.build) await cloud.refresh();
+        if (transfer) await cloud!.refresh();
         for (final book in books) {
           if (_pauseRequested) break;
           active = book.title;
@@ -101,7 +163,7 @@ class VectorJobs extends ChangeNotifier {
             if (book.isDeleted ||
                 !BookIndex.supports(book) ||
                 !await File(book.fileFullPath).exists()) {
-              stats.skipped++;
+              _skip(book, VectorSkip.missing);
             } else if (mode == VectorAction.build) {
               final key = await _index.ensure(book);
               if (_pauseRequested) break;
@@ -129,14 +191,20 @@ class VectorJobs extends ChangeNotifier {
               await _transfer(book, cache[book.id], model!, cloud!,
                   send: mode == VectorAction.upload || upload,
                   receive: mode == VectorAction.download || download,
-                  restore: restore &&
-                      mode == VectorAction.upload &&
-                      books.length == 1);
+                  restore: restore);
             }
+            _pending.remove(book.id);
+            if (issues[book.id]?.failure != null) issues.remove(book.id);
           } on VectorNetworkBlocked {
             rethrow;
           } catch (e) {
             _failure(e);
+            issues[book.id] = (
+              title: book.title,
+              failure: error,
+              skip: null,
+              otherModel: null
+            );
             if (error == SyncFailure.network || error == SyncFailure.access)
               break;
           } finally {
@@ -149,21 +217,39 @@ class VectorJobs extends ChangeNotifier {
       blocked = true;
     } catch (e) {
       _failure(e);
+      if (mode == VectorAction.remove && active != null) {
+        issues[done] =
+            (title: active!, failure: error, skip: null, otherModel: null);
+      } else if (transfer) {
+        // Listing failed before the first book. Any of the requested books
+        // can still be retried on its own when the network returns.
+        for (final book in books) {
+          issues[book.id] =
+              (title: book.title, failure: error, skip: null, otherModel: null);
+        }
+      }
     } finally {
+      if (transfer && books.isNotEmpty) {
+        final failed = issues.values.where((issue) => issue.failure != null);
+        stats.failed = failed.length;
+        error = failed.firstOrNull?.failure;
+        done = total - _pending.length + stats.failed;
+      }
       paused = _pauseRequested;
       stats.paused = paused;
       stats.blocked = blocked;
       running = false;
       active = null;
-      if (paused || blocked || stats.failed > 0) {
-        _retry = () async {
+      if (paused || blocked || stats.failed > 0 || _pending.isNotEmpty) {
+        _retry = (id) async {
           if (mode == VectorAction.build) {
             await build(books, model);
             return;
           }
-          await run(mode,
+          await _run(mode,
               model: model,
-              books: books,
+              retry: transfer,
+              books: id == null ? _pending.values.toList() : [_pending[id]!],
               cloud: cloud,
               removing: removing
                   .skip(mode == VectorAction.remove ? done : 0)
@@ -181,7 +267,25 @@ class VectorJobs extends ChangeNotifier {
   void _failure(Object e) {
     error = SyncFailure.classify(e);
     stats.failed++;
-    if (active != null) problems.add(active!);
+  }
+
+  void _skip(Book book, VectorSkip reason, [String? otherModel]) {
+    stats.skipped++;
+    if (action == VectorAction.upload ||
+        action == VectorAction.download ||
+        (action == VectorAction.sync && reason == VectorSkip.model)) {
+      issues[book.id] = (
+        title: book.title,
+        failure: null,
+        skip: reason,
+        otherModel: otherModel
+      );
+    }
+  }
+
+  void _unmatched(Book book, VectorCloud cloud, String digest) {
+    final other = cloud.modelFor(digest);
+    _skip(book, other == null ? VectorSkip.unmatched : VectorSkip.model, other);
   }
 
   Future<void> _transfer(
@@ -196,22 +300,37 @@ class VectorJobs extends ChangeNotifier {
     final listed = hint != null &&
         hint.length == 32 &&
         cloud.files.containsKey('${hint}_${model.key}');
-    if ((!knownComplete && !receive) ||
-        (knownComplete && !restore && (!send || listed)) ||
-        (!knownComplete && hint != null && hint.length == 32 && !listed)) {
+    if (!knownComplete && !receive) {
+      _skip(book, VectorSkip.incomplete);
+      return;
+    }
+    if (knownComplete && !restore && (!send || listed)) {
       stats.skipped++;
+      return;
+    }
+    if (!knownComplete && hint != null && hint.length == 32 && !listed) {
+      if (cloud.deleted.contains('${hint}_${model.key}')) {
+        _skip(book, VectorSkip.cleared);
+      } else {
+        _unmatched(book, cloud, hint);
+      }
       return;
     }
     final key = await _index.fileKey(book);
     final digest = key.split(':').last;
     final id = '${digest}_${model.key}';
     final remote = cloud.files[id];
+    if ((hint != null && hint.length == 32 && hint != digest) ||
+        (book.md5?.length == 32 && book.md5!.toLowerCase() != digest)) {
+      _skip(book, VectorSkip.edition);
+      return;
+    }
     final complete = info != null &&
         info.fingerprint == digest &&
         info.total > 0 &&
         info.models[model.key] == info.total;
     if (cloud.deleted.contains(id) && !restore) {
-      stats.skipped++;
+      _skip(book, VectorSkip.cleared);
       return;
     }
     if (complete && send && (remote == null || restore)) {
@@ -243,22 +362,32 @@ class VectorJobs extends ChangeNotifier {
         }
       }
     }
-    stats.skipped++;
+    if (!complete && receive && remote == null) {
+      _unmatched(book, cloud, digest);
+    } else {
+      stats.skipped++;
+    }
   }
 
   /// Triggered only after a requested batch completes and only for the
   /// selected device's explicit upload preference.
   Future<void> build(List<Book> books, LocalModel? model) async {
+    VectorCloud? destination;
+    if (model != null && VectorSettings.enabled && VectorSettings.upload) {
+      try {
+        destination = VectorCloud(VectorSettings.client());
+      } on StateError {
+        // A missing session must not block local indexing.
+      }
+    }
     await run(VectorAction.build, model: model, books: books);
-    if (model != null &&
+    if (destination != null &&
+        destination.currentSession &&
         !canRetry &&
         VectorSettings.enabled &&
         VectorSettings.upload) {
       await run(VectorAction.sync,
-          model: model,
-          books: books,
-          upload: true,
-          cloud: VectorCloud(VectorSettings.client()));
+          model: model, books: books, upload: true, cloud: destination);
     }
   }
 
@@ -271,6 +400,7 @@ class VectorJobs extends ChangeNotifier {
 
   Future<VectorSummary?> sync(VectorCloud cloud, LocalModel? model) async {
     if (model == null ||
+        !VectorSettings.enabled ||
         _inUse ||
         (!VectorSettings.upload && !VectorSettings.download)) return null;
     final books = (await bookDao.selectNotDeleteBooks())

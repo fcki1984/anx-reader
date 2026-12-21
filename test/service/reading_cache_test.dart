@@ -176,7 +176,7 @@ void main() {
   });
 
   test(
-      'speech key respects model, voice, pitch, speed and instructions without storing keys or source',
+      'speech key respects audible options and ignores unsupported pitch without storing keys or source',
       () async {
     final provider = OpenAiTtsProvider();
     final config = {
@@ -191,7 +191,7 @@ void main() {
     String key() => provider.voiceDigest(text, 1, 1);
     final first = key();
     expect(first, isNot(provider.voiceDigest(text, 0.8, 1)));
-    expect(first, isNot(provider.voiceDigest(text, 1, 0.9)));
+    expect(first, provider.voiceDigest(text, 1, 0.9));
     expect(first, isNot(provider.voiceDigest('other', 1, 1)));
     for (final field in ['url', 'model', 'voice', 'instructions', 'key']) {
       await Prefs()

@@ -64,6 +64,7 @@ class _StatisticPageState extends State<StatisticPage> {
                         children: [
                           Expanded(
                             child: SingleChildScrollView(
+                              key: const PageStorageKey('statistics-summary'),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
@@ -76,6 +77,7 @@ class _StatisticPageState extends State<StatisticPage> {
                           const SizedBox(width: 20),
                           Expanded(
                             child: ListView(
+                              key: const PageStorageKey('statistics-books'),
                               controller: _scrollController,
                               children: const [
                                 DateBooks(),
@@ -90,6 +92,7 @@ class _StatisticPageState extends State<StatisticPage> {
                         children: [
                           Expanded(
                             child: ListView(
+                                key: const PageStorageKey('home-statistics'),
                                 padding: const EdgeInsets.only(bottom: 80),
                                 controller: _scrollController,
                                 children: const [

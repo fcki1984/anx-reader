@@ -40,18 +40,6 @@ class AiChatPage extends ConsumerWidget {
       body: ConversationDrawer(
         onNewTopic: () => open(),
         onOpen: open,
-        onDelete: (entry) async {
-          final chat = ref.read(aiChatProvider.notifier);
-          chat.markSessionDeleted(entry.id);
-          if (chat.currentSessionId == entry.id) chat.clear();
-          await ref.read(aiHistoryProvider.notifier).remove(entry.id);
-        },
-        onClear: () async {
-          ref.read(aiChatProvider.notifier)
-            ..markAllSessionsDeleted()
-            ..clear();
-          await ref.read(aiHistoryProvider.notifier).clear();
-        },
       ),
     );
   }

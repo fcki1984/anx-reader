@@ -18,7 +18,7 @@ void main() {
     const text = 'Q&A <book> says "read" and it\'s fine';
 
     final audio = await http.runWithClient(
-      () => provider.speak(text, 'en-US-Test', 1, 1),
+      () => provider.speak(text, "en-US-Test'&", 0.8, 1.3),
       () => MockClient((request) async {
         expect(request.url.host, 'westus.tts.speech.microsoft.com');
         expect(request.headers['Content-Type'],
@@ -29,6 +29,8 @@ void main() {
             contains(
                 'Q&amp;A &lt;book&gt; says &quot;read&quot; and it&apos;s fine'));
         expect(ssml, isNot(contains('Q&A <book>')));
+        expect(ssml, contains("name='en-US-Test&apos;&amp;'"));
+        expect(ssml, contains("rate='-20%' pitch='+30%'"));
         return http.Response.bytes([1, 2, 3], 200);
       }),
     );

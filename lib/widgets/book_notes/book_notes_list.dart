@@ -53,11 +53,12 @@ class BookNotesList extends ConsumerWidget {
 
   Widget _buildContent(
       BuildContext context, WidgetRef ref, BookNotesState state) {
-    final counts = <String, int>{};
+    final notifier = ref.read(bookNotesControllerProvider(book).notifier);
+    final discussions = <String, List<BookNote>>{};
     final latest = <String, DateTime>{};
     final previews = <String, BookNote>{};
     for (final n in state.allNotes) {
-      if (!n.isThought) continue;
+      if (!n.isThought || n.cfi.isEmpty) continue;
       final prev = previews[n.cfi];
       if (prev == null ||
           (prev.replyTo == null && n.replyTo != null) ||
@@ -67,27 +68,28 @@ class BookNotesList extends ConsumerWidget {
                       (n.id ?? 0) > (prev.id ?? 0))))) {
         previews[n.cfi] = n;
       }
-      counts.update(n.cfi, (v) => v + 1, ifAbsent: () => 1);
-      if (latest[n.cfi]?.isAfter(n.updateTime) != true)
+      (discussions[n.cfi] ??= []).add(n);
+      if (latest[n.cfi]?.isAfter(n.updateTime) != true) {
         latest[n.cfi] = n.updateTime;
+      }
     }
     return Column(children: [
       _header(context, ref, state),
+      if (notifier.hasActiveFilters &&
+          notifier.contentFilter != NotesContentFilter.comments)
+        _activeFilters(context, ref, state),
       Expanded(
           child: ListView.builder(
-        key: PageStorageKey((
-          book.id,
-          layout,
-          state.viewSortMode,
-          ref.read(bookNotesControllerProvider(book).notifier).contentFilter
-        )),
+        key: PageStorageKey(
+            (book.id, layout, state.viewSortMode, notifier.contentFilter)),
         padding: const EdgeInsets.only(bottom: 100),
         itemCount: state.visibleNotes.length + 1,
         itemBuilder: (context, index) {
           if (index == 0) {
             if (state.allNotes.isEmpty) return const NotesTips();
-            if (state.visibleNotes.isEmpty)
+            if (state.visibleNotes.isEmpty) {
               return Center(child: Text(L10n.of(context).notesNoMatch));
+            }
             return HintBanner(
               icon: const Icon(Icons.info_outline),
               hintKey: HintKey.bookNotesOperations,
@@ -101,7 +103,7 @@ class BookNotesList extends ConsumerWidget {
               ref,
               state,
               note,
-              counts[note.cfi],
+              note.isThought ? discussions[note.cfi] : null,
               latest[note.cfi],
               note.isThought && note.cfi.isNotEmpty
                   ? previews[note.cfi]
@@ -150,8 +152,11 @@ class BookNotesList extends ConsumerWidget {
                   context: context,
                   builder: (c) => AlertDialog(
                           title: Text(t.commonDelete),
-                          content:
-                              Text(t.notesThreadDelete(notesToDelete.length)),
+                          content: Text(t.notesDeleteSelection(
+                              notesToDelete.length,
+                              notesToDelete
+                                  .where((n) => n.replyTo != null)
+                                  .length)),
                           actions: [
                             TextButton(
                                 onPressed: () => Navigator.pop(c, false),
@@ -219,6 +224,61 @@ class BookNotesList extends ConsumerWidget {
                       ? l.notesLatest
                       : l.notesPageSortTime),
             )));
+  }
+
+  Widget _activeFilters(
+      BuildContext context, WidgetRef ref, BookNotesState state) {
+    final t = L10n.of(context);
+    final notifier = ref.read(bookNotesControllerProvider(book).notifier);
+    Widget swatch(String type, String color) {
+      final enabled = state.enabledTypeColors.contains('$type#$color');
+      final ink = Color(int.parse('0xFF$color'));
+      return Semantics(
+        label: '#$color',
+        checked: enabled,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+                color: enabled
+                    ? Theme.of(context).colorScheme.outlineVariant
+                    : ink,
+                width: enabled ? 1 : 2),
+            color: enabled ? ink : null,
+          ),
+          child: const SizedBox.square(dimension: 13),
+        ),
+      );
+    }
+
+    return Row(children: [
+      Expanded(
+        child: InkWell(
+          onTap:
+              state.isSelecting ? null : () => _showFilterSheet(context, ref),
+          child: Wrap(spacing: 10, runSpacing: 4, children: [
+            for (final type in notesType)
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(type.icon,
+                    size: 18,
+                    semanticLabel: type.type == 'highlight'
+                        ? t.contextMenuHighlight
+                        : t.contextMenuUnderline),
+                const SizedBox(width: 3),
+                for (final color in notesColors) swatch(type.type, color),
+              ]),
+            if (!state.showBookmarks)
+              Tooltip(
+                  message: t.notesBookmarksHidden,
+                  child: const Icon(Icons.bookmark_remove_outlined, size: 18)),
+          ]),
+        ),
+      ),
+      if (!state.isSelecting)
+        TextButton(
+            onPressed: notifier.resetFilters,
+            child: Text(t.notesPageFilterReset)),
+    ]);
   }
 
   void _showFilterSheet(BuildContext context, WidgetRef ref) {
@@ -409,7 +469,7 @@ class BookNotesList extends ConsumerWidget {
     WidgetRef ref,
     BookNotesState state,
     BookNote bookNote,
-    int? count,
+    List<BookNote>? discussion,
     DateTime? latest,
     BookNote? previewPost,
   ) {
@@ -431,10 +491,17 @@ class BookNotesList extends ConsumerWidget {
       }
     }
 
+    Future<void> openPost(BookNote post) async {
+      await openNoteDiscussion(context, book, post, reveal: true);
+      if (context.mounted) await notifier.refresh();
+    }
+
     return BookNoteTile(
       note: previewPost ?? bookNote,
       layout: layout,
-      posts: bookNote.isThought ? count : null,
+      posts: discussion?.length,
+      journalPosts: layout == NoteLayout.journal ? discussion : null,
+      onPostTap: state.isSelecting ? null : openPost,
       activity: bookNote.isThought ? latest : bookNote.updateTime,
       onSource: bookNote.isThought && !state.isSelecting ? openSource : null,
       preview: regionAnchor != null
@@ -448,9 +515,7 @@ class BookNotesList extends ConsumerWidget {
         if (state.isSelecting) {
           notifier.toggleSelection(bookNote);
         } else if (bookNote.isThought) {
-          await openNoteDiscussion(context, book, previewPost ?? bookNote,
-              reveal: true);
-          if (context.mounted) await notifier.refresh();
+          await openPost(previewPost ?? bookNote);
         } else {
           openSource();
         }

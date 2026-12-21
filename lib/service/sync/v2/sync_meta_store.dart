@@ -467,8 +467,8 @@ class SyncMetaStore {
     final snapshot =
         await openDatabase(path, readOnly: true, singleInstance: false);
     try {
-      final rows = await snapshot
-          .query('tb_books', columns: ['file_path', 'file_md5']);
+      final rows =
+          await snapshot.query('tb_books', columns: ['file_path', 'file_md5']);
       await rememberSharedBooks(rows.map((row) => SyncKeyBuilder.bookKey(
           filePath: row['file_path'] as String? ?? '',
           fileMd5: row['file_md5'] as String?)));
@@ -486,7 +486,8 @@ class SyncMetaStore {
     final db = await _open();
     Future<bool> known(DatabaseExecutor executor) async =>
         (await executor.query('shared_books',
-            where: 'book_key IN (?, ?)', whereArgs: keys, limit: 1)).isNotEmpty;
+                where: 'book_key IN (?, ?)', whereArgs: keys, limit: 1))
+            .isNotEmpty;
     if (!discardUnpublished) return known(db);
     return db.transaction((txn) async {
       if (await known(txn)) return true;
@@ -805,6 +806,8 @@ class SyncMetaStore {
       final placeholders = List.filled(caches.length, '?').join(',');
       await txn.delete('kv',
           where: 'k IN ($placeholders)', whereArgs: caches.map(_key).toList());
+      await txn.delete('kv',
+          where: 'k GLOB ?', whereArgs: [_key('preference.sent.*')]);
       await txn.delete('remote_devices',
           where: _filter('device_id'), whereArgs: [_pattern]);
     });

@@ -1,5 +1,6 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/config/config_item.dart';
+import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -9,12 +10,24 @@ class ServiceConfigForm extends StatefulWidget {
   final List<ConfigItem> configItems;
   final Map<String, dynamic> initialConfig;
   final Function(Map<String, dynamic>) onConfigChanged;
+  final String? addressField;
+
+  static bool validAddress(ConfigItem item, Map<String, dynamic> config) {
+    final address = (config[item.key] ?? item.defaultValue ?? '').toString();
+    if (item.type == ConfigItemType.select) {
+      return item.options!.any((option) => option['value'] == address);
+    }
+    return item.key == 'region'
+        ? validAzureRegion(address)
+        : validServiceAddress(address);
+  }
 
   const ServiceConfigForm({
     super.key,
     required this.configItems,
     required this.initialConfig,
     required this.onConfigChanged,
+    this.addressField,
   });
 
   @override
@@ -35,12 +48,25 @@ class _ServiceConfigFormState extends State<ServiceConfigForm> {
   @override
   void didUpdateWidget(ServiceConfigForm oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Replace a destination and its credentials together, even when one
+    // value is unchanged in storage but different in an unsaved draft.
+    bool bound(ConfigItem item) =>
+        widget.addressField != null &&
+        (item.key == widget.addressField ||
+            item.type == ConfigItemType.password);
+    final replaced = widget.configItems.any((item) =>
+        bound(item) &&
+        widget.initialConfig[item.key] != oldWidget.initialConfig[item.key] &&
+        widget.initialConfig[item.key] != _currentConfig[item.key]);
+    if (replaced) _passwordVisibility.clear();
     for (final item in widget.configItems) {
       final key = item.key;
       final value = widget.initialConfig[key];
       // Ignore a parent echo (including an empty number mapped to zero).
       // A genuine external replacement should still reach the field.
-      if (value == oldWidget.initialConfig[key] || value == _currentConfig[key]) {
+      if (value == _currentConfig[key] ||
+          (value == oldWidget.initialConfig[key] &&
+              !(replaced && bound(item)))) {
         continue;
       }
       _currentConfig[key] = value;
@@ -68,6 +94,18 @@ class _ServiceConfigFormState extends State<ServiceConfigForm> {
 
   void _updateConfig(String key, dynamic value) {
     setState(() {
+      if (key == widget.addressField) {
+        final field = widget.configItems.firstWhere((item) => item.key == key);
+        final old = _currentConfig[key] ?? field.defaultValue;
+        if (old.toString().trim() != value.toString().trim()) {
+          for (final item in widget.configItems) {
+            if (item.type != ConfigItemType.password) continue;
+            _currentConfig[item.key] = '';
+            _controllers[item.key]?.clear();
+            _passwordVisibility.remove(item.key);
+          }
+        }
+      }
       _currentConfig[key] = value;
     });
     widget.onConfigChanged(Map.of(_currentConfig));
@@ -87,7 +125,14 @@ class _ServiceConfigFormState extends State<ServiceConfigForm> {
         return Padding(
           key: ValueKey(item.key),
           padding: const EdgeInsets.only(bottom: 12.0),
-          child: _buildConfigItem(item),
+          child: item.key != widget.addressField
+              ? _buildConfigItem(item)
+              : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  _buildConfigItem(item),
+                  const SizedBox(height: 4),
+                  Text(L10n.of(context).serviceAddressKeyWarning,
+                      style: Theme.of(context).textTheme.bodySmall),
+                ]),
         );
       }).toList(),
     );
@@ -96,10 +141,20 @@ class _ServiceConfigFormState extends State<ServiceConfigForm> {
   Widget _buildConfigItem(ConfigItem item) {
     switch (item.type) {
       case ConfigItemType.text:
+        final address = item.key == widget.addressField;
         return TextField(
+          autocorrect: !address,
+          enableSuggestions: !address,
           decoration: InputDecoration(
             labelText: item.label,
             helperText: item.description,
+            errorMaxLines: 4,
+            errorText:
+                !address || ServiceConfigForm.validAddress(item, _currentConfig)
+                    ? null
+                    : item.key == 'region'
+                        ? L10n.of(context).serviceRegionInvalid
+                        : L10n.of(context).serviceEndpointInvalid,
             border: const OutlineInputBorder(),
           ),
           controller: _controller(item),
@@ -110,6 +165,8 @@ class _ServiceConfigFormState extends State<ServiceConfigForm> {
         final isVisible = _passwordVisibility[item.key] ?? false;
         return TextField(
           obscureText: !isVisible,
+          enableSuggestions: false,
+          autocorrect: false,
           decoration: InputDecoration(
             labelText: item.label,
             helperText: item.description,
@@ -212,12 +269,16 @@ class _ServiceConfigFormState extends State<ServiceConfigForm> {
             '';
 
         return DropdownButtonFormField<String>(
+          key: ValueKey(currentValue),
           decoration: InputDecoration(
             labelText: item.label,
             helperText: item.description,
             border: const OutlineInputBorder(),
           ),
-          value: currentValue,
+          initialValue:
+              item.options!.any((option) => option['value'] == currentValue)
+                  ? currentValue
+                  : null,
           items: item.options!.map((option) {
             return DropdownMenuItem<String>(
               value: option['value'].toString(),

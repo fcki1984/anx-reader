@@ -59,11 +59,13 @@ class _TtsWidgetState extends State<TtsWidget> {
               Expanded(
                 child: Slider(
                   value: TtsHandler().pitch,
-                  onChanged: (newPitch) {
-                    setState(() {
-                      TtsHandler().pitch = newPitch;
-                    });
-                  },
+                  onChanged: !TtsHandler().supportsPitch
+                      ? null
+                      : (newPitch) {
+                          setState(() {
+                            TtsHandler().pitch = newPitch;
+                          });
+                        },
                   min: 0.5,
                   max: 2.0,
                   divisions: 15,
@@ -81,15 +83,19 @@ class _TtsWidgetState extends State<TtsWidget> {
               Expanded(
                 child: Slider(
                   value: TtsHandler().rate,
-                  onChanged: (newRate) {
-                    setState(() {
-                      TtsHandler().rate = newRate;
-                    });
-                  },
-                  min: 0.0,
+                  onChanged: !TtsHandler().supportsRate
+                      ? null
+                      : (newRate) {
+                          setState(() {
+                            TtsHandler().rate = newRate;
+                          });
+                        },
+                  min: TtsHandler().minimumRate,
                   max: 2.0,
-                  divisions: 10,
-                  label: TtsHandler().rate.toStringAsFixed(1),
+                  divisions: TtsHandler().minimumRate == 0.25
+                      ? 35
+                      : ((2 - TtsHandler().minimumRate) * 10).round(),
+                  label: TtsHandler().rate.toStringAsFixed(2),
                 ),
               ),
             ],

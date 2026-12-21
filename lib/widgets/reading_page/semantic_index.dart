@@ -1,6 +1,7 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
+import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/book_index/local_index.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
@@ -143,6 +144,31 @@ class _ReaderIndexState extends State<ReaderIndex> {
             if (!complete && VectorSettings.enabled && VectorSettings.upload)
               Text(l.vectorSendHint),
           ],
+          if (vectorAccount case final account?) Text(account),
+          Wrap(children: [
+            TextButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        await Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                                builder: (_) => const CloudIndexesPage()));
+                        if (mounted) await _load();
+                      },
+                child: Text(l.vectorCloud)),
+            if (!loading && model != null && VectorSettings.enabled)
+              TextButton(
+                  onPressed: busy
+                      ? null
+                      : () => transferBookIndex(context, widget.book, model!,
+                          upload: complete),
+                  child: Text(complete ? l.vectorUpload : l.vectorDownload)),
+          ]),
+          if (batch.singleBook == widget.book.id &&
+              batch.currentModel == model &&
+              batch.action != VectorAction.build)
+            const IndexTaskCard(),
         ],
       ),
       actions: [

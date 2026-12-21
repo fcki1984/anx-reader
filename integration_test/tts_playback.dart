@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/active_reader_bridge.dart';
+import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
 import 'package:anx_reader/service/tts/narration.dart';
 import 'package:anx_reader/service/tts/openai_tts_backend.dart';
@@ -366,7 +368,107 @@ void registerTtsPlaybackTest() {
     expect(handler.ttsStateNotifier.value, TtsStateEnum.stopped);
     await checkReleased('synthesis failure');
     await handler.close(active);
+    // Real Foliate rendition and real Android media controls. Only the voice
+    // is simulated, so we can record exactly what was handed to the engine.
+    const fixture = String.fromEnvironment('EPUB_NARRATION_TEST');
+    final html = utf8
+        .decode(gzip.decode(base64Decode(fixture)))
+        .replaceAll('../assets/foliate-js/', './');
+    final server = Server();
+    await server.start(portOverride: 0);
+    addTearDown(server.stop);
+    Future<void> render() async {
+      final loaded = Completer<void>();
+      await tester.pumpWidget(MaterialApp(
+        home: InAppWebView(
+          key: UniqueKey(),
+          initialData: InAppWebViewInitialData(
+              data: html,
+              baseUrl: WebUri(
+                  'http://127.0.0.1:${server.port}/foliate-js/?style=%7B%7D&long&bundle')),
+          onWebViewCreated: (controller) {
+            reader.webViewController = InAppEpubWebViewController(controller);
+            loaded.complete();
+          },
+        ),
+      ));
+      for (var i = 0; i < 160; i++) {
+        await tester.pump(const Duration(milliseconds: 125));
+        if (loaded.isCompleted &&
+            await reader.webViewController
+                    .evaluate('window.narrationReady === true') ==
+                true) {
+          return;
+        }
+      }
+      fail('Long EPUB did not open');
+    }
+
+    await render();
+    await handler.switchTtsType('system');
+    final boundary = Completer<void>();
+    final resumed = Completer<void>();
+    final sentences = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'speak') return 1;
+      final text = call.arguments['text'] as String;
+      sentences.add(text);
+      if (text == '“第144句。”') {
+        if (!boundary.isCompleted) {
+          boundary.complete();
+          await resumed.future;
+        } else {
+          await Future<void>.delayed(const Duration(seconds: 5));
+        }
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 65));
+      }
+      return 1;
+    });
+    unawaited(handler.open(book(reader.ttsNext)));
+    await waitFor(() => sentences.isNotEmpty, 'long EPUB did not start');
+    debugPrint('ANX_TTS_LONG_LOCK');
+    await waitFor(
+        () => tester.binding.lifecycleState == AppLifecycleState.paused,
+        'screen did not turn off');
+    final lockedAt = sentences.length;
+    expect(lockedAt, lessThan(128));
+    await waitFor(
+        () => boundary.isCompleted, 'locked refill or chapter stalled');
+    expect(tester.binding.lifecycleState, AppLifecycleState.paused);
+    expect(sentences, List.generate(145, (i) => '“第$i句。”'));
+    expect(await AndroidMediaSession.isPlaying(), isTrue);
+    debugPrint('ANX_TTS_LONG_PAUSE');
+    await waitFor(() => handler.ttsStateNotifier.value == TtsStateEnum.paused,
+        'lock screen pause failed');
+    resumed.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(sentences.length, 145);
+    debugPrint('ANX_TTS_LONG_PLAY');
+    await waitFor(() => sentences.length > 145, 'lock screen play failed');
+    expect(sentences.last, '“第144句。”');
+    expect(tester.binding.lifecycleState, AppLifecycleState.paused);
+    await handler.pause();
+    debugPrint('ANX_TTS_LONG_WAKE');
+    await waitFor(
+        () => tester.binding.lifecycleState == AppLifecycleState.resumed,
+        'long EPUB did not resume');
+    await tester.pump(const Duration(milliseconds: 500));
+    final detail = await reader.ttsCurrentDetail();
+    expect(detail?.text, sentences.last);
+    final location = detail!.cfi!;
+    expect(await reader.webViewController.evaluate('reader.view.oldValue'),
+        location);
+    await handler.close(active);
+    await render();
+    await reader.webViewController.callAsyncJavaScript(
+        functionBody: 'await reader.view.goTo(${jsonEncode(location)})');
+    expect(await reader.initTts(fromCfi: location), sentences.last);
+    expect((await reader.ttsCurrentDetail())?.cfi, location);
+    reader.ttsStop();
+    debugPrint('Android locked Foliate: PASS (locked after $lockedAt, '
+        '128 boundary, next chapter, pause/play, highlight and CFI reopen)');
     ActiveReaderRegistry.detach(active);
     await tester.pumpWidget(const SizedBox.shrink());
-  }, timeout: const Timeout(Duration(minutes: 5)));
+  }, timeout: const Timeout(Duration(minutes: 7)));
 }

@@ -46,12 +46,15 @@ class AnxLog {
 
   static final _url = RegExp(r'https?://[^\s]+', caseSensitive: false);
   static final _credential = RegExp(
-      r'''(?:authorization|proxy-authorization|x-api-key|api[_-]?key|password|access_token|cookie)["']?\s*[:=]\s*[^\r\n]+''',
+      r'''(?:authorization|proxy-authorization|x-api-key|api[_-]?key|password|access[_-]?key(?:id|secret)?|app[_-]?key|(?:access[_-]?)?token|secret|subscription[_-]?key|signature|cookie|httpProxyHost|\bkey)["']?\s*[:=]\s*[^\r\n]+''',
       caseSensitive: false);
   static final _bearer =
       RegExp(r'\b(?:Bearer|Basic)\s+\S+', caseSensitive: false);
 
+  static final _proxy = RegExp(r'\bPROXY\s+\S+@', caseSensitive: false);
+
   static String redact(String line) => line
+      .replaceAll(_proxy, 'PROXY [credential]@')
       .replaceAll(_credential, '[credential]')
       .replaceAll(_bearer, '[credential]')
       .replaceAll(_url, '[url]');

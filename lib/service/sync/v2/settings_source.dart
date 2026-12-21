@@ -2,14 +2,19 @@ import 'dart:convert';
 import 'package:uuid/uuid.dart';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import 'book_settings_codec.dart';
+import 'preference_groups.dart';
 import 'provider_settings_sync.dart';
 import 'settings_source_view.dart';
 import 'sync_meta_store.dart';
 import 'sync_optional_modules.dart';
+import 'thought_versions.dart';
+import 'work_preferences_codec.dart';
 
 SourceGroup sourceGroup(String key) {
   if (SyncOptionalModules.appearanceSettingKeys.contains(key)) {
@@ -62,6 +67,9 @@ class SettingsSource {
 
   SettingsSource._(this.device, this.name, this.generation, this.values,
       this.uploadedAt, this.revision, this.paused);
+
+  static Future<String> cachedGeneration(SyncMetaStore store) async =>
+      await store.getKv(_lastSource) ?? '';
 
   static Future<String?> cachedName(SyncMetaStore store) => store.getKv(_name);
 
@@ -174,8 +182,9 @@ class SettingsSource {
   /// Applied only after an explicit selection or an edit on the source.
   Future<SettingsSource> _put(SyncClientBase client, SyncMetaStore store,
       String? id, String label, Map<String, dynamic> settings,
-      {required bool newGeneration}) async {
+      {required bool newGeneration, void Function()? checkPermissions}) async {
     if (newGeneration || _capable[client] != true) await _probe(client);
+    checkPermissions?.call();
     final gen = newGeneration ? const Uuid().v4() : generation;
     final doc = <String, dynamic>{
       'schema': 1,
@@ -210,14 +219,19 @@ class SettingsSource {
       a.length == b.length &&
       a.entries.every((e) => jsonEncode(e.value) == jsonEncode(b[e.key]));
 
-  static Map<String, dynamic> filter(Map raw, Set<SourceGroup> groups) => {
-        for (final e in raw.entries)
-          if (e.key is String &&
-              managedPreference(e.key) &&
-              groups.contains(sourceGroup(e.key)) &&
-              SyncOptionalModules.validSetting(e.key, e.value))
-            e.key as String: e.value,
-      };
+  static Map<String, dynamic> filter(Map raw, Set<SourceGroup> groups) {
+    if (groups.isEmpty || raw.isEmpty) return {};
+    final access = PreferenceAccess.current();
+    return {
+      for (final e in raw.entries)
+        if (e.key is String &&
+            managedPreference(e.key) &&
+            access.legacyAllows(e.key) &&
+            groups.contains(sourceGroup(e.key)) &&
+            SyncOptionalModules.validSetting(e.key, e.value))
+          e.key as String: e.value,
+    };
+  }
 
   Future<SettingsSource> publish(
       SyncClientBase client,
@@ -227,10 +241,21 @@ class SettingsSource {
       String localName) async {
     // When the source stops sharing a group, followers keep the last local
     // value. No empty/default value is manufactured for a missing preference.
+    final access = PreferenceAccess.current();
+    final allowed = _legacyGroups(access);
+    void check() =>
+        _checkPermissions(store, allowed, _authorized(access), access.grants);
+    check();
+    if (device == null ||
+        device != await store.getOrCreateDeviceId() ||
+        !sourceGroups(access.general, access.appearance).containsAll(groups)) {
+      throw StateError('Settings source changed');
+    }
+    check();
     final selected = filter(local, groups);
     if (mapEqualsByValue(values, selected) && name == localName) return this;
     return _put(client, store, device, localName, selected,
-        newGeneration: false);
+        newGeneration: false, checkPermissions: check);
   }
 
   Future<void> checkCurrent(SyncClientBase client) async {
@@ -265,40 +290,243 @@ class SettingsSource {
     }, allowed);
   }
 
-  static void _checkPermissions(SyncMetaStore store, Set<SourceGroup> allowed) {
+  static Set<PreferenceGroup> _authorized(PreferenceAccess access) =>
+      access.active.difference({PreferenceGroup.credentials});
+
+  static Set<SourceGroup> _legacyGroups(PreferenceAccess access) {
+    final prefs = Prefs();
+    final groups =
+        sourceGroups(prefs.syncGeneralSettings, prefs.syncAppearanceSettings);
+    // A migrated translation or model group must not also appear as a second
+    // switch under its former permission.
+    if (!access.legacyAllows('translateService')) {
+      groups.remove(SourceGroup.translation);
+    }
+    if (!access.legacyAllows('selectedAiService')) {
+      groups.remove(SourceGroup.models);
+    }
+    return groups;
+  }
+
+  static void _checkPermissions(SyncMetaStore store, Set<SourceGroup> allowed,
+      Set<PreferenceGroup> active, Set<Enum> grants) {
     final p = Prefs();
-    if (store.accountScope != p.syncAccountScope ||
+    final access = PreferenceAccess.current();
+    if (store.accountScope == null ||
+        store.accountScope != p.syncAccountScope ||
         !p.webdavStatus ||
         !p.syncV2Enabled ||
-        !setEquals(allowed,
-            sourceGroups(p.syncGeneralSettings, p.syncAppearanceSettings))) {
+        (allowed.isEmpty && active.isEmpty) ||
+        !setEquals(allowed, _legacyGroups(access)) ||
+        !setEquals(active, _authorized(access)) ||
+        !setEquals(grants, access.grants)) {
       throw StateError('Settings permissions changed');
     }
   }
 
+  /// Only count conflict-free, recognized records. Never copy a preference
+  /// snapshot into settings_source.json, even when choosing this device.
+  static Future<Map<PreferenceGroup, Map<String, dynamic>>> _published(
+      SyncClientBase client, String id, Set<PreferenceGroup> groups,
+      {required String? generation, required void Function() check}) async {
+    final result = <PreferenceGroup, Map<String, dynamic>>{};
+    for (final group in groups) {
+      check();
+      final name = group.name;
+      final bytes = await client
+          .readBytes('anx/sync_v2/devices/$id/preferences-$name.json');
+      if (bytes == null) {
+        continue;
+      }
+      try {
+        final doc = jsonDecode(utf8.decode(bytes));
+        if (doc is! Map ||
+            doc['version'] != 1 ||
+            doc['device'] != id ||
+            doc['generation'] is! String ||
+            (generation != null && doc['generation'] != generation) ||
+            doc['entries'] is! Map<String, dynamic>) {
+          continue;
+        }
+        final values = <String, dynamic>{};
+        for (final entry in (doc['entries'] as Map<String, dynamic>).entries) {
+          final versions = ThoughtVersions.fromJson(entry.value as Map);
+          if (versions.pending || versions.deleted) {
+            continue;
+          }
+          final value = jsonDecode(versions.visible!);
+          if (value != null) values[entry.key] = value;
+        }
+        final data = group.sanitize(values, includeKeys: false);
+        if (data.isNotEmpty) result[group] = data;
+      } on FormatException {
+        // A bad or unsupported group cannot suppress other usable settings.
+        continue;
+      } on TypeError {
+        continue;
+      }
+    }
+    return result;
+  }
+
+  static Future<Map<PreferenceGroup, Map<String, dynamic>>> _localPreferences(
+      Set<PreferenceGroup> groups) async {
+    if (groups.isEmpty) return {};
+    final p = Prefs();
+    final local = {for (final k in p.prefs.getKeys()) k: p.prefs.get(k)};
+    final books = groups.contains(PreferenceGroup.books) &&
+            local.keys.any(BookSettingsCodec.matchesKey)
+        ? await BookSettingsCodec.verifiedBooks(await DBHelper().database,
+            local: local, remoteBookKeys: const {})
+        : const <int, String>{};
+    final result = <PreferenceGroup, Map<String, dynamic>>{};
+    for (final group in groups) {
+      try {
+        final data = group.encode(local,
+            books: books,
+            includeKeys: false,
+            removedProviders: p.removedAiProviders,
+            removedTranslations: p.removedTranslationServices);
+        data.removeWhere((_, value) => value == null);
+        if (data.isNotEmpty) result[group] = data;
+      } on FormatException {
+        // A corrupt local group is unavailable for preview. Other groups
+        // remain selectable and this preview never repairs personal data.
+        continue;
+      }
+    }
+    return result;
+  }
+
+  // The chooser must not retain raw preference maps. Even a non-secret group
+  // may include prompts, device paths, identifiers, private text or a URL path.
+  static Object? _previewValue(String key, dynamic value) {
+    if (value is bool || value is num) return value;
+    if (value is Map) {
+      if (key == 'onlineTtsConfig_azure') return value['region'];
+      if (key == 'localTavily' ||
+          key == 'onlineTtsConfig_openai' ||
+          key == 'onlineTtsConfig_aliyun') {
+        return Uri.parse(value['url'] as String).origin;
+      }
+    }
+    if (value is! String) return null;
+    switch (key) {
+      case 'font':
+      case 'readStyle':
+      case 'readTheme':
+      case 'bgimg':
+        final data = jsonDecode(value) as Map;
+        if (key == 'bgimg') return data['type'] != 'none';
+        final fields = switch (key) {
+          'font' => ['label'],
+          'readTheme' => ['paper', 'backgroundColor', 'textColor'],
+          _ => ['fontSize', 'lineHeight', 'sideMargin']
+        };
+        return jsonEncode({
+          for (final field in fields)
+            if (data.containsKey(field)) field: data[field]
+        });
+      case 'ttsService':
+      case 'pageTurnStyle':
+      case 'translateService':
+      case 'fullTextTranslateService':
+      case 'translateFrom':
+      case 'translateTo':
+      case 'fullTextTranslateFrom':
+      case 'fullTextTranslateTo':
+      case 'pageTurnMode':
+      case 'comicDefaultMode':
+      case 'comicDefaultLayout':
+      case 'sortField':
+      case 'sortOrder':
+      case 'notesLayout':
+        return value;
+      default:
+        return key.startsWith('aiEffort_') ? value : null;
+    }
+  }
+
+  static SourceDevice _device({
+    required String id,
+    required String name,
+    required DateTime? uploadedAt,
+    required Map<String, dynamic> values,
+    required Map<PreferenceGroup, Map<String, dynamic>> preferences,
+  }) {
+    final comparison = <PreferenceGroup, Map<String, dynamic>>{};
+    final unavailable = <PreferenceGroup, Set<String>>{};
+    final p = Prefs();
+    final local = {for (final k in p.prefs.getKeys()) k: p.prefs.get(k)};
+    for (final entry in preferences.entries) {
+      final group = entry.key;
+      if (group == PreferenceGroup.books ||
+          group == PreferenceGroup.credentials) {
+        continue;
+      }
+      final missing = <String>{};
+      final values = group.service
+          ? entry.value
+          : WorkPreferencesCodec.decode(group.name, entry.value, local,
+              unavailable: missing,
+              removedTranslations: p.removedTranslationServices);
+      if (missing.isNotEmpty) {
+        unavailable[group] = Set.unmodifiable(missing.map((key) =>
+            key.startsWith(aiDefaultModelPrefix) ? 'selectedAiService' : key));
+      }
+      final safe = <String, dynamic>{};
+      for (final item in values.entries) {
+        final preview = _previewValue(item.key, item.value);
+        if (preview != null) safe[item.key] = {'value': preview};
+      }
+      if (safe.isNotEmpty) comparison[group] = Map.unmodifiable(safe);
+    }
+    return SourceDevice(
+      comparison: Map.unmodifiable(comparison),
+      unavailable: Map.unmodifiable(unavailable),
+      id: id,
+      name: name,
+      uploadedAt: uploadedAt,
+      values: values,
+      supported: true,
+      preferenceCounts: Map.unmodifiable({
+        for (final entry in preferences.entries) entry.key: entry.value.length,
+      }),
+      preferenceRevision: _digest({
+        for (final entry in preferences.entries) entry.key.name: entry.value,
+      }),
+    );
+  }
+
   static Future<SettingsSourceView> preview(
       SyncClientBase client, SyncMetaStore store) async {
-    final p = Prefs();
-    final groups =
-        sourceGroups(p.syncGeneralSettings, p.syncAppearanceSettings);
-    _checkPermissions(store, groups);
+    final access = PreferenceAccess.current();
+    final groups = _legacyGroups(access);
+    final preferences = _authorized(access);
+    final followed = preferences.where(access.follows).toSet();
+    void check() =>
+        _checkPermissions(store, groups, preferences, access.grants);
+    check();
     final active = await read(client, store);
     final localId = await store.getOrCreateDeviceId();
+    check();
     final devices = <SourceDevice>[
-      SourceDevice(
+      _device(
           id: localId,
           name: await store.getOrCreateDeviceName(),
           uploadedAt: active.device == localId ? active.uploadedAt : null,
-          values: await localValues(groups),
-          supported: true)
+          values: groups.isEmpty ? {} : await localValues(groups),
+          preferences: await _localPreferences(preferences))
     ];
     if (active.device != null && active.device != localId) {
-      devices.add(SourceDevice(
+      check();
+      devices.add(_device(
           id: active.device!,
           name: active.name,
           uploadedAt: active.uploadedAt,
           values: filter(active.values, groups),
-          supported: true));
+          preferences: await _published(client, active.device!, preferences,
+              generation: active.generation, check: check)));
     }
     const root = 'anx/sync_v2/devices';
     // Never initiate a normal sync just to list candidates. That would
@@ -311,13 +539,18 @@ class SettingsSource {
             devices.any((d) => d.id == id)) {
           continue;
         }
+        check();
         final base = '$root/$id';
         final manifest = await client.readBytes('$base/manifest.json');
-        if (manifest == null) continue;
+        if (manifest == null) {
+          continue;
+        }
         var name = id;
         try {
           final meta = jsonDecode(utf8.decode(manifest));
-          if (meta is! Map || meta['deviceId'] != id) continue;
+          if (meta is! Map || meta['deviceId'] != id) {
+            continue;
+          }
           name = meta['deviceName']?.toString() ?? id;
           final snapshot = await client.readBytes('$base/settings.json');
           if (snapshot == null ||
@@ -328,21 +561,30 @@ class SettingsSource {
           if (json is! Map ||
               json['deviceId'] != id ||
               json['sourceCapable'] != true ||
-              json['entries'] is! Map ||
-              (json['sourceGeneration'] ?? '') != active.generation) {
+              json['entries'] is! Map) {
             throw const FormatException('Unsupported settings');
           }
+          final sameGeneration =
+              (json['sourceGeneration'] ?? '') == active.generation;
+          // Prior independent snapshots may identify a candidate, but only
+          // matching-generation legacy entries can be used immediately.
           final entries = <String, dynamic>{
-            for (final e in (json['entries'] as Map).entries)
-              if (e.value is Map) e.key: e.value['entry'],
+            if (sameGeneration)
+              for (final e in (json['entries'] as Map).entries)
+                if (e.value is Map) e.key: e.value['entry'],
           };
-          devices.add(SourceDevice(
+          final published = await _published(client, id, preferences,
+              generation: null, check: check);
+          if (!sameGeneration && published.isEmpty) {
+            throw const FormatException('Previous generation');
+          }
+          devices.add(_device(
               id: id,
               name: name,
               uploadedAt:
                   (await client.readProps('$base/settings.json'))?.mTime,
               values: filter(entries, groups),
-              supported: true));
+              preferences: published));
         } on FormatException {
           devices.add(SourceDevice(
               id: id,
@@ -354,20 +596,32 @@ class SettingsSource {
       }
     }
     await active.checkCurrent(client);
-    _checkPermissions(store, groups);
+    check();
     return SettingsSourceView(
         localId: localId,
         sourceId: active.device,
-        devices: devices,
-        allowed: groups,
+        accountScope: store.accountScope,
+        devices: List.unmodifiable(devices),
+        allowed: Set.unmodifiable(groups),
         paused: active.paused,
+        grants: Set.unmodifiable(access.grants),
+        preferenceGroups: Set.unmodifiable(preferences),
+        followed: Set.unmodifiable(followed),
         revision: active.revision);
   }
 
   static Future<void> choose(
       SyncClientBase client, SyncMetaStore store, SettingsSourceView before,
       {required String? sourceId, required Set<SourceGroup> paused}) async {
-    _checkPermissions(store, before.allowed);
+    void check() => _checkPermissions(
+        store, before.allowed, before.preferenceGroups, before.grants);
+    check();
+    final selected = before.selectedFollowing;
+    if (before.accountScope != store.accountScope ||
+        !before.preferenceGroups.containsAll(selected) ||
+        !before.allowed.containsAll(paused.difference(before.paused))) {
+      throw StateError('Settings permissions changed');
+    }
     final current = await read(client, store);
     if (before.localId != await store.getOrCreateDeviceId() ||
         current.revision != before.revision ||
@@ -375,32 +629,51 @@ class SettingsSource {
         !setEquals(before.paused, current.paused)) {
       throw const SyncPreconditionFailedException(path);
     }
-    if (sourceId != current.device) {
-      final original =
-          before.devices.where((d) => d.id == sourceId).firstOrNull;
-      if (sourceId != null) {
-        final again = await preview(client, store);
-        final candidate =
-            again.devices.where((d) => d.id == sourceId).firstOrNull;
-        if (original == null ||
-            candidate == null ||
-            !candidate.supported ||
-            (candidate.values.isEmpty && candidate.id != before.localId) ||
-            !mapEqualsByValue(original.values, candidate.values) ||
-            again.revision != before.revision) {
-          throw const SyncPreconditionFailedException(path);
-        }
+    final switching = sourceId != current.device;
+    final original = before.devices.where((d) => d.id == sourceId).firstOrNull;
+    if (sourceId != null &&
+        (switching || !setEquals(selected, before.followed))) {
+      final again = await preview(client, store);
+      final local = before.devices.firstWhere((d) => d.id == before.localId);
+      final currentLocal =
+          again.devices.firstWhere((d) => d.id == again.localId);
+      final candidate =
+          again.devices.where((d) => d.id == sourceId).firstOrNull;
+      if (original == null ||
+          candidate == null ||
+          !candidate.supported ||
+          (switching &&
+              candidate.values.isEmpty &&
+              candidate.preferenceCounts.isEmpty &&
+              candidate.id != before.localId) ||
+          !mapEqualsByValue(original.values, candidate.values) ||
+          original.preferenceRevision != candidate.preferenceRevision ||
+          !mapEqualsByValue(local.values, currentLocal.values) ||
+          local.preferenceRevision != currentLocal.preferenceRevision ||
+          again.revision != before.revision) {
+        throw const SyncPreconditionFailedException(path);
       }
+    }
+    if (switching) {
       if (current.revision == null) await client.mkdirAll('anx/sync_v2');
-      _checkPermissions(store, before.allowed);
+      check();
       await current._put(client, store, sourceId, original?.name ?? '',
-          original?.values ?? current.values,
-          newGeneration: true);
+          filter(original?.values ?? current.values, before.allowed),
+          newGeneration: true, checkPermissions: check);
     } else {
       await current.checkCurrent(client);
     }
-    _checkPermissions(store, before.allowed);
+    check();
     await store.setKv(
         _paused, sourceId == null ? null : paused.map((g) => g.name).join(','));
+    if (sourceId == null || sourceId == before.localId) return;
+    check();
+    final access = PreferenceAccess.current();
+    for (final group in before.preferenceGroups) {
+      final follow = selected.contains(group);
+      if (follow != before.followed.contains(group)) {
+        await access.setFollow(group, follow);
+      }
+    }
   }
 }

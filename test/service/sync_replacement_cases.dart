@@ -7,8 +7,15 @@ void _replacementCases(Directory Function() root,
     await Directory(p.join(documentPath, 'databases')).create();
     final db = await DBHelper().initDB();
     await _insertBookRow(db, title: '旧书', filePath: 'file/old.mobi');
+    final bytes = Uint8List(350)
+      ..setAll(60, 'BOOKMOBI'.codeUnits)
+      ..setAll(104, 'MOBI'.codeUnits);
+    ByteData.sublistView(bytes)
+      ..setUint16(76, 1)
+      ..setUint32(78, 88)
+      ..setUint16(88, 2);
     final picked =
-        await File(p.join(root().path, 'picked.mobi')).writeAsString('picked');
+        await File(p.join(root().path, 'picked.mobi')).writeAsBytes(bytes);
     for (final delay in [-1, 0]) {
       late _CoverView view;
       final result = getBookMetadata(picked,
@@ -24,7 +31,7 @@ void _replacementCases(Directory Function() root,
       expect(row['title'], '旧书');
       expect(row['file_path'], 'file/old.mobi');
       expect(row['cover_path'], 'cover/c.png');
-      expect(await picked.readAsString(), 'picked');
+      expect(await picked.readAsBytes(), bytes);
     }
   });
 

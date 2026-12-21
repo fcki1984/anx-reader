@@ -14,6 +14,7 @@ import 'package:anx_reader/page/home_page/settings_page.dart';
 import 'package:anx_reader/page/home_page/statistics_page.dart';
 import 'package:anx_reader/service/receive_file/receive_share.dart';
 import 'package:anx_reader/service/vibration_service.dart';
+import 'package:anx_reader/utils/app_version.dart';
 import 'package:anx_reader/utils/check_update.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
@@ -28,7 +29,8 @@ import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:anx_reader/widgets/settings/about.dart';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter_floating_bottom_bar/flutter_floating_bottom_bar.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:provider/provider.dart' show SelectContext;
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -36,6 +38,7 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 WebViewEnvironment? webViewEnvironment;
+bool webView2Missing = false;
 
 // Neither receiving the launch intent nor checking WebView2 requires WebDAV.
 StreamSubscription<dynamic>? startHomeServices(
@@ -84,24 +87,9 @@ Future<void> _checkWindowsWebview(BuildContext context) async {
   if (!context.mounted) return;
   AnxLog.info('WebView2 version: $availableVersion');
 
-  if (availableVersion == null) {
-    SmartDialog.show(
-      builder: (context) => AlertDialog(
-        title: const Icon(Icons.error),
-        content: Text(L10n.of(context).webview2NotInstalled),
-        actions: [
-          TextButton(
-            onPressed: () => {
-              launchUrl(
-                  Uri.parse(
-                      'https://developer.microsoft.com/en-us/microsoft-edge/webview2'),
-                  mode: LaunchMode.externalApplication)
-            },
-            child: Text(L10n.of(context).webview2Install),
-          ),
-        ],
-      ),
-    );
+  webView2Missing = availableVersion == null || availableVersion.isEmpty;
+  if (webView2Missing) {
+    showWebView2Install();
   } else {
     final environment = await WebViewEnvironment.create(
       settings: WebViewEnvironmentSettings(
@@ -113,6 +101,29 @@ Future<void> _checkWindowsWebview(BuildContext context) async {
       await environment.dispose();
     }
   }
+}
+
+void showWebView2Install() {
+  SmartDialog.show(
+    builder: (context) => AlertDialog(
+      scrollable: true,
+      title: const Icon(Icons.info_outline),
+      content: Text(L10n.of(context).webview2NotInstalled),
+      actions: [
+        TextButton(
+          onPressed: () => SmartDialog.dismiss(),
+          child: Text(L10n.of(context).navBarBookshelf),
+        ),
+        TextButton(
+          onPressed: () => launchUrl(
+              Uri.parse(
+                  'https://developer.microsoft.com/en-us/microsoft-edge/webview2'),
+              mode: LaunchMode.externalApplication),
+          child: Text(L10n.of(context).webview2Install),
+        ),
+      ],
+    ),
+  );
 }
 
 class HomePage extends ConsumerStatefulWidget {
@@ -140,12 +151,17 @@ class _HomePageState extends ConsumerState<HomePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => initAnx());
   }
 
-  void _showDbUpdatedDialog() {
+  Future<void> _showDbUpdatedDialog(int oldVersion) async {
+    final version = (await getAppVersion()).split('+').first;
+    if (!mounted) return;
+    DBHelper.upgradedFrom = null;
     SmartDialog.show(
       clickMaskDismiss: false,
       builder: (context) => AlertDialog(
         title: Text(L10n.of(context).commonAttention),
-        content: Text(L10n.of(context).dbUpdatedTip),
+        scrollable: true,
+        content: Text(L10n.of(context)
+            .libraryUpgradeNotice(currentDbVersion, oldVersion, version)),
         actions: [
           TextButton(
             onPressed: () {
@@ -173,32 +189,37 @@ class _HomePageState extends ConsumerState<HomePage> {
     _shares ??= startHomeServices(ref, platform: AnxPlatform.type);
     loadDefaultFont();
 
-    if (DBHelper.updatedDB) {
-      _showDbUpdatedDialog();
-    }
+    final upgradedFrom = DBHelper.upgradedFrom;
+    if (upgradedFrom != null) unawaited(_showDbUpdatedDialog(upgradedFrom));
   }
 
   @override
   Widget build(BuildContext context) {
+    final navigation = context.select((Prefs p) => (
+          statistics: p.bottomNavigatorShowStatistics,
+          ai: p.bottomNavigatorShowAI && EnvVar.enableAIFeature,
+          notes: p.bottomNavigatorShowNote,
+          autoHide: p.autoHideBottomBar,
+        ));
     List<Map<String, dynamic>> navBarItems = [
       {
         'icon': Icons.auto_stories_outlined,
         'label': L10n.of(context).navBarBookshelf,
         'identifier': 'bookshelf'
       },
-      if (Prefs().bottomNavigatorShowStatistics)
+      if (navigation.statistics)
         {
           'icon': Icons.bar_chart_rounded,
           'label': L10n.of(context).navBarStatistics,
           'identifier': 'statistics'
         },
-      if (Prefs().bottomNavigatorShowAI && EnvVar.enableAIFeature)
+      if (navigation.ai)
         {
           'icon': Icons.auto_awesome_outlined,
           'label': L10n.of(context).navBarAI,
           'identifier': 'ai'
         },
-      if (Prefs().bottomNavigatorShowNote)
+      if (navigation.notes)
         {
           'icon': Icons.sticky_note_2_outlined,
           'label': L10n.of(context).navBarNotes,
@@ -220,16 +241,13 @@ class _HomePageState extends ConsumerState<HomePage> {
 
     Widget pages(
       int index,
-      BoxConstraints constraints,
       ScrollController? controller,
     ) {
       final page = [
         BookshelfPage(controller: controller),
-        if (Prefs().bottomNavigatorShowStatistics)
-          StatisticPage(controller: controller),
-        if (Prefs().bottomNavigatorShowAI && EnvVar.enableAIFeature)
-          const AiChatStream(),
-        if (Prefs().bottomNavigatorShowNote) NotesPage(controller: controller),
+        if (navigation.statistics) StatisticPage(controller: controller),
+        if (navigation.ai) const AiChatStream(),
+        if (navigation.notes) NotesPage(controller: controller),
         SettingsPage(controller: controller),
       ];
       return page[index];
@@ -281,6 +299,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                     radius: 20,
                     child: SafeArea(
                       child: NavigationRail(
+                        scrollable: true,
                         leading: InkWell(
                           onTap: () => openAboutDialog(),
                           child: Padding(
@@ -306,7 +325,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                     ),
                   ),
                 ),
-                Expanded(child: pages(currentIndex, constraints, null)),
+                Expanded(child: pages(currentIndex, null)),
               ],
             ),
           );
@@ -315,11 +334,11 @@ class _HomePageState extends ConsumerState<HomePage> {
             currentIndex = 0;
           }
           return MobileHomeFrame(
-            autoHide: Prefs().autoHideBottomBar,
+            autoHide: navigation.autoHide,
             destinations: destinations,
             selected: currentIndex,
             onSelect: (index) => onBottomTap(index, false),
-            body: (controller) => pages(currentIndex, constraints, controller),
+            body: (controller) => pages(currentIndex, controller),
           );
         }
       },
@@ -328,8 +347,8 @@ class _HomePageState extends ConsumerState<HomePage> {
 }
 
 /// The outer frame owns system insets. Never pass the status bar padding
-/// into NavigationBar's own SafeArea, even when floating over a scroll view.
-class MobileHomeFrame extends StatelessWidget {
+/// into NavigationBar's own SafeArea.
+class MobileHomeFrame extends StatefulWidget {
   const MobileHomeFrame(
       {super.key,
       required this.autoHide,
@@ -342,6 +361,51 @@ class MobileHomeFrame extends StatelessWidget {
   final int selected;
   final ValueChanged<int> onSelect;
   final Widget Function(ScrollController?) body;
+
+  @override
+  State<MobileHomeFrame> createState() => _MobileHomeFrameState();
+}
+
+class _MobileHomeFrameState extends State<MobileHomeFrame> {
+  late final ScrollController _controller = ScrollController(
+    onDetach: (_) => WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_controller.hasClients) _showBar();
+    }),
+  )..addListener(_onScroll);
+  bool _hidden = false;
+
+  void _showBar() {
+    if (_hidden) setState(() => _hidden = false);
+  }
+
+  void _onScroll() {
+    if (!widget.autoHide || _controller.positions.length != 1) return;
+    final position = _controller.position;
+    if (position.extentBefore <= 0 ||
+        position.userScrollDirection == ScrollDirection.forward) {
+      _showBar();
+    } else if (!_hidden &&
+        position.userScrollDirection == ScrollDirection.reverse &&
+        position.extentBefore > 24 &&
+        position.maxScrollExtent >
+            100 + MediaQuery.of(context).padding.bottom) {
+      setState(() => _hidden = true);
+    }
+  }
+
+  @override
+  void didUpdateWidget(MobileHomeFrame oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.autoHide || oldWidget.selected != widget.selected) {
+      _hidden = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -374,42 +438,67 @@ class MobileHomeFrame extends StatelessWidget {
           animationDuration: Prefs().eInkMode
               ? Duration.zero
               : const Duration(milliseconds: 180),
-          selectedIndex: selected,
-          onDestinationSelected: onSelect,
-          destinations: destinations,
+          selectedIndex: widget.selected,
+          onDestinationSelected: widget.onSelect,
+          destinations: widget.destinations,
         ),
       ),
     );
-    if (!autoHide) {
-      return Scaffold(
-        body: body(null),
-        bottomNavigationBar: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-            child: Center(
-                heightFactor: 1,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 420),
-                  child: bar,
-                )),
-          ),
-        ),
-      );
-    }
+    final navigation = _hidden
+        ? const SizedBox.shrink()
+        : SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+              child: Center(
+                  heightFactor: 1,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: bar,
+                  )),
+            ),
+          );
+    // Reserve room when visible, so scrolling back cannot cover the last row.
     return Scaffold(
-      body: BottomBar(
-        width: (MediaQuery.sizeOf(context).width - 24).clamp(0, 420).toDouble(),
-        body: (_, controller) => body(controller),
-        hideOnScroll: true,
-        respectSafeArea: true,
-        scrollOpposite: false,
-        curve: Curves.easeIn,
-        barColor: Colors.transparent,
-        iconDecoration:
-            BoxDecoration(color: colors.primary, shape: BoxShape.circle),
-        child: bar,
+      body: NotificationListener<ScrollMetricsNotification>(
+        onNotification: (event) {
+          if (event.depth == 0 &&
+              event.metrics.axis == Axis.vertical &&
+              event.metrics.extentBefore == 0) {
+            _showBar();
+          }
+          return false;
+        },
+        child: widget.body(_controller),
       ),
+      floatingActionButtonAnimator:
+          Prefs().eInkMode ? FloatingActionButtonAnimator.noAnimation : null,
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+      floatingActionButton: !_hidden
+          ? null
+          : IconButton.filled(
+              tooltip: L10n.of(context).appearanceScrollToTop,
+              icon: const Icon(Icons.arrow_upward_rounded),
+              onPressed: () {
+                _showBar();
+                if (!_controller.hasClients) return;
+                final top = _controller.position.minScrollExtent;
+                if (Prefs().eInkMode) {
+                  _controller.jumpTo(top);
+                } else {
+                  _controller.animateTo(top,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOut);
+                }
+              },
+            ),
+      bottomNavigationBar: Prefs().eInkMode
+          ? navigation
+          : AnimatedSize(
+              duration: const Duration(milliseconds: 140),
+              alignment: Alignment.topCenter,
+              child: navigation,
+            ),
     );
   }
 }

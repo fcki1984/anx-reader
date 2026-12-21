@@ -22,7 +22,7 @@ class FontList extends _$FontList {
       FontModel(
         label: L10n.of(navigatorKey.currentContext!).systemFont,
         name: 'system',
-        path: '',
+        path: 'system',
       ),
     ];
 
@@ -35,7 +35,7 @@ class FontList extends _$FontList {
       ));
     }
     for (var font in fontList) {
-      if (font.path.isEmpty) {
+      if (font.name == 'system') {
         continue;
       }
 

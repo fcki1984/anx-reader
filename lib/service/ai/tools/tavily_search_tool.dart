@@ -4,14 +4,15 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/network/certificate_trust.dart';
+import 'package:anx_reader/service/config/service_endpoint.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 
 import '../search/delegated_search_tool.dart';
 import '../search/search_settings.dart';
 import 'ai_tool_registry.dart';
 import 'base_tool.dart';
 
-/// Device-only permission, service and credential are saved together. A sync
-/// of the regular tool list must never opt a new device into network searches.
+/// The service and credential may sync separately. The permission is local.
 class TavilySettings {
   const TavilySettings({
     this.enabled = false,
@@ -44,17 +45,7 @@ class TavilySettings {
     return const TavilySettings();
   }
 
-  Uri? get endpoint {
-    final uri = webUri(url);
-    if (uri == null || uri.hasQuery || uri.hasFragment) return null;
-    if (uri.scheme != 'https' &&
-        uri.host != 'localhost' &&
-        InternetAddress.tryParse(uri.host)?.isLoopback != true) {
-      return null;
-    }
-    final path = uri.path.replaceFirst(RegExp(r'/+$'), '');
-    return uri.replace(path: path.endsWith('/search') ? path : '$path/search');
-  }
+  Uri? get endpoint => tavilyEndpoint(url);
 
   bool get validKey =>
       (apiKey.isNotEmpty || endpoint?.host != 'api.tavily.com') &&
@@ -62,15 +53,17 @@ class TavilySettings {
 
   bool get available => enabled && endpoint != null && validKey;
 
-  Future<bool> save() {
+  Future<bool> save() async {
     final old = load();
     if (enabled != old.enabled || url != old.url || apiKey != old.apiKey) {
       SearchAgent.delegates.clearKind(web: true);
     }
-    return Prefs().prefs.setString(
+    final saved = await Prefs().prefs.setString(
           _key,
           jsonEncode({'enabled': enabled, 'url': url, 'apiKey': apiKey}),
         );
+    if (saved) SyncDirtyTracker.instance.scheduleSettingsCheck();
+    return saved;
   }
 }
 
@@ -151,8 +144,8 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
     final client =
         _active = CertificateTrustService.createClient('tavily-search');
     try {
-      final pages = await _search(client, text.trim())
-          .timeout(const Duration(seconds: 15));
+      final pages = await _search(client, text.trim(), _config,
+          permitted: () => _hasPermission).timeout(const Duration(seconds: 15));
       if (!_hasPermission) throw StateError('Web search is unavailable.');
       return {'source': 'web', 'results': pages};
     } finally {
@@ -161,15 +154,33 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
     }
   }
 
-  Future<List<JsonMap>> _search(HttpClient client, String query) async {
-    final request = await client.postUrl(_config.endpoint!);
+  /// An explicit settings test has a fixed query and never starts a chat.
+  static Future<void> testConnection(TavilySettings draft) async {
+    if (draft.endpoint == null || !draft.validKey) {
+      throw const FormatException('Invalid search configuration');
+    }
+    final client = CertificateTrustService.createClient('tavily-search');
+    try {
+      await _search(client, 'Anx Reader', draft)
+          .timeout(const Duration(seconds: 15));
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<List<JsonMap>> _search(
+      HttpClient client, String query, TavilySettings config,
+      {bool Function()? permitted}) async {
+    final request = await client.postUrl(config.endpoint!);
     request.followRedirects = false;
     request.headers.contentType = ContentType.json;
-    if (_config.apiKey.isNotEmpty) {
+    if (config.apiKey.isNotEmpty) {
       request.headers
-          .set(HttpHeaders.authorizationHeader, 'Bearer ${_config.apiKey}');
+          .set(HttpHeaders.authorizationHeader, 'Bearer ${config.apiKey}');
     }
-    if (!_hasPermission) throw StateError('Web search is unavailable.');
+    if (permitted?.call() == false) {
+      throw StateError('Web search is unavailable.');
+    }
     request.add(
         utf8.encode(jsonEncode({'query': query, 'max_results': _maxResults})));
     final response = await request.close();
@@ -203,8 +214,8 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
         'url': uri.toString(),
         'snippet': clip(item['content'], 600),
       };
-      if (_config.apiKey.isNotEmpty &&
-          page.values.any((value) => value.contains(_config.apiKey))) {
+      if (config.apiKey.isNotEmpty &&
+          page.values.any((value) => value.contains(config.apiKey))) {
         continue;
       }
       pages.add(page);

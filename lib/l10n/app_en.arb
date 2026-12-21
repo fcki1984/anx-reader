@@ -91,7 +91,7 @@
   "thoughtAppendToNote": "Append to existing note",
   "thoughtToNote": "Save to notes",
   "thoughtAsNote": "View note",
-  "thoughtDismissReplies": "This will remove {count} replies below this post.",
+  "thoughtDismissReplies": "This will remove {count, plural, =1{1 reply} other{{count} replies}} below this post.",
   "@thoughtDismissReplies": {
     "placeholders": {
       "count": {
@@ -253,8 +253,8 @@
   "aiHistoryGenerate": "Generate title and tags",
   "aiHistoryResetTitle": "Leave blank to restore the automatic title.",
   "aiHistoryFile": "Save as Markdown",
-  "aiHistoryDeleteAll": "Delete all chats",
-  "aiHistoryDeleteAllPrompt": "Delete every chat, including pinned and archived chats? This cannot be undone.",
+  "aiHistoryClearOrdinaryPrompt": "Clear ordinary chats across all books and general chats? Pinned, archived and currently replying chats will be kept. You can delete pinned and archived chats individually.",
+  "aiHistoryClearSync": "When history sync runs, devices on this account clear only unchanged copies. Older versions may keep these chats.",
   "aiHistoryDeleteOne": "Delete chat?",
   "aiHistoryUntitled": "Untitled chat",
   "aiHistorySearchAll": "Search titles, tags, messages or books",
@@ -652,7 +652,7 @@
   "storageDataFileDetails": "Data File Details",
   "storageClearCache": "Clear Cache",
   "storageTemporaryTitle": "Temporary files",
-  "storageTemporaryHint": "Translations, speech audio, and session images are kept. To remove translations or audio, use Settings → Translation → Reading cache.",
+  "storageTemporaryHint": "Keeps translations, narration audio and chat images.",
   "storageTemporaryClear": "Clear {size}",
   "@storageTemporaryClear": {"placeholders": {"size": {"type": "String"}}},
   "storageTemporaryClearing": "Clearing…",
@@ -841,8 +841,8 @@
   "webviewUnsupportedMessage": "Your Webview version may be not supported. Current version is {version}, required minimum version is {minVersion}, please update your Webview",
   "webviewUpdate": "How to update",
   "webviewCancel": "I know",
-  "webview2NotInstalled": "Failed to find an installed WebView2 Runtime or non-stable Microsoft Edge installation.",
-  "webview2Install": "Go to diownload",
+  "webview2NotInstalled": "You can still use the bookshelf and read PDFs and CBZ comics. Install WebView2 and restart Anx Reader to import or read EPUB, MOBI, AZW3, FB2 and TXT books.",
+  "webview2Install": "Install WebView2",
   "iapPageTitle": "Activate Product",
   "iapPageRestore": "Restore Purchase",
   "iapPageWhyChoose": "Why Choose Anx Reader",
@@ -1028,7 +1028,7 @@
   "cssSaveAndApply": "Save & Apply",
   "cssRestoreDefault": "Restore Default",
   "cssEditorHint": "Your custom CSS here...",
-  "md5Management": "File Deduplication",
+  "md5Management": "File fingerprints",
   "md5Statistics": "MD5 Statistics",
   "md5TotalBooks": "Total books: {count}",
   "md5BooksWithMd5": "Books with MD5: {count}",
@@ -1037,9 +1037,9 @@
   "md5LocalFilesWithoutMd5": "Local files without MD5: {count}",
   "md5CalculateMissing": "Calculate Missing MD5",
   "md5Calculating": "Calculating MD5...",
-  "md5NoCalculationNeeded": "All local files already have MD5 values",
+  "md5NoCalculationNeeded": "No local files need a fingerprint.",
   "md5CalculateConfirmTitle": "Calculate MD5 Values",
-  "md5CalculateConfirmContent": "This will calculate MD5 values for local book files. This process may take some time.",
+  "md5CalculateConfirmContent": "Calculate missing MD5 fingerprints for local books. This can take time. Duplicate files will stay in place.",
   "md5MissingFilesTip": "Some books are not downloaded locally. You can manually download all books for complete MD5 calculation.",
   "md5CalculationComplete": "MD5 Calculation Complete",
   "md5CalculationResultCalculated": "Calculated: {count} files",
@@ -1678,13 +1678,13 @@
   "syncV2CalibreBridgeSubtitle": "Exchange books, progress and supported annotations through database7.db. Other apps may omit reply threads and excerpt sources.",
   "syncV2CalibreRescanTitle": "Rescan Calibre / database7.db",
   "syncV2AiHistoryTitle": "Sync AI Chat History",
-  "syncV2AiHistorySubtitle": "Merge conversations across devices linked by book fingerprint",
+  "syncV2AiHistorySubtitle": "Chats, sent quotes and deletions sync across devices on this account. Cached and large images, unsent quotes and quote pins stay on this device. Opening a source requires the matching book or note.",
   "syncV2GeneralSettingsTitle": "Sync General & AI Preferences",
-  "syncV2GeneralSettingsSubtitle": "Personas, custom prompts, translation & TTS preferences",
+  "syncV2GeneralSettingsSubtitle": "Includes language and any general preferences still using the previous scope. Individual group choices take priority.",
   "syncV2IncludeApiKeysTitle": "Include AI & Translation API Keys",
-  "syncV2IncludeApiKeysSubtitle": "Enable on both devices, then sync the source first. Keys are stored in plain text on WebDAV. Existing local keys are kept.",
+  "syncV2IncludeApiKeysSubtitle": "For AI and translation only. Keys are stored in plain text on WebDAV. Enable this only on trusted devices and servers.",
   "syncV2AppearanceSettingsTitle": "Sync Layout & Appearance Settings",
-  "syncV2AppearanceSettingsSubtitle": "Off by default so phone and tablet keep independent font & margin layouts",
+  "syncV2AppearanceSettingsSubtitle": "Includes app appearance and layout preferences still using the previous scope. Individual group choices take priority.",
   "syncV2DiagnosticsTitle": "Devices & Sync Diagnostics",
   "syncV2DeviceNameTitle": "This Device Name",
   "syncV2ConnectedDevices": "Connected Devices",
@@ -1825,7 +1825,7 @@
   "tavilyTitle": "Web search · Tavily",
   "tavilyDescription": "Let AI chat search the web through a Tavily-compatible service.",
   "tavilyEnable": "Allow web search on this device",
-  "tavilyPrivacy": "During chat, the model can send search terms to this service and use the returned pages in replies. The service address and key stay on this device. Searching inside books stays local.",
+  "tavilyPrivacy": "The model may send search terms to this service and use the results in its replies. You can sync the address and key separately. Permission to search stays on this device. Book search stays local.",
   "tavilyUrl": "Service URL (base URL or /search)",
   "tavilyKey": "API key (optional for self-hosted services)",
   "tavilyInvalidUrl": "Enter an HTTPS URL without credentials or query parameters. HTTP is available for localhost.",
@@ -2212,7 +2212,7 @@
   "aiReplyCompare": "Compare sources",
   "aiReplySourceMissing": "Source unavailable",
   "aiReplySelection": "Choose items",
-  "aiChatImageMissing": "The original image is no longer available. Attach it again.",
+  "aiChatImageMissing": "Image missing on this device. Attach it again before resending.",
   "aiChatImageFailed": "Image request failed. Check whether the model accepts images before retrying.",
   "notesCoverageRange": "Notes {range} of {total}",
   "notesCoverageFailed": "Note search failed",
@@ -2290,10 +2290,10 @@
   "syncReadingData": "Optional reading data",
   "syncReadingAbout": "Roles, skills, rules, OCR corrections and personal memories",
   "syncReadingScope": "Applies to this device and WebDAV account. Changes are shared at the next sync. Turning an item off keeps existing copies.",
-  "syncReadingDefinitions": "The selected role and enabled skills stay local. New skills arrive disabled.",
+  "syncReadingDefinitions": "Sync the definitions here. The selected role is part of AI preferences. Newly received skills stay off until enabled on this device.",
   "syncReadingRulesInfo": "Keep the applied outline, rule order and switches on this device. Enable new replacements after review.",
   "syncReadingOcrInfo": "Share corrected pages with their text and locations. Images and machine cache stay local.",
-  "syncReadingMemoryInfo": "Share memory text and tags in plain text with your WebDAV server. New memories must be enabled locally before chat uses them.",
+  "syncReadingMemoryInfo": "Memory text and tags, including private details from conversations, are stored as plain text on WebDAV. New memories stay off on this device. Turning sync off keeps existing copies.",
   "syncReadingConfirm": "Enable sync",
   "syncReadingDeleted": "Deleted",
   "syncReadingReview": "Multiple versions saved. Choose which one to keep. Your choice will be shared at the next sync.",
@@ -2388,7 +2388,7 @@
   "syncNoteColorChanges": "Only the color changed",
   "syncNoteTextChanges": "Excerpt or note text changed",
   "syncFileConflict": "The file changed on WebDAV. It was left untouched. Check the copies before retrying.",
-  "syncReportThemeScope": "Saved reading themes sync with the library. Your current font and margins follow the layout and appearance permission.",
+  "syncReportThemeScope": "Saved reading themes sync with the library. Reading and annotation settings control the active theme, fonts and margins once selected separately.",
   "syncProgressSource": "Progress from",
   "syncWaitingForManifest": "Waiting for the device manifest to be published.",
   "syncDownloaded": "Downloaded from WebDAV",
@@ -2415,7 +2415,7 @@
   "syncSourceChoose": "Choose a settings source",
   "syncSourceNotSet": "Without a source, settings sync both ways. Tap to check.",
   "syncSourceCurrent": "Current source · {name}",
-  "syncSourcePermission": "First enable general or appearance sync in WebDAV settings.",
+  "syncSourcePermission": "First allow a group of settings to sync in WebDAV settings.",
   "syncSourceLoadFailed": "Could not verify the settings source. Check WebDAV and refresh the preview.",
   "syncSourceChanged": "The source or its settings may have changed. Check the refreshed preview before saving again.",
   "syncSourceUnavailable": "The current source has no usable settings. Your settings are unchanged. Sync that device or choose another one.",
@@ -2439,7 +2439,7 @@
   "syncSourceLocalHint": "Making this device the source shares only the groups enabled here. Other devices receive changes the next time they sync.",
   "syncSourceFollowHint": "Edit followed settings on the source device. Local edits will be replaced at the next sync and never sent back. Uncheck a group to keep its last values here.",
   "syncSourcePeers": "Other devices on this account may follow their enabled groups",
-  "syncSourceLimits": "Service addresses, keys, permissions and volume stay separate. Set up missing services or models on this device. Books, progress and notes sync as before.",
+  "syncSourceLimits": "Keys need separate permission. Network permissions and volume stay on this device. Set up missing services or models locally.",
   "syncSourceUpgrade": "Older versions cannot follow a source. Upgrade them first.",
   "syncSourceSetHere": "Make this device the source",
   "syncSourceFollow": "Keep following {name}",
@@ -2460,5 +2460,175 @@
   "syncSourceReasoning": "Reasoning effort",
   "syncSourceSetThere": "This device has no settings to share yet. To make it the source, choose it on that device.",
   "syncSourcePrimaryTag": "Source",
-  "syncSourceUnsupported": "This WebDAV server cannot verify versions or prevent simultaneous writes. A settings source cannot be selected safely. Your existing sync settings are preserved."
+  "syncSourceUnsupported": "This WebDAV server cannot verify versions or prevent simultaneous writes. A settings source cannot be selected safely. Your existing sync settings are preserved.",
+  "onboardingSetUpLater": "You can set this up later. Offline reading works without it.",
+  "appearanceAnimationOff": "The book opening animation is still off. You can turn it on in Appearance.",
+  "appearanceCoverNoText": "Books without a cover will show only a background color and a book icon.",
+  "appearanceNavigationHint": "Hiding a tab keeps your data and leaves AI services running if enabled.",
+  "appearanceDeleteFont": "Delete this font?",
+  "appearanceFontReadingFallback": "Reading will use the book’s own font.",
+  "appearanceFontShareFallback": "Shared excerpts will use the system font.",
+  "appearanceFontDeleteFailed": "Couldn’t delete the font. Please try again.",
+  "appearanceScrollToTop": "Back to top",
+  "ttsPrefetchNotice": "Online narration sends upcoming sentences to the service in advance. You may be charged even if you skip them.",
+  "ttsChatAudioFormat": "Chat must return audio bytes or Base64 audio in choices[0].message.audio.data or audio.data. Text alone cannot be played.",
+  "ttsServiceChanged": "Narration settings changed. Press Play to continue with the new settings.",
+  "chatManageRefreshed": "Chats changed. Review the refreshed preview and select again. Deleted or unchanged chats are omitted.",
+  "chatManageUndone": "Chat changes undone",
+  "chatManageUndoFailed": "Nothing was undone. Chats or permissions changed. Check the latest list.",
+  "aiHistoryClearOrdinary": "Clear ordinary chats",
+  "aiHistoryDeleteSync": "Deletions will reach other devices on this account when chat history sync runs.",
+  "aiHistoryDeleteStale": "The list changed. No chats were deleted. Review the refreshed list and try again.",
+  "libraryUpgradeNotice": "This library was upgraded from v{oldVersion} to v{newVersion}. Book groups and file fingerprints now use the new format. Before syncing, update Anx Reader on your other devices to {version} or later.",
+  "importKindleLimit": "Anx Reader cannot unlock encrypted MOBI or AZW3 books.",
+  "importKindleEncrypted": "This book is encrypted. Choose an unencrypted copy.",
+  "importKindleDamaged": "The book is incomplete or damaged. Try downloading it again.",
+  "importKindleUnsupported": "This Kindle format is unsupported. Try a different edition.",
+  "importRetryFailed": "Retry failed files only",
+  "importBatchResult": "Imported {success} · Failed {failed}",
+  "importDuplicateHint": "Duplicates are identified by file fingerprint. The same title can have different files, and a new cover or edition can change the fingerprint.",
+  "importTxtConverted": "Converted from TXT to EPUB",
+  "importReadFailed": "Could not read the file. Check the format and try again.",
+  "replaceSameFile": "The file fingerprints match.",
+  "replaceDifferentFile": "The files differ. Even an edit to the cover can change the file.",
+  "replaceUnknownFile": "Could not compare the two files.",
+  "replaceAnnotationCount": "Highlights, underlines and bookmarks in this book · {count}",
+  "notesLibraryBookmarkHint": "All and Highlights include standalone bookmarks.",
+  "notesBookmarksHidden": "Bookmarks hidden",
+  "notesDeleteSelection": "Delete all {total} selected records, including {replies} replies?",
+  "@notesDeleteSelection": {
+    "placeholders": {
+      "total": {
+        "type": "int"
+      },
+      "replies": {
+        "type": "int"
+      }
+    }
+  },
+  "notesImportSummary": "Added {added} · Updated {updated}\nDuplicates {duplicates} · Unlocatable {unlocated}",
+  "@notesImportSummary": {
+    "placeholders": {
+      "added": {
+        "type": "int"
+      },
+      "updated": {
+        "type": "int"
+      },
+      "duplicates": {
+        "type": "int"
+      },
+      "unlocated": {
+        "type": "int"
+      }
+    }
+  },
+  "notesImportLocatorHint": "Notes with missing or invalid locations were skipped. Only the location format was checked, not the text of the book.",
+  "thoughtHelp": "Drafts and AI replies",
+  "thoughtDraftHelp": "Unsent drafts stay on this device. They do not sync or transfer to a new device.",
+  "thoughtReplyHelp": "Only @AI sends this passage and discussion to the model selected for thoughts. Replies use separate rules and skip the main chat role and global instructions.",
+  "thoughtEvidenceHelp": "Missing context? Include the chapter or paste a passage in your reply. AI can look in this book with permission and cannot search the web here. To look up notes, mention them explicitly. Extra linked passages are not sent automatically.",
+  "thoughtOmitted": "Discussion too long. Posts left out of this request",
+  "thoughtFailedNetwork": "AI could not connect. Check your network.",
+  "thoughtFailedLimit": "AI request limit reached. Try again later.",
+  "thoughtFailedEmpty": "AI returned no final reply. Try again or check the model.",
+  "thoughtUndoEdit": "Edited post {floor}",
+  "@thoughtUndoEdit": {
+    "placeholders": {
+      "floor": {
+        "type": "String"
+      }
+    }
+  },
+  "thoughtUndoDelete": "Deleted post {floor}",
+  "@thoughtUndoDelete": {
+    "placeholders": {
+      "floor": {
+        "type": "String"
+      }
+    }
+  },
+  "thoughtUndoReplies": "{count, plural, =1{1 reply removed} other{{count} replies removed}}",
+  "@thoughtUndoReplies": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "thoughtUndoChanged": "Unable to undo because the discussion changed. Review the latest version.",
+  "thoughtUndoCountdown": "Undo ({seconds}s)",
+  "@thoughtUndoCountdown": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "thoughtBeforeEdit": "Before editing",
+  "thoughtAfterEdit": "After editing",
+  "vectorSavedPassages": "Estimated passages that won’t need encoding",
+  "vectorLocalGrowth": "Estimated extra space for local vectors",
+  "vectorCloudGrowth": "Estimated extra cloud space",
+  "vectorEstimateUnknown": "Size unavailable until the index is checked",
+  "vectorMismatch": "Model or revision differs. Use the same model on both devices.",
+  "vectorNotMatched": "No cloud index matches this edition and model.",
+  "vectorNotReady": "Finish indexing this book with the selected model before uploading.",
+  "vectorCleared": "Cleared from the cloud. Upload this book manually to restore it.",
+  "vectorIssues": "Failed or skipped books",
+  "vectorRetryAll": "Retry all",
+  "serviceEndpointInvalid": "Enter an HTTP or HTTPS address without account details, secrets or fragments.",
+  "serviceRegionInvalid": "Enter an Azure region such as eastus.",
+  "serviceAddressKeyWarning": "Changing the address or region clears the keys. Enter keys for the new destination.",
+  "tavilyRecipient": "Search terms go to",
+  "tavilyTestHint": "The test sends only “Anx Reader” as the query. It does not save settings or enable search.",
+  "storageRequiredSpace": "Space needed",
+  "storageTargetSpace": "Available at destination",
+  "storageTargetFull": "Choose another folder or free up space first.",
+  "storageMoveHint": "The library, chats and logs will move on the next launch. Close other copies of Anx Reader first. The originals will be removed only after verification and a successful switch.",
+  "storageMovePending": "Scheduled for next launch. Restart the app to move your library.",
+  "storageMoveFailed": "Move cancelled. The original library is unchanged. Check the destination, free space and permissions before retrying.",
+  "storageFilesHint": "Largest first. Tap a file to view or copy its path.",
+  "logClearStartHint": "Restarting after a crash may erase the details needed to diagnose it.",
+  "logExportHint": "Before sharing, check the exported file for book titles, paths, server details and credentials. Automatic masking may miss sensitive text.",
+  "logExportFailed": "Could not export the log. Check file access and available space.",
+  "httpProxyScope": "Applies to Dart HTTP requests for WebDAV, AI, web search, online narration and translation APIs. Localhost connects directly. A failed proxy may fall back to a direct connection. WebViews, native services and other apps use their own settings.",
+  "serviceDataTitle": "How this edition uses online services",
+  "serviceDataRequests": "Online narration and translation send text to the selected provider. Web search sends queries to the search service. AI requests may include excerpts, matching memories and search results. Remote OCR sends page images or selected regions. Each service receives the credentials needed for its requests.",
+  "serviceDataSync": "WebDAV sync sends library data to your server. Narration and search settings, including service addresses, are optional. Their keys need separate permission on this device for this account. Synced keys are readable on the server. Use HTTPS and a trusted server. Turning sync off leaves existing copies in place. Receiving settings does not enable web search.",
+  "aiHistoryDeviceImages": "Images excluded from sync by message",
+  "aiHistoryDevicePins": "Quotes pinned only on this device",
+  "aiHistoryManyImages": "This message has several images. Choose one and attach it again.",
+  "syncPreferenceTitle": "Sync preferences",
+  "syncPreferenceAbout": "Choose services, reading preferences and per-book settings separately.",
+  "syncPreferenceNarration": "Narration settings",
+  "syncPreferenceSearch": "Web search settings",
+  "syncPreferenceTranslation": "Translation preferences",
+  "syncPreferenceReading": "Reading and annotations",
+  "syncPreferenceShelf": "Bookshelf and statistics",
+  "syncPreferenceNotes": "Notes and export",
+  "syncPreferenceComicPdf": "Comic and PDF defaults",
+  "syncPreferenceAi": "AI preferences",
+  "syncPreferenceBooks": "Per-book settings",
+  "syncPreferenceServiceKeys": "Include narration and search keys",
+  "syncPreferenceKeysHint": "Only for the services selected above. WebDAV stores these keys in plain text. Use a server you trust.",
+  "syncPreferenceScope": "Service addresses sync without enabling web search or automatic calls. Volume and system voices stay on this device.",
+  "syncPreferenceInherited": "Previous scope only · Review",
+  "syncPreferenceMigration": "Keep the previous scope by cancelling. Turning this group off also stops the previous settings from syncing.",
+  "syncPreferenceOldNarration": "Previously shared the service choice, rate and pitch. The full group adds addresses, online voices, models and instructions.",
+  "syncPreferenceOldTranslation": "Previously shared the service and language choices. The full group adds translation requirements and templates.",
+  "syncPreferenceOldReading": "Previously shared layout, theme and page turns. The full group adds reading rules and annotation preferences.",
+  "syncPreferenceOldShelf": "Previously shared the bookshelf view and opening animation. The full group adds sorting, book covers and statistics layout.",
+  "syncPreferenceOldAi": "Previously shared model choices, personas and prompts. The full group adds the selected role and more task preferences.",
+  "syncPreferenceEnableGroup": "Sync full group",
+  "syncPreferenceDisableGroup": "Stop syncing this group",
+  "syncPreferenceFollow": "Choose which groups to follow",
+  "syncPreferenceMissing": "This device needs a matching service, model, font or book. Check the local setup and sync again.",
+  "syncPreferenceConflict": "Different versions on your devices",
+  "syncPreferenceItems": "Settings available",
+  "syncPreferenceFirstUpload": "After a change of source, these groups update once the new source syncs again.",
+  "syncOutlineReview": "Books with a different chapter rule",
+  "syncOutlineHint": "Open a book and preview its chapter rule before applying it again. Removing a rule leaves the applied outline in place.",
+  "syncRuleOrder": "Local rule order · selecting a version keeps the order and switches on this device.",
+  "syncRuleRestored": "Restoring this rule adds it at the end, turned off."
 }

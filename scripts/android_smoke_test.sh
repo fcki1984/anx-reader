@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APK="${1:?Usage: android_smoke_test.sh <path-to-x86_64-apk> [--run-pdf-e2e]}"
+APK="${1:?Usage: android_smoke_test.sh <path-to-x86_64-apk> [--run-pdf-e2e|--tts-only]}"
 RUN_PDF_E2E="${2:-}"
 ls -lh "$APK"
 
@@ -20,6 +20,21 @@ if grep -qw DEBUGGABLE <<< "$FLAGS"; then
   exit 1
 fi
 echo "Release APK check passed (DEBUGGABLE absent)"
+# Inspect the installed merged manifest. Media-session notifications are
+# exempt from Android 13's general notification permission.
+manifest="$(adb shell dumpsys package com.anxcye.anx_reader)"
+for permission in WAKE_LOCK FOREGROUND_SERVICE FOREGROUND_SERVICE_MEDIA_PLAYBACK; do
+  grep -qw "android.permission.$permission" <<<"$manifest" || {
+    echo "::error::Missing installed permission $permission"
+    exit 1
+  }
+done
+if grep -qw android.permission.POST_NOTIFICATIONS <<<"$manifest"; then
+  echo 'Installed APK declares POST_NOTIFICATIONS'
+else
+  echo 'Installed APK uses the media session notification exemption'
+fi
+if [[ "$RUN_PDF_E2E" != "--tts-only" ]]; then
 adb shell am start -W -n com.anxcye.anx_reader/.MainActivity
 
 # Wait for Flutter engine, DB init, pdfrx warmup, and UI render while dismissing
@@ -351,8 +366,12 @@ if [[ "${TEST_READING16_UPGRADE:-false}" == "true" ]]; then
   python3 scripts/android_upgrade_test.py reading16.apk "$APK" "${EXPECTED_VERSION:?}"
 fi
 
-if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
-  echo "=== Phase 2: Native PDFium & PdfReadingPage On-Device E2E Test ==="
+fi
+
+if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; then
+  ONLY_TTS=false
+  if [[ "$RUN_PDF_E2E" == "--tts-only" ]]; then ONLY_TTS=true; fi
+  echo "=== Phase 2: Android integration tests ($RUN_PDF_E2E) ==="
   # Uninstall release APK first so debug-signed integration_test APK never hits
   # INSTALL_FAILED_UPDATE_INCOMPATIBLE when custom release keystore is enabled.
   adb uninstall com.anxcye.anx_reader || true
@@ -393,6 +412,7 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
   flutter test integration_test/pdf_e2e_test.dart -r expanded -d "${DEVICE_ID:-emulator-5554}" \
     --dart-define="TEST_MODEL_DOWNLOAD=${TEST_MODEL_DOWNLOAD:-false}" \
     --dart-define="TEST_MARKDOWN_ADB=true" \
+    --dart-define="TEST_ONLY_TTS=$ONLY_TTS" \
     --dart-define="TEST_TTS_BACKGROUND=true" \
     --dart-define="EPUB_CURL_TEST=$(epub_fixture test/epub_page_curl_test.html)" \
     --dart-define="EPUB_PASSAGE_TEST=$(epub_fixture test/epub_passage_test.html)" \
@@ -406,6 +426,30 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
       printf '%s\n' "$line"
       if [[ "$line" == *ANX_TTS_RELEASED* ]]; then
         check_narration_focus released
+      elif [[ "$line" == *ANX_TTS_LONG_LOCK* ]]; then
+        adb shell input keyevent KEYCODE_SLEEP </dev/null
+        sleep 2
+        check_narration_focus held
+        # The active NotificationRecord list excludes historical entries.
+        notifications="$(adb shell dumpsys notification </dev/null | awk '
+          /Notification List:/ { active=1; next }
+          /Enqueued Notification List:|Snoozed notifications:|Ranking Config:/ { active=0 }
+          active && /NotificationRecord.*pkg=com.anxcye.anx_reader / { print }
+        ')"
+        if [[ -z "$notifications" ]]; then
+          echo "::error::Missing active narration notification on lock screen"
+          exit 1
+        fi
+        echo 'Android narration notification listed while asleep'
+      elif [[ "$line" == *ANX_TTS_LONG_PAUSE* ]]; then
+        adb shell cmd media_session dispatch pause </dev/null
+      elif [[ "$line" == *ANX_TTS_LONG_PLAY* ]]; then
+        adb shell cmd media_session dispatch play </dev/null
+      elif [[ "$line" == *ANX_TTS_LONG_WAKE* ]]; then
+        adb shell input keyevent KEYCODE_WAKEUP </dev/null
+        adb shell wm dismiss-keyguard </dev/null
+        adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+          -n com.anxcye.anx_reader/.MainActivity </dev/null
       elif [[ "$line" == *ANX_TTS_EXPIRE* ]]; then
         adb shell input keyevent KEYCODE_SLEEP </dev/null
         sleep 2
@@ -478,6 +522,10 @@ if [ "$RUN_PDF_E2E" = "--run-pdf-e2e" ]; then
         adb exec-out screencap -p </dev/null > android-reading-settings.png
       fi
     done
+  if [[ "$ONLY_TTS" == true ]]; then
+    echo "Android emulator narration integration test PASSED!"
+    exit 0
+  fi
   for screenshot in {chat,thought}-{formatted,source,formatted-sent,source-sent,edited-sent} interactive visualization; do
     test -s "android-markdown-$screenshot.png"
   done

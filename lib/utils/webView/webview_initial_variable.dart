@@ -1,6 +1,7 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/book_style.dart';
 import 'package:anx_reader/models/read_theme.dart';
+import 'package:anx_reader/service/font.dart';
 import 'package:anx_reader/utils/js/convert_dart_color_to_js.dart';
 import 'package:anx_reader/utils/webView/epub_webview_controller.dart';
 
@@ -19,8 +20,11 @@ Future<void> webviewInitialVariable(
   ReadTheme readTheme = Prefs().readTheme;
   bookStyle ??= Prefs().bookStyle;
   textColor ??= readTheme.textColor;
-  fontName ??= Prefs().font.name;
-  fontPath ??= Prefs().font.path;
+  if (fontName == null || fontPath == null) {
+    final font = localReadingFont();
+    fontName ??= font.name;
+    fontPath ??= font.path;
+  }
   backgroundColor ??= readTheme.backgroundColor;
   importing ??= false;
 

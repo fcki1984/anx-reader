@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
@@ -8,6 +9,7 @@ import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/ai/chat_citation.dart';
 import 'package:anx_reader/service/ai/topic_record.dart';
 import 'package:anx_reader/widgets/ai/topic_records.dart';
 import 'package:anx_reader/service/ai/conversation_title.dart';
@@ -131,8 +133,7 @@ class ConversationDrawer extends ConsumerStatefulWidget {
     super.key,
     required this.onOpen,
     required this.onNewTopic,
-    required this.onDelete,
-    required this.onClear,
+    this.onDeleted,
     this.bookId,
     this.bookTitle,
   });
@@ -141,8 +142,7 @@ class ConversationDrawer extends ConsumerStatefulWidget {
   final String? bookTitle;
   final Future<void> Function(AiChatHistoryEntry) onOpen;
   final VoidCallback? onNewTopic;
-  final Future<void> Function(AiChatHistoryEntry) onDelete;
-  final Future<void> Function() onClear;
+  final void Function(Set<String> ids, bool currentRemoved)? onDeleted;
 
   @override
   ConsumerState<ConversationDrawer> createState() => _ConversationDrawerState();
@@ -268,7 +268,9 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                           ),
                         PopupMenuItem(
                           value: _GlobalAction.clear,
-                          child: Text(l10n.aiHistoryDeleteAll),
+                          enabled:
+                              _ordinaryChats(history.valueOrNull).isNotEmpty,
+                          child: Text(l10n.aiHistoryClearOrdinary),
                         ),
                       ],
                       onSelected: (action) async {
@@ -285,10 +287,12 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
                               setState(() => _hasTopics = _checkTopics());
                             }
                           case _GlobalAction.clear:
-                            if (await _confirm(l10n.aiHistoryDeleteAll,
-                                l10n.aiHistoryDeleteAllPrompt)) {
-                              await widget.onClear();
-                            }
+                            await _delete(
+                                _ordinaryChats(
+                                    ref.read(aiHistoryProvider).valueOrNull),
+                                title: l10n.aiHistoryClearOrdinary,
+                                body: l10n.aiHistoryClearOrdinaryPrompt,
+                                ordinary: true);
                         }
                       },
                     ),
@@ -638,6 +642,48 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     );
   }
 
+  List<AiChatHistoryEntry> _ordinaryChats(List<AiChatHistoryEntry>? history) {
+    final chat = ref.read(aiChatProvider.notifier);
+    return [
+      for (final entry in history ?? const <AiChatHistoryEntry>[])
+        if (!entry.pinned &&
+            !entry.archived &&
+            !chat.isSessionReplying(entry.id))
+          entry,
+    ];
+  }
+
+  Future<void> _delete(
+    List<AiChatHistoryEntry> targets, {
+    required String title,
+    required String body,
+    bool ordinary = false,
+  }) async {
+    if (targets.isEmpty) return;
+    final l = L10n.of(context);
+    final scope = Prefs().syncAccountScope;
+    final chat = ref.read(aiChatProvider.notifier);
+    if (!await _confirm(ordinary ? '$title (${targets.length})' : title,
+        '$body\n\n${ordinary ? l.aiHistoryClearSync : l.aiHistoryDeleteSync}')) {
+      return;
+    }
+    final ids = targets.map((item) => item.id).toSet();
+    final currentRemoved = ids.contains(chat.currentSessionId);
+    try {
+      final deleted = await chat.deleteHistory(targets,
+          accountScope: scope, ordinary: ordinary);
+      if (!mounted) return;
+      if (deleted) {
+        widget.onDeleted?.call(ids, currentRemoved);
+      } else {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(l.aiHistoryDeleteStale)));
+      }
+    } catch (_) {
+      if (mounted) AnxToast.show(l.commonFailed);
+    }
+  }
+
   Future<bool> _confirm(String title, String body) async {
     final l10n = L10n.of(context);
     final confirmed = await showDialog<bool>(
@@ -669,7 +715,23 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
     final theme = Theme.of(context);
     String time(int ms) => DateFormat('yyyy-MM-dd HH:mm')
         .format(DateTime.fromMillisecondsSinceEpoch(ms));
+    final excluded = <String>[];
+    for (final (index, message) in entry.messages.indexed) {
+      if (!entry.attachmentHashes.containsKey(index) &&
+          !chatImageParts(message).any(AiHistoryStore.excludesImageFromSync)) {
+        continue;
+      }
+      final text =
+          chatMessageDisplayContent(message, hideImagePlaceholder: true)
+              .trim()
+              .replaceAll(RegExp(r'\s+'), ' ');
+      excluded.add('#${index + 1}  ${text.characters.take(48)}'.trim());
+    }
+    final pins = ChatPins(entry.id).resolve(entry.messages);
     final fields = {
+      if (excluded.isNotEmpty) l10n.aiHistoryDeviceImages: excluded.join('\n'),
+      if (pins.isNotEmpty)
+        l10n.aiHistoryDevicePins: pins.map((item) => item.label).join('\n'),
       if (entry.tags.isNotEmpty) l10n.tagsSectionTitle: entry.tags.join(' · '),
       l10n.aiHistoryModel:
           [service, entry.model].where((s) => s.isNotEmpty).join(' · '),
@@ -808,9 +870,8 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
           if (!mobile) await File(path).writeAsBytes(bytes);
           if (mounted) AnxToast.show(l10n.commonSaved);
         case _Action.delete:
-          if (await _confirm(l10n.aiHistoryDeleteOne, _title(entry))) {
-            await widget.onDelete(entry);
-          }
+          await _delete([entry],
+              title: l10n.aiHistoryDeleteOne, body: _title(entry));
       }
     } catch (_) {
       if (mounted) AnxToast.show(l10n.commonFailed);

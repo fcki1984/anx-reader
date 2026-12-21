@@ -84,13 +84,31 @@ void main() {
           'voice': 'alloy',
           'input': 'Hello',
           'response_format': 'mp3',
-          'instructions':
-              'Please speak at a speed of 1.00x.\nPlease use a pitch of 1.00x.',
+          'speed': 1.0,
         });
         return http.Response.bytes(_sample, 200);
       }),
     );
     expect(audio, _sample);
+  });
+
+  test('Speech uses numeric speed and preserves only explicit instructions',
+      () async {
+    provider.saveConfig({'url': _speech, 'instructions': 'Calm'});
+    expect(provider.supportsRate, isTrue);
+    for (final rate in [0.0, 0.6, 1.25, 2.0]) {
+      await http.runWithClient(
+          () => provider.speak('Read', null, rate, 1.8),
+          () => MockClient((req) async {
+                final body = jsonDecode(req.body);
+                expect(body['speed'], rate.clamp(0.25, 2.0));
+                expect(body['instructions'], 'Calm');
+                expect(body.containsKey('pitch'), isFalse);
+                return http.Response.bytes(_sample, 200);
+              }));
+    }
+    expect(provider.voiceDigest('Read', 1, 1.8),
+        provider.voiceDigest('Read', 1, 1));
   });
 
   test('Grok uses Speech with a custom voice and optional authentication',
@@ -108,6 +126,8 @@ void main() {
         final body = jsonDecode(utf8.decode(request.bodyBytes));
         expect(body['model'], 'grok-voice-latest');
         expect(body['voice'], 'ara');
+        expect(body.containsKey('speed'), isFalse);
+        expect(provider.supportsRate, isFalse);
         expect(body['input'], '你好');
         return http.Response.bytes(_sample, 200,
             headers: {'content-type': 'audio/mpeg'});
@@ -136,7 +156,9 @@ void main() {
         expect(body['audio'], {'voice': 'preview', 'format': 'mp3'});
         expect(body['messages'][0]['role'], 'system');
         expect(body['messages'][0]['content'], contains('安静地朗读'));
-        expect(body['messages'][0]['content'], contains('1.25x'));
+        expect(body['messages'][0]['content'], isNot(contains('1.25x')));
+        expect(body.containsKey('speed'), isFalse);
+        expect(provider.supportsRate, isFalse);
         expect(body['messages'][1], {'role': 'user', 'content': '你是谁？'});
         expect(body.containsKey('input'), isFalse);
         return http.Response(

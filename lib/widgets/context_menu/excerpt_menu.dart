@@ -324,10 +324,11 @@ class ExcerptMenuState extends State<ExcerptMenu> {
       final foreground = active ? colors.onPrimary : colors.onSurface;
       return Semantics(
           selected: active,
+          label: labels ? null : label,
           button: true,
           child: Tooltip(
               message: label,
-              excludeFromSemantics: labels,
+              excludeFromSemantics: true,
               child: Material(
                 color: active ? colors.primary : Colors.transparent,
                 borderRadius: BorderRadius.circular(12),

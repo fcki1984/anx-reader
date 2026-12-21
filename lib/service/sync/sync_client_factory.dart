@@ -1,3 +1,4 @@
+import 'v2/preference_groups.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/service/sync/account_sync_client.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
@@ -57,6 +58,7 @@ class SyncClientFactory {
         if (prefs.syncAiApiKeys) _Grant.credentials,
         if (prefs.syncCalibreBridgeEnabled) _Grant.bridge,
         ...ReadingData.enabled,
+        ...PreferenceAccess.current().transferGrants,
         if (VectorSettings.enabled) ...{
           _Grant.vectors,
           if (VectorSettings.upload) _Grant.vectorUpload,

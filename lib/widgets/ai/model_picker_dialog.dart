@@ -1,4 +1,5 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_model_service.dart';
 import 'package:anx_reader/widgets/common/anx_button.dart';
@@ -44,7 +45,9 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
     final provider = widget.provider;
     final l10n = L10n.of(context);
     final key = provider.currentApiKey;
-    if (provider.url.trim().isEmpty || key == null || key.trim().isEmpty) {
+    if (!validServiceAddress(provider.url) ||
+        key == null ||
+        key.trim().isEmpty) {
       setState(() => _error = l10n.aiCatalogMissing);
       return;
     }

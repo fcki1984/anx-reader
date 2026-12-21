@@ -10,6 +10,7 @@ import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/service/notes/export_notes.dart';
 import 'package:anx_reader/service/notes/import_notes.dart';
 import 'package:anx_reader/service/notes/notes_json.dart';
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:csv/csv.dart';
@@ -164,7 +165,13 @@ void main() {
     final decoded = NotesJsonPayload.decode(payload.encodePretty());
     final destination = book.copyWith(id: 7);
     for (var i = 0; i < 2; i++) {
-      await applyNotesJsonImport(destination, decoded.notes);
+      final counts = await applyNotesJsonImport(destination, decoded.notes);
+      expect(counts, (
+        added: i == 0 ? 2 : 0,
+        updated: 0,
+        duplicates: i == 0 ? 1 : 3,
+        unlocated: 0
+      ));
     }
     final saved =
         await bookNoteDao.selectBookNotesByBookId(7, includeThoughts: true);
@@ -177,6 +184,52 @@ void main() {
     expect(saved.singleWhere((n) => n.thoughtId == 'follow').replyTo, 'reply');
     expect(buildNotesJsonExport(destination, saved).toJson()['notes'],
         unorderedEquals(payload.toJson()['notes'] as List));
+
+    final mark = post('mark', '我的批注')..type = 'highlight';
+    final bookmark = post('bookmark', '')
+      ..type = 'bookmark'
+      ..color = '0.25';
+    final invalid = [
+      post('missing', '空位置', cfi: ' '),
+      post('bad', '错误位置', cfi: 'epubcfi(broken)'),
+      post('wrong-format', '跨格式', cfi: 'pdf-sel:v1:p=3&s=2&e=5'),
+    ];
+    final mixed = await applyNotesJsonImport(
+        destination, [mark, bookmark, mark, reply, ...invalid]);
+    expect(mixed, (added: 2, updated: 0, duplicates: 2, unlocated: 3));
+    mark.color = 'FFD700';
+    final repeated =
+        await applyNotesJsonImport(destination, [mark, bookmark, mark]);
+    expect(repeated, (added: 0, updated: 1, duplicates: 2, unlocated: 0));
+    final marks = await bookNoteDao.selectBookNotesByBookId(destination.id);
+    expect(marks, hasLength(2));
+    expect(marks.singleWhere((n) => n.type == 'highlight').color, 'FFD700');
+    expect(marks.singleWhere((n) => n.type == 'bookmark').color, '0.25');
+    final protected = marks.singleWhere((n) => n.type == 'highlight');
+    await ThoughtConflicts.put(await bookNoteDao.database, protected.id!,
+        destination.id, protected.type, '{}');
+    mark.readerNote = '不能覆盖';
+    await expectLater(
+        applyNotesJsonImport(destination, [
+          post('rolledBack', '不能留下'),
+          mark,
+        ]),
+        throwsA(isA<PendingThoughtReview>()));
+    final unchanged = await bookNoteDao.selectBookNotesByBookId(destination.id,
+        includeThoughts: true);
+    expect(unchanged, hasLength(5));
+    expect(
+        unchanged.singleWhere((n) => n.type == 'highlight').readerNote, '我的批注');
+    final pdf = destination.copyWith(id: 8, filePath: 'book.pdf');
+    expect(
+        await applyNotesJsonImport(pdf, [
+          post('pdf', '文本', cfi: 'pdf-sel:v1:p=3&s=2&e=5'),
+          post('pdf-bad', '位置无效', cfi: 'pdf-sel:v1:p=0&s=2&e=5'),
+          post('pdf-region', '区域', cfi: 'pdf-rect:v1:p=1&r=0.1,0.2,0.8,0.9'),
+          post('pdf-page', '页码', cfi: 'epubcfi(/6/10)'),
+          post('ai', '整书笔记', cfi: 'ai-note:123')..type = 'highlight',
+        ]),
+        (added: 4, updated: 0, duplicates: 0, unlocated: 1));
   });
 
   test(

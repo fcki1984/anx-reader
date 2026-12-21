@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
@@ -50,10 +51,16 @@ void main() {
     root = await Directory.systemTemp.createTemp('book-replace-confirm-');
     testDocumentsPathOverride = root.path;
     await initBasePath();
+    await Directory('${root.path}/databases').create();
+    final db = await DBHelper().initDB();
+    await db.insert('tb_notes', {'book_id': 1, 'type': 'underline'});
+    await db.insert('tb_notes', {'book_id': 1, 'type': 'bookmark'});
+    await db.insert('tb_notes', {'book_id': 1, 'type': 'review'});
     book = Book.mock().copyWith(filePath: 'file/story.epub', md5: 'original');
     await File(book.fileFullPath).writeAsString('original');
   });
   tearDown(() async {
+    await DBHelper.close();
     testDocumentsPathOverride = null;
     await root.delete(recursive: true);
   });
@@ -147,6 +154,10 @@ void main() {
       expect(find.text(l.bookBottomSheetReplaceKeepProgress),
           shared ? findsNothing : findsOneWidget);
       expect(find.text(l.bookBottomSheetReplaceWarning), findsOneWidget);
+      expect(find.text(l.replaceAnnotationCount(2)), findsOneWidget);
+      expect(find.text(l.replaceDifferentFile), findsOneWidget);
+      expect(find.textContaining(shared ? 'PDF ·' : 'EPUB ·'),
+          shared ? findsOneWidget : findsNWidgets(2));
       await t.tap(find.text(l.commonCancel));
       await t.pumpAndSettle();
       expect(find.byType(AlertDialog), findsNothing);

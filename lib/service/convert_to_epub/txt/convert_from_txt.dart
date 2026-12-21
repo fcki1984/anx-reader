@@ -26,6 +26,10 @@ String _decodeText(List<int> bytes) {
     return garbledCount / sampleContent.length > 20 / 500;
   }
 
+  // A BOM is unambiguous. UTF-32LE begins with the UTF-16LE marker,
+  // and a permissive legacy decoder can otherwise accept both as text.
+  if (hasUtf32Bom(bytes)) return utf32.decode(bytes);
+  if (hasUtf16Bom(bytes)) return utf16.decode(bytes);
   try {
     final text = utf8.decode(bytes);
     if (!text.contains('\x00')) return text;

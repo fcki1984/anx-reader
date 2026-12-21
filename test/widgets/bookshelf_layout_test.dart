@@ -7,6 +7,7 @@ import 'package:anx_reader/models/current_reading_state.dart';
 import 'package:anx_reader/models/sync_state_model.dart';
 import 'package:anx_reader/models/tag.dart';
 import 'package:anx_reader/models/tb_group.dart';
+import 'package:anx_reader/page/home_page.dart';
 import 'package:anx_reader/page/home_page/bookshelf_page.dart';
 import 'package:anx_reader/page/search/search_page.dart';
 import 'package:anx_reader/providers/book_filters.dart';
@@ -115,16 +116,18 @@ Book _comic(int id, {int page = 0, int group = 0}) =>
     );
 
 Future<_Books> _open(WidgetTester tester, List<Book> books,
-    {double width = 390, double scale = 1}) async {
+    {double width = 390,
+    double scale = 1,
+    Widget home = const BookshelfPage()}) async {
   tester.view.physicalSize = Size(width, 940);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final shelf = _Books(books);
+  late _Books shelf;
   await tester.pumpWidget(ProviderScope(
     overrides: [
       syncProvider.overrideWith(_OfflineSync.new),
       syncV2ReportProvider.overrideWith((ref) async => null),
-      bookListProvider.overrideWith(() => shelf),
+      bookListProvider.overrideWith(() => shelf = _Books(books)),
       tagListProvider.overrideWith(_Tags.new),
       groupDaoProvider.overrideWith(_Groups.new),
     ],
@@ -139,7 +142,7 @@ Future<_Books> _open(WidgetTester tester, List<Book> books,
               .copyWith(textScaler: TextScaler.linear(scale)),
           child: child!,
         ),
-        home: const BookshelfPage(),
+        home: home,
       ),
     ),
   ));
@@ -153,6 +156,70 @@ void main() {
     await Prefs().initPrefs();
     Prefs().setShowHint(HintKey.dragAndDropToCreateFolder, false);
   });
+
+  for (final list in [true, false]) {
+    testWidgets(
+        '100 books retain the last row and scroll position across tabs, list $list',
+        (tester) async {
+      Prefs().bookshelfListView = list;
+      Prefs().autoHideBottomBar = true;
+      final books = List.generate(100, (i) => _book(i + 1, progress: 0));
+      var tab = 0;
+      late ScrollController controller;
+      await _open(tester, books,
+          width: 360,
+          scale: 1.4,
+          home: StatefulBuilder(
+              builder: (context, update) => MobileHomeFrame(
+                    autoHide: true,
+                    selected: tab,
+                    destinations: const [
+                      NavigationDestination(
+                          icon: Icon(Icons.book), label: 'Library'),
+                      NavigationDestination(
+                          icon: Icon(Icons.settings), label: 'Preferences'),
+                    ],
+                    onSelect: (value) => update(() => tab = value),
+                    body: (c) {
+                      controller = c!;
+                      return tab == 0
+                          ? BookshelfPage(controller: c)
+                          : ListView(
+                              key: const PageStorageKey('home-settings'),
+                              controller: c,
+                              children: const [Text('Top of settings')],
+                            );
+                    },
+                  )));
+      final bar = find.byType(NavigationBar);
+      final shelf = find.byKey(const PageStorageKey('home-bookshelf'));
+      await tester.drag(shelf, const Offset(0, -600));
+      await tester.pumpAndSettle();
+      expect(bar, findsNothing);
+      for (var i = 0; i < 5; i++) {
+        controller.jumpTo(controller.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+      }
+      final last =
+          find.byWidgetPredicate((w) => w is BookItem && w.book.id == 100);
+      expect(
+          tester.getBottomLeft(last).dy,
+          lessThan(
+              tester.getTopLeft(find.byIcon(Icons.arrow_upward_rounded)).dy));
+      await tester.drag(shelf, const Offset(0, 110));
+      await tester.pumpAndSettle();
+      expect(bar, findsOneWidget);
+      final saved = controller.offset;
+      expect(saved, greaterThan(0));
+      await tester.tap(find.text('Preferences'));
+      await tester.pumpAndSettle();
+      expect(controller.offset, 0);
+      await tester.tap(find.text('Library'));
+      await tester.pumpAndSettle();
+      expect(controller.offset, closeTo(saved, 1));
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('A27 a narrow empty shelf keeps recently deleted discoverable',
       (tester) async {

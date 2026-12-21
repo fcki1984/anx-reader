@@ -16,6 +16,7 @@ class _TavilySearchPageState extends State<TavilySearchPage> {
   late final _key = TextEditingController(text: _initial.apiKey);
   late bool _enabled = _initial.enabled;
   bool _saving = false;
+  bool _testing = false;
 
   TavilySettings get _config => TavilySettings(
         enabled: _enabled,
@@ -28,6 +29,32 @@ class _TavilySearchPageState extends State<TavilySearchPage> {
     _url.dispose();
     _key.dispose();
     super.dispose();
+  }
+
+  Future<void> _test() async {
+    final config = _config;
+    final l = L10n.of(context);
+    if (!_form.currentState!.validate()) return;
+    if (!config.validKey) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l.tavilyMissingKey)),
+      );
+      return;
+    }
+    setState(() => _testing = true);
+    var success = false;
+    try {
+      await TavilySearchTool.testConnection(config);
+      success = true;
+    } catch (_) {
+      // Service errors can contain private response data.
+    }
+    if (!mounted) return;
+    setState(() => _testing = false);
+    if (config.url != _config.url || config.apiKey != _config.apiKey) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(success ? l.commonSuccess : l.tavilyFailed)),
+    );
   }
 
   Future<void> _save() async {
@@ -57,7 +84,7 @@ class _TavilySearchPageState extends State<TavilySearchPage> {
         title: Text(l.tavilyTitle),
         actions: [
           TextButton(
-            onPressed: _saving ? null : _save,
+            onPressed: _saving || _testing ? null : _save,
             child: Text(l.commonSave),
           ),
         ],
@@ -90,15 +117,17 @@ class _TavilySearchPageState extends State<TavilySearchPage> {
                 ),
                 onChanged: (value) {
                   // A saved key must never follow a change of service.
-                  if (_key.text == _initial.apiKey &&
-                      value.trim() != _initial.url) {
-                    _key.clear();
-                  }
+                  _key.clear();
+                  setState(() => _enabled = false);
                 },
-                validator: (_) => _enabled && _config.endpoint == null
-                    ? l.tavilyInvalidUrl
-                    : null,
+                validator: (_) =>
+                    _config.endpoint == null ? l.tavilyInvalidUrl : null,
               ),
+              const SizedBox(height: 6),
+              if (_config.endpoint case final endpoint?)
+                Text('${l.tavilyRecipient}  ${endpoint.authority}'),
+              Text(l.serviceAddressKeyWarning,
+                  style: Theme.of(context).textTheme.bodySmall),
               const SizedBox(height: 18),
               TextFormField(
                 controller: _key,
@@ -112,6 +141,13 @@ class _TavilySearchPageState extends State<TavilySearchPage> {
                 ),
                 validator: (_) =>
                     _enabled && !_config.validKey ? l.tavilyMissingKey : null,
+              ),
+              const SizedBox(height: 18),
+              Text(l.tavilyTestHint,
+                  style: Theme.of(context).textTheme.bodySmall),
+              OutlinedButton(
+                onPressed: _saving || _testing ? null : _test,
+                child: Text(l.commonTest),
               ),
             ],
           ),
