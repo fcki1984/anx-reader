@@ -4,8 +4,9 @@
 
 | 阶段 | 重点 | 怎么验收 |
 | --- | --- | --- |
+| 2.0.12 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.12-4211d8b) · 设置主设备、同步报告、最近删除 30 天、替换书籍、释放空间前校验和备份原件清单 | [25 项与追加决定复核](reading-2.0.12-plan.md#发布前逐项复核) · [下载校验](reading-2.0-release.md#2012-下载校验) |
 | 2.0.11 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.11-2cf497b) · 朗读切章、定时、试听及换服务，想法摘录跨语言和跨端识别，默认模型同步及 ZIP 恢复保护 | [7 项逐条复核](reading-2.0.11-plan.md#发布前逐项复核) · [长会话实测](reading-2.0.11-chat.md#两端复测) · [下载校验](reading-2.0-release.md#2011-下载校验) |
-| 2.0.12 至 2.0.14 已排期 | WebDAV 同步中心、设置主设备、服务与密钥、六组偏好和单书设置。依次处理书籍、想法、会话的误删保护 | [同步与双设备验收](#webdav-同步重构排期) · 核对误删与恢复 |
+| 2.0.13 至 2.0.14 已排期 | 朗读与联网搜索服务及密钥、六组偏好和单书设置。依次处理想法、会话的误删保护 | [同步与双设备验收](#webdav-同步重构排期) · 核对误删与恢复 |
 | 2.0.15 至 2.0.18 已排期 | EPUB 与翻译、PDF 与漫画、AI 与本机索引、书架统计与两端回归 | 用相同书库核对两端阅读、恢复和同步结果 |
 | 2.0.10 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.10-384eaaa) · 会话搜索、服务配置、Windows 翻页、阅读统计、界面语言与 PDF 旋转菜单。当版未启动 WebDAV 整体重构 | [11 项逐条复核](reading-2.0.10-plan.md#发布前逐项复核) · [下载校验](reading-2.0-release.md#2010-下载校验) |
 | 2.0.9 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.9-f390336) · 时长删除、缓存与凭据保护、EPUB 与 PDF 接读、朗读和漫画修复。当版未启动 WebDAV 整体重构 | [16 项逐条复核](reading-2.0.9-plan.md#发布前逐项复核) · [下载校验](reading-2.0-release.md#209-下载校验) |
