@@ -1,14 +1,13 @@
 --- a/flutter_tts_plugin.cpp
 +++ b/flutter_tts_plugin.cpp
-@@ -285 +285,5 @@
+@@ -285 +285,6 @@
 -    	HANDLE addWaitHandle;
-+		flutter::PluginRegistrarWindows* registrar_ = nullptr;
-+		int delegate_ = -1;
-+		UINT message_ = RegisterWindowMessageW(L"AnxReader.SapiEndStream");
-+		std::optional<ULONG> stream_;
-+		void drainEvents();
-@@ -294,0 +299 @@
-+		plugin->registrar_ = registrar;
++		HWND window_ = nullptr;
++		HANDLE wait_ = nullptr;
++		WPARAM generation_ = 0;
++		static LRESULT CALLBACK onMessage(HWND, UINT, WPARAM, LPARAM);
++		static void CALLBACK onDone(void*, BOOLEAN);
++		void disarm();
 @@ -304 +308,0 @@
 -		addWaitHandle = NULL;
 @@ -317,0 +322 @@
@@ -32,11 +31,11 @@
 +		}
 +#endif
 @@ -323,0 +344,4 @@
-+		if (delegate_ != -1) registrar_->UnregisterTopLevelWindowProcDelegate(delegate_);
-+		pVoice->SetNotifySink(nullptr);
++		disarm();
++		if (window_) DestroyWindow(window_);
 +		pVoice->Speak(nullptr, SPF_PURGEBEFORESPEAK, nullptr);
 +		pVoice->Release();
-@@ -327,18 +351,14 @@
+@@ -327,17 +351,29 @@
 -    void CALLBACK setResult(PVOID lpParam, BOOLEAN TimerOrWaitFired)
 -    {
 -        flutter::MethodResult<flutter::EncodableValue>* p = (flutter::MethodResult<flutter::EncodableValue>*) lpParam;
@@ -54,24 +53,41 @@
 -		pVoice->GetStatus(&status, NULL);
 -		if (status.dwRunningState == SPRS_IS_SPEAKING) return true;
 -		return false;
--	}
-+	// SAPI posts to the Flutter platform thread. Purged streams can still
-+	// report completion after the next utterance has already started.
-+	void FlutterTtsPlugin::drainEvents() {
-+		CSpEvent event;
-+		while (event.GetFrom(pVoice) == S_OK) {
-+			if (event.eEventId != SPEI_END_INPUT_STREAM || stream_ != event.ulStreamNum) continue;
-+			stream_.reset();
-+			auto result = std::move(speakResult);
++	// One wait on SAPI's own completion event. Do not retain a MethodResult
++	// on the thread pool or depend on the foreground Flutter window.
++	void CALLBACK FlutterTtsPlugin::onDone(void* context, BOOLEAN) {
++		auto self = static_cast<FlutterTtsPlugin*>(context);
++		PostMessageW(self->window_, WM_APP, self->generation_, 0);
++	}
++
++	void FlutterTtsPlugin::disarm() {
++		if (!wait_) return;
++		// The callback only posts a message. Join it before changing the
++		// generation or destroying the message-only window.
++		UnregisterWaitEx(wait_, INVALID_HANDLE_VALUE);
++		wait_ = nullptr;
++	}
++
++	LRESULT CALLBACK FlutterTtsPlugin::onMessage(HWND hwnd, UINT msg, WPARAM id, LPARAM data) {
++		if (msg == WM_NCCREATE) {
++			auto create = reinterpret_cast<CREATESTRUCTW*>(data);
++			SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
++		}
++		if (msg != WM_APP) return DefWindowProcW(hwnd, msg, id, data);
++		auto self = reinterpret_cast<FlutterTtsPlugin*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
++		if (self && self->wait_ && self->generation_ == id) {
++			self->disarm();
++			auto result = std::move(self->speakResult);
 +			methodChannel->InvokeMethod("speak.onComplete", nullptr);
 +			if (result) result->Success(1);
 +		}
-+	}
-+
-+	bool FlutterTtsPlugin::speaking() { return stream_.has_value(); }
-@@ -347 +366,0 @@
--
-@@ -349,15 +368,36 @@
++		return 0;
+@@ -345 +380,0 @@
+-	bool FlutterTtsPlugin::paused() { return isPaused; }
+@@ -346,0 +382,2 @@
++	bool FlutterTtsPlugin::speaking() { return wait_ != nullptr; }
++	bool FlutterTtsPlugin::paused() { return isPaused; }
+@@ -349,14 +386,23 @@
 -		HRESULT hr;
 -		const std::string arg = "<PITCH MIDDLE = '" + std::to_string(int((pitch - 1) * 10 * (1 + (pitch < 1)) )) + "'/>" + text;
 -
@@ -86,22 +102,21 @@
 -		if (awaitSpeakCompletion){
 -		    speakResult = std::move(result);
 -		    RegisterWaitForSingleObject(&addWaitHandle, speakCompletionHandle, (WAITORTIMERCALLBACK)&setResult, speakResult.get(), INFINITE, WT_EXECUTEONLYONCE);
--		}
-+		if (delegate_ == -1) {
-+			const auto hwnd = GetAncestor(registrar_->GetView()->GetNativeWindow(), GA_ROOT);
-+			const ULONGLONG interest = SPFEI(SPEI_END_INPUT_STREAM);
-+			if (!hwnd || !message_ ||
-+					FAILED(pVoice->SetNotifyWindowMessage(hwnd, message_, 0, 0)) ||
-+					FAILED(pVoice->SetInterest(interest, interest))) {
++		if (!window_) {
++			WNDCLASSW cls{};
++			cls.hInstance = GetModuleHandleW(nullptr);
++			cls.lpfnWndProc = onMessage;
++			cls.lpszClassName = L"AnxReader.SapiCompletion";
++			if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
 +				result->Success(0);
 +				return;
 +			}
-+			delegate_ = registrar_->RegisterTopLevelWindowProcDelegate(
-+				[this](HWND, UINT message, WPARAM, LPARAM) -> std::optional<LRESULT> {
-+					if (message != message_) return std::nullopt;
-+					drainEvents();
-+					return 0;
-+				});
++			window_ = CreateWindowExW(0, cls.lpszClassName, L"", 0, 0, 0, 0, 0,
++				HWND_MESSAGE, nullptr, cls.hInstance, this);
++			if (!window_) {
++				result->Success(0);
++				return;
++			}
 +		}
 +		std::string xml = "<pitch middle='" +
 +			std::to_string(int((pitch - 1) * 10 * (1 + (pitch < 1)))) + "'>";
@@ -110,23 +125,30 @@
 +			else if (ch == '<') xml += "&lt;";
 +			else if (ch == '>') xml += "&gt;";
 +			else if (static_cast<unsigned char>(ch) >= 32 || ch == '\t' || ch == '\n' || ch == '\r') xml += ch;
-+		}
+@@ -363,0 +410,19 @@
 +		xml += "</pitch>";
 +		const int len = MultiByteToWideChar(CP_UTF8, 0, xml.c_str(), -1, nullptr, 0);
 +		std::wstring wide(len, L'\0');
-+		ULONG stream = 0;
 +		if (!len || !MultiByteToWideChar(CP_UTF8, 0, xml.c_str(), -1, wide.data(), len) ||
-+				FAILED(pVoice->Speak(wide.c_str(), SPF_ASYNC | SPF_IS_XML, &stream))) {
++				FAILED(pVoice->Speak(wide.c_str(), SPF_ASYNC | SPF_IS_XML, nullptr))) {
 +			result->Success(0);
 +			return;
 +		}
-+		stream_ = stream;
++		++generation_;
++		const HANDLE done = pVoice->SpeakCompleteEvent();
++		if (!done || done == INVALID_HANDLE_VALUE ||
++				!RegisterWaitForSingleObject(&wait_, done, onDone, this, INFINITE, WT_EXECUTEONLYONCE)) {
++			wait_ = nullptr;
++			pVoice->Speak(nullptr, SPF_PURGEBEFORESPEAK, nullptr);
++			result->Success(0);
++			return;
++		}
 +		methodChannel->InvokeMethod("speak.onStart", nullptr);
 +		if (awaitSpeakCompletion) speakResult = std::move(result);
-@@ -383,2 +423,5 @@
+@@ -383,2 +448,5 @@
 -		pVoice->Speak(L"", 2, NULL);
 -		pVoice->Resume();
-+		stream_.reset();
++		disarm();
 +		auto pending = std::move(speakResult);
 +		pVoice->Speak(nullptr, SPF_PURGEBEFORESPEAK, nullptr);
 +		if (pending) pending->Success(0);

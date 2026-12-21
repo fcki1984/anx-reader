@@ -75,8 +75,15 @@ Future<void> main() async {
     );
     Future<void> check(String text) async {
       final before = ends;
-      final result =
-          await native.speak(text).timeout(const Duration(seconds: 10));
+      final result = await native.speak(text).timeout(
+        const Duration(seconds: 10),
+        onTimeout: () {
+          final wav = File(Platform.environment['ANX_TTS_TEST_WAV']!);
+          final size = wav.existsSync() ? wav.lengthSync() : 0;
+          throw StateError(
+              'SAPI timeout starts=$starts ends=$ends wavBytes=$size');
+        },
+      );
       for (var i = 0; i < 100 && ends == before; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }

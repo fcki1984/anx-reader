@@ -118,6 +118,8 @@ async function exercise() {
   const focus = () => view.shadowRoot.querySelector('#anx-reading-focus')
   const passage = () => focus()?.querySelector('article').textContent
   const press = action => focus().querySelector('[data-action=' + action + ']').click()
+  // The initial relocate event can arrive after both animation frames.
+  await waitFor(() => view.lastLocation?.cfi, 'initial EPUB position', calls)
   const beforeFocus = view.lastLocation.cfi
   check(view.setReadingFocus(true) && view.setReadingFocus(true), 'enable focus twice')
   check(passage() === first.textContent && getComputedStyle(view.renderer).opacity === '0',
