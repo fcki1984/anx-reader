@@ -68,6 +68,9 @@ Future<void> _initTestSqliteEnv(Directory root) async {
 }
 
 Future<void> _tearDownTestSqliteEnv(Directory root) async {
+  // File transfers now record shared editions even for a legacy sync.
+  // The singleton must not keep an open DB in a deleted test directory.
+  await Sync().closeSyncV2StoreForTesting();
   await DBHelper.close();
   testDocumentsPathOverride = null;
   testCacheDirOverride = null;
@@ -110,7 +113,9 @@ void main() {
   late ProviderContainer sharedSyncContainer;
   late Sync sharedSyncNotifier;
 
-  setUpAll(() {
+  setUpAll(() async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
     sharedSyncContainer = ProviderContainer();
     sharedSyncNotifier = sharedSyncContainer.read(syncProvider.notifier);
   });
@@ -459,6 +464,35 @@ void main() {
         expect(Prefs().lastUploadBookEtag, isNot(equals('"E2"')));
       },
     );
+
+    test('backup rotation counts databases, keeping their sidecars together',
+        () async {
+      await _insertBook(
+          title: 'Book', filePath: 'file/a.epub', coverPath: 'cover/a.png');
+      final snapshot = File(await DBHelper.prepareUploadSnapshot());
+      final cache = await getAnxCacheDir();
+      const name = 'database$currentDbVersion.db';
+      fakeClient.seedFile('anx/$name', await snapshot.readAsBytes());
+      final previous = <String>[];
+      for (final n in [1, 2, 3]) {
+        final path = p.join(cache.path, 'backup_database_$n.db');
+        previous.add(path);
+        final copy = await snapshot.copy(path);
+        await copy.setLastModified(DateTime(2020, 1, n));
+        await File('$path-wal').writeAsString('wal');
+        await File('$path-shm').writeAsString('shm');
+      }
+      final result = await DatabaseSyncManager.safeDownloadDatabase(
+          client: fakeClient, remoteDbFileName: name);
+      expect(result.isSuccess, isTrue, reason: result.message);
+      final available = await DatabaseSyncManager.getAvailableBackups();
+      expect(available, hasLength(3));
+      expect(available, containsAll(previous.skip(1)));
+      for (final suffix in ['', '-wal', '-shm']) {
+        expect(File('${previous.first}$suffix').existsSync(), isFalse);
+        expect(File('${previous.last}$suffix').existsSync(), isTrue);
+      }
+    });
 
     test(
       'replaceDatabaseSafely automatically rolls back when reopen fails',

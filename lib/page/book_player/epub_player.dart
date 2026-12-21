@@ -1430,11 +1430,24 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         _checkingPassage ||
         cfi == '' ||
         (widget.cfi != null && !_resumeTargetAccepted)) return;
-    Book book = widget.book;
-    book.lastReadPosition = cfi;
-    book.readingPercentage = percentage;
-    if (cacheChapter) unawaited(LocalBookChapter.save(book, chapterTitle));
-    await bookDao.updateBook(book);
+    final book = widget.book;
+    final position = cfi;
+    final fraction = percentage;
+    final chapter = chapterTitle;
+    final now = DateTime.now();
+    final saved = await bookDao.updateReadingProgress(
+      bookId: book.id,
+      expectedFilePath: book.filePath,
+      expectedMd5: book.md5,
+      lastReadPosition: position,
+      readingPercentage: fraction,
+      updateTime: now,
+    );
+    if (!saved) return;
+    book.lastReadPosition = position;
+    book.readingPercentage = fraction;
+    book.updateTime = now;
+    if (cacheChapter) unawaited(LocalBookChapter.save(book, chapter));
     if (mounted) {
       ref.read(bookListProvider.notifier).refresh();
     }

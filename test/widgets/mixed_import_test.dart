@@ -18,7 +18,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _OfflineSync extends Notifier<SyncStateModel> implements Sync {
   @override
-  SyncStateModel build() => Sync().build();
+  SyncStateModel build() => Sync.initialState;
 
   @override
   Future<void> syncData(SyncDirection direction, WidgetRef? ref,

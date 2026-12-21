@@ -2,9 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -15,10 +17,127 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 /// time counters, remote device caches, Calibre bridge baseline, undo notices,
 /// and sync diagnostic logs) WITHOUT modifying `app_database.db` schema v7.
 class SyncMetaStore {
-  SyncMetaStore({String? dbPathOverride}) : _dbPathOverride = dbPathOverride;
+  SyncMetaStore({String? dbPathOverride, this.accountScope})
+      : _dbPathOverride = dbPathOverride;
 
   final String? _dbPathOverride;
+
+  /// Bound once, before the first network request. A late response can never
+  /// publish its hashes or decisions into the next account's metadata.
+  final String? accountScope;
   Database? _db;
+  Future<Database>? _opening;
+  bool _legacyChecked = false;
+  bool _checkedForOldRecords = false;
+
+  // Keep the v1 schema and the same database file through library restores.
+  // The installation and reading totals belong to the shared local library.
+  // All remote state, including optional modules and reports, is per account.
+  static const _installationKeys = {
+    'device_id',
+    'device_name',
+    'hlc_last',
+    _restoreGeneration,
+    _clearedKey,
+    _handledKey,
+    'sync_account_migrated',
+  };
+  static const _accountMarker = '@account:';
+  late final _prefix = accountScope == null
+      ? ''
+      : '$_accountMarker${base64Url.encode(utf8.encode(accountScope!))}:';
+
+  String _key(String key) =>
+      _installationKeys.contains(key) ? key : '$_prefix$key';
+
+  String _filter(String column) =>
+      accountScope == null ? '$column NOT GLOB ?' : '$column GLOB ?';
+  String get _pattern =>
+      accountScope == null ? '$_accountMarker*' : '$_prefix*';
+
+  Future<void> _migrateLegacy(Database db) async {
+    if (_legacyChecked || accountScope == null) return;
+    final prefs = Prefs();
+    if (!_checkedForOldRecords &&
+        prefs.legacySyncAccountScope == null &&
+        !prefs.hasLegacySyncRecords) {
+      final retained = List.filled(_installationKeys.length, '?').join(',');
+      final rows = await db.rawQuery(
+          'SELECT 1 FROM kv WHERE k NOT GLOB ? AND k NOT IN ($retained) '
+          'UNION ALL SELECT 1 FROM entity_meta WHERE entity_type NOT GLOB ? '
+          'UNION ALL SELECT 1 FROM remote_devices WHERE device_id NOT GLOB ? '
+          'LIMIT 1',
+          [
+            '$_accountMarker*',
+            ..._installationKeys,
+            '$_accountMarker*',
+            '$_accountMarker*'
+          ]);
+      if (rows.isNotEmpty ||
+          (_dbPathOverride == null &&
+              await File(p.join(
+                      await getAnxDocumentsPath(), 'ai_history_review.json'))
+                  .exists())) {
+        await prefs.flagLegacySyncRecords();
+      }
+      _checkedForOldRecords = true;
+    }
+    if (prefs.legacySyncAccountScope != accountScope) return;
+    await db.transaction((txn) async {
+      const key = 'sync_account_migrated';
+      final rows = await txn.query('kv', where: 'k = ?', whereArgs: [key]);
+      if (rows.isNotEmpty) return;
+      // A newer upload before confirmation must not drop either set of
+      // acknowledged AI removals. Each ID uses the latest explicit removal.
+      const tombstones = 'opt_ai_tombstones_json';
+      final deletions = await txn.query('kv',
+          where: 'k IN (?, ?)', whereArgs: [tombstones, _key(tombstones)]);
+      if (deletions.length == 2) {
+        final merged = <String, int>{};
+        for (final row in deletions) {
+          // Match the optional AI reader's tolerance for damaged values.
+          // A malformed AI cache must not prevent opening the core library.
+          final raw = row['v'];
+          if (raw is! String) continue;
+          final Object? values;
+          try {
+            values = jsonDecode(raw);
+          } on FormatException {
+            continue;
+          }
+          if (values is! Map) continue;
+          for (final item in values.entries) {
+            final value = item.value;
+            if (value is! num || !value.isFinite) continue;
+            final removedAt = value.toInt();
+            merged[item.key] = max(merged[item.key] ?? 0, removedAt);
+          }
+        }
+        await txn.update('kv', {'v': jsonEncode(merged)},
+            where: 'k = ?', whereArgs: [_key(tombstones)]);
+      }
+      // Preserve metadata already written before confirmation. Transactional
+      // migration also prevents a reset from later reviving an old tombstone.
+      final retained = List.filled(_installationKeys.length, '?').join(',');
+      await txn.rawUpdate(
+          'UPDATE OR IGNORE kv SET k = ? || k WHERE k NOT GLOB ? '
+          'AND k NOT IN ($retained)',
+          [_prefix, '$_accountMarker*', ..._installationKeys]);
+      for (final (table, column) in const [
+        ('entity_meta', 'entity_type'),
+        ('remote_devices', 'device_id'),
+        ('progress_notices', 'book_key'),
+        ('sync_logs', 'level'),
+      ]) {
+        await txn.rawUpdate(
+            'UPDATE OR IGNORE $table SET $column = ? || $column '
+            'WHERE $column NOT GLOB ?',
+            [_prefix, '$_accountMarker*']);
+      }
+      await txn.insert('kv', {'k': key, 'v': accountScope});
+    });
+    _legacyChecked = true;
+  }
 
   // OCR corrections can exceed Android's cursor window. Keep these private
   // conflict copies outside both SQLite and the exported database folder.
@@ -30,9 +149,15 @@ class SyncMetaStore {
   }
 
   Future<Database> _open() async {
-    if (_db != null && _db!.isOpen) {
-      return _db!;
-    }
+    final current = _db;
+    final db = current != null && current.isOpen
+        ? current
+        : await (_opening ??= _connect().whenComplete(() => _opening = null));
+    await _migrateLegacy(db);
+    return db;
+  }
+
+  Future<Database> _connect() async {
     final dbPath =
         _dbPathOverride ?? p.join(await getAnxDataBasesPath(), 'sync_meta.db');
     final parent = File(dbPath).parent;
@@ -41,6 +166,7 @@ class SyncMetaStore {
     }
 
     Future<void> onCreate(Database db, int version) async {
+      await db.execute(_createSharedBooks);
       await db.execute('''
         CREATE TABLE IF NOT EXISTS kv (
           k TEXT PRIMARY KEY,
@@ -101,9 +227,10 @@ class SyncMetaStore {
       ''');
     }
 
+    final Database db;
     if (AnxPlatform.isWindows || AnxPlatform.isLinux || AnxPlatform.isIOS) {
       sqfliteFfiInit();
-      _db = await databaseFactoryFfi.openDatabase(
+      db = await databaseFactoryFfi.openDatabase(
         dbPath,
         options: OpenDatabaseOptions(
           version: 1,
@@ -112,24 +239,83 @@ class SyncMetaStore {
         ),
       );
     } else {
-      _db = await openDatabase(
+      db = await openDatabase(
         dbPath,
         version: 1,
         singleInstance: false,
         onCreate: onCreate,
       );
     }
-    return _db!;
+    try {
+      await _prepareSharedBooks(db);
+      _db = db;
+      return db;
+    } catch (_) {
+      await db.close();
+      rethrow;
+    }
+  }
+
+  static const _createSharedBooks =
+      'CREATE TABLE IF NOT EXISTS shared_books (book_key TEXT PRIMARY KEY)';
+
+  static Future<void> _prepareSharedBooks(Database db) async {
+    // Older stores have no per-book publication receipts. Retain the books
+    // in the last merged library for accounts that had reached a server.
+    // Seed once, before a new (possibly failed) upload can change that set.
+    if ((await db.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='shared_books'"))
+        .isEmpty) {
+      await db.transaction((txn) async {
+        await txn.execute(_createSharedBooks);
+        await txn.execute('''
+          INSERT OR IGNORE INTO shared_books
+          SELECT entity_key FROM entity_meta
+          WHERE (entity_type='book' OR entity_type GLOB '@account:*:book')
+            AND (EXISTS (SELECT 1 FROM kv
+              WHERE k=substr(entity_type,1,length(entity_type)-4)
+                || 'v2_last_uploaded_state_hash')
+              OR EXISTS (SELECT 1 FROM remote_devices
+                WHERE device_id GLOB substr(entity_type,1,length(entity_type)-4) || '*'
+                AND (entity_type!='book' OR device_id NOT GLOB '@account:*')))
+        ''');
+      });
+    }
   }
 
   Future<void> close() async {
+    await _opening;
     await _db?.close();
     _db = null;
   }
 
   // ---- KV helpers ----
 
+  // Every account sees the same restored library. If A acknowledged the
+  // restore globally, B could mistake missing rows for local deletions.
+  static const _restoreGeneration = 'library_restore_generation';
+  static const _restored = 'library_restored';
+  static const _appliedRestore = 'library_restore_applied';
+
+  Future<String?> beginLibraryRestore() async {
+    final previous = await getKv(_restoreGeneration);
+    await setKv(
+        _restoreGeneration, DateTime.now().microsecondsSinceEpoch.toString());
+    return previous;
+  }
+
+  Future<void> rollbackLibraryRestore(String? previous) =>
+      setKv(_restoreGeneration, previous);
+
   Future<String?> getKv(String key) async {
+    if (key == _restored) {
+      final generation = await getKv(_restoreGeneration);
+      if (generation != null && generation != await getKv(_appliedRestore)) {
+        return '1';
+      }
+      // An interrupted upgrade can still carry the previous one-shot flag.
+    }
+    key = _key(key);
     final db = await _open();
     final rows = await db.query('kv', where: 'k = ?', whereArgs: [key]);
     if (rows.isEmpty) return null;
@@ -137,6 +323,11 @@ class SyncMetaStore {
   }
 
   Future<void> setKv(String key, String? value) async {
+    if (key == _restored && value == null) {
+      final generation = await getKv(_restoreGeneration);
+      if (generation != null) await setKv(_appliedRestore, generation);
+    }
+    key = _key(key);
     final db = await _open();
     if (value == null) {
       await db.delete('kv', where: 'k = ?', whereArgs: [key]);
@@ -150,19 +341,20 @@ class SyncMetaStore {
   }
 
   // Keep the 1.16.5 latest result independent of history clearing. The
-  // bounded history shares the same transaction and metadata reset behavior.
+  // bounded history shares the same transaction.
   static const latestReportKey = 'v2_latest_report';
-  static const _historyPattern = 'v2_report_history_*';
+  String get _historyPattern => '${_prefix}v2_report_history_*';
 
   Future<void> saveReport(String encoded) async {
     final db = await _open();
     await db.transaction((txn) async {
-      await txn.insert('kv', {'k': latestReportKey, 'v': encoded},
+      await txn.insert('kv', {'k': _key(latestReportKey), 'v': encoded},
           conflictAlgorithm: ConflictAlgorithm.replace);
       await txn.insert(
           'kv',
           {
-            'k': 'v2_report_history_${DateTime.now().microsecondsSinceEpoch}',
+            'k':
+                '${_prefix}v2_report_history_${DateTime.now().microsecondsSinceEpoch}',
             'v': encoded,
           },
           conflictAlgorithm: ConflictAlgorithm.replace);
@@ -200,9 +392,19 @@ class SyncMetaStore {
     for (var i = 0; i < 8; i++) {
       buf.write(rnd.nextInt(256).toRadixString(16).padLeft(2, '0'));
     }
-    final id = buf.toString();
-    await setKv('device_id', id);
-    return id;
+    // Two account stores can open during the same startup. Never let a
+    // second caller replace an ID the first already sent to WebDAV.
+    final db = await _open();
+    return db.transaction((txn) async {
+      final rows =
+          await txn.query('kv', where: 'k = ?', whereArgs: ['device_id']);
+      final saved = rows.firstOrNull?['v'] as String?;
+      if (saved != null && saved.trim().isNotEmpty) return saved.trim();
+      final id = buf.toString();
+      await txn.insert('kv', {'k': 'device_id', 'v': id},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      return id;
+    });
   }
 
   Future<String> getOrCreateDeviceName() async {
@@ -247,6 +449,57 @@ class SyncMetaStore {
 
   // ---- Entity Metadata ----
 
+  // The local library survives account switches. These keys only guard a
+  // destructive replacement. They confer no access to another account's data.
+  Future<void> rememberSharedBooks(Iterable<String> keys) async {
+    if (keys.isEmpty) return;
+    final batch = (await _open()).batch();
+    for (final key in keys) {
+      batch.insert('shared_books', {'book_key': key},
+          conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  // Read the exact legacy upload snapshot. A book imported while the PUT
+  // was running is not part of that snapshot and is still local-only.
+  Future<void> rememberLegacySnapshot(String path) async {
+    final snapshot =
+        await openDatabase(path, readOnly: true, singleInstance: false);
+    try {
+      final rows = await snapshot
+          .query('tb_books', columns: ['file_path', 'file_md5']);
+      await rememberSharedBooks(rows.map((row) => SyncKeyBuilder.bookKey(
+          filePath: row['file_path'] as String? ?? '',
+          fileMd5: row['file_md5'] as String?)));
+    } finally {
+      await snapshot.close();
+    }
+  }
+
+  Future<bool> wasBookShared(String? md5, String path,
+      {bool discardUnpublished = false}) async {
+    final keys = [
+      SyncKeyBuilder.bookKey(fileMd5: md5, filePath: path),
+      SyncKeyBuilder.bookKey(filePath: path),
+    ];
+    final db = await _open();
+    Future<bool> known(DatabaseExecutor executor) async =>
+        (await executor.query('shared_books',
+            where: 'book_key IN (?, ?)', whereArgs: keys, limit: 1)).isNotEmpty;
+    if (!discardUnpublished) return known(db);
+    return db.transaction((txn) async {
+      if (await known(txn)) return true;
+      // A first PUT may have failed after writing entity_meta. Otherwise
+      // its missing-row recovery would recreate the local-only edition.
+      await txn.delete('entity_meta',
+          where: "(entity_type='book' OR entity_type GLOB '@account:*:book') "
+              'AND entity_key IN (?, ?)',
+          whereArgs: keys);
+      return false;
+    });
+  }
+
   Future<Map<String, Map<String, dynamic>>> loadEntityMeta(
     String entityType,
   ) async {
@@ -254,7 +507,7 @@ class SyncMetaStore {
     final rows = await db.query(
       'entity_meta',
       where: 'entity_type = ?',
-      whereArgs: [entityType],
+      whereArgs: ['$_prefix$entityType'],
     );
     final result = <String, Map<String, dynamic>>{};
     for (final row in rows) {
@@ -275,7 +528,8 @@ class SyncMetaStore {
   }) async {
     final db = await _open();
     await db.transaction((txn) async {
-      await txn.delete('entity_meta');
+      await txn.delete('entity_meta',
+          where: _filter('entity_type'), whereArgs: [_pattern]);
       final batch = txn.batch();
       void addAll<T>(
         String type,
@@ -284,7 +538,7 @@ class SyncMetaStore {
       ) {
         for (final entry in items.entries) {
           batch.insert('entity_meta', {
-            'entity_type': type,
+            'entity_type': '$_prefix$type',
             'entity_key': entry.key,
             'payload_json': jsonEncode(toJson(entry.value)),
           });
@@ -395,10 +649,11 @@ class SyncMetaStore {
 
   Future<Map<String, CachedRemoteDevice>> loadRemoteDevices() async {
     final db = await _open();
-    final rows = await db.query('remote_devices');
+    final rows = await db.query('remote_devices',
+        where: _filter('device_id'), whereArgs: [_pattern]);
     final out = <String, CachedRemoteDevice>{};
     for (final row in rows) {
-      final devId = row['device_id'] as String;
+      final devId = (row['device_id'] as String).substring(_prefix.length);
       out[devId] = CachedRemoteDevice(
         deviceId: devId,
         deviceName: row['device_name'] as String? ?? devId,
@@ -418,7 +673,7 @@ class SyncMetaStore {
     await db.insert(
       'remote_devices',
       {
-        'device_id': device.deviceId,
+        'device_id': '$_prefix${device.deviceId}',
         'device_name': device.deviceName,
         'platform': device.platform,
         'last_seen_at': device.lastSeenAt,
@@ -455,7 +710,7 @@ class SyncMetaStore {
     await db.insert(
       'progress_notices',
       {
-        'book_key': notice.bookKey,
+        'book_key': '$_prefix${notice.bookKey}',
         'payload_json': jsonEncode(notice.toJson()),
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
@@ -467,13 +722,13 @@ class SyncMetaStore {
     final rows = await db.query(
       'progress_notices',
       where: 'book_key = ?',
-      whereArgs: [bookKey],
+      whereArgs: ['$_prefix$bookKey'],
     );
     if (rows.isEmpty) return null;
     await db.delete(
       'progress_notices',
       where: 'book_key = ?',
-      whereArgs: [bookKey],
+      whereArgs: ['$_prefix$bookKey'],
     );
     try {
       final decoded = jsonDecode(rows.first['payload_json'] as String);
@@ -497,17 +752,17 @@ class SyncMetaStore {
       final db = await _open();
       await db.insert('sync_logs', {
         'timestamp': DateTime.now().toIso8601String(),
-        'level': level,
+        'level': '$_prefix$level',
         'summary': summary,
         'details': details,
       });
       // Keep the latest 100 entries.
       await db.execute('''
         DELETE FROM sync_logs
-        WHERE id NOT IN (
-          SELECT id FROM sync_logs ORDER BY id DESC LIMIT 100
+        WHERE ${_filter('level')} AND id NOT IN (
+          SELECT id FROM sync_logs WHERE ${_filter('level')} ORDER BY id DESC LIMIT 100
         )
-      ''');
+      ''', [_pattern, _pattern]);
     } catch (_) {}
   }
 
@@ -515,6 +770,8 @@ class SyncMetaStore {
     final db = await _open();
     final rows = await db.query(
       'sync_logs',
+      where: _filter('level'),
+      whereArgs: [_pattern],
       orderBy: 'id DESC',
       limit: limit,
     );
@@ -522,7 +779,7 @@ class SyncMetaStore {
         .map(
           (r) => SyncDiagnosticEntry(
             timestampIso: r['timestamp'] as String? ?? '',
-            level: r['level'] as String? ?? 'info',
+            level: (r['level'] as String).substring(_prefix.length),
             summary: r['summary'] as String? ?? '',
             details: r['details'] as String?,
           ),
@@ -530,20 +787,26 @@ class SyncMetaStore {
         .toList(growable: false);
   }
 
-  /// Resets sync metadata (preserving device_id/device_name) for clean recovery.
+  /// Re-fetch peers and republish this account's snapshots. Keep the actual
+  /// merge baselines, including entity versions, deletion decisions and time
+  /// counters. They may be the only copy of an edit made while offline.
   Future<void> resetSyncState() async {
     final db = await _open();
-    final devId = await getOrCreateDeviceId();
-    final devName = await getOrCreateDeviceName();
     await db.transaction((txn) async {
-      await txn.delete('kv');
-      await txn.delete('entity_meta');
-      await txn.delete('reading_time_counters');
-      await txn.delete('reading_time_applied');
-      await txn.delete('remote_devices');
-      await txn.delete('progress_notices');
-      await txn.insert('kv', {'k': 'device_id', 'v': devId});
-      await txn.insert('kv', {'k': 'device_name', 'v': devName});
+      const caches = [
+        'v2_last_uploaded_state_hash',
+        'v2_last_published_manifest',
+        'v2_last_sync_iso',
+        'opt_ai_last_hash',
+        'opt_settings_last_hash',
+        'calibre_bridge_last_remote_sig',
+        'calibre_bridge_base_sha256',
+      ];
+      final placeholders = List.filled(caches.length, '?').join(',');
+      await txn.delete('kv',
+          where: 'k IN ($placeholders)', whereArgs: caches.map(_key).toList());
+      await txn.delete('remote_devices',
+          where: _filter('device_id'), whereArgs: [_pattern]);
     });
   }
 }

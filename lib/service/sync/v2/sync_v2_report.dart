@@ -1,11 +1,12 @@
-import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
 import 'package:anx_reader/service/sync/v2/sync_book_change.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:dio/dio.dart';
@@ -41,6 +42,7 @@ enum SyncFailure {
     if (error is SocketException || error is HandshakeException) return network;
     if (error is FileSystemException) return storage;
     if (error is SyncPreconditionFailedException ||
+        error is LibraryChangedDuringSync ||
         error is ThoughtChangedDuringSync ||
         error is DeletionReviewRequired) {
       return conflict;
@@ -111,6 +113,9 @@ class SyncV2Report {
     this.trigger,
     this.vectors,
     this.errors = const {},
+    this.sourceMissing = 0,
+    this.failedDevices = const {},
+    this.failedFiles = const {},
     this.uploaded = const {},
     this.applied = const {},
     this.changes = const [],
@@ -125,6 +130,9 @@ class SyncV2Report {
   final SyncTrigger? trigger;
   final VectorSummary? vectors;
   final Map<SyncV2Module, SyncFailure> errors;
+  final int sourceMissing;
+  final Map<String, SyncFailure> failedDevices;
+  final Map<String, SyncFailure> failedFiles;
   final Set<SyncV2Module> uploaded;
   final Set<SyncV2Module> applied;
   final List<SyncBookChange> changes;
@@ -147,6 +155,13 @@ class SyncV2Report {
         'modules': {for (final e in modules.entries) e.key.name: e.value.name},
         if (trigger != null) 'trigger': trigger!.name,
         'errors': {for (final e in errors.entries) e.key.name: e.value.name},
+        if (sourceMissing > 0) 'sourceMissing': sourceMissing,
+        'failedDevices': {
+          for (final e in failedDevices.entries) e.key: e.value.name
+        },
+        'failedFiles': {
+          for (final e in failedFiles.entries) e.key: e.value.name
+        },
         'uploaded': [for (final module in uploaded) module.name],
         'applied': [for (final module in applied) module.name],
         'changes': changes,
@@ -172,6 +187,12 @@ class SyncV2Report {
       final json = jsonDecode(raw) as Map;
       final states = json['modules'] as Map;
       final errors = json['errors'] as Map? ?? {};
+      Map<String, SyncFailure> failures(String name) => {
+            for (final item in (json[name] as Map? ?? {}).entries)
+              if (item.key is String && item.value is String)
+                item.key as String:
+                    SyncFailure.values.byName(item.value as String),
+          };
       Set<SyncV2Module> directions(String name) => {
             for (final m in SyncV2Module.values)
               if ((json[name] as List?)?.contains(m.name) == true) m,
@@ -191,6 +212,9 @@ class SyncV2Report {
             if (errors[m.name] != null)
               m: SyncFailure.values.byName(errors[m.name]),
         },
+        sourceMissing: json['sourceMissing'] as int? ?? 0,
+        failedDevices: failures('failedDevices'),
+        failedFiles: failures('failedFiles'),
         vectors: VectorSummary.decode(json['vectors']),
         uploaded: directions('uploaded'),
         applied: directions('applied'),

@@ -2,24 +2,21 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
-import 'package:anx_reader/service/convert_to_epub/txt/convert_from_txt.dart';
-import 'package:anx_reader/service/md5_service.dart';
+import 'package:anx_reader/service/book_replacement.dart';
 import 'package:anx_reader/service/book.dart';
-import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/utils/share_file.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/bookshelf/comic_group_dialog.dart';
-import 'package:anx_reader/widgets/delete_confirm.dart';
+import 'package:anx_reader/widgets/bookshelf/recently_deleted_page.dart';
 import 'package:anx_reader/widgets/icon_and_text.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -37,18 +34,6 @@ class BookBottomSheet extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    Future<void> handleDelete(BuildContext context) async {
-      final shelf = ref.read(bookListProvider.notifier);
-      Navigator.pop(context);
-      await bookDao.updateBook(
-          book.copyWith(isDeleted: true, updateTime: DateTime.now()));
-      await shelf.refresh();
-      for (final file in [File(book.fileFullPath), File(book.coverFullPath)]) {
-        if (await file.exists()) await file.delete();
-      }
-      if (!book.isComic) await BookIndex.instance.remove(book.id);
-    }
-
     void handleDetail(BuildContext context) {
       Navigator.pop(context);
       Navigator.push(
@@ -59,18 +44,46 @@ class BookBottomSheet extends ConsumerWidget {
       );
     }
 
+    String formatSize(int bytes) {
+      if (bytes <= 0) return '0 B';
+      const suffixes = ['B', 'KB', 'MB', 'GB', 'TB'];
+      var i = (log(bytes) / log(1024)).floor();
+      return '${(bytes / pow(1024, i)).toStringAsFixed(2)} ${suffixes[i]}';
+    }
+
     void handleUpload(BuildContext context) {
+      final sync = ref.read(syncProvider.notifier);
+      final client = SyncClientFactory.currentClient;
       Future<void> core() async {
-        await ref.read(syncProvider.notifier).releaseBook(book);
+        if (!context.mounted ||
+            !identical(client, SyncClientFactory.currentClient)) {
+          return;
+        }
+        await sync.releaseBook(book, confirmUpload: (bytes, target) async {
+          if (!context.mounted) return false;
+          return await showDialog<bool>(
+                context: context,
+                builder: (context) => ReleaseUploadDialog(
+                    title: book.title,
+                    size: formatSize(bytes),
+                    destination: target),
+              ) ==
+              true;
+        });
       }
 
       if (Prefs().shouldShowHint(HintKey.releaseLocalSpace)) {
         SmartDialog.show(
           builder: (context) => AlertDialog(
+            scrollable: true,
             title: Text(L10n.of(context).bookSyncStatusReleaseSpaceDialogTitle),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                Text(book.title,
+                    style: Theme.of(context).textTheme.titleMedium),
+                Text(formatSize(File(book.fileFullPath).statSync().size)),
+                const SizedBox(height: 8),
                 Text(L10n.of(context).bookSyncStatusReleaseSpaceDialogContent),
                 Row(
                   children: [
@@ -85,7 +98,9 @@ class BookBottomSheet extends ConsumerWidget {
                             setState(() {});
                           });
                     }),
-                    Text(L10n.of(context).bookSyncStatusDoNotShowAgain),
+                    Flexible(
+                        child: Text(
+                            L10n.of(context).bookSyncStatusDoNotShowAgain)),
                   ],
                 )
               ],
@@ -108,7 +123,7 @@ class BookBottomSheet extends ConsumerWidget {
           ),
         );
       } else {
-        ref.read(syncProvider.notifier).releaseBook(book);
+        core();
       }
     }
 
@@ -117,13 +132,6 @@ class BookBottomSheet extends ConsumerWidget {
         title: '${book.title}.${book.filePath.split('.').last}',
         filePath: book.fileFullPath,
       );
-    }
-
-    String formatSize(int bytes) {
-      if (bytes <= 0) return '0 B';
-      const suffixes = ['B', 'KB', 'MB', 'GB', 'TB'];
-      var i = (log(bytes) / log(1024)).floor();
-      return '${(bytes / pow(1024, i)).toStringAsFixed(2)} ${suffixes[i]}';
     }
 
     Future<void> handleReplace(BuildContext context) async {
@@ -149,28 +157,51 @@ class BookBottomSheet extends ConsumerWidget {
         return;
       }
 
-      File newFileObj = File(newFile.path!);
-
-      if (!context.mounted) return;
-
-      int newSize = await newFileObj.length();
-      int oldSize = 0;
-      if (await File(book.fileFullPath).exists()) {
-        oldSize = await File(book.fileFullPath).length();
+      final sourcePath = newFile.path;
+      if (sourcePath == null) {
+        AnxToast.show(L10n.of(context).filePickerFailed(newFile.name));
+        return;
       }
+      final source = File(sourcePath);
+      final original = File(book.fileFullPath);
+      final int newSize;
+      final int oldSize;
+      final bool keepOriginal;
+      try {
+        newSize = await source.length();
+        oldSize = await original.exists() ? await original.length() : 0;
+        keepOriginal = await keepBookOnReplacement(book);
+      } catch (e) {
+        if (context.mounted) {
+          AnxToast.show(
+              L10n.of(context).bookBottomSheetReplaceFailed(e.toString()));
+        }
+        return;
+      }
+      if (!context.mounted) return;
 
       bool? confirm = await SmartDialog.show(
         builder: (context) => AlertDialog(
-          title: Text(L10n.of(context).commonAttention),
+          title: Text(L10n.of(context).bookBottomSheetReplaceFile),
+          scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(book.title, style: Theme.of(context).textTheme.titleMedium),
+              Text(newFile.name, style: Theme.of(context).textTheme.bodySmall),
+              const SizedBox(height: 8),
               Text(L10n.of(context)
                   .bookBottomSheetOriginalFileSize(formatSize(oldSize))),
               Text(L10n.of(context)
                   .bookBottomSheetNewFileSize(formatSize(newSize))),
               const SizedBox(height: 10),
+              Text(keepOriginal
+                  ? L10n.of(context).bookBottomSheetReplaceAsCopy
+                  : L10n.of(context).bookBottomSheetReplaceInPlace),
+              Text(resetsReadingPosition(book, extension)
+                  ? L10n.of(context).bookBottomSheetReplaceResetProgress
+                  : L10n.of(context).bookBottomSheetReplaceKeepProgress),
               Text(
                 L10n.of(context).bookBottomSheetReplaceWarning,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
@@ -184,77 +215,43 @@ class BookBottomSheet extends ConsumerWidget {
               },
               child: Text(L10n.of(context).commonCancel),
             ),
-            TextButton(
+            FilledButton(
               onPressed: () {
                 SmartDialog.dismiss(result: true);
               },
-              child: Text(L10n.of(context).commonConfirm),
+              child: Text(keepOriginal
+                  ? L10n.of(context).bookActionSaveEdition
+                  : L10n.of(context).bookBottomSheetReplaceFile),
             ),
           ],
         ),
       );
 
-      if (confirm != true) return;
+      if (confirm != true || !context.mounted) return;
 
+      final shelf = ref.read(bookListProvider.notifier);
+      final sync = ref.read(syncProvider.notifier);
       try {
-        String extension = p.extension(newFile.name);
-        File fileToProcess = newFileObj;
-
-        // Convert TXT to EPUB if needed
-        if (extension.toLowerCase() == '.txt') {
-          fileToProcess = await convertFromTxt(newFileObj);
-          extension = '.epub';
-        }
-
-        String title = book.title;
-        String nameWithoutExtension =
-            '${title.length > 20 ? title.substring(0, 20) : title}-${DateTime.now().millisecondsSinceEpoch}'
-                .replaceAll(RegExp(r'[<>:"/\\|?*]'), '_')
-                .replaceAll('\n', '')
-                .replaceAll('\r', '')
-                .trim();
-        String newFileName = '$nameWithoutExtension$extension';
-        String newRelativePath = 'file/$newFileName';
-        String newDestPath = getBasePath(newRelativePath);
-
-        // Copy new file
-        await fileToProcess.copy(newDestPath);
-
-        // Calculate MD5
-        String? newMd5 = await MD5Service.calculateFileMd5(newDestPath);
-
-        // Update DB
-        await bookDao.updateBook(book.copyWith(
-          filePath: newRelativePath,
-          md5: newMd5,
-          updateTime: DateTime.now(),
-        ));
-
-        // Delete old file if path is different
-        if (book.fileFullPath != newDestPath) {
-          final oldFile = File(book.fileFullPath);
-          if (await oldFile.exists()) {
-            await oldFile.delete();
-          }
-        }
-
-        // Clean up temporary file if TXT conversion happened
-        if (fileToProcess != newFileObj) {
-          if (await fileToProcess.exists()) {
-            await fileToProcess.delete();
-          }
-        }
-
-        ref.read(bookListProvider.notifier).refresh();
-        if (context.mounted) Navigator.pop(context);
-
-        if (Prefs().webdavStatus) {
-          ref.read(syncProvider.notifier).syncData(SyncDirection.upload, ref);
-        }
+        await replaceBookFile(book, source, extension,
+            keepOriginal: keepOriginal,
+            syncBusy: () => sync.busyWithLibrary,
+            editionTitle: L10n.of(context).bookBottomSheetReplaceEditionTitle);
       } catch (e) {
-        if (!context.mounted) return;
-        AnxToast.show(
-            L10n.of(context).bookBottomSheetReplaceFailed(e.toString()));
+        if (context.mounted) {
+          final l10n = L10n.of(context);
+          AnxToast.show(l10n.bookBottomSheetReplaceFailed(switch (e) {
+            DuplicateReplacement() => l10n.duplicateOf(e.title),
+            ReplacementChanged() => l10n.bookBottomSheetReplaceChanged,
+            _ => e.toString(),
+          }));
+        }
+        return;
+      }
+
+      await shelf.refresh();
+      if (context.mounted) Navigator.pop(context);
+      if (Prefs().webdavStatus && Prefs().autoSync) {
+        await sync.syncData(SyncDirection.both, null);
       }
     }
 
@@ -278,7 +275,9 @@ class BookBottomSheet extends ConsumerWidget {
           "text": L10n.of(context).bookBottomSheetReplaceFile,
           "onTap": () => handleReplace(context)
         },
-      if (local && Prefs().webdavStatus && (!book.isComic || Prefs().syncComicFiles))
+      if (local &&
+          Prefs().webdavStatus &&
+          (!book.isComic || Prefs().syncComicFiles))
         {
           "icon": Icons.cloud_upload_outlined,
           "text": L10n.of(context).bookSyncStatusReleaseSpace,
@@ -306,21 +305,10 @@ class BookBottomSheet extends ConsumerWidget {
                   style: Theme.of(context).textTheme.titleMedium),
             ),
           ),
-          DeleteConfirm(
-            delete: () {
-              handleDelete(context);
-            },
-            deleteIcon: IconAndText(
-              icon: const Icon(Icons.delete_outline),
-              text: L10n.of(context).commonDelete,
-            ),
-            confirmIcon: IconAndText(
-              icon: Icon(
-                Icons.check_circle_outline,
-                color: Theme.of(context).colorScheme.error,
-              ),
-              text: L10n.of(context).commonConfirm,
-            ),
+          IconAndText(
+            icon: const Icon(Icons.delete_outline),
+            text: L10n.of(context).commonDelete,
+            onTap: () => confirmBookDeletion(context, ref, book),
           ),
           PopupMenuButton(
               itemBuilder: (context) {
@@ -344,6 +332,44 @@ class BookBottomSheet extends ConsumerWidget {
               ))
         ],
       ),
+    );
+  }
+}
+
+class ReleaseUploadDialog extends StatelessWidget {
+  const ReleaseUploadDialog({
+    super.key,
+    required this.title,
+    required this.size,
+    required this.destination,
+  });
+  final String title;
+  final String size;
+  final String destination;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = L10n.of(context);
+    return AlertDialog(
+      scrollable: true,
+      title: Text(t.releaseUploadTitle),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: Theme.of(context).textTheme.titleMedium),
+          Text(size, style: Theme.of(context).textTheme.labelLarge),
+          const SizedBox(height: 12),
+          Text(t.releaseUploadMessage(destination)),
+        ],
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(t.commonCancel)),
+        FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(t.releaseUploadConfirm)),
+      ],
     );
   }
 }

@@ -48,7 +48,7 @@ class Bookmark extends _$Bookmark {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
 
-      SyncDirtyTracker.instance.markCoreDirty();
+      SyncDirtyTracker.instance.markCoreDirty(bookId: bookId);
       bookmark = bookmark.copyWith(id: id);
       List<BookmarkModel> newState = [
         ...state.valueOrNull ?? [],
@@ -83,7 +83,7 @@ class Bookmark extends _$Bookmark {
           where: "id = ? AND book_id = ? AND type = 'bookmark'",
           whereArgs: [id, bookId]);
       if (count == 0) return;
-      SyncDirtyTracker.instance.markCoreDirty();
+      SyncDirtyTracker.instance.markCoreDirty(bookId: bookId);
 
       var newState = state.valueOrNull?.where((b) => b.id != id).toList() ?? [];
       state = AsyncData(newState);

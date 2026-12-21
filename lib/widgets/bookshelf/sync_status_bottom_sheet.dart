@@ -1,3 +1,5 @@
+import 'package:anx_reader/widgets/bookshelf/settings_source_tile.dart';
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'dart:io';
 
@@ -12,10 +14,15 @@ import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/sync_state_model.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/bookshelf/book_sync_status_icon.dart';
+import 'package:anx_reader/widgets/bookshelf/legacy_sync_permissions.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_diagnostics_sheet.dart';
+import 'package:anx_reader/widgets/bookshelf/sync_download_preview.dart';
+import 'package:anx_reader/widgets/bookshelf/sync_local_changes.dart';
+import 'package:anx_reader/service/sync/v2/sync_change_monitor.dart';
 import 'package:anx_reader/widgets/linear_proportion_bar.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_report_view.dart';
 import 'package:anx_reader/widgets/bookshelf/reading_review.dart';
@@ -26,6 +33,7 @@ import 'package:intl/intl.dart';
 import 'package:path/path.dart' show join;
 
 Future<void> showSyncStatusBottomSheet(BuildContext context) async {
+  SyncChangeMonitor.instance.refreshPendingChanges();
   final dbPath = await getAnxDataBasesPath();
   showModalBottomSheet(
     useSafeArea: true,
@@ -52,34 +60,28 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
   @override
   Widget build(BuildContext context) {
     final syncState = ref.watch(syncProvider);
+    final localChanges = ref.watch(syncLocalChangesProvider);
     final theme = Theme.of(context);
     final l10n = L10n.of(context);
 
-    final int localOnlyBooks = ref.watch(syncStatusProvider).whenOrNull(
-              data: (data) => data.localOnly.length,
-            ) ??
-        0;
-    final int remoteOnlyBooks = ref.watch(syncStatusProvider).whenOrNull(
-              data: (data) => data.remoteOnly.length,
-            ) ??
-        0;
-    final int bothBooks = ref.watch(syncStatusProvider).whenOrNull(
-              data: (data) => data.both.length,
-            ) ??
-        0;
-    final int nonExistentBooks = ref.watch(syncStatusProvider).whenOrNull(
-              data: (data) => data.nonExistent.length,
-            ) ??
-        0;
+    final status = ref.watch(syncStatusProvider);
+    final files = status.isLoading ? null : status.asData?.value;
+    final preview = files != null && files.directoryKnown
+        ? BookDownloadPreview(files, Prefs().syncComicFiles)
+        : null;
     final localDb = File(join(widget.dbPath, 'app_database.db'));
 
     final DateTime? lastUploadTime = Prefs().lastUploadBookDate;
     final v2 = Prefs().syncV2Enabled && Prefs().webdavStatus;
     final latest = v2 ? ref.watch(syncV2ReportProvider) : null;
-    final report = latest?.valueOrNull;
+    // A provider refresh can carry the previous account's value until the
+    // next read completes. Never offer its decisions in the new account.
+    final report = latest?.isLoading == true ? null : latest?.asData?.value;
     final removal = v2 ? ref.watch(deletionReviewProvider) : null;
     final pending = v2 ? ref.watch(pendingThoughtsProvider) : null;
-    final reviews = pending?.valueOrNull ?? const [];
+    final List<ThoughtConflict> reviews =
+        (pending?.isLoading == true ? null : pending?.asData?.value) ??
+            const [];
     final reading = v2 ? ref.watch(readingConflictsProvider) : null;
     final index = v2 ? tab : 0;
     final labels = [
@@ -131,13 +133,29 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                 children: [
                   if (v2 && syncState.isSyncing)
                     _buildSyncingIndicator(syncState, theme, l10n),
-                  if (index != 2 && removal?.valueOrNull != null)
+                  if (v2 && index != 2 && localChanges.isNotEmpty)
+                    SyncLocalChanges(
+                        changes: localChanges,
+                        onSync: index == 1 &&
+                                !syncState.isSyncing &&
+                                report?.success != false
+                            ? retry
+                            : null),
+                  if (v2 && index != 2)
+                    LegacySyncPermissions(onResolved: () {
+                      ref.invalidate(syncV2ReportProvider);
+                      ref.invalidate(syncV2HistoryProvider);
+                    }),
+                  if (v2 && index == 0) const SettingsSourceTile(),
+                  if (index != 2 &&
+                      removal?.isLoading == false &&
+                      removal?.asData?.value != null)
                     _DeletionCard(
                         review: removal!.requireValue!,
                         busy: syncState.isSyncing,
                         retry: retry),
-                  if (v2 && index != 2)
-                    for (final conflict in reading?.valueOrNull ?? const [])
+                  if (v2 && index != 2 && reading?.isLoading == false)
+                    for (final conflict in reading?.asData?.value ?? const [])
                       ReadingReview(conflict: conflict),
                   if (v2 && index != 2 && reviews.isNotEmpty)
                     ThoughtReviewList(reviews: reviews),
@@ -156,15 +174,34 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                     const LinearProgressIndicator()
                   else if (index == 1 &&
                       (report == null || report.success)) ...[
-                    if (reviews.isEmpty &&
-                        pending?.hasValue == true &&
-                        reading?.valueOrNull?.isEmpty == true)
-                      Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 24),
-                          child: Text(l10n.syncV2NoPending))
+                    if (localChanges.isEmpty &&
+                        reviews.isEmpty &&
+                        removal?.isLoading == false &&
+                        removal?.asData != null &&
+                        removal?.asData?.value == null &&
+                        pending?.isLoading == false &&
+                        pending?.asData != null &&
+                        reading?.isLoading == false &&
+                        reading?.asData?.value.isEmpty == true)
+                      ListenableBuilder(
+                          listenable: Prefs(),
+                          builder: (context, _) =>
+                              LegacySyncPermissions.needsReview(Prefs())
+                                  ? const SizedBox.shrink()
+                                  : Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 24),
+                                      child: Text(l10n.syncV2NoPending)))
                   ] else if (report != null)
                     SyncReportView(
                       report: report,
+                      awaitingReview: {
+                        if (reviews.isNotEmpty) SyncV2Module.library,
+                        if (reading?.isLoading == false)
+                          for (final conflict
+                              in reading?.asData?.value ?? const [])
+                            conflict.kind.module,
+                      },
                       pendingOnly: index == 1,
                       onRetry: syncState.isSyncing ? null : retry,
                     )
@@ -213,15 +250,53 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                       Text(l10n.syncV2FileLocations,
                           style: theme.textTheme.titleMedium),
                     const SizedBox(height: 16),
-                    _buildBookDistributionChart(localOnlyBooks, remoteOnlyBooks,
-                        bothBooks, nonExistentBooks, theme),
-                    _buildBookStats(localOnlyBooks, remoteOnlyBooks, bothBooks,
-                        nonExistentBooks, theme, l10n),
-                    const SizedBox(height: 10),
-                    _buildNonExistentTip(theme, l10n),
+                    if (status.isLoading) ...[
+                      Text(l10n.syncDirectoryLoading),
+                      const LinearProgressIndicator(),
+                    ] else if (preview == null || files == null) ...[
+                      Text(l10n.syncDirectoryUnknown),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TextButton.icon(
+                          icon: const Icon(Icons.refresh),
+                          onPressed: () => ref.invalidate(syncStatusProvider),
+                          label: Text(l10n.commonRetry),
+                        ),
+                      ),
+                    ] else ...[
+                      if (files.localOnly.isNotEmpty ||
+                          files.remoteOnly.isNotEmpty ||
+                          files.both.isNotEmpty ||
+                          files.nonExistent.isNotEmpty)
+                        _buildBookDistributionChart(
+                            files.localOnly.length,
+                            files.remoteOnly.length,
+                            files.both.length,
+                            files.nonExistent.length,
+                            theme),
+                      _buildBookStats(
+                          files.localOnly.length,
+                          files.remoteOnly.length,
+                          files.both.length,
+                          files.nonExistent.length,
+                          theme,
+                          l10n),
+                      const SizedBox(height: 10),
+                      if (files.nonExistent.isNotEmpty)
+                        _buildNonExistentTip(theme, l10n),
+                      if (preview.skippedComics.isNotEmpty)
+                        Text(l10n.syncComicFilesDisabled),
+                      if (preview.ready.isEmpty)
+                        Text(files.remoteOnly.isEmpty &&
+                                files.nonExistent.isEmpty &&
+                                (files.localOnly.isNotEmpty ||
+                                    files.both.isNotEmpty)
+                            ? l10n.syncAllLocal
+                            : l10n.syncNothingAvailable),
+                    ],
                     const SizedBox(height: 30),
                     _buildActionButtons(
-                        context, ref, l10n, report?.success != false),
+                        context, ref, l10n, report?.success != false, preview),
                   ],
                 ],
               ),
@@ -443,29 +518,20 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     WidgetRef ref,
     L10n l10n,
     bool showSync,
+    BookDownloadPreview? preview,
   ) {
     return Wrap(
       spacing: 12,
       runSpacing: 8,
       children: [
-        OutlinedButton.icon(
-          icon: const Icon(Icons.download_for_offline),
-          label: Text(l10n.downloadAllBooks),
-          onPressed: () {
-            final remoteOnlyIds = ref
-                    .read(syncStatusProvider)
-                    .whenData((data) => data.remoteOnly)
-                    .valueOrNull ??
-                [];
-            if (remoteOnlyIds.isNotEmpty) {
-              ref
-                  .read(syncProvider.notifier)
-                  .downloadMultipleBooks(remoteOnlyIds);
-            } else {
-              AnxToast.show(l10n.allBooksAreDownloaded);
-            }
-          },
-        ),
+        if (preview != null && preview.ready.isNotEmpty)
+          OutlinedButton.icon(
+            icon: const Icon(Icons.download_for_offline),
+            label: Text(l10n.downloadAllBooks),
+            onPressed: ref.watch(syncProvider).isSyncing
+                ? null
+                : () => previewBookDownloads(context, ref, preview),
+          ),
         if (showSync)
           FilledButton.icon(
             icon: const Icon(Icons.sync),
@@ -497,30 +563,45 @@ class _DeletionCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = L10n.of(context);
     final theme = Theme.of(context);
-    final body = t.reviewDeletionBody(review.books, review.notes);
+    final scope = Prefs().syncAccountScope;
+    final body = [
+      t.reviewDeletionBody(review.books, review.notes),
+      if (review.sources.isNotEmpty)
+        '${t.syncDeletionSources} · ${review.sources.join(' · ')}',
+    ].join('\n\n');
     Future<void> choose(bool keep) async {
       if (!keep) {
         final ok = await showDialog<bool>(
             context: context,
-            builder: (ctx) => AlertDialog(
-                    title: Text(t.reviewDelete),
-                    scrollable: true,
-                    content: Text(body),
-                    actions: [
-                      TextButton(
-                          onPressed: () => Navigator.pop(ctx, false),
-                          child: Text(t.commonCancel)),
-                      TextButton(
-                          onPressed: () => Navigator.pop(ctx, true),
-                          child: Text(t.reviewDelete)),
-                    ]));
+            builder: (ctx) => ListenableBuilder(
+                listenable: Prefs(),
+                builder: (context, _) {
+                  final current = Prefs().syncAccountScope == scope;
+                  return AlertDialog(
+                      title: Text(t.reviewDelete),
+                      scrollable: true,
+                      content: Text(current ? body : t.syncLegacyChanged),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(ctx, false),
+                            child: Text(t.commonCancel)),
+                        if (current)
+                          TextButton(
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: Text(t.reviewDelete)),
+                      ]);
+                }));
         if (ok != true || !context.mounted) return;
+      }
+      if (Prefs().syncAccountScope != scope) {
+        ref.invalidate(deletionReviewProvider);
+        return;
       }
       try {
         await ref
             .read(syncProvider.notifier)
             .chooseDeletion(review, keep: keep);
-        if (context.mounted) retry();
+        if (context.mounted && Prefs().syncAccountScope == scope) retry();
       } catch (_) {
         if (context.mounted) {
           ref.invalidate(deletionReviewProvider);

@@ -48,6 +48,15 @@ class SyncV2MergeOutcome {
 
 /// Pure, deterministic CRDT-lite / field-level HLC merger for Sync v2.
 class SyncV2Merger {
+  static Map<String, String> writerNames(
+          Iterable<DeviceStateSnapshot> states) =>
+      {
+        externalBridgeDeviceId: 'anx-calibre-manager',
+        for (final state in states)
+          state.deviceId:
+              state.deviceName.isEmpty ? state.deviceId : state.deviceName,
+      };
+
   static SyncV2MergeOutcome merge({
     required String localDeviceId,
     HlcClock? clock,
@@ -68,6 +77,7 @@ class SyncV2Merger {
     // undo notice if this device had a distinct local reading position.
     final progressWinnerDevice = <String, String>{};
     final originalLocalBooks = localState.books;
+    final names = writerNames([localState, ...remoteStates]);
 
     // Deep-copy reading time counters per device.
     final countersByDevice = <String, Map<String, int>>{};
@@ -124,11 +134,11 @@ class SyncV2Merger {
         if (!merged.contentEquals(cur)) {
           booksUpdated++;
         }
-        if (inc.progressHlc > cur.progressHlc &&
-            inc.lastReadPosition != cur.lastReadPosition) {
-          progressWinnerDevice[key] = remote.deviceName.isNotEmpty
-              ? remote.deviceName
-              : remote.deviceId;
+        if (inc.progressHlc > cur.progressHlc) {
+          // A cached peer can relay another device's progress verbatim.
+          final writer = inc.progressHlc.nodeId;
+          progressWinnerDevice[key] =
+              names[writer] ?? (writer.isEmpty ? remote.deviceId : writer);
         }
         books[key] = merged;
       }
@@ -348,6 +358,10 @@ class SyncV2Merger {
       isDeleted: deleteWinner.isDeleted,
       deleteHlc: deleteWinner.deleteHlc,
       explicitDelete: deleteWinner.explicitDelete,
+      deletedAtMs: deleteWinner.deletedAtMs ??
+          (deleteWinner.isDeleted && a.deleteHlc == b.deleteHlc
+              ? a.deletedAtMs ?? b.deletedAtMs
+              : null),
     );
   }
 

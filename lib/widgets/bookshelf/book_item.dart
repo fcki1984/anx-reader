@@ -5,6 +5,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/book_sync_status.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/providers/book_download.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/providers/current_reading.dart';
@@ -12,6 +13,8 @@ import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/service/comic/comic_progress.dart';
+import 'package:anx_reader/service/sync/sync_client_factory.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/service/book_player/local_book_chapter.dart';
 import 'package:anx_reader/widgets/bookshelf/book_bottom_sheet.dart';
@@ -104,7 +107,15 @@ class _BookItemState extends ConsumerState<BookItem> {
     final l10n = L10n.of(context);
     final canSync =
         Prefs().webdavStatus && (!book.isComic || Prefs().syncComicFiles);
-    final sync = canSync ? ref.watch(syncStatusProvider).valueOrNull : null;
+    final directory = canSync ? ref.watch(syncStatusProvider) : null;
+    final sync = directory?.isLoading == true ? null : directory?.asData?.value;
+    final download = canSync
+        ? ref.watch(bookDownloadProvider(
+            downloadKey(book, SyncClientFactory.currentClient)))
+        : null;
+    final failed = download?.issue != null;
+    final message =
+        download == null ? null : bookDownloadMessage(l10n, download);
     final comic =
         book.isComic ? ComicProgress.parse(book.lastReadPosition) : null;
     final comicInfo = comic == null
@@ -115,10 +126,12 @@ class _BookItemState extends ConsumerState<BookItem> {
                 ? l10n.shelfComicPage(comic.page)
                 : l10n.shelfComicPages(comic.page, comic.total);
     final status = switch (sync) {
+      _ when download != null && !failed => BookSyncStatusEnum.downloading,
       final s? when s.downloading.contains(book.id) =>
         BookSyncStatusEnum.downloading,
       final s? when s.uploading.contains(book.id) =>
         BookSyncStatusEnum.uploading,
+      final s? when !s.directoryKnown => BookSyncStatusEnum.checking,
       final s? when s.localOnly.contains(book.id) =>
         BookSyncStatusEnum.localOnly,
       final s? when s.remoteOnly.contains(book.id) =>
@@ -196,30 +209,59 @@ class _BookItemState extends ConsumerState<BookItem> {
             height: 1.4,
             color: colors.primary,
             fontWeight: FontWeight.w500));
-    final syncIcon = canSync ? BookSyncStatusIcon(syncStatus: status) : null;
+    final bytes = sync?.remoteDetails[book.id]?.bytes;
+    final explanation = message?.explanation ??
+        switch (status) {
+          BookSyncStatusEnum.localOnly => l10n.bookCardLocal,
+          BookSyncStatusEnum.remoteOnly => [
+              l10n.bookCardCloud,
+              if (bytes != null && bytes > 0) indexSize(bytes),
+            ].join(' '),
+          BookSyncStatusEnum.both => l10n.bookCardBoth,
+          BookSyncStatusEnum.nonExistent => l10n.bookCardAbsent,
+          BookSyncStatusEnum.downloading => l10n.bookSyncStatusDownloadingTitle,
+          BookSyncStatusEnum.uploading => l10n.bookSyncStatusUploadingTitle,
+          BookSyncStatusEnum.checking =>
+            directory?.hasError == true || sync?.directoryKnown == false
+                ? l10n.syncDirectoryUnknown
+                : l10n.syncDirectoryLoading,
+        };
+    final syncIcon = canSync
+        ? BookSyncStatusIcon(
+            syncStatus: status,
+            explanation: explanation,
+            onCover: widget.layout != BookLayout.list,
+            failed: failed,
+          )
+        : null;
+    final decoratedCover = syncIcon == null
+        ? cover
+        : Stack(fit: StackFit.expand, children: [
+            cover,
+            PositionedDirectional(end: 0, bottom: 0, child: syncIcon),
+          ]);
+    final transfer = message == null
+        ? null
+        : Text(message.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+                fontSize: 14,
+                height: 1.4,
+                fontWeight: FontWeight.w500,
+                color: failed ? colors.error : colors.primary));
 
     Widget gridTile() => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
-                child: Stack(fit: StackFit.expand, children: [
-              cover,
-              if (syncIcon != null)
-                PositionedDirectional(
-                    end: 4,
-                    bottom: 4,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                          shape: BoxShape.circle, color: colors.surface),
-                      child: Padding(
-                          padding: const EdgeInsets.all(4), child: syncIcon),
-                    )),
-            ])),
+            Expanded(child: decoratedCover),
             const SizedBox(height: 8),
             SizedBox(
                 height: MediaQuery.textScalerOf(context).scale(16) * 2.8,
                 child: title),
-            if (comicInfo != null)
+            if (transfer != null)
+              transfer
+            else if (comicInfo != null)
               detail(comicInfo)
             else
               Row(children: [
@@ -246,14 +288,17 @@ class _BookItemState extends ConsumerState<BookItem> {
                     spacing: 3,
                     children: [
                       title,
-                      if (!wide && author.isNotEmpty) detail(author),
+                      if (!wide && transfer != null)
+                        transfer
+                      else if (!wide && author.isNotEmpty)
+                        detail(author),
                       if (!wide && location != null) detail(location),
                       if (narrow) progress,
                     ],
                   )),
               if (wide) ...[
                 Expanded(flex: 3, child: detail(author)),
-                Expanded(flex: 3, child: detail(location ?? '')),
+                Expanded(flex: 3, child: transfer ?? detail(location ?? '')),
               ],
               const SizedBox(width: 8),
               if (syncIcon != null) syncIcon,
@@ -280,10 +325,12 @@ class _BookItemState extends ConsumerState<BookItem> {
           BookLayout.cover => gridTile(),
           BookLayout.list => listTile(),
           BookLayout.resume => ContinueReadingCard(
-              cover: cover,
+              cover: decoratedCover,
               title: book.title,
-              detail: comicInfo == null ? location ?? author : '',
-              progress: comicInfo ?? percent,
+              detail: message != null || comicInfo != null
+                  ? ''
+                  : location ?? author,
+              progress: message?.label ?? comicInfo ?? percent,
               comic: book.isComic,
               canDownload: !book.isComic || Prefs().syncComicFiles,
               downloading: isDownloading,

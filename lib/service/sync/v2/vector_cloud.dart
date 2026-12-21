@@ -14,6 +14,7 @@ import 'package:crypto/crypto.dart';
 /// from a preferences backup or carry it over to a different WebDAV account.
 class VectorSettings {
   static const prefix = 'localVectorCloud.';
+  static int _consentChange = 0;
   static String _account(Map<String, dynamic> config) => sha256
       .convert(utf8.encode(jsonEncode([config['url'], config['username']])))
       .toString();
@@ -34,19 +35,33 @@ class VectorSettings {
       Prefs().prefs.getBool('${prefix}download') ?? true;
   static bool get wifi => Prefs().prefs.getBool('${prefix}wifi') ?? true;
 
+  // These local flags bypass Prefs' listeners. SharedPreferences updates its
+  // in-memory value synchronously, so stop old requests before awaiting disk.
+  static Future<bool> _savePermission(Future<bool> saved) {
+    SyncClientFactory.permissionsChanged();
+    return saved;
+  }
+
   static Future<void> enable(bool value) async {
     final prefs = Prefs().prefs;
-    await prefs.remove('${prefix}account');
-    if (value && configured) {
-      await setFlag('upload', false);
-      await setFlag('download', true);
-      await setFlag('wifi', true);
-      await prefs.setString('${prefix}account', _account(_config));
-    }
+    final change = ++_consentChange;
+    final account = value && configured ? _account(_config) : null;
+    await _savePermission(prefs.remove('${prefix}account'));
+    // A later opt-out or account switch must win while the flags are saved.
+    bool current() =>
+        change == _consentChange && configured && account == _account(_config);
+    if (account == null || !current()) return;
+    await setFlag('upload', false);
+    if (!current()) return;
+    await setFlag('download', true);
+    if (!current()) return;
+    await setFlag('wifi', true);
+    if (!current()) return;
+    await _savePermission(prefs.setString('${prefix}account', account));
   }
 
   static Future<void> setFlag(String key, bool value) async {
-    await Prefs().prefs.setBool('$prefix$key', value);
+    await _savePermission(Prefs().prefs.setBool('$prefix$key', value));
   }
 
   static Future<bool> allowed(SyncClientBase client) async {
@@ -59,7 +74,14 @@ class VectorSettings {
 
   static SyncClientBase client() {
     if (!enabled) throw StateError('Cloud indexes disabled');
-    return SyncClientFactory.createClient(SyncProtocol.webdav, _config);
+    if (SyncClientFactory.currentClient == null) {
+      SyncClientFactory.initializeCurrentClient();
+    }
+    final client = SyncClientFactory.currentClient;
+    if (client == null || _account(client.config) != _account(_config)) {
+      throw StateError('WebDAV session changed');
+    }
+    return client;
   }
 }
 

@@ -15,12 +15,17 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/sync/v2/hlc.dart';
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
+import 'package:anx_reader/service/sync/v2/thought_versions.dart';
 import 'package:anx_reader/service/ai/reading_question.dart';
 import 'package:anx_reader/service/notes/import_notes.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/widgets/ai/reading_memory_dialog.dart';
 import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
+import 'package:anx_reader/widgets/book_notes/thought_review.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -76,6 +81,63 @@ void main() {
           replyTo: replyTo);
   Future<List<BookNote>> all() =>
       bookNoteDao.selectBookNotesByBookId(1, includeThoughts: true);
+
+  testWidgets('sync report numbers a reply against the entire local discussion',
+      (tester) async {
+    const anchor = 'test:review';
+    Future<BookNote> add(String body, {String? replyTo}) =>
+        bookNoteDao.addThought(
+            bookId: 1,
+            cfi: anchor,
+            content: quote.selectedText!,
+            chapter: 'A',
+            text: body,
+            replyTo: replyTo);
+    final review = await tester.runAsync(() async {
+      await add('Earlier post');
+      final parent = await add('Parent');
+      final reply = await add('My reply', replyTo: parent.thoughtId);
+      final local = await Sync().getLocalDeviceId();
+      final versions = ThoughtVersions.initial(
+              HlcTimestamp(wallTimeMs: 1000, counter: 0, nodeId: local),
+              reply.readerNote)
+          .merge(ThoughtVersions.initial(
+              const HlcTimestamp(wallTimeMs: 2000, counter: 0, nodeId: 'peer'),
+              null));
+      return ThoughtConflict(reply, 'My book', versions);
+    });
+    addTearDown(() async {
+      await Sync().closeSyncV2StoreForTesting();
+      for (final n in (await all()).where((n) => n.cfi == anchor)) {
+        await bookNoteDao.changeThought(n, null);
+      }
+    });
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('zh', 'CN'),
+            home: Scaffold(body: ThoughtReviewList(reviews: [review!])))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('My book'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(quote.selectedText!));
+    await tester.pumpAndSettle();
+    final t = L10n.of(tester.element(find.byType(ThoughtReviewDialog)));
+    final label = '2-1 · ${t.readerSelf}';
+    final localChoice = find.text('$label · ${t.thoughtThisDevice}');
+    for (var i = 0; i < 20 && localChoice.evaluate().isEmpty; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    expect(localChoice, findsOneWidget);
+    expect(find.text(label), findsNWidgets(2));
+    expect(find.text('My reply'), findsOneWidget);
+    expect(find.text(t.thoughtDeleted), findsOneWidget);
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 
   test('thought lookup is limited to the requested anchors and their aliases',
       () async {

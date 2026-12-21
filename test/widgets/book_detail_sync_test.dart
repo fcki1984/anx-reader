@@ -1,0 +1,189 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/enums/sync_direction.dart';
+import 'package:anx_reader/enums/sync_trigger.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/main.dart' show navigatorKey;
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/sync_state_model.dart';
+import 'package:anx_reader/page/book_detail.dart';
+import 'package:anx_reader/providers/book_list.dart';
+import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:anx_reader/utils/toast/common.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_rating_bar/flutter_rating_bar.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _Picker extends FilePicker {
+  _Picker(this.file);
+  final File file;
+
+  @override
+  Future<FilePickerResult?> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    bool allowCompression = true,
+    int compressionQuality = 30,
+    bool allowMultiple = false,
+    bool withData = false,
+    bool withReadStream = false,
+    bool lockParentWindow = false,
+    bool readSequential = false,
+  }) async =>
+      FilePickerResult([
+        PlatformFile(path: file.path, name: 'new.png', size: file.lengthSync())
+      ]);
+}
+
+class _Sync extends Notifier<SyncStateModel> implements Sync {
+  final calls = <(SyncDirection, SyncTrigger)>[];
+  @override
+  SyncStateModel build() => Sync.initialState;
+  @override
+  Future<void> syncData(SyncDirection direction, WidgetRef? ref,
+      {SyncTrigger trigger = SyncTrigger.auto}) async {
+    calls.add((direction, trigger));
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Shelf extends BookList {
+  final refreshed = <Book>[];
+  final resume = Completer<void>();
+  @override
+  Future<List<List<Book>>> build() async => [];
+  @override
+  Future<void> refresh() async {
+    refreshed.add((await bookDao.selectNotDeleteBooks()).single);
+    await resume.future;
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  late Book book;
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({'webdavStatus': true});
+    await Prefs().initPrefs();
+    root = await Directory.systemTemp.createTemp('book-detail-');
+    testDocumentsPathOverride = root.path;
+    testCacheDirOverride = root;
+    await Directory('${root.path}/databases').create();
+    await initBasePath();
+    await DBHelper().initDB();
+    book = Book.mock().copyWith(
+        id: -1, filePath: 'file/story.epub', coverPath: 'cover/old.png');
+    book.id = await bookDao.save(book);
+    await bookDao.updateBook(book.copyWith(lastReadPosition: 'new progress'));
+  });
+  tearDown(() async {
+    await DBHelper.close();
+    testDocumentsPathOverride = null;
+    testCacheDirOverride = null;
+    await root.delete(recursive: true);
+  });
+  for (final automatic in [false, true]) {
+    testWidgets('Details and cover wait for the local refresh, auto=$automatic',
+        (t) async {
+      final sync = _Sync();
+      final shelf = _Shelf();
+      Prefs().autoSync = automatic;
+      final image = File('${root.path}/new.png')
+        ..writeAsBytesSync(img.encodePng(img.Image(width: 20, height: 20)));
+      final oldCover = image.copySync(book.coverFullPath);
+      if (automatic) {
+        await t.runAsync(() => bookDao.save(book.copyWith(
+            id: -1,
+            filePath: 'file/archived.epub',
+            coverPath: r'cover\old.png',
+            isDeleted: true)));
+      }
+      FilePicker.platform = _Picker(image);
+      await t.binding.setSurfaceSize(const Size(1000, 1000));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(ProviderScope(
+          overrides: [
+            syncProvider.overrideWith(() => sync),
+            bookListProvider.overrideWith(() => shelf),
+          ],
+          child: MaterialApp(
+            navigatorKey: navigatorKey,
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('en'),
+            home: Consumer(builder: (context, ref, _) {
+              ref.watch(bookListProvider);
+              return BookDetail(book: book);
+            }),
+          )));
+      Future<void> wait(bool Function() ready) async {
+        for (var i = 0; i < 100; i++) {
+          await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 15)));
+          await t.pump(const Duration(milliseconds: 80));
+          if (ready()) return;
+        }
+        fail('Timed out waiting for book details');
+      }
+
+      await wait(() => find.byIcon(Icons.edit).evaluate().isNotEmpty);
+      AnxToast.fToast.init(t.element(find.byType(BookDetail)));
+      await t.tap(find.byIcon(Icons.edit));
+      await t.pump();
+      await t.enterText(find.byType(TextFormField).first, 'Edited title');
+      await t.tap(find.byType(RatingBar));
+      await wait(() => book.rating > 0);
+      final rated = await t.runAsync(() => bookDao.selectBookById(book.id));
+      expect(rated!.rating, book.rating);
+      expect(rated.title, 'Mock Book');
+      expect(rated.lastReadPosition, 'new progress');
+      expect(sync.calls, isEmpty);
+      expect(shelf.refreshed, isEmpty);
+      await t.tap(find.byType(Hero).first);
+      await wait(() => shelf.refreshed.length == 1);
+      expect(sync.calls, isEmpty);
+      final cover = shelf.refreshed.first;
+      expect(cover.coverPath, isNot('cover/old.png'));
+      expect(oldCover.existsSync(), automatic,
+          reason: 'Keep a cover still used by a deleted Windows library row');
+      expect(
+          File(cover.coverFullPath).readAsBytesSync(), image.readAsBytesSync());
+      expect(cover.lastReadPosition, 'new progress');
+      expect(cover.rating, rated.rating);
+      expect(cover.title, rated.title);
+      shelf.resume.complete();
+      await t.pump();
+      expect(sync.calls,
+          automatic ? [(SyncDirection.both, SyncTrigger.auto)] : []);
+      await t.tap(find.byIcon(Icons.save));
+      await wait(() => shelf.refreshed.length == 2);
+      final saved = shelf.refreshed.last;
+      expect(saved.title, 'Edited title');
+      expect(saved.lastReadPosition, 'new progress');
+      expect(saved.coverPath, cover.coverPath);
+      expect(
+          sync.calls,
+          automatic
+              ? List.filled(2, (SyncDirection.both, SyncTrigger.auto))
+              : []);
+      await t.pumpWidget(const SizedBox.shrink());
+      expect(t.takeException(), isNull);
+    });
+  }
+}

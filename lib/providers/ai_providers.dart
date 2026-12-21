@@ -5,6 +5,7 @@ import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_services.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:uuid/uuid.dart';
 
@@ -168,9 +169,19 @@ class AiProviders extends _$AiProviders {
             p.id == old.id && (old.apiKeys.isEmpty || p.apiKeys.isNotEmpty)))
           old.id,
     };
-    if (removed.isNotEmpty) {
-      removed.addAll(prefs.prefs.getStringList(removedProviderKeys) ?? []);
-      prefs.prefs.setStringList(removedProviderKeys, removed.toList());
+    // A user adding a new key explicitly reverses their previous removal.
+    // Merely importing another account's credentials does not.
+    final previouslyRemoved = prefs.removedAiProviders;
+    final restored = <String>{
+      for (final provider in providers)
+        if (previouslyRemoved.contains(provider.id) &&
+            provider.apiKeys.any((key) => !state.any((old) =>
+                old.id == provider.id &&
+                old.apiKeys.any((item) => item.key == key.key))))
+          provider.id,
+    };
+    if (removed.isNotEmpty || restored.isNotEmpty) {
+      prefs.recordRemovedAiProviders(removed, restored: restored);
     }
     prefs.prefs.setString(
         'aiProviders',
@@ -179,6 +190,7 @@ class AiProviders extends _$AiProviders {
           ...original.where((value) => _decodeProvider(value) == null),
         ]));
     state = effectiveAiProviders(providers);
+    SyncDirtyTracker.instance.scheduleSettingsCheck();
   }
 
   AiProvider? getSelectedProvider() {

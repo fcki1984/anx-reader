@@ -10,6 +10,7 @@ import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
+import 'package:anx_reader/service/sync/v2/settings_source.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/service/translate/index.dart' show TranslateService;
@@ -24,6 +25,13 @@ import 'package:langchain_core/chat_models.dart';
 ///    - Optional API keys (`Prefs().syncAiApiKeys`, default OFF)
 ///    - Reading Layout & Appearance (`Prefs().syncAppearanceSettings`, default OFF)
 class SyncOptionalModules {
+  static void _requireAccount(SyncMetaStore store) {
+    if (store.accountScope != null &&
+        store.accountScope != Prefs().syncAccountScope) {
+      throw StateError('Sync account changed');
+    }
+  }
+
   static const String _kvAiTombstones = 'opt_ai_tombstones_json';
   static const String _kvAiLastIds = 'opt_ai_last_ids_json';
   static const String _kvAiLastHash = 'opt_ai_last_hash';
@@ -118,6 +126,7 @@ class SyncOptionalModules {
     Future<void> Function(List<AiChatHistoryEntry> entries)?
         replaceLocalHistory,
   }) async {
+    if (readLocalHistory == null) _requireAccount(metaStore);
     final snapshot =
         readLocalHistory == null ? await AiHistoryStore.readForSync() : null;
     final localEntries = snapshot?.entries ?? await readLocalHistory!();
@@ -265,6 +274,7 @@ class SyncOptionalModules {
     );
     final entries = localChanged || remappedLocally ? sortedMerged : null;
     if (snapshot != null) {
+      _requireAccount(metaStore);
       await AiHistoryStore.completeSync(
           snapshot: snapshot,
           entries: entries,
@@ -350,8 +360,9 @@ class SyncOptionalModules {
         if (item.key < 0 || item.key >= ids.length) continue;
         final id = ids[item.key];
         final earlier = sentByMessage[id];
-        if (earlier == null || item.value < earlier)
+        if (earlier == null || item.value < earlier) {
           sentByMessage[id] = item.value;
+        }
       }
       for (final item in entry.usage.entries) {
         if (item.key < 0 || item.key >= ids.length) continue;
@@ -622,6 +633,7 @@ class SyncOptionalModules {
     Set<String> expectedRemoteDeviceIds = const {},
     void Function()? onUploaded,
     void Function()? onApplied,
+    void Function(int count)? onSourceMissing,
     required bool syncGeneral,
     required bool syncApiKeys,
     required bool syncAppearance,
@@ -632,6 +644,14 @@ class SyncOptionalModules {
       return null;
     }
 
+    if (readLocalPrefsBackup == null) _requireAccount(metaStore);
+    var source = await SettingsSource.read(client, metaStore);
+    final active = source.device != null;
+    final owner = source.device == localDeviceId;
+    final groups = sourceGroups(syncGeneral, syncAppearance);
+    final joiningEpoch = !active &&
+        source.generation.isNotEmpty &&
+        await metaStore.getKv(SettingsSource.appliedEpoch) != source.generation;
     final readBackup =
         readLocalPrefsBackup ?? () => Prefs().buildPrefsBackupMap();
     final applyEntries = applyLocalPrefsEntries ??
@@ -642,7 +662,7 @@ class SyncOptionalModules {
     // An appearance-only sync must not turn a later first general sync into
     // an edit of every local default (and vice versa).
     final hadAppearance = prevMeta.keys.any(appearanceSettingKeys.contains);
-    final hadGeneral = prevMeta.keys.any((key) => _isKeySelectedForSync(
+    final hadGeneral = prevMeta.keys.any((key) => isKeySelectedForSync(
           key,
           syncGeneral: true,
           syncApiKeys: false,
@@ -654,7 +674,9 @@ class SyncOptionalModules {
     // settings with its local factory defaults.
     final remoteEntriesList = <Map<String, dynamic>>[];
     for (final devId in remoteDeviceIds) {
-      if (devId == localDeviceId) continue;
+      if (devId == localDeviceId || (active && !(syncGeneral && syncApiKeys))) {
+        continue;
+      }
       final decoded = await _readOptionalFile(
         client,
         devId,
@@ -666,11 +688,18 @@ class SyncOptionalModules {
       if (entries is! Map<String, dynamic>) {
         throw const FormatException('Invalid settings snapshot');
       }
+      // Clients predating this switch can still use their own settings.
+      // Their timestamps cannot reintroduce a controlled preference, even
+      // after the owner has voluntarily returned the account to two-way sync.
+      if (active || (decoded['sourceGeneration'] ?? '') != source.generation) {
+        entries.removeWhere((k, _) => managedPreference(k));
+      }
       remoteEntriesList.add(entries);
     }
 
     // Prefs backups are flat. Older adapters wrap the typed entries.
     // Read after the network round trip so edits made while waiting are kept.
+    if (readLocalPrefsBackup == null) _requireAccount(metaStore);
     final fullBackup = await readBackup();
     final rawEntries = fullBackup['entries'] is Map
         ? fullBackup['entries'] as Map
@@ -678,6 +707,12 @@ class SyncOptionalModules {
     final localEntries = <String, dynamic>{};
     final hasLegacy =
         rawEntries.keys.any((key) => _legacyAiKey(key.toString()));
+    final removedTranslations = readLocalPrefsBackup == null
+        ? Prefs().removedTranslationServices
+        : const <String>{};
+    final removedProviders = readLocalPrefsBackup == null
+        ? Prefs().removedAiProviders
+        : const <String>{};
     // Preserve unmigrated legacy settings until the app has read them.
     final providerSync = syncGeneral &&
             syncApiKeys &&
@@ -687,10 +722,7 @@ class SyncOptionalModules {
             local: rawEntries['aiProviders'],
             previous: prevMeta['aiProviders']?.value,
             snapshots: remoteEntriesList,
-            removed: readLocalPrefsBackup == null
-                ? Prefs().prefs.getStringList(removedProviderKeys)?.toSet() ??
-                    {}
-                : {},
+            removed: removedProviders,
           )
         : null;
     if (providerSync?.entry != null) {
@@ -700,6 +732,7 @@ class SyncOptionalModules {
       final defaults =
           ProviderSettingsSync.defaultModels(rawEntries['aiProviders']);
       for (final model in defaults.entries) {
+        if (removedProviders.contains(model.key)) continue;
         localEntries['$aiDefaultModelPrefix${model.key}'] = {
           'type': 'string',
           'value': model.value,
@@ -710,25 +743,55 @@ class SyncOptionalModules {
     // overrides the default inferred from the local connection record.
     for (final e in rawEntries.entries) {
       final key = e.key.toString();
+      if ((key.startsWith('translateServiceConfig_') &&
+              removedTranslations
+                  .contains(key.substring('translateServiceConfig_'.length))) ||
+          (key.startsWith(aiDefaultModelPrefix) &&
+              removedProviders
+                  .contains(key.substring(aiDefaultModelPrefix.length)))) {
+        continue;
+      }
       if (key == 'aiProviders' ||
           (rawEntries.containsKey('aiProviders') && _legacyAiKey(key))) {
         // Migrated configs may still contain credentials since deleted in the UI.
         continue;
       }
-      if (_isKeySelectedForSync(
+      if (isKeySelectedForSync(
             key,
             syncGeneral: syncGeneral,
             syncApiKeys: syncApiKeys,
             syncAppearance: syncAppearance,
           ) &&
-          _validSetting(key, e.value)) {
+          validSetting(key, e.value)) {
         localEntries[key] = e.value;
       }
     }
 
+    if (owner) {
+      final prior = source.revision;
+      source = await source.publish(client, metaStore, localEntries, groups,
+          await metaStore.getOrCreateDeviceName());
+      if (source.revision != prior) onUploaded?.call();
+    }
+    final authoritative = SettingsSource.filter(
+        source.values,
+        owner || (!active && !joiningEpoch)
+            ? {}
+            : (active ? groups.difference(source.paused) : groups));
+    if (active && !owner) {
+      final missing = localEntries.keys
+          .where((key) =>
+              managedPreference(key) &&
+              !source.paused.contains(sourceGroup(key)) &&
+              !authoritative.containsKey(key))
+          .length;
+      onSourceMissing?.call(missing);
+    }
     final merged = <String, _SettingHlcEntry>{};
 
     for (final entry in localEntries.entries) {
+      if (active && managedPreference(entry.key)) continue;
+      if (joiningEpoch && managedPreference(entry.key)) continue;
       final prev = prevMeta[entry.key];
       if (prev == null) {
         final firstInGroup = appearanceSettingKeys.contains(entry.key)
@@ -759,13 +822,18 @@ class SyncOptionalModules {
     }
 
     // Merge ONLY keys belonging to the groups THIS device opted into!
-    final toApplyLocally = <String, dynamic>{};
+    final toApplyLocally = <String, dynamic>{...authoritative};
+    if (joiningEpoch) {
+      // Bootstrap once at minimum priority. A post-release edit from a
+      // device that already crossed this boundary always wins.
+      for (final e in authoritative.entries) {
+        merged[e.key] =
+            _SettingHlcEntry(value: e.value, hlc: HlcTimestamp.zero);
+      }
+    }
     // A missing config can mean either a new device or a local deletion.
     // Only the connection stays deleted. Still apply its selection so the
     // reader cannot send text to the previously selected service instead.
-    final removedTranslations = readLocalPrefsBackup == null
-        ? Prefs().removedTranslationServices
-        : const <String>{};
     // Provider settings were reconciled by ID above. Whole-list last-write-
     // wins would discard unrelated providers on the receiving device.
     final hasLocalAi = rawEntries.containsKey('aiProviders') || hasLegacy;
@@ -785,7 +853,7 @@ class SyncOptionalModules {
                     .contains(key.substring(translationPrefix.length)))) {
           continue;
         }
-        if (!_isKeySelectedForSync(
+        if (!isKeySelectedForSync(
           key,
           syncGeneral: syncGeneral,
           syncApiKeys: syncApiKeys,
@@ -798,7 +866,7 @@ class SyncOptionalModules {
             (e.value as Map).map((k, v) => MapEntry(k.toString(), v));
         final incHlc = HlcTimestamp.parse(valMap['hlc']?.toString());
         final incVal = valMap['entry'];
-        if (!_validSetting(key, incVal)) continue;
+        if (!validSetting(key, incVal)) continue;
         clock.observe(incHlc);
         final cur = merged[key];
         if (cur == null || incHlc > cur.hlc) {
@@ -811,8 +879,10 @@ class SyncOptionalModules {
     toApplyLocally.removeWhere(
         (key, value) => jsonEncode(value) == jsonEncode(localEntries[key]));
     if (providerSync != null && providerSync.counts.added > 0) {
-      toApplyLocally['aiProviders'] = providerSync.entry!;
+      toApplyLocally['aiProviders'] = providerSync.localEntry!;
     }
+    await source.checkCurrent(client);
+    if (readLocalPrefsBackup == null) _requireAccount(metaStore);
     if (toApplyLocally.isNotEmpty) {
       await applyEntries(toApplyLocally);
       onApplied?.call();
@@ -820,11 +890,16 @@ class SyncOptionalModules {
 
     await providerSync?.save(metaStore);
     await _saveSettingsMeta(metaStore, merged);
+    if (joiningEpoch) {
+      await metaStore.setKv(SettingsSource.appliedEpoch, source.generation);
+    }
 
     final sortedKeys = merged.keys.toList()..sort();
     final payload = {
       'schemaVersion': syncV2SchemaVersion,
       'deviceId': localDeviceId,
+      'sourceCapable': true,
+      if (source.generation.isNotEmpty) 'sourceGeneration': source.generation,
       'entries': {
         for (final k in sortedKeys)
           k: {
@@ -851,7 +926,7 @@ class SyncOptionalModules {
   static bool _legacyAiKey(String key) =>
       key.startsWith('aiConfig_') || key.startsWith('aiProvidersV1');
 
-  static bool _isKeySelectedForSync(
+  static bool isKeySelectedForSync(
     String key, {
     required bool syncGeneral,
     required bool syncApiKeys,
@@ -884,9 +959,66 @@ class SyncOptionalModules {
     return false;
   }
 
-  static bool _validSetting(String key, dynamic entry) {
+  static bool validSetting(String key, dynamic entry) {
     if (entry is! Map) return false;
     final value = entry['value'];
+    if (!switch ((entry['type'], value)) {
+      ('int', int _) ||
+      ('string', String _) ||
+      ('double', num _) ||
+      ('bool', bool _) =>
+        true,
+      ('stringList', List items) => items.every((item) => item is String),
+      _ => false,
+    }) {
+      return false;
+    }
+    // A correctly encoded value can still be the wrong type for the
+    // receiving preferences getter, even when its envelope is intact.
+    if (const {
+      'bookshelfListView',
+      'trueDarkMode',
+      'eInkMode',
+      'pageCurlEnabled',
+      'useBookStyles',
+      'customCSSEnabled',
+      'autoAdjustReadingTheme',
+      'hideStatusBar',
+      'openBookAnimation'
+    }.contains(key)) {
+      return value is bool;
+    }
+    if (const {'themeColor', 'pageTurningType', 'awakeTime'}.contains(key)) {
+      return value is int;
+    }
+    if (key == 'ttsRate' || key == 'ttsPitch') {
+      return entry['type'] == 'double' && value is num && value.isFinite;
+    }
+    if (const {
+      'locale',
+      'aiReadingPersona',
+      'aiCustomSystemPrompt',
+      'themeMode',
+      'pageTurnStyle',
+      'translateFrom',
+      'translateTo',
+      'annotationType',
+      'annotationColor',
+      'writingMode',
+      'textAlignment',
+      'bgimgFit',
+      'customCSS'
+    }.contains(key)) {
+      return value is String;
+    }
+    if (const {'readStyle', 'readTheme', 'readingInfo'}.contains(key)) {
+      if (value is! String) return false;
+      try {
+        return jsonDecode(value) is Map;
+      } on FormatException {
+        return false;
+      }
+    }
     if (key.startsWith(aiDefaultModelPrefix)) {
       return key.substring(aiDefaultModelPrefix.length).trim().isNotEmpty &&
           entry['type'] == 'string' &&

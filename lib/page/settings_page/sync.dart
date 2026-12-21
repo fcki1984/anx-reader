@@ -1,3 +1,5 @@
+import 'package:anx_reader/widgets/bookshelf/settings_source_tile.dart';
+import 'package:anx_reader/widgets/bookshelf/legacy_sync_permissions.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
 import 'package:anx_reader/page/settings_page/reading_sync.dart';
@@ -14,6 +16,7 @@ import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/backup/backup_file_summary.dart';
 import 'package:anx_reader/service/backup/backup_restore_service.dart';
 import 'package:anx_reader/service/backup/library_backup.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
@@ -59,11 +62,15 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
           title: Text(L10n.of(context).settingsSyncWebdav),
           tiles: [
             webdavSwitch(context, setState, ref),
+            if (Prefs().syncAccountScope != null)
+              CustomSettingsTile(
+                  child:
+                      LegacySyncPermissions(onResolved: () => setState(() {}))),
             SettingsTile.navigation(
                 title: Text(L10n.of(context).settingsSyncWebdav),
                 leading: const Icon(Icons.cloud),
-                value: Text(Prefs().getSyncInfo(SyncProtocol.webdav)['url'] ??
-                    'Not set'),
+                value: Text(syncAccountLabel(Prefs()) ??
+                    L10n.of(context).settingsAdvancedHttpProxyNotConfigured),
                 // enabled: Prefs().webdavStatus,
                 onPressed: (context) async {
                   await showWebdavDialog(context);
@@ -77,7 +84,8 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                     if (!await launchUrl(
                         Uri.parse('https://anx.anxcye.com/docs/sync/webdav'),
                         mode: LaunchMode.externalApplication)) {
-                      AnxToast.show(L10n.of(context).commonFailed);
+                      if (context.mounted)
+                        AnxToast.show(L10n.of(context).commonFailed);
                     }
                   },
                   child: Text(
@@ -117,6 +125,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                 }),
             SettingsTile.switchTile(
                 title: Text(L10n.of(context).settingsSyncCompletedToast),
+                description: Text(L10n.of(context).syncCompletionHint),
                 leading: const Icon(Icons.notifications),
                 initialValue: Prefs().syncCompletedToast,
                 onToggle: (bool value) {
@@ -126,6 +135,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                 }),
             SettingsTile.switchTile(
                 title: Text(L10n.of(context).settingsSyncAutoSync),
+                description: Text(L10n.of(context).syncAutoHint),
                 leading: const Icon(Icons.sync),
                 initialValue: Prefs().autoSync,
                 enabled: Prefs().webdavStatus,
@@ -154,30 +164,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
         SettingsSection(
           title: Text(L10n.of(context).syncV2SectionTitle),
           tiles: [
-            SettingsTile.switchTile(
-              title: Text(L10n.of(context).syncV2EnableTitle),
-              description: Text(L10n.of(context).syncV2EnableSubtitle),
-              leading: const Icon(Icons.hub_outlined),
-              initialValue: Prefs().syncV2Enabled,
-              enabled: Prefs().webdavStatus,
-              onToggle: (bool value) {
-                setState(() {
-                  Prefs().syncV2Enabled = value;
-                });
-              },
-            ),
-            SettingsTile.switchTile(
-              title: Text(L10n.of(context).syncV2CalibreBridgeTitle),
-              description: Text(L10n.of(context).syncV2CalibreBridgeSubtitle),
-              leading: const Icon(Icons.compare_arrows),
-              initialValue: Prefs().syncCalibreBridgeEnabled,
-              enabled: Prefs().webdavStatus && Prefs().syncV2Enabled,
-              onToggle: (bool value) {
-                setState(() {
-                  Prefs().syncCalibreBridgeEnabled = value;
-                });
-              },
-            ),
+            const CustomSettingsTile(child: SettingsSourceTile()),
             SettingsTile.switchTile(
               title: Text(L10n.of(context).syncV2AiHistoryTitle),
               description: Text(L10n.of(context).syncV2AiHistorySubtitle),
@@ -264,6 +251,32 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
           ],
         ),
         SettingsSection(
+          title: Text(L10n.of(context).syncCompatibility),
+          tiles: [
+            SettingsTile.switchTile(
+              title: Text(L10n.of(context).syncV2EnableTitle),
+              description: Text(L10n.of(context).syncV2EnableSubtitle),
+              leading: const Icon(Icons.hub_outlined),
+              initialValue: Prefs().syncV2Enabled,
+              enabled: Prefs().webdavStatus &&
+                  !ref.watch(syncProvider.select((state) => state.isSyncing)),
+              onToggle: _switchProtocol,
+            ),
+            SettingsTile.switchTile(
+              title: Text(L10n.of(context).syncV2CalibreBridgeTitle),
+              description: Text(L10n.of(context).syncV2CalibreBridgeSubtitle),
+              leading: const Icon(Icons.compare_arrows),
+              initialValue: Prefs().syncCalibreBridgeEnabled,
+              enabled: Prefs().webdavStatus && Prefs().syncV2Enabled,
+              onToggle: (bool value) {
+                setState(() {
+                  Prefs().syncCalibreBridgeEnabled = value;
+                });
+              },
+            ),
+          ],
+        ),
+        SettingsSection(
           title: Text(L10n.of(context).exportAndImport),
           tiles: [
             SettingsTile.navigation(
@@ -282,6 +295,41 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
         ),
       ],
     );
+  }
+
+  Future<void> _switchProtocol(bool next) async {
+    final t = L10n.of(context);
+    final client = SyncClientFactory.currentClient;
+    final prefs = Prefs();
+    final scope = prefs.syncAccountScope;
+    if (ref.read(syncProvider.notifier).busyWithLibrary) return;
+    final accept = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text(next ? t.syncModeUseV2 : t.syncModeUseLegacy),
+        content:
+            Text(next ? t.syncModeV2Explanation : t.syncModeLegacyExplanation),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(t.commonCancel)),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(t.commonConfirm)),
+        ],
+      ),
+    );
+    if (!mounted ||
+        accept != true ||
+        scope == null ||
+        scope != prefs.syncAccountScope ||
+        !identical(client, SyncClientFactory.currentClient) ||
+        !prefs.webdavStatus ||
+        ref.read(syncProvider.notifier).busyWithLibrary) {
+      return;
+    }
+    setState(() => prefs.syncV2Enabled = next);
   }
 
   void _showDataDialog(String title) {
@@ -303,11 +351,35 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
     AnxLog.info('exportData: start');
     if (!mounted) return;
 
-    _showDataDialog(L10n.of(context).exporting);
-
     Directory? job;
-    var packing = true;
+    var packing = false;
     try {
+      final summary = await BackupFileSummary.read(
+          await DBHelper().database, await getAnxDocumentDir());
+      if (!context.mounted) return;
+      final l10n = L10n.of(context);
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(l10n.exportAndImportExport),
+          scrollable: true,
+          content:
+              Text('${l10n.backupExportScope}\n\n${summary.describe(l10n)}'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(l10n.commonCancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(l10n.exportAndImportExport),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      _showDataDialog(l10n.exporting);
+      packing = true;
       job = await (await getAnxTempDir()).createTemp('anx-export-');
       final zipPath = await createLibraryBackup(job);
       await SmartDialog.dismiss();
@@ -378,7 +450,9 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
       showingProgress = false;
       if (!await DatabaseSyncManager.confirmRestore(
           path.join(extractPath, 'databases', 'app_database.db'),
-          full: true)) return;
+          full: true)) {
+        return;
+      }
       _showDataDialog(L10n.of(navigatorKey.currentContext!).importing);
       showingProgress = true;
       int? skipped;
@@ -446,7 +520,9 @@ Future<String> _createZipFile(
         final name = path.basename(file.path);
         if (file is! File ||
             name.startsWith('sync_meta.db') ||
-            name.startsWith('app_database.db')) continue;
+            name.startsWith('app_database.db')) {
+          continue;
+        }
         final relative = path.relative(file.path, from: dbDir.path);
         await encoder.addFile(
             file, 'databases/${path.posix.joinAll(path.split(relative))}');
@@ -454,8 +530,13 @@ Future<String> _createZipFile(
     }
     for (final name in BackupRestoreService.documentSubdirs) {
       final dir = Directory(path.join(params.documents, name));
-      if (await dir.exists())
-        await encoder.addDirectory(dir, followLinks: false);
+      if (await dir.exists()) {
+        await encoder.addDirectory(dir,
+            followLinks: false,
+            filter: (entry, _) => entry.path.endsWith('.part')
+                ? ZipFileOperation.skip
+                : ZipFileOperation.include);
+      }
     }
     await encoder.addFile(
         File(path.join(params.folder, libraryPreferencesFile)),

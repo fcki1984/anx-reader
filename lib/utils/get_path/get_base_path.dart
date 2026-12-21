@@ -98,9 +98,12 @@ Future<void> initBasePath() async {
 }
 
 String getBasePath(String path) {
-  // the path that in database using "/"
-  path.replaceAll("/", Platform.pathSeparator);
-  return '$documentPath${Platform.pathSeparator}$path';
+  // Older Windows libraries stored backslashes. Keep the row unchanged
+  // while opening the same file that sync writes on this device.
+  final relative = Platform.isWindows
+      ? path.replaceAll('/', '\\')
+      : path.replaceAll('\\', '/');
+  return '$documentPath${Platform.pathSeparator}$relative';
 }
 
 Directory getFontDir({String? path}) {

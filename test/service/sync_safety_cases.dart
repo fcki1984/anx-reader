@@ -245,8 +245,10 @@ void _safetyCases(Directory Function() root,
         expect(result.remoteStateUploaded, false);
         expect(await b.query('tb_books', where: 'is_deleted=0'), hasLength(3));
         expect(await b.query('tb_notes'), hasLength(3));
+        await mb.close();
         final review = (await DeletionReview.load(mb))!;
-        expect(review.titles, hasLength(3));
+        expect(review.titles, unorderedEquals(['Audit1', 'Audit2', 'Audit3']));
+        expect(review.sources, [await ma.getOrCreateDeviceName()]);
         expect(review.notes, 3);
         await review.choose(mb, keep: false);
         await b.update('tb_books', {'title': 'new title'}, where: 'id=1');
@@ -600,9 +602,10 @@ void _safetyCases(Directory Function() root,
       expect((await pass(b, mb)).success, true);
       expect(
           (await b.query('tb_reading_time')).single['reading_time'], expected);
-      if (expected == 100)
+      if (expected == 100) {
         await b.rawUpdate(
             'UPDATE tb_reading_time SET reading_time=reading_time+30');
+      }
     }
     expect(
         await ma.getOrCreateDeviceId(), isNot(await mb.getOrCreateDeviceId()));

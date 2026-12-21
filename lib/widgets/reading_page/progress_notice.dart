@@ -32,16 +32,29 @@ class ReaderProgressNotice {
       duration: const Duration(seconds: 5),
       dismissDirection: DismissDirection.down,
       behavior: SnackBarBehavior.floating,
-      content: Text(l.syncProgressUpdatedBanner(
-          notice.sourceDeviceName, percent(notice.syncedPercentage))),
-      action: SnackBarAction(
-        label: l.syncProgressRevertAction(percent(notice.previousPercentage)),
-        onPressed: () {
-          if (context.mounted && ModalRoute.isCurrentOf(context) != false) {
-            onRevert(notice.previousPosition);
-          }
-        },
-      ),
+      // The default action row measures its label without text scaling. Let
+      // the shortcut wrap below the explanation on narrow reader windows.
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(l.syncProgressUpdatedBanner(
+                notice.sourceDeviceName, percent(notice.syncedPercentage))),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: SnackBarAction(
+                label: l.syncProgressRevertAction(
+                    percent(notice.previousPercentage)),
+                onPressed: () {
+                  if (context.mounted &&
+                      ModalRoute.isCurrentOf(context) != false) {
+                    onRevert(notice.previousPosition);
+                  }
+                },
+              ),
+            ),
+          ]),
     ));
     _active = controller;
     controller.closed.then((_) {

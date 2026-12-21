@@ -14,6 +14,7 @@ import 'package:anx_reader/page/migration_page.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/network/http_proxy_overrides.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
+import 'package:anx_reader/service/sync/v2/sync_change_monitor.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/utils/get_path/macos_migration.dart';
@@ -114,6 +115,16 @@ class MyApp extends ConsumerStatefulWidget {
   ConsumerState<ConsumerStatefulWidget> createState() => _MyAppState();
 }
 
+bool shouldSyncOnPause() {
+  final prefs = Prefs();
+  return prefs.webdavStatus &&
+      prefs.autoSync &&
+      (!prefs.syncV2Enabled ||
+          SyncDirtyTracker.instance.hasUnsyncedChanges ||
+          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit ||
+          SyncChangeMonitor.instance.capture().hasChanges);
+}
+
 class _MyAppState extends ConsumerState<MyApp>
     with WidgetsBindingObserver, WindowListener {
   static const Locale _englishFallbackLocale = Locale('en');
@@ -123,10 +134,17 @@ class _MyAppState extends ConsumerState<MyApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     windowManager.addListener(this);
+    SyncChangeMonitor.instance.start(() {
+      if (!mounted) return;
+      unawaited(ref
+          .read(syncProvider.notifier)
+          .syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto));
+    });
   }
 
   @override
   void dispose() {
+    SyncChangeMonitor.instance.stop();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -230,15 +248,10 @@ class _MyAppState extends ConsumerState<MyApp>
         state == AppLifecycleState.hidden) {
       if (_wasBackgrounded) return;
       _wasBackgrounded = true;
-      if (Prefs().webdavStatus) {
-        final shouldPushOnPause = !Prefs().syncV2Enabled ||
-            SyncDirtyTracker.instance.hasUnsyncedChanges ||
-            PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit;
-        if (shouldPushOnPause) {
-          ref
-              .read(syncProvider.notifier)
-              .syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto);
-        }
+      if (shouldSyncOnPause()) {
+        ref
+            .read(syncProvider.notifier)
+            .syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto);
       }
     } else if (state == AppLifecycleState.resumed) {
       _wasBackgrounded = false;

@@ -323,6 +323,10 @@ jobs:
             https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.10-384eaaa/Anx-Reader-android-2.0.10-x86_64.apk \
             --output stable2010.apk
           echo '6ff7f9d871cdc2d897194745e6fe93985b7bfdf501ce95346892f111919246bd  stable2010.apk' | sha256sum --check
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.11-2cf497b/Anx-Reader-android-2.0.11-x86_64.apk \
+            --output stable2011.apk
+          echo '8e4e93335c5effae759c9d0e0c1bc1e39c6f8f2a929a9317c88975c1153fc315  stable2011.apk' | sha256sum --check
 
       - name: Enable KVM group permissions
         run: |
@@ -436,6 +440,13 @@ jobs:
           flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'H12 excerpts'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter test --no-pub -r expanded test/service/note_excerpts_test.dart test/widgets/private_thoughts_test.dart test/service/sync_settings_prefs_test.dart test/service/sync_service_destinations_test.dart test/service/library_backup_preferences_test.dart test/service/library_backup_restore_test.dart
+
+      - name: Check WebDAV ownership, deletion recovery and cold starts on Windows
+        shell: pwsh
+        run: |
+          flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --name '212 source|A27 recently deleted|2.0.12 snapshots|212 notifications'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test --no-pub -r expanded test/service/sync_account_scope_test.dart test/widgets/backup_and_legacy_sync_test.dart test/widgets/settings_source_tile_test.dart test/widgets/startup_and_stale_reader_test.dart test/widgets/recently_deleted_test.dart test/service/settings_source_webdav_test.dart test/widgets/book_download_card_test.dart test/widgets/book_replacement_test.dart test/service/sync_change_monitor_test.dart
 
       - name: Verify PDFium native library packaged in Windows build
         shell: pwsh

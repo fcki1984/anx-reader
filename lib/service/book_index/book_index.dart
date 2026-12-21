@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
@@ -36,7 +37,9 @@ class BookIndex {
   static bool supports(Book book) =>
       book.isPdf || book.filePath.toLowerCase().endsWith('.epub');
 
-  final _inFlight = <int, Future<String>>{};
+  final _inFlight = <int, _IndexTask>{};
+  final _writes = <int, Future<void>>{};
+  final _replacedFiles = <(int, String)>{};
   final _fingerprints = <int, ({String stamp, String digest})>{};
 
   Future<void> warmUp(Book book) async {
@@ -49,13 +52,36 @@ class BookIndex {
     }
   }
 
-  Future<String> ensure(Book book) {
+  Future<String> ensure(Book book) => _start(book);
+
+  Future<String> _start(Book book, {bool rebuild = false}) async {
     final id = book.id;
-    return _inFlight.putIfAbsent(
-        id,
-        () => _prepare(book).whenComplete(() {
-              _inFlight.remove(id);
-            }));
+    // A queued batch may still hold the old Book, and the original file
+    // can still exist if another library row shares it. A restored library
+    // may legitimately change paths again, so consult SQLite on mismatch.
+    final file = (id, book.fileFullPath);
+    if (_replacedFiles.contains(file)) {
+      final current = await bookDao.selectBookById(id);
+      if (current.isDeleted || current.filePath != book.filePath) {
+        throw StateError('Book changed');
+      }
+      _replacedFiles.remove(file);
+    }
+    final active = _inFlight[id];
+    if (active != null &&
+        active.path == book.fileFullPath &&
+        active.md5 == book.md5 &&
+        (!rebuild || active.rebuild)) {
+      return active.result;
+    }
+
+    final task = _IndexTask(book.fileFullPath, book.md5, rebuild);
+    _inFlight[id] = task;
+    if (rebuild) _fingerprints.remove(id);
+    task.result = _prepare(book, task).whenComplete(() {
+      if (_inFlight[id] == task) _inFlight.remove(id);
+    });
+    return task.result;
   }
 
   Future<Map<int, BookIndexInfo>> inventory({int? bookId}) =>
@@ -63,23 +89,17 @@ class BookIndex {
 
   /// Extract first, then replace text and vectors in one transaction. A file
   /// that is missing or unreadable must not cost the reader a usable cache.
-  Future<String> rebuild(Book book) async {
-    final id = book.id;
-    await _inFlight[id];
-    _fingerprints.remove(id);
-    return _inFlight.putIfAbsent(
-        id,
-        () => _prepare(book, rebuild: true).whenComplete(() {
-              _inFlight.remove(id);
-            }));
-  }
+  Future<String> rebuild(Book book) => _start(book, rebuild: true);
 
-  Future<String> fileKey(Book book) async {
+  Future<String> fileKey(Book book) => _fileKey(book);
+
+  Future<String> _fileKey(Book book, [_IndexTask? task]) async {
     if (!supports(book)) throw UnsupportedError('Book format');
     final file = File(book.fileFullPath);
     final stat = await file.stat();
-    if (stat.type != FileSystemEntityType.file)
+    if (stat.type != FileSystemEntityType.file) {
       throw const FileSystemException('Book not downloaded');
+    }
     final stamp =
         '${file.path}:${stat.modified.microsecondsSinceEpoch}:${stat.size}:${book.md5}';
     var cached = _fingerprints[book.id];
@@ -88,33 +108,64 @@ class BookIndex {
         stamp: stamp,
         digest: (await md5.bind(file.openRead()).first).toString()
       );
-      _fingerprints[book.id] = cached;
+      if (task == null || _inFlight[book.id] == task) {
+        _fingerprints[book.id] = cached;
+      }
     }
     return '${book.id}:${cached.digest}';
   }
 
-  Future<String> _prepare(Book book, {bool rebuild = false}) async {
-    final key = await fileKey(book);
-    final file = File(book.fileFullPath);
-    if (rebuild || !await _withStore((store) => store.hasBook(key))) {
-      final passages = book.isPdf
-          ? await _extractPdf(file.path)
-          : await extractEpub(file.path);
-      if (passages.isEmpty) throw const NoBookText();
-      await _withStore((store) => store.replace(key, passages));
+  // Only serialize SQLite writes. A slow extraction for an older edition
+  // must not delay opening its replacement, even if a PDF page is stalled.
+  Future<void> _write(int id, Future<void> Function() operation) {
+    final previous = _writes[id] ?? Future<void>.value();
+    final result = previous.then((_) => operation());
+    final barrier = result.catchError((Object _) {});
+    _writes[id] = barrier;
+    return result.whenComplete(() {
+      if (_writes[id] == barrier) _writes.remove(id);
+    });
+  }
+
+  // Keep the task's Future out of the worker isolate's closure.
+  static Future<bool> _hasBook(String key) =>
+      _withStore((store) => store.hasBook(key));
+
+  static Future<void> _replace(String key, List<BookPassage> passages) =>
+      _withStore((store) => store.replace(key, passages));
+
+  Future<String> _prepare(Book book, _IndexTask task) async {
+    final id = book.id;
+    void checkCurrent() {
+      if (_inFlight[id] != task) throw StateError('Book changed');
     }
+
+    final key = await _fileKey(book, task);
+    await _writes[id];
+    checkCurrent();
+    if (task.rebuild || !await _hasBook(key)) {
+      checkCurrent();
+      final passages = book.isPdf
+          ? await _extractPdf(task.path)
+          : await extractEpub(task.path);
+      checkCurrent();
+      if (passages.isEmpty) throw const NoBookText();
+      await _write(id, () {
+        checkCurrent();
+        return _replace(key, passages);
+      });
+    }
+    checkCurrent();
     return key;
   }
 
-  Future<void> remove(int id, {bool reportFailure = false}) async {
+  Future<void> remove(int id,
+      {bool reportFailure = false, String? replacedPath}) async {
+    if (replacedPath != null) _replacedFiles.add((id, replacedPath));
+    _inFlight.remove(id);
     _fingerprints.remove(id);
     try {
-      await _inFlight[id];
-    } catch (_) {
-      // A file can be deleted while extraction is in progress.
-    }
-    try {
-      await _withStore((store) => store.removeBook(id));
+      await _write(id, () => _withStore((store) => store.removeBook(id)));
     } catch (e) {
       AnxLog.warning('Could not clear index for $id (${e.runtimeType})');
       if (reportFailure) rethrow;
@@ -225,6 +276,14 @@ class BookIndex {
   Future<List<BookPassage>> semantic(
           String key, String model, List<double> vector, int limit) =>
       _withStore((store) => store.semantic(key, model, vector, limit));
+}
+
+class _IndexTask {
+  _IndexTask(this.path, this.md5, this.rebuild);
+  final String path;
+  final String? md5;
+  final bool rebuild;
+  late final Future<String> result;
 }
 
 class NoBookText implements Exception {

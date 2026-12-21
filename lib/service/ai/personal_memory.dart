@@ -55,6 +55,11 @@ class PersonalMemory {
         ]);
   }
 
+  static PersonalMemory? find(String id) {
+    final raw = Prefs().prefs.getString(_prefix + id);
+    return raw == null ? null : PersonalMemory._decode(id, jsonDecode(raw));
+  }
+
   static List<PersonalMemory> all({bool strict = false}) {
     final prefs = Prefs().prefs;
     final result = <PersonalMemory>[];
@@ -62,8 +67,7 @@ class PersonalMemory {
       final id = key.substring(_prefix.length);
       if (int.tryParse(id) == null) continue;
       try {
-        result
-            .add(PersonalMemory._decode(id, jsonDecode(prefs.getString(key)!)));
+        result.add(find(id)!);
       } catch (_) {
         if (strict) rethrow;
         // A corrupt item must not prevent chat or hide other entries.

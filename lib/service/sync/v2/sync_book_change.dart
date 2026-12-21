@@ -14,7 +14,10 @@ class SyncBookChange {
     this.update,
     this.from,
     this.to,
+    this.progressSource,
     this.notes = 0,
+    this.noteColorsChanged = 0,
+    this.noteTextChanged = 0,
     this.thoughtsAdded = 0,
     this.thoughtsUpdated = 0,
     this.thoughtsDeleted = 0,
@@ -25,13 +28,18 @@ class SyncBookChange {
   final SyncBookUpdate? update;
   final double? from;
   final double? to;
+  final String? progressSource;
   final int notes;
+  final int noteColorsChanged;
+  final int noteTextChanged;
   final int thoughtsAdded;
   final int thoughtsUpdated;
   final int thoughtsDeleted;
   final int thoughtsPending;
   int get otherNotes =>
       notes -
+      noteColorsChanged -
+      noteTextChanged -
       thoughtsAdded -
       thoughtsUpdated -
       thoughtsDeleted -
@@ -42,8 +50,11 @@ class SyncBookChange {
 
   static List<SyncBookChange> compare(
       RawSqliteSnapshot before, RawSqliteSnapshot after,
-      {Set<String> localMoves = const {}}) {
+      {Set<String> localMoves = const {},
+      String? Function(String bookKey)? progressSource}) {
     final notes = <String, int>{};
+    final colors = <String, int>{};
+    final text = <String, int>{};
     final added = <String, int>{};
     final updated = <String, int>{};
     final deleted = <String, int>{};
@@ -61,7 +72,19 @@ class SyncBookChange {
       }
       final key = (next ?? old!).bookKey;
       notes[key] = (notes[key] ?? 0) + 1;
-      if ((next ?? old!).type.startsWith(BookNote.thoughtPrefix)) {
+      // Count a combined text and colour edit once, as a text edit.
+      // Keep dedicated discussion and conflict counts for thought threads.
+      if (old != null &&
+          next != null &&
+          old.color != next.color &&
+          old.content == next.content &&
+          old.chapter == next.chapter &&
+          old.referenceJson == next.referenceJson &&
+          old.excerptSourcesJson == next.excerptSourcesJson &&
+          old.conflict == next.conflict &&
+          old.readerNoteEquals(next)) {
+        colors[key] = (colors[key] ?? 0) + 1;
+      } else if ((next ?? old!).type.startsWith(BookNote.thoughtPrefix)) {
         final counts = next == null
             ? deleted
             : next.conflict != null
@@ -70,6 +93,12 @@ class SyncBookChange {
                     ? added
                     : updated;
         counts[key] = (counts[key] ?? 0) + 1;
+      } else if (old != null &&
+          next != null &&
+          next.type != 'bookmark' &&
+          next.conflict == null &&
+          (old.content != next.content || !old.readerNoteEquals(next))) {
+        text[key] = (text[key] ?? 0) + 1;
       }
     }
     final result = <SyncBookChange>[];
@@ -99,7 +128,10 @@ class SyncBookChange {
         update: update,
         from: moved && existed ? old.readingPercentage : null,
         to: moved ? next.readingPercentage : null,
+        progressSource: moved ? progressSource?.call(key) : null,
         notes: notes[key] ?? 0,
+        noteColorsChanged: colors[key] ?? 0,
+        noteTextChanged: text[key] ?? 0,
         thoughtsAdded: added[key] ?? 0,
         thoughtsUpdated: updated[key] ?? 0,
         thoughtsDeleted: deleted[key] ?? 0,
@@ -114,6 +146,9 @@ class SyncBookChange {
         if (update != null) 'update': update!.name,
         if (from != null) 'from': from,
         if (to != null) 'to': to,
+        if (progressSource != null) 'progressSource': progressSource,
+        if (noteColorsChanged != 0) 'noteColorsChanged': noteColorsChanged,
+        if (noteTextChanged != 0) 'noteTextChanged': noteTextChanged,
         if (thoughtsAdded != 0) 'thoughtsAdded': thoughtsAdded,
         if (thoughtsUpdated != 0) 'thoughtsUpdated': thoughtsUpdated,
         if (thoughtsDeleted != 0) 'thoughtsDeleted': thoughtsDeleted,
@@ -128,6 +163,9 @@ class SyncBookChange {
             : SyncBookUpdate.values.byName(json['update']),
         from: (json['from'] as num?)?.toDouble(),
         to: (json['to'] as num?)?.toDouble(),
+        progressSource: json['progressSource'] as String?,
+        noteColorsChanged: (json['noteColorsChanged'] as int?) ?? 0,
+        noteTextChanged: (json['noteTextChanged'] as int?) ?? 0,
         thoughtsAdded: (json['thoughtsAdded'] as int?) ?? 0,
         thoughtsUpdated: (json['thoughtsUpdated'] as int?) ?? 0,
         thoughtsDeleted: (json['thoughtsDeleted'] as int?) ?? 0,

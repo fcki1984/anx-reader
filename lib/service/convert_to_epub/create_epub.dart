@@ -19,8 +19,9 @@ Future<File> createEpub(
   String titleString,
   String authorString,
   // List<String> chapters,
-  List<Section> sections,
-) async {
+  List<Section> sections, {
+  String? sourceMd5,
+}) async {
   // create epub
   final cacheDir = await getAnxTempDir();
   final epubDir = await cacheDir.createTemp('anx-convert-');
@@ -33,6 +34,11 @@ Future<File> createEpub(
     // META-INF/container.xml
     final metainfDir = Directory('${epubDir.path}/META-INF');
     metainfDir.createSync();
+    // The library identifies TXT imports by the original text's digest.
+    // Retain that identity even though the EPUB contains generated UUIDs.
+    if (sourceMd5 != null) {
+      File('${metainfDir.path}/anx-txt.md5').writeAsStringSync(sourceMd5);
+    }
     final containerFile = File('${epubDir.path}/META-INF/container.xml');
     containerFile.createSync();
     containerFile.writeAsStringSync('''<?xml version="1.0" encoding="utf-8"?>

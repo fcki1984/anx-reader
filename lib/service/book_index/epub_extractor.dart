@@ -14,6 +14,24 @@ import 'book_passage.dart';
 Future<List<BookPassage>> extractEpub(String path) =>
     Isolate.run(() => _extract(path));
 
+/// Verify that the package points to a readable chapter before replacing
+/// the original file. Image-only books are valid even without indexed text.
+Future<void> validateEpub(String path) => Isolate.run(() {
+      _withSpine(path, (archive, opf, package, spine, items) {
+        for (final ref in spine.childElements) {
+          if (ref.name.local != 'itemref') continue;
+          final item = items[ref.getAttribute('idref')];
+          final href = item?.getAttribute('href');
+          if (href == null) continue;
+          final file = _resolve(opf, href);
+          if (archive.findFile(file) == null) continue;
+          final chapter = _read(archive, file);
+          if (chapter.trim().isNotEmpty) return;
+        }
+        throw const FormatException('Missing EPUB content');
+      });
+    });
+
 T _withSpine<T>(
     String path,
     T Function(Archive, String, XmlElement, XmlElement, Map<String, XmlElement>)

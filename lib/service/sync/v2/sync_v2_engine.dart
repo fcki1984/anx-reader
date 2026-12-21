@@ -73,6 +73,8 @@ class SyncV2RunResult {
 
   final SyncV2Report report;
   bool get success => report.success;
+  bool get accessDenied => report.errors.containsValue(SyncFailure.access);
+  bool get canSyncFiles => report.published && !accessDenied;
   final String deviceId;
   final bool localDbUpdated;
   bool get remoteStateUploaded => report.remoteStateUploaded;
@@ -98,13 +100,8 @@ class SyncV2RunResult {
       );
 }
 
-/// Core Per-Device Single-Writer Sync v2 Engine (Option A+).
-///
-/// Guarantees:
-/// - Each device ONLY writes under `/anx/sync_v2/devices/<device_id>/` -> zero
-///   write races, zero ETag/412 failures, zero conflict popups.
-/// - Seamless 3-way bridge with `/anx/database7.db` for `anx-calibre-manager`.
-/// - Opt-in AI history and grouped settings sync.
+/// Each device publishes its own library and optional documents. The
+/// compatibility database is a separate, conditionally written projection.
 class SyncV2Engine {
   SyncV2Engine({
     required this.metaStore,
@@ -142,6 +139,14 @@ class SyncV2Engine {
     final clock = await metaStore.loadClock();
     final modules = options.initialStatuses();
     final errors = <SyncV2Module, SyncFailure>{};
+    var sourceMissing = 0;
+    final failedDevices = <String, SyncFailure>{};
+    final manifests = <String, DeviceManifest>{};
+    List<String>? peers;
+    late RawSqliteSnapshot localRawAfter;
+    late SyncV2MergeOutcome outcome;
+    late String ownStateHash;
+    bool accessDenied() => errors.containsValue(SyncFailure.access);
     final uploaded = <SyncV2Module>{};
     final appliedModules = <SyncV2Module>{};
     var changes = const <SyncBookChange>[];
@@ -158,8 +163,9 @@ class SyncV2Engine {
     Future<void> failed(SyncV2Module module, Object error) async {
       modules[module] = SyncV2Status.failed;
       errors[module] = SyncFailure.classify(error);
-      // A malformed definition or OCR page can contain private text.
-      errorMessage ??= ReadingData.values.any((kind) => kind.module == module)
+      // Decoding errors can include the original JSON and private text.
+      errorMessage ??= error is FormatException ||
+              ReadingData.values.any((kind) => kind.module == module)
           ? '${module.name}: ${error.runtimeType}'
           : error.toString();
       final summary = 'Sync v2 ${module.name} failed (${error.runtimeType})';
@@ -167,22 +173,34 @@ class SyncV2Engine {
       await metaStore.appendLog(level: 'warning', summary: summary);
     }
 
-    try {
+    Future<void> syncLibrary() async {
       // 1. Ensure Sync v2 device root exists.
       await client.mkdirAll('anx/sync_v2/devices/$deviceId');
 
       // 2. Snapshot local SQLite and reconcile with local entity metadata.
-      final localRawBefore = await SqliteSnapshotCodec.extractRawSnapshot(
-        localDb,
-        computeMissingLocalMd5: options.computeMissingMd5,
-      );
-      final localState = await SqliteSnapshotCodec.buildLocalDeviceSnapshot(
-        deviceId: deviceId,
-        deviceName: deviceName,
-        raw: localRawBefore,
-        metaStore: metaStore,
-        clock: clock,
-      );
+      late RawSqliteSnapshot localRawBefore;
+      late DeviceStateSnapshot localState;
+      try {
+        localRawBefore = await SqliteSnapshotCodec.extractRawSnapshot(
+          localDb,
+          computeMissingLocalMd5: options.computeMissingMd5,
+        );
+        localState = await SqliteSnapshotCodec.buildLocalDeviceSnapshot(
+          deviceId: deviceId,
+          deviceName: deviceName,
+          raw: localRawBefore,
+          metaStore: metaStore,
+          clock: clock,
+        );
+      } catch (e) {
+        await failed(SyncV2Module.library, e);
+        if (accessDenied() ||
+            !(options.syncGeneralSettings ||
+                options.syncAppearanceSettings ||
+                options.readingData.isNotEmpty)) {
+          return;
+        }
+      }
 
       // 3. Discover other devices under `/anx/sync_v2/devices/`.
       final deviceDirs = await client.safeReadDir('anx/sync_v2/devices');
@@ -190,26 +208,33 @@ class SyncV2Engine {
           .where((e) => e.isDir == true && (e.name?.isNotEmpty ?? false))
           .map((e) => e.name!.replaceAll('/', '').trim())
           .where((id) => id.isNotEmpty && id != deviceId && !id.startsWith('.'))
+          .toSet()
           .toList()
         ..sort();
+      peers = remoteDeviceIds;
 
       final cachedDevices = await metaStore.loadRemoteDevices();
       final remoteSnapshots = <DeviceStateSnapshot>[];
       remoteDevicesSeen = remoteDeviceIds.length;
-      final manifests = <String, DeviceManifest>{};
 
       for (final otherId in remoteDeviceIds) {
-        final snapshot = await _loadOrFetchRemoteDeviceState(
-          client: client,
-          otherDeviceId: otherId,
-          cached: cachedDevices[otherId],
-          clock: clock,
-          manifests: manifests,
-        );
-        if (snapshot != null) {
-          remoteSnapshots.add(snapshot);
+        try {
+          final snapshot = await _loadOrFetchRemoteDeviceState(
+            client: client,
+            otherDeviceId: otherId,
+            cached: cachedDevices[otherId],
+            clock: clock,
+            manifests: manifests,
+          );
+          if (snapshot != null) remoteSnapshots.add(snapshot);
+        } catch (e) {
+          failedDevices[otherId] = SyncFailure.classify(e);
+          await failed(SyncV2Module.library, e);
+          if (accessDenied()) return;
         }
       }
+      // Never merge or publish a subset, even if other peers were readable.
+      if (modules[SyncV2Module.library] == SyncV2Status.failed) return;
 
       final knownCounters = await metaStore.loadAllReadingTimeCounters();
       // 4. Optional `anx-calibre-manager` bridge pull from `/anx/database7.db`.
@@ -220,6 +245,8 @@ class SyncV2Engine {
             metaStore: metaStore,
             clock: clock,
             forceRead: options.forceCalibreRead,
+            localState: localState,
+            peers: remoteSnapshots,
             previousNative:
                 CalibreDbBridge.nativeTotals(knownCounters, remoteSnapshots),
           );
@@ -227,16 +254,19 @@ class SyncV2Engine {
             throw const FormatException('Calibre snapshot unavailable');
           }
           if (bridgePull.deltaSnapshot != null) {
+            await metaStore
+                .rememberSharedBooks(bridgePull.deltaSnapshot!.books.keys);
             remoteSnapshots.add(bridgePull.deltaSnapshot!);
           }
         } catch (e) {
           await failed(SyncV2Module.calibre, e);
+          if (accessDenied()) return;
         }
       }
 
       // 5. Deterministic pure CRDT-lite + field-level HLC merge.
       final restored = await metaStore.getKv('library_restored') == '1';
-      final outcome = SyncV2Merger.merge(
+      outcome = SyncV2Merger.merge(
         clock: clock,
         localDeviceId: deviceId,
         localState: localState,
@@ -247,12 +277,16 @@ class SyncV2Engine {
             restored ? localRawBefore.readingTotals : const {},
       );
 
+      final writerNames =
+          SyncV2Merger.writerNames([localState, ...remoteSnapshots]);
       await DeletionReview.check(
           metaStore, localRawBefore, localState, outcome, clock,
-          mirrorHash: bridgePull.remoteSha256);
+          writerNames: writerNames,
+          mirrorHash: bridgePull.remoteSha256,
+          externalNotes: bridgePull.deltaSnapshot?.notes.values ?? const []);
 
       // 6. Apply merged state to local app_database.db when needed.
-      var localRawAfter = localRawBefore;
+      localRawAfter = localRawBefore;
       if (outcome.localDbChanged ||
           restored ||
           outcome.books.values.any((b) =>
@@ -268,8 +302,13 @@ class SyncV2Engine {
         // A tombstone or a newer clock need not change any visible row.
         // Compare the actual database before/after, before the next request.
         localRawAfter = await SqliteSnapshotCodec.extractRawSnapshot(localDb);
-        changes = SyncBookChange.compare(localRawBefore, localRawAfter,
-            localMoves: localMoves);
+        changes = SyncBookChange.compare(
+          localRawBefore,
+          localRawAfter,
+          localMoves: localMoves,
+          progressSource: (key) =>
+              writerNames[outcome.books[key]?.progressHlc.nodeId],
+        );
         booksMerged =
             changes.where((e) => e.update != null || e.to != null).length;
         notesMerged = changes.fold(0, (total, change) => total + change.notes);
@@ -339,7 +378,7 @@ class SyncV2Engine {
         readingTimeCleared: outcome.readingTimeCleared,
       );
 
-      final ownStateHash = finalOwnSnapshot.computeSemanticHash();
+      ownStateHash = finalOwnSnapshot.computeSemanticHash();
       final lastUploadedHash = await metaStore.getKv(_kvLastStateHash);
 
       if (ownStateHash != lastUploadedHash) {
@@ -349,13 +388,18 @@ class SyncV2Engine {
           'anx/sync_v2/devices/$deviceId/state.json',
           stateBytes,
         );
+        await metaStore.rememberSharedBooks(finalOwnSnapshot.books.keys);
         await metaStore.setKv(_kvLastStateHash, ownStateHash);
         remoteStateUploaded = true;
         uploaded.add(SyncV2Module.library);
       }
 
       modules[SyncV2Module.library] = SyncV2Status.completed;
+    }
 
+    Future<void> syncRemaining(List<String> remoteDeviceIds) async {
+      final libraryReady =
+          modules[SyncV2Module.library] == SyncV2Status.completed;
       // 9. A failed module must retain its last published digest, even when
       // another module changed and a new manifest has to be published.
       final previous = await metaStore.getKv(_kvLastManifest);
@@ -366,7 +410,9 @@ class SyncV2Engine {
       String? aiHash;
       String? settingsHash;
 
-      if (options.syncAiHistory) {
+      // History references local book IDs. Settings and reading documents
+      // have their own identities and can sync without a library merge.
+      if (libraryReady && options.syncAiHistory) {
         try {
           final idToKey = <int, String>{
             for (final b in localRawAfter.books.values) b.localId: b.bookKey,
@@ -394,12 +440,14 @@ class SyncV2Engine {
         } catch (e) {
           aiHash = previousManifest?.aiHistoryHash;
           await failed(SyncV2Module.aiHistory, e);
+          if (accessDenied()) return;
         }
       }
 
       if (options.syncGeneralSettings || options.syncAppearanceSettings) {
         try {
           settingsHash = await SyncOptionalModules.syncSettings(
+            onSourceMissing: (count) => sourceMissing = count,
             onUploaded: () => uploaded.add(SyncV2Module.settings),
             onApplied: () => appliedModules.add(SyncV2Module.settings),
             client: client,
@@ -422,6 +470,7 @@ class SyncV2Engine {
         } catch (e) {
           settingsHash = previousManifest?.settingsHash;
           await failed(SyncV2Module.settings, e);
+          if (accessDenied()) return;
         }
       }
 
@@ -439,8 +488,11 @@ class SyncV2Engine {
           modules[kind.module] = SyncV2Status.completed;
         } catch (e) {
           await failed(kind.module, e);
+          if (accessDenied()) return;
         }
       }
+
+      if (!libraryReady) return;
 
       // Peers invalidate cached state only after the manifest is published.
       // Track its stable fields separately so interrupted writes can retry
@@ -478,6 +530,7 @@ class SyncV2Engine {
             client: client,
             metaStore: metaStore,
             localAfterMerge: localRawAfter,
+            mergedNotes: outcome.notes,
             pullResult: bridgePull,
             reportConflict: true,
           );
@@ -487,11 +540,20 @@ class SyncV2Engine {
           await failed(SyncV2Module.calibre, e);
         }
       }
+    }
+
+    try {
+      await syncLibrary();
     } catch (e) {
-      final module = modules[SyncV2Module.library] == SyncV2Status.completed
-          ? SyncV2Module.manifest
-          : SyncV2Module.library;
-      await failed(module, e);
+      await failed(SyncV2Module.library, e);
+    }
+    // A failed directory listing gives us no safe set of peers to merge.
+    if (peers != null && !accessDenied()) {
+      try {
+        await syncRemaining(peers!);
+      } catch (e) {
+        await failed(SyncV2Module.manifest, e);
+      }
     }
 
     final report = SyncV2Report(
@@ -502,6 +564,8 @@ class SyncV2Engine {
       notesMerged: notesMerged,
       readingTimeCellsUpdated: readingTimeCellsUpdated,
       errors: errors,
+      failedDevices: failedDevices,
+      sourceMissing: sourceMissing,
       uploaded: uploaded,
       applied: appliedModules,
       changes: changes,
@@ -544,56 +608,174 @@ class SyncV2Engine {
     DeviceManifest? manifest;
     final manifestBytes = await client.readBytes(manifestPath);
     if (manifestBytes != null) {
-      manifest = DeviceManifest.fromJson(
-        jsonDecode(utf8.decode(manifestBytes)) as Map<String, dynamic>,
-      );
+      final json =
+          jsonDecode(utf8.decode(manifestBytes)) as Map<String, dynamic>;
+      // Older manifests may omit the schema, but still identify their state.
+      if (json['deviceId'] != otherDeviceId ||
+          (json.containsKey('schemaVersion') &&
+              json['schemaVersion'] != syncV2SchemaVersion) ||
+          json['stateHash'] is! String ||
+          (json['stateHash'] as String).isEmpty) {
+        throw const FormatException('Invalid device manifest');
+      }
+      manifest = DeviceManifest.fromJson(json);
       manifests[otherDeviceId] = manifest;
     }
 
-    // Fast path: unchanged stateHash -> reuse cached parsed state without
-    // re-downloading state.json!
+    // Validate cached JSON too. A corrupt local copy is repairable by GET.
+    final cachedJson = cached?.cachedStateJson;
+    DeviceStateSnapshot? snap;
     if (manifest != null &&
-        cached != null &&
-        manifest.stateHash.isNotEmpty &&
-        cached.stateHash == manifest.stateHash &&
-        cached.cachedStateJson != null) {
+        cached?.stateHash == manifest.stateHash &&
+        cachedJson != null) {
       try {
-        final decoded = jsonDecode(cached.cachedStateJson!);
-        if (decoded is Map) {
-          final snap = DeviceStateSnapshot.fromJson(
-            decoded.map((k, v) => MapEntry(k.toString(), v)),
-          );
-          clock.observe(snap.latestHlc);
-          return snap;
-        }
-      } catch (_) {}
+        snap = _decodeSnapshot(cachedJson, otherDeviceId, manifest);
+      } on FormatException {
+        // Fall through and validate the server copy before replacing it.
+      } on TypeError {
+        // Incompatible local cache.
+      }
     }
 
-    // A directory may be new or belong to an older client without a
-    // manifest. A declared snapshot must be readable before reporting success.
-    final stateBytes = await client.readBytes(statePath);
-    if (stateBytes == null && manifest == null) return null;
-    if (stateBytes == null || stateBytes.isEmpty) {
-      throw const FormatException('Missing device snapshot');
+    final fetched = snap == null;
+    String? rawStr = cachedJson;
+    if (snap == null) {
+      // A new directory may have no state yet. A previously observed device
+      // or a declared manifest must have a readable library.
+      final stateBytes = await client.readBytes(statePath);
+      if (stateBytes == null && manifest == null && cached == null) return null;
+      if (stateBytes == null || stateBytes.isEmpty) {
+        throw const FormatException('Missing device snapshot');
+      }
+      rawStr = utf8.decode(stateBytes);
+      snap = _decodeSnapshot(rawStr, otherDeviceId, manifest);
+      await metaStore.rememberSharedBooks(snap.books.keys);
     }
-    final rawStr = utf8.decode(stateBytes);
-    final decoded = jsonDecode(rawStr) as Map<String, dynamic>;
-    final snap = DeviceStateSnapshot.fromJson(
-      decoded.map((k, v) => MapEntry(k.toString(), v)),
-    );
     clock.observe(snap.latestHlc);
-    await metaStore.upsertRemoteDevice(
-      CachedRemoteDevice(
-        deviceId: otherDeviceId,
-        deviceName: manifest?.deviceName ?? snap.deviceName,
-        platform: manifest?.platform ?? 'unknown',
-        lastSeenAt: manifest?.updatedAtIso ?? snap.generatedAtIso,
-        stateHash: manifest?.stateHash ?? snap.computeSemanticHash(),
-        aiHash: manifest?.aiHistoryHash,
-        settingsHash: manifest?.settingsHash,
-        cachedStateJson: rawStr,
-      ),
-    );
+    if (fetched ||
+        cached?.lastSeenAt != manifest?.updatedAtIso ||
+        cached?.deviceName != snap.deviceName) {
+      await metaStore.upsertRemoteDevice(
+        CachedRemoteDevice(
+          deviceId: otherDeviceId,
+          deviceName: snap.deviceName,
+          platform: manifest?.platform ?? 'unknown',
+          lastSeenAt: manifest?.updatedAtIso ?? snap.generatedAtIso,
+          stateHash: manifest?.stateHash ?? snap.computeSemanticHash(),
+          aiHash: manifest?.aiHistoryHash,
+          settingsHash: manifest?.settingsHash,
+          cachedStateJson: rawStr,
+        ),
+      );
+    }
     return snap;
+  }
+
+  // The models tolerate missing fields in old local metadata. A peer's
+  // published library must never lose a collection or row during decoding.
+  static DeviceStateSnapshot _decodeSnapshot(
+      String raw, String deviceId, DeviceManifest? manifest) {
+    final json = jsonDecode(raw) as Map<String, dynamic>;
+    bool validClock(Object? value) =>
+        value is String && HlcTimestamp.parse(value).encode() == value;
+    if (json['deviceId'] != deviceId ||
+        json['schemaVersion'] != syncV2SchemaVersion ||
+        !validClock(json['latestHlc'])) {
+      throw const FormatException('Invalid snapshot identity');
+    }
+    // These fields have been present since the first v2 writer. A legacy
+    // state without a manifest still needs to pass the same shape checks.
+    const fields = {
+      'books': [
+        'bookKey',
+        'title',
+        'author',
+        'coverPath',
+        'filePath',
+        'groupKey',
+        'createTimeIso',
+        'metaHlc',
+        'lastReadPosition',
+        'progressUpdateTimeIso',
+        'progressHlc',
+        'deleteHlc',
+      ],
+      'notes': [
+        'noteKey',
+        'bookKey',
+        'cfi',
+        'type',
+        'content',
+        'chapter',
+        'color',
+        'styleHlc',
+        'readerNoteHlc',
+        'updateTimeIso',
+        'deleteHlc',
+      ],
+      'groups': ['groupKey', 'name', 'hlc'],
+      'tags': ['tagKey', 'name', 'hlc'],
+      'bookTags': ['key', 'bookKey', 'tagKey', 'hlc'],
+      'themes': [
+        'themeKey',
+        'backgroundColor',
+        'textColor',
+        'backgroundImagePath',
+        'hlc'
+      ],
+    };
+    for (final table in fields.entries) {
+      final rows = json[table.key] as Map<String, dynamic>;
+      for (final row in rows.entries) {
+        final record = row.value as Map;
+        if (row.key.isEmpty ||
+            record[table.value.first] != row.key ||
+            table.value.any((field) => field == 'hlc' || field.endsWith('Hlc')
+                ? !validClock(record[field])
+                : record[field] is! String) ||
+            record['isDeleted'] is! bool) {
+          throw const FormatException('Invalid snapshot record');
+        }
+        if (table.key == 'books' &&
+            (record['rating'] is! num ||
+                record['readingPercentage'] is! num ||
+                SyncKeyBuilder.bookKey(
+                      fileMd5: record['fileMd5'],
+                      filePath: record['filePath'],
+                      title: record['title'],
+                    ) !=
+                    row.key)) {
+          throw const FormatException('Invalid snapshot book');
+        }
+      }
+    }
+    void checkTime(Object? raw) {
+      final cells = raw as Map<String, dynamic>;
+      for (final cell in cells.entries) {
+        if (SyncKeyBuilder.parseReadingTimeKey(cell.key) == null ||
+            cell.value is! int ||
+            (cell.value as int) < 0) {
+          throw const FormatException('Invalid reading time');
+        }
+      }
+    }
+
+    checkTime(json['ownReadingTime']);
+    checkTime(json['externalReadingTime']);
+    if (json.containsKey('readingTimeCleared')) {
+      for (final writer in (json['readingTimeCleared'] as Map).values) {
+        checkTime(writer);
+      }
+    }
+    // Renaming a device only changes its manifest, not its library digest.
+    if (manifest != null && manifest.deviceName.isNotEmpty) {
+      json['deviceName'] = manifest.deviceName;
+    }
+    final snapshot = DeviceStateSnapshot.fromJson(json);
+    if (manifest != null &&
+        snapshot.computeSemanticHash() != manifest.stateHash) {
+      throw const FormatException('Device snapshot does not match manifest');
+    }
+    return snapshot;
   }
 }

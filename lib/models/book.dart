@@ -9,6 +9,7 @@ class Book {
   double readingPercentage;
   String author;
   bool isDeleted;
+  final int? deletedAtMs;
   String? description;
   double rating;
   int groupId;
@@ -25,6 +26,7 @@ class Book {
       required this.readingPercentage,
       required this.author,
       required this.isDeleted,
+      this.deletedAtMs,
       this.description,
       required this.rating,
       this.groupId = 0,
@@ -102,6 +104,7 @@ class Book {
       readingPercentage: readingPercentage ?? this.readingPercentage,
       author: author ?? this.author,
       isDeleted: isDeleted ?? this.isDeleted,
+      deletedAtMs: (isDeleted ?? this.isDeleted) ? deletedAtMs : null,
       description: description ?? this.description,
       rating: rating ?? this.rating,
       groupId: groupId ?? this.groupId,
@@ -120,6 +123,7 @@ class Book {
       lastReadPosition: map['last_read_position'] as String? ?? '',
       readingPercentage: (map['reading_percentage'] as num?)?.toDouble() ?? 0.0,
       author: map['author'] as String? ?? '',
+      deletedAtMs: map['deleted_at_ms'] as int?,
       isDeleted: (map['is_deleted'] as int? ?? 0) == 1,
       description: map['description'] as String?,
       rating: (map['rating'] as num?)?.toDouble() ?? 0.0,

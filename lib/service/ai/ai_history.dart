@@ -13,7 +13,7 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:image/image.dart' as img;
 import 'package:langchain_core/chat_models.dart';
 import 'package:path/path.dart' as p;
@@ -452,6 +452,7 @@ class AiChatHistoryEntry {
 }
 
 typedef AiHistorySyncSnapshot = ({
+  String? accountScope,
   List<AiChatHistoryEntry> entries,
   Map<String, int> deletes,
   Map<String, Set<String>> deletedMessages,
@@ -534,15 +535,40 @@ class AiHistoryStore {
 
   // Only an explicit remove/clear may enqueue a deletion. Keep these events
   // separate from history until Sync v2 persists its tombstones.
-  static Map<String, int> _pendingDeletes() {
-    final raw = Prefs().prefs.getString(pendingAiHistoryDeletesKey);
-    if (raw == null) return {};
-    return Map<String, int>.from(jsonDecode(raw) as Map);
+  static void _checkScope(String? scope) {
+    if (scope != Prefs().syncAccountScope) {
+      throw StateError('WebDAV account changed during AI history sync');
+    }
   }
 
-  static Future<void> _recordDeletes(Iterable<AiChatHistoryEntry> items) async {
-    final deleted = _pendingDeletes();
-    final reviews = await _HistoryReviews.read();
+  static String _deleteKey(String? scope) =>
+      Prefs().syncRecordKey(pendingAiHistoryDeletesKey, scope);
+
+  static Set<String> _deleteKeys(String? scope) => {
+        _deleteKey(scope),
+        if (scope != null && Prefs().legacySyncAccountScope == scope)
+          pendingAiHistoryDeletesKey,
+      };
+
+  static Map<String, int> _pendingDeletes(String? scope) {
+    final deleted = <String, int>{};
+    for (final key in _deleteKeys(scope)) {
+      final raw = Prefs().prefs.getString(key);
+      if (raw == null) continue;
+      for (final entry
+          in Map<String, int>.from(jsonDecode(raw) as Map).entries) {
+        if (entry.value > (deleted[entry.key] ?? 0)) {
+          deleted[entry.key] = entry.value;
+        }
+      }
+    }
+    return deleted;
+  }
+
+  static Future<void> _recordDeletes(
+      Iterable<AiChatHistoryEntry> items, String? scope) async {
+    final deleted = _pendingDeletes(scope);
+    final reviews = await _HistoryReviews.read(scope);
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final item in items) {
       if (item.id.isEmpty) continue;
@@ -554,19 +580,26 @@ class AiHistoryStore {
     if (deleted.isNotEmpty &&
         !await Prefs()
             .prefs
-            .setString(pendingAiHistoryDeletesKey, jsonEncode(deleted))) {
+            .setString(_deleteKey(scope), jsonEncode(deleted))) {
       throw StateError('Could not persist AI history deletions');
     }
   }
 
   static Future<AiHistorySyncSnapshot> readForSync() {
-    return _serialized(() async => (
-          entries:
-              await _readHistoryUnlocked(backupOnCorrupt: false, forSync: true),
-          deletes: _pendingDeletes(),
-          deletedMessages: (await _HistoryReviews.read()).deleted,
-          revision: _revision,
-        ));
+    final scope = Prefs().syncAccountScope;
+    return _serialized(() async {
+      final entries =
+          await _readHistoryUnlocked(backupOnCorrupt: false, forSync: true);
+      final reviews = await _HistoryReviews.read(scope);
+      _checkScope(scope);
+      return (
+        accountScope: scope,
+        entries: entries,
+        deletes: _pendingDeletes(scope),
+        deletedMessages: reviews.deleted,
+        revision: _revision,
+      );
+    });
   }
 
   static Future<List<AiChatHistoryEntry>> _readHistoryUnlocked({
@@ -646,6 +679,7 @@ class AiHistoryStore {
   static Future<List<AiChatHistoryEntry>> upsertEntry(
     AiChatHistoryEntry entry,
   ) {
+    final scope = Prefs().syncAccountScope;
     return _serialized(() async {
       final file = await _resolveFile();
       final imageDir = await _resolveImageDir(create: true);
@@ -656,7 +690,7 @@ class AiHistoryStore {
       final history = List<AiChatHistoryEntry>.from(
         await _readHistoryUnlocked(backupOnCorrupt: true),
       );
-      final reviews = await _HistoryReviews.read();
+      final reviews = await _HistoryReviews.read(scope);
       // A late stream callback may still target a remotely deleted session.
       if (reviews.deleted.containsKey(entry.id)) {
         reviews.isolate(compactEntry);
@@ -715,12 +749,15 @@ class AiHistoryStore {
       final prune = ChatMeasurement.start();
       await _pruneOrphanImages(history, imageDir);
       ChatMeasurement.record?.call('prune', micros: prune?.elapsedMicroseconds);
-      SyncDirtyTracker.instance.markAiHistoryDirty();
+      SyncDirtyTracker.instance.markAiHistoryDirty(titles: {
+        entry.id: history.firstWhere((e) => e.id == entry.id).displayTitle
+      });
       return history;
     });
   }
 
   static Future<List<AiChatHistoryEntry>> removeEntry(String id) {
+    final scope = Prefs().syncAccountScope;
     SearchAgent.delegates.forget(id);
     MemoryBackground.cancelSession(id);
     return _serialized(() async {
@@ -732,10 +769,12 @@ class AiHistoryStore {
       final filtered =
           history.where((element) => element.id != id).toList(growable: false);
       if (filtered.length == history.length) return history;
-      await _recordDeletes(history.where((element) => element.id == id));
+      await _recordDeletes(history.where((element) => element.id == id), scope);
       await _writeHistoryAtomically(file, filtered);
       await _pruneOrphanImages(filtered, imageDir);
-      SyncDirtyTracker.instance.markAiHistoryDirty();
+      SyncDirtyTracker.instance.markAiHistoryDirty(
+          titles: {id: history.firstWhere((e) => e.id == id).displayTitle},
+          removed: true);
       return filtered;
     });
   }
@@ -833,7 +872,9 @@ class AiHistoryStore {
       }
       if (pending.isNotEmpty) return null;
       await _writeHistoryAtomically(file, history);
-      SyncDirtyTracker.instance.markAiHistoryDirty();
+      SyncDirtyTracker.instance.markAiHistoryDirty(titles: {
+        for (final edit in edits) edit.after.id: edit.after.displayTitle
+      });
       return history;
     });
   }
@@ -864,7 +905,8 @@ class AiHistoryStore {
       }
       history[idx] = changed.copyWith(fieldUpdates: updates);
       await _writeHistoryAtomically(file, history);
-      SyncDirtyTracker.instance.markAiHistoryDirty();
+      SyncDirtyTracker.instance
+          .markAiHistoryDirty(titles: {id: changed.displayTitle});
       return history;
     });
   }
@@ -875,8 +917,8 @@ class AiHistoryStore {
           ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt))));
   }
 
-  static Future<void> _replaceHistoryUnlocked(
-      List<AiChatHistoryEntry> entries) async {
+  static Future<void> _replaceHistoryUnlocked(List<AiChatHistoryEntry> entries,
+      {void Function()? beforeCommit}) async {
     final file = await _resolveFile();
     final imageDir = await _resolveImageDir(create: false);
     final previous =
@@ -885,33 +927,44 @@ class AiHistoryStore {
     for (final entry in previous) {
       if (!retained.contains(entry.id)) SearchAgent.delegates.forget(entry.id);
     }
-    await _writeHistoryAtomically(file, entries);
+    await _writeHistoryAtomically(file, entries, beforeCommit: beforeCommit);
     await _pruneOrphanImages(entries, imageDir);
   }
 
-  static Future<List<AiChatHistoryEntry>> readPendingReviews() => _serialized(
-      () async => (await _HistoryReviews.read()).pending.values.toList());
+  static Future<List<AiChatHistoryEntry>> readPendingReviews() {
+    final scope = Prefs().syncAccountScope;
+    return _serialized(() async {
+      final reviews = await _HistoryReviews.read(scope);
+      return scope == Prefs().syncAccountScope
+          ? reviews.pending.values.toList()
+          : <AiChatHistoryEntry>[];
+    });
+  }
 
   static Future<AiChatHistoryEntry?> resolvePendingReview(String id,
-          {required bool keep}) =>
-      _serialized(() async {
-        final reviews = await _HistoryReviews.read();
-        final item =
-            reviews.pending.entries.where((e) => e.value.id == id).firstOrNull;
-        if (item == null) throw StateError('AI history review changed');
-        final history = await _readHistoryUnlocked(backupOnCorrupt: true);
-        if (keep && !history.any((e) => e.id == id)) {
-          history.insert(0, item.value);
-          await _writeHistoryAtomically(await _resolveFile(), history);
-          SyncDirtyTracker.instance.markAiHistoryDirty();
-        }
-        reviews.pending.remove(item.key);
-        reviews.resolved.add(id);
-        await reviews.save();
-        await _pruneOrphanImages(
-            history, await _resolveImageDir(create: false));
-        return keep ? item.value : null;
-      });
+      {required bool keep}) {
+    final scope = Prefs().syncAccountScope;
+    return _serialized(() async {
+      final reviews = await _HistoryReviews.read(scope);
+      final item =
+          reviews.pending.entries.where((e) => e.value.id == id).firstOrNull;
+      if (item == null) throw StateError('AI history review changed');
+      final history = await _readHistoryUnlocked(backupOnCorrupt: true);
+      _checkScope(scope);
+      if (keep && !history.any((e) => e.id == id)) {
+        history.insert(0, item.value);
+        await _writeHistoryAtomically(await _resolveFile(), history,
+            beforeCommit: () => _checkScope(scope));
+        SyncDirtyTracker.instance
+            .markAiHistoryDirty(titles: {id: item.value.displayTitle});
+      }
+      reviews.pending.remove(item.key);
+      reviews.resolved.add(id);
+      await reviews.save();
+      await _pruneOrphanImages(history, await _resolveImageDir(create: false));
+      return keep ? item.value : null;
+    });
+  }
 
   static Future<void> completeSync({
     required AiHistorySyncSnapshot snapshot,
@@ -919,8 +972,12 @@ class AiHistoryStore {
     required Map<String, Set<String>> deletedMessages,
   }) {
     return _serialized(() async {
-      // An edit during network I/O must survive both replacement and ack.
-      if (_revision != snapshot.revision) {
+      // Neither a late response nor an edit during network I/O may
+      // replace the new history or acknowledge another account's deletes.
+      final scope = snapshot.accountScope;
+      _checkScope(scope);
+      if (_revision != snapshot.revision ||
+          !mapEquals(snapshot.deletes, _pendingDeletes(scope))) {
         throw StateError('AI history changed during sync');
       }
       if (deletedMessages.isNotEmpty) {
@@ -928,7 +985,7 @@ class AiHistoryStore {
           SearchAgent.delegates.forget(session);
           MemoryBackground.cancelSession(session);
         }
-        final reviews = await _HistoryReviews.read();
+        final reviews = await _HistoryReviews.read(scope);
         final changed = deletedMessages.entries
             .any((e) => reviews.deleted[e.key]?.length != e.value.length);
         reviews.deleted.addAll(deletedMessages);
@@ -941,40 +998,49 @@ class AiHistoryStore {
         if (changed || hasDeleted) await reviews.save();
       }
       if (entries != null && !listEquals(entries, snapshot.entries)) {
-        await _replaceHistoryUnlocked(entries);
+        await _replaceHistoryUnlocked(entries,
+            beforeCommit: () => _checkScope(scope));
       }
+      _checkScope(scope);
       final prefs = Prefs().prefs;
-      if (snapshot.deletes.isNotEmpty &&
-          !await prefs.remove(pendingAiHistoryDeletesKey)) {
-        throw StateError('Could not acknowledge AI history deletions');
+      if (snapshot.deletes.isNotEmpty) {
+        if (!mapEquals(snapshot.deletes, _pendingDeletes(scope))) {
+          throw StateError('AI history deletions changed during sync');
+        }
+        for (final key in _deleteKeys(scope)) {
+          if (prefs.containsKey(key) && !await prefs.remove(key)) {
+            throw StateError('Could not acknowledge AI history deletions');
+          }
+        }
       }
     });
   }
 
   static Future<void> clear() {
+    final scope = Prefs().syncAccountScope;
     SearchAgent.delegates.dispose();
     MemoryBackground.cancelAll();
     return _serialized(() async {
       final file = await _resolveFile();
       if (await file.exists()) {
-        await _recordDeletes(await _readHistoryUnlocked(backupOnCorrupt: true));
+        await _recordDeletes(
+            await _readHistoryUnlocked(backupOnCorrupt: true), scope);
         // An empty persistent list also prevents re-importing the old cache.
         await _writeHistoryAtomically(file, const []);
       }
       final imageDir = await _resolveImageDir(create: false);
       await _pruneOrphanImages(const [], imageDir);
-      SyncDirtyTracker.instance.markAiHistoryDirty();
+      SyncDirtyTracker.instance.markAiHistoryDirty(cleared: true);
     });
   }
 
   static Future<void> _writeHistoryAtomically(
-    File targetFile,
-    List<AiChatHistoryEntry> entries,
-  ) async {
+      File targetFile, List<AiChatHistoryEntry> entries,
+      {void Function()? beforeCommit}) async {
     final map = ChatMeasurement.start();
     final data = entries.map((e) => e.toJson()).toList(growable: false);
     ChatMeasurement.record?.call('map', micros: map?.elapsedMicroseconds);
-    await _writeJsonAtomically(targetFile, data);
+    await _writeJsonAtomically(targetFile, data, beforeCommit: beforeCommit);
     // A local summary must not outlive a removed or synced-away chat.
     final retained = {
       for (final entry in entries) '$localChatSummaryPrefix${entry.id}'
@@ -985,7 +1051,8 @@ class AiHistoryStore {
     }
   }
 
-  static Future<void> _writeJsonAtomically(File targetFile, Object data) async {
+  static Future<void> _writeJsonAtomically(File targetFile, Object data,
+      {void Function()? beforeCommit}) async {
     await targetFile.parent.create(recursive: true);
     final tmpFile =
         File('${targetFile.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
@@ -996,6 +1063,7 @@ class AiHistoryStore {
           ?.call('encode', micros: encode?.elapsedMicroseconds);
       final write = ChatMeasurement.start();
       await tmpFile.writeAsString(json, flush: true);
+      beforeCommit?.call();
       await tmpFile.rename(targetFile.path);
       ChatMeasurement.record?.call('write',
           micros: write?.elapsedMicroseconds, bytes: targetFile.lengthSync());
@@ -1222,7 +1290,14 @@ class AiHistoryStore {
   ) async {
     if (!await imageDir.exists()) return;
     final referenced = <String>{};
-    final pending = (await _HistoryReviews.read()).pending.values;
+    if (await imageDir.list().isEmpty) return;
+    final List<AiChatHistoryEntry> pending;
+    try {
+      pending = await _HistoryReviews.allPending(imageDir.parent);
+    } catch (_) {
+      // Keep every image if any recovery file cannot be inspected.
+      return;
+    }
     for (final entry in retainedEntries.followedBy(pending)) {
       for (final message in entry.messages) {
         if (message is! HumanChatMessage) continue;

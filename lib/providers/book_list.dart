@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
@@ -11,6 +12,8 @@ import 'package:anx_reader/providers/book_filters.dart';
 import 'package:anx_reader/providers/tags.dart'
     show kNoTagFilterId, tagSelectionProvider;
 import 'package:anx_reader/service/comic/comic_progress.dart';
+import 'package:anx_reader/service/recently_deleted.dart';
+import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lpinyin/lpinyin.dart';
@@ -49,6 +52,7 @@ ReadingStatusFilter shelfStatus(Book book) {
 class BookList extends _$BookList {
   // Keep the unfiltered counts available when a tag or status has no matches.
   List<Book>? _library;
+  bool hasRecentlyDeleted = false;
   Iterable<Book> get library =>
       _library ?? state.valueOrNull?.expand((group) => group) ?? const <Book>[];
 
@@ -167,7 +171,7 @@ class BookList extends _$BookList {
         where: 'id = ? AND is_deleted = 0',
         whereArgs: [id]);
     if (count != 1) throw StateError('Folder unavailable');
-    SyncDirtyTracker.instance.markCoreDirty();
+    SyncDirtyTracker.instance.markCoreDirty(bookIds: books.map((b) => b.id));
     await refresh();
   }
 
@@ -175,6 +179,16 @@ class BookList extends _$BookList {
     final status = ref.watch(readingStatusFilterNotifierProvider);
     final selectedTags = ref.watch(tagSelectionProvider);
 
+    final bin = RecentlyDeleted(await bookDao.database);
+    if (query == null) {
+      try {
+        await bin.reconcile();
+      } on FileSystemException catch (e) {
+        AnxLog.warning(
+            'Cannot refresh recoverable book files (${e.osError?.errorCode})');
+      }
+      hasRecentlyDeleted = await bin.hasEntries();
+    }
     final books = await bookDao.selectNotDeleteBooks();
     final filteredByQuery = query == null || query.isEmpty
         ? books
@@ -300,7 +314,7 @@ class BookList extends _$BookList {
             whereArgs: [old, old, old]);
       }
     });
-    SyncDirtyTracker.instance.markCoreDirty();
+    SyncDirtyTracker.instance.markCoreDirty(bookIds: books.map((b) => b.id));
     ref.invalidate(groupDaoProvider);
     await refresh();
   }

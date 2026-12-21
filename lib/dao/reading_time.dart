@@ -50,7 +50,7 @@ class ReadingTimeDao extends BaseDao {
           },
         );
       }
-    });
+    }, changedBookId: readingTime.bookId);
     _recorded.add(readingTime.bookId);
   }
 

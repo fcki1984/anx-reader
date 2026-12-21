@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/main.dart';
@@ -9,37 +10,57 @@ import 'package:share_handler/share_handler.dart';
 
 StreamSubscription<SharedMedia> receiveShareIntent(WidgetRef ref) {
   final handler = ShareHandlerPlatform.instance;
+  final pending = <String>{};
+  // Android may deliver the launch intent through both channels. The initial
+  // lookup can finish even after the first dialog was dismissed.
+  Set<String>? receivedBeforeInitial = {};
+  var imports = Future<void>.value();
 
-  // receive sharing intent
-  Future<void> handleShare(SharedMedia? media) async {
-    if (!ref.context.mounted || navigatorKey.currentContext == null) return;
-    if (media == null ||
-        media.attachments == null ||
-        media.attachments!.isEmpty) {
-      AnxLog.info('share: Receive share intent: no media or empty');
-      return;
+  void handle(SharedMedia media, {bool initial = false}) {
+    final paths = {
+      for (final item in media.attachments ?? const <SharedAttachment?>[])
+        if (item != null && item.path.isNotEmpty) item.path,
+    };
+    if (paths.isEmpty || !ref.context.mounted) return;
+    final key = jsonEncode(paths.toList()..sort());
+    if (initial) {
+      if (receivedBeforeInitial?.contains(key) == true) return;
+    } else {
+      receivedBeforeInitial?.add(key);
     }
-    List<File> files = [];
-    for (var item in media.attachments!) {
-      if (item != null && item.path.isNotEmpty) {
-        final sourceFile = File(item.path);
-        files.add(sourceFile);
+    if (!pending.add(key)) return;
+    // Keep distinct batches in order. A later intentional share of these
+    // files is allowed as soon as the import dialog closes.
+    imports = imports.then((_) async {
+      try {
+        final context = navigatorKey.currentContext;
+        if (!ref.context.mounted || context == null || !context.mounted) return;
+        await importBookList(paths.map(File.new).toList(), context, ref);
+      } catch (error) {
+        AnxLog.severe('Could not import shared files (${error.runtimeType})');
+      } finally {
+        pending.remove(key);
       }
-    }
-    importBookList(files, navigatorKey.currentContext!, ref);
-    handler.resetInitialSharedMedia();
+    });
   }
 
-  final subscription = handler.sharedMediaStream.listen((SharedMedia media) {
-    handleShare(media);
-  }, onError: (err) {
-    AnxLog.severe('share: Receive share intent');
-  });
+  Future<void> readInitial() async {
+    try {
+      final media = await handler.getInitialSharedMedia();
+      if (media == null || !ref.context.mounted) return;
+      handle(media, initial: true);
+      await handler.resetInitialSharedMedia();
+    } catch (error) {
+      AnxLog.warning('Could not read initial share (${error.runtimeType})');
+    } finally {
+      receivedBeforeInitial = null;
+    }
+  }
 
-  handler.getInitialSharedMedia().then((media) {
-    handleShare(media);
-  }, onError: (err) {
-    AnxLog.severe('share: Receive share intent');
+  final subscription =
+      handler.sharedMediaStream.listen(handle, onError: (Object error) {
+    AnxLog.warning('Could not receive shared files (${error.runtimeType})');
   });
+  unawaited(readInitial());
   return subscription;
 }

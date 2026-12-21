@@ -15,7 +15,7 @@ class LocalIndex extends ChangeNotifier {
   static final instance = LocalIndex();
   final ModelInstall _installer;
   final _index = BookIndex.instance;
-  int? _activeId;
+  (int, String, String?)? _activeBook;
   Future<bool>? _running;
   LocalModel? _model;
   bool _paused = false;
@@ -24,11 +24,11 @@ class LocalIndex extends ChangeNotifier {
   bool failed = false;
 
   bool active(Book book, LocalModel? model) =>
-      _activeId == book.id && _model == model && _running != null;
+      matches(book, model) && _running != null;
   bool get paused => _paused;
   bool get busy => _running != null;
   bool matches(Book book, LocalModel? model) =>
-      _activeId == book.id && _model == model;
+      _activeBook == (book.id, book.filePath, book.md5) && _model == model;
 
   void pause() {
     _paused = true;
@@ -40,7 +40,7 @@ class LocalIndex extends ChangeNotifier {
       if (active(book, model)) return _running!;
       return Future.value(false);
     }
-    _activeId = book.id;
+    _activeBook = (book.id, book.filePath, book.md5);
     _model = model;
     _paused = false;
     failed = false;
@@ -62,7 +62,7 @@ class LocalIndex extends ChangeNotifier {
       total = stats.total;
       done = stats.done;
       notifyListeners();
-      if (done == total) return true;
+      if (done == total) return total > 0;
       if (!await _installer.installed(model)) throw StateError('Missing model');
       worker = LocalEncoder(model, await _installer.directory(model));
       SharedPreferences? prefs;
@@ -80,7 +80,9 @@ class LocalIndex extends ChangeNotifier {
         done += batch.length;
         notifyListeners();
       }
-      return !_paused && done == total;
+      return !_paused &&
+          done == total &&
+          (await _index.stats(key, model.key)).done == total;
     } catch (e) {
       failed = true;
       return false;

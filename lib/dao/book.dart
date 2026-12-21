@@ -10,7 +10,9 @@ class BookDao extends BaseDao {
 
   Future<int> save(Book book) async {
     if (book.id != -1) {
-      await updateBook(book);
+      // An explicit re-import may revive the same edition. A late save
+      // from an open metadata form must not undo a subsequent deletion.
+      await _writeBook(book, reimport: true);
       return book.id;
     }
     return insert(table, book.toMap());
@@ -18,14 +20,22 @@ class BookDao extends BaseDao {
 
   Future<int> insertBook(Book book) => save(book);
 
-  Future<void> updateBook(Book book) async {
+  Future<void> updateBook(Book book) => _writeBook(book, reimport: false);
+
+  Future<void> _writeBook(Book book, {required bool reimport}) async {
     book.updateTime = DateTime.now();
-    await update(
+    final values = book.toMap();
+    if (reimport && !book.isDeleted) values['deleted_at_ms'] = null;
+    final count = await update(
       table,
-      book.toMap(),
-      where: 'id = ?',
-      whereArgs: [book.id],
+      values,
+      changedBookId: book.id,
+      where: reimport
+          ? "id = ? AND (deleted_at_ms IS NULL OR file_md5 = ?)"
+          : "id = ? AND deleted_at_ms IS NULL",
+      whereArgs: [book.id, if (reimport) book.md5],
     );
+    if (count != 1) throw StateError('Book changed or no longer available');
   }
 
   /// Updates ONLY reading-progress columns (`last_read_position`,
@@ -57,6 +67,7 @@ class BookDao extends BaseDao {
         'reading_percentage': readingPercentage,
         'update_time': updateTime.toIso8601String(),
       },
+      changedBookId: bookId,
       where: whereParts.join(' AND '),
       whereArgs: whereArgs,
     );
@@ -146,16 +157,18 @@ class BookDao extends BaseDao {
     );
   }
 
-  Future<void> updateBookMd5(int bookId, String md5) {
-    return update(
+  Future<bool> backfillBookMd5(int bookId, String filePath, String md5) async {
+    final rows = await update(
       table,
       {
         'file_md5': md5,
         'update_time': DateTime.now().toIso8601String(),
       },
-      where: 'id = ?',
-      whereArgs: [bookId],
+      where: "id = ? AND is_deleted = 0 AND file_path = ? "
+          "AND COALESCE(file_md5, '') = ''",
+      whereArgs: [bookId, filePath],
     );
+    return rows == 1;
   }
 
   Future<List<Book>> getBooksWithoutMd5() {

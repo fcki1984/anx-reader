@@ -1,17 +1,33 @@
+import 'package:anx_reader/service/sync/v2/settings_source_view.dart';
+import 'package:anx_reader/service/sync/v2/settings_source.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show Rect;
 
 import 'package:anx_reader/dao/reading_time_edit.dart';
 import 'package:anx_reader/enums/chart_mode.dart';
 import 'package:anx_reader/dao/reading_time.dart';
 import 'package:anx_reader/dao/tag.dart';
 import 'package:anx_reader/models/bookmark.dart';
+import 'package:anx_reader/models/chapter_split_rule.dart';
+import 'package:anx_reader/main.dart' show shouldSyncOnPause;
 import 'package:anx_reader/providers/bookmark.dart';
+import 'package:anx_reader/providers/book_download.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
-import 'package:anx_reader/page/settings_page/sync.dart' show createLibraryBackup;
+import 'package:anx_reader/page/settings_page/sync.dart'
+    show createLibraryBackup;
 import 'package:anx_reader/service/backup/backup_restore_service.dart';
 import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_reader/service/book_index/epub_extractor.dart';
+import 'package:anx_reader/service/book_index/model_install.dart';
+import 'package:anx_reader/service/sync/v2/vector_cloud.dart';
+import 'package:anx_reader/service/book_replacement.dart';
+import 'package:anx_reader/service/convert_to_epub/txt/convert_from_txt.dart';
+import 'package:anx_reader/service/convert_to_epub/create_epub.dart';
+import 'package:anx_reader/service/convert_to_epub/section.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
@@ -21,6 +37,10 @@ import 'package:sqlite3/sqlite3.dart' as native;
 import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/service/ai/personal_memory.dart';
+import 'package:anx_reader/service/book_player/text_replacement.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_types.dart';
+import 'package:anx_reader/service/sync/v2/sync_change_monitor.dart';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
@@ -35,6 +55,7 @@ import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/recently_deleted.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
@@ -51,6 +72,7 @@ import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langchain_core/chat_models.dart';
 
@@ -58,8 +80,14 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+part 'recently_deleted_cases.dart';
 part 'sync_excerpt_cases.dart';
+part 'sync_file_cases.dart';
+part 'sync_source_cases.dart';
+part 'sync_notification_cases.dart';
+part 'sync_replacement_cases.dart';
 part 'sync_safety_cases.dart';
+part 'sync_snapshot_cases.dart';
 
 /// In-memory WebDAV server fake simulating real-world WsgiDAV / 坚果云 quirks
 /// (including `PUT` returning NO ETag and NO Last-Modified).
@@ -648,6 +676,10 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
     });
 
     tearDown(() async {
+      // The process-wide notifier can reopen a report store on an account
+      // switch. It must not outlive this test's documents directory.
+      await container.pump();
+      await Sync().closeSyncV2StoreForTesting();
       await DBHelper.close();
       SyncClientFactory.setClientForTesting(null);
       testCacheDirOverride = null;
@@ -662,7 +694,20 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
     group('2.0.8 safety',
         () => _safetyCases(() => tempRoot, () => server, container));
 
+    group('2.0.12 snapshots', () => _snapshotCases(() => tempRoot));
+
     group('H12 excerpts', () => _excerptCases(() => tempRoot, () => server));
+
+    group('A27 recently deleted',
+        () => _recentlyDeletedCases(() => tempRoot, () => server));
+
+    group('A25 replacement',
+        () => _replacementCases(() => tempRoot, () => server, container));
+
+    group('212 source',
+        () => _settingsSourceCases(() => tempRoot, () => server, container));
+    group('212 notifications',
+        () => _notificationCases(() => tempRoot, () => server, container));
 
     test(
         'optional reading documents survive legacy sync, failed PUT and per-module retry',
@@ -1181,6 +1226,15 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         () async {
       final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
       final dbB = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
+      // Every installation has its own root row. Distinct creation times
+      // must not change the merged library when only AI needs a retry.
+      for (final (db, time) in [
+        (dbA, '2026-01-01 10:00:00'),
+        (dbB, '2026-01-01 10:00:01')
+      ]) {
+        await db.update('tb_groups', {'create_time': time, 'update_time': time},
+            where: 'id=0');
+      }
       final metaA =
           SyncMetaStore(dbPathOverride: p.join(tempRoot.path, 'ma.db'));
       final metaB =
@@ -2216,6 +2270,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         container.invalidate(syncStatusProvider);
       });
 
+      group('2.0.12 file tasks', () => _bookFileCases(container));
+
       Future<Book> sample(String name, {String? digest}) async {
         final id = await _insertBookRow(await DBHelper().initDB(),
             title: name, filePath: 'file/$name', md5: digest);
@@ -2258,7 +2314,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         await sync.releaseBook(book);
         expect(await file.exists(), isTrue);
         server.offline = false;
-        await sync.releaseBook(book);
+        await sync.releaseBook(book, confirmUpload: (_, __) async => true);
         expect(server.files[remote], [1, 2, 3]);
         expect(await file.exists(), isFalse);
       });
@@ -2293,7 +2349,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         await file.writeAsBytes([1, 2, 3]);
         server.duringVerification = () =>
             SyncClientFactory.setClientForTesting(_FakeSyncV2WebdavClient());
-        await sync.releaseBook(book);
+        await sync.releaseBook(book, confirmUpload: (_, __) async => true);
         expect(await file.readAsBytes(), [1, 2, 3]);
       });
 
@@ -2303,7 +2359,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         final file = File(book.fileFullPath);
         await file.writeAsBytes([1, 2, 3]);
         server.duringVerification = () => Prefs().syncComicFiles = false;
-        await sync.releaseBook(book);
+        await sync.releaseBook(book, confirmUpload: (_, __) async => true);
         expect(await file.readAsBytes(), [1, 2, 3]);
         expect(server.files['anx/data/file/toggle.cbz'], [1, 2, 3]);
       });

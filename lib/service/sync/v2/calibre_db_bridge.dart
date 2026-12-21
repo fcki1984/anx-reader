@@ -2,13 +2,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/models/note_excerpts.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
+import 'package:anx_reader/service/sync/v2/thought_versions.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
@@ -25,6 +28,7 @@ class CalibreBridgePullResult {
     this.remoteRawEtag,
     this.remoteExists = false,
     this.importedCount = 0,
+    this.refreshNotes = false,
   });
 
   /// Synthetic remote device snapshot representing ONLY external changes made
@@ -39,6 +43,7 @@ class CalibreBridgePullResult {
   final String? remoteRawEtag;
   final bool remoteExists;
   final int importedCount;
+  final bool refreshNotes;
 }
 
 /// Silent 3-way bridge between Sync v2 and `/anx/database7.db` for seamless
@@ -60,6 +65,8 @@ class CalibreDbBridge {
     required HlcClock clock,
     bool forceRead = false,
     Map<String, int>? previousNative,
+    DeviceStateSnapshot? localState,
+    Iterable<DeviceStateSnapshot> peers = const [],
   }) async {
     final remoteProps = await client.readProps(remoteDbPath);
     if (remoteProps == null) {
@@ -141,31 +148,63 @@ class CalibreDbBridge {
         );
       }
 
-      final (remoteRaw, nativeSeconds, projectedNotes, projectedDeletes) =
-          await _extractFromFile(tempPath);
+      final (remoteRaw, projection, columns) = await _extractFromFile(tempPath);
+      Map<String, T>? projected<T>(String column) {
+        final data = projection?[column] as String?;
+        return data == null ? null : Map<String, T>.from(jsonDecode(data));
+      }
+
       RawSqliteSnapshot? baseRaw;
+      var revisions = const <String, List<String>>{};
       if (savedBaseJson != null) {
         try {
-          baseRaw = RawSqliteSnapshot.fromJson(
-            (jsonDecode(savedBaseJson) as Map)
-                .map((k, v) => MapEntry(k.toString(), v)),
-          );
+          final saved = jsonDecode(savedBaseJson) as Map<String, dynamic>;
+          baseRaw = RawSqliteSnapshot.fromJson(saved);
+          if (saved['noteRevisions'] case Map<String, dynamic> prior) {
+            revisions = prior.map((k, v) => MapEntry(k, List<String>.from(v)));
+          }
         } catch (_) {
           baseRaw = null;
         }
       }
 
+      final projectedNotes = projected<String>('notes');
+      final projectedDetails = projected<String>('note_details');
       final (deltaSnapshot, importedCount) = buildDeltaSnapshot(
         remoteRaw: remoteRaw,
         projectedNotes: projectedNotes,
-        projectedDeletes: projectedDeletes,
-        nativeSeconds: nativeSeconds ?? previousNative,
+        projectedDetails: projectedDetails,
+        projectedProgress: projected<String>('progress'),
+        projectedDeletes: projected<bool>('deletions'),
+        nativeSeconds: projected<int>('seconds') ?? previousNative,
+        hasReferences: columns.contains('reference_json'),
+        hasSources: columns.contains('excerpt_sources_json'),
+        noteRevisions: revisions,
+        keptNotes: await DeletionReview.keptMirrorNotes(metaStore, remoteSha),
+        localState: localState,
+        peers: peers,
         baseRaw: baseRaw,
         clock: clock,
       );
 
       return CalibreBridgePullResult(
         deltaSnapshot: deltaSnapshot,
+        // A retry can find the edited text already committed locally while the
+        // raw mirror still has offsets for the old text. Refresh it once.
+        refreshNotes: deltaSnapshot?.notes.isNotEmpty == true ||
+            remoteRaw.notes.entries.any((entry) {
+              final before = baseRaw?.notes[entry.key];
+              return before != null &&
+                  !entry.value.type.startsWith(BookNote.thoughtPrefix) &&
+                  (!entry.value.readerNoteEquals(before) ||
+                      !entry.value.styleEquals(before) ||
+                      entry.value.excerptSourcesJson !=
+                          before.excerptSourcesJson) &&
+                  (projectedNotes?[entry.key] != _noteHash(entry.value) ||
+                      projectedDetails != null &&
+                          projectedDetails[entry.key] !=
+                              _noteDetailsHash(entry.value));
+            }),
         remoteRawSnapshot: remoteRaw,
         remoteSha256: remoteSha,
         remoteRawEtag: remoteProps.eTag,
@@ -209,6 +248,14 @@ class CalibreDbBridge {
     required RawSqliteSnapshot remoteRaw,
     Map<String, int>? nativeSeconds,
     Map<String, String>? projectedNotes,
+    Map<String, String>? projectedDetails,
+    Map<String, String>? projectedProgress,
+    bool hasReferences = true,
+    bool hasSources = true,
+    Map<String, List<String>> noteRevisions = const {},
+    Set<String> keptNotes = const {},
+    DeviceStateSnapshot? localState,
+    Iterable<DeviceStateSnapshot> peers = const [],
     Map<String, bool>? projectedDeletes,
     required RawSqliteSnapshot? baseRaw,
     required HlcClock clock,
@@ -246,6 +293,16 @@ class CalibreDbBridge {
       final key = entry.key;
       final r = entry.value;
       final b = baseRaw?.books[key];
+      var native = localState?.books[key];
+      for (final peer in peers) {
+        final other = peer.books[key];
+        if (other != null &&
+            (native == null || other.progressHlc > native.progressHlc)) {
+          native = other;
+        }
+      }
+      final acceptProgress =
+          _acceptProgress(r, b, native, projectedProgress?[key]);
 
       if (baseRaw == null) {
         // First time observing remote database7.db: seed from historical time
@@ -266,8 +323,13 @@ class CalibreDbBridge {
           lastReadPosition: r.lastReadPosition,
           readingPercentage: r.readingPercentage,
           progressUpdateTimeIso: r.updateTimeIso,
-          progressHlc: s,
+          progressHlc: !acceptProgress
+              ? HlcTimestamp.zero
+              : native == null
+                  ? s
+                  : freshExternalTick(),
           isDeleted: r.isDeleted,
+          deletedAtMs: r.deletedAtMs,
           deleteHlc: s,
         );
         importedCount++;
@@ -289,14 +351,17 @@ class CalibreDbBridge {
           lastReadPosition: r.lastReadPosition,
           readingPercentage: r.readingPercentage,
           progressUpdateTimeIso: r.updateTimeIso,
-          progressHlc: r.lastReadPosition.isNotEmpty ? s : HlcTimestamp.zero,
+          progressHlc: acceptProgress && r.lastReadPosition.isNotEmpty
+              ? s
+              : HlcTimestamp.zero,
           isDeleted: r.isDeleted,
+          deletedAtMs: r.deletedAtMs,
           deleteHlc: s,
         );
         importedCount++;
       } else {
         final metaChanged = !r.metaEquals(b);
-        final progressChanged = !r.progressEquals(b);
+        final progressChanged = acceptProgress && !r.progressEquals(b);
         // The native snapshot already carries the user's explicit deletion.
         // Do not turn its mirror into a newer, unconfirmed external change.
         final deleteChanged =
@@ -320,6 +385,7 @@ class CalibreDbBridge {
             progressHlc:
                 progressChanged ? freshExternalTick() : HlcTimestamp.zero,
             isDeleted: r.isDeleted,
+            deletedAtMs: r.deletedAtMs,
             deleteHlc: deleteChanged ? freshExternalTick() : HlcTimestamp.zero,
           );
           importedCount++;
@@ -328,106 +394,175 @@ class CalibreDbBridge {
     }
 
     // ---- 2. Notes ----
-    // The compatibility mirror cannot express causal versions. Re-importing
-    // its visible copy as another writer would revive resolved thoughts.
-    for (final entry in remoteRaw.notes.entries) {
-      if (entry.value.type.startsWith(BookNote.thoughtPrefix)) continue;
-      final key = entry.key;
-      final r = entry.value;
-      if (projectedNotes?[key] == _noteHash(r)) continue;
-      final b = baseRaw?.notes[key];
-      if (baseRaw == null) {
-        final s = stampForBootstrap(r.updateTimeIso);
-        notes[key] = SyncNoteRecord(
-          noteKey: key,
-          bookKey: r.bookKey,
-          cfi: r.cfi,
-          type: r.type,
-          content: r.content,
-          chapter: r.chapter,
-          color: r.color,
-          styleHlc: s,
-          readerNote: r.readerNote,
-          readerNoteHlc: (r.readerNote != null && r.readerNote!.isNotEmpty)
-              ? s
-              : HlcTimestamp.zero,
-          createTimeIso: r.createTimeIso,
-          updateTimeIso: r.updateTimeIso,
-          isDeleted: false,
-          deleteHlc: s,
-        );
-        importedCount++;
-      } else if (b == null) {
-        final s = freshExternalTick();
-        notes[key] = SyncNoteRecord(
-          noteKey: key,
-          bookKey: r.bookKey,
-          cfi: r.cfi,
-          type: r.type,
-          content: r.content,
-          chapter: r.chapter,
-          color: r.color,
-          styleHlc: s,
-          readerNote: r.readerNote,
-          readerNoteHlc: (r.readerNote != null && r.readerNote!.isNotEmpty)
-              ? s
-              : HlcTimestamp.zero,
-          createTimeIso: r.createTimeIso,
-          updateTimeIso: r.updateTimeIso,
-          isDeleted: false,
-          deleteHlc: s,
-        );
-        importedCount++;
-      } else {
-        final styleChanged = !r.styleEquals(b);
-        final readerChanged = !r.readerNoteEquals(b);
-        if (styleChanged || readerChanged) {
-          notes[key] = SyncNoteRecord(
-            noteKey: key,
-            bookKey: r.bookKey,
-            cfi: r.cfi,
-            type: r.type,
-            content: r.content,
-            chapter: r.chapter,
-            color: r.color,
-            styleHlc: styleChanged ? freshExternalTick() : HlcTimestamp.zero,
-            readerNote: r.readerNote,
-            readerNoteHlc:
-                readerChanged ? freshExternalTick() : HlcTimestamp.zero,
-            createTimeIso: r.createTimeIso,
-            updateTimeIso: r.updateTimeIso,
-            isDeleted: false,
-            deleteHlc: HlcTimestamp.zero,
+    // A mirror can show only one revision. Never acknowledge hidden concurrent
+    // edits, or treat a discussion post as a new writer on its own projection.
+    (RawNoteRow?, List<String>) projectedNote(String key) {
+      final baseline = baseRaw?.notes[key];
+      final saved = noteRevisions[key];
+      bool matches(RawNoteRow row) =>
+          projectedNotes?[key] == _noteHash(row) &&
+          (projectedDetails == null ||
+              projectedDetails[key] == _noteDetailsHash(row));
+      if (baseline != null &&
+          saved != null &&
+          (projectedNotes == null || matches(baseline))) {
+        return (baseline, saved);
+      }
+      // A peer may have replaced our baseline before the external edit.
+      // Compare against the actual projection, including its source IDs.
+      for (final state in [if (localState != null) localState, ...peers]) {
+        final note = state.notes[key];
+        if (note == null || note.isDeleted) continue;
+        final row = RawNoteRow.fromJson({
+          ...note.toJson(),
+          'excerptSourcesJson': note.excerptSourcesJson,
+        });
+        if (matches(row) ||
+            projectedNotes == null &&
+                baseline != null &&
+                row.readerNoteEquals(baseline) &&
+                row.excerptSourcesJson == baseline.excerptSourcesJson) {
+          return (
+            projectedNotes == null ? baseline : row,
+            _visibleRevisions(note)
           );
-          importedCount++;
         }
       }
+      return (baseline, const []);
     }
-    if (baseRaw != null) {
-      for (final entry in baseRaw.notes.entries) {
-        if (entry.value.type.startsWith(BookNote.thoughtPrefix)) continue;
-        if (remoteRaw.notes.containsKey(entry.key)) continue;
-        if (projectedNotes != null && !projectedNotes.containsKey(entry.key))
-          continue;
-        final b = entry.value;
-        notes[entry.key] = SyncNoteRecord(
-          noteKey: b.noteKey,
-          bookKey: b.bookKey,
-          cfi: b.cfi,
-          type: b.type,
-          content: b.content,
-          chapter: b.chapter,
-          color: b.color,
-          styleHlc: HlcTimestamp.zero,
-          readerNote: b.readerNote,
-          readerNoteHlc: HlcTimestamp.zero,
-          createTimeIso: b.createTimeIso,
-          updateTimeIso: DateTime.now().toIso8601String(),
-          isDeleted: true,
-          deleteHlc: freshExternalTick(),
-        );
-        importedCount++;
+
+    ThoughtVersions externalEdit(
+            List<String> seen, HlcTimestamp stamp, String? text,
+            [String? sources]) =>
+        ThoughtVersions.fromJson({
+          'heads': {stamp.encode(): text},
+          'seen': seen,
+        }).withSources(sources);
+
+    for (final entry in remoteRaw.notes.entries) {
+      final key = entry.key;
+      final r = entry.value;
+      if (r.type.startsWith(BookNote.thoughtPrefix)) continue;
+      final matchesOriginal = projectedNotes?[key] == _noteHash(r);
+      // Most projected notes have not changed. Avoid materializing their
+      // version histories just to compare a fully matching fingerprint.
+      if (matchesOriginal &&
+          projectedDetails != null &&
+          projectedDetails[key] == _noteDetailsHash(r)) {
+        continue;
       }
+      final native = localState?.notes[key];
+      final (b, seen) = projectedNote(key);
+      final referenceChanged = hasReferences &&
+          r.referenceJson != b?.referenceJson &&
+          (native == null || r.referenceJson != native.referenceJson);
+      final sourcesChanged =
+          hasSources && r.excerptSourcesJson != b?.excerptSourcesJson;
+      if (matchesOriginal &&
+          projectedDetails == null &&
+          (b == null || !referenceChanged && !sourcesChanged)) {
+        continue;
+      }
+
+      final styleChanged = (b == null ||
+              r.content != b.content ||
+              r.chapter != b.chapter ||
+              r.color != b.color ||
+              r.type != b.type) &&
+          (native == null ||
+              r.content != native.content ||
+              r.chapter != native.chapter ||
+              r.color != native.color ||
+              r.type != native.type);
+      final readerChanged =
+          b == null || !r.readerNoteEquals(b) || sourcesChanged;
+      if (!styleChanged && !readerChanged && !referenceChanged) continue;
+
+      final stamp = baseRaw == null && b == null
+          ? stampForBootstrap(r.updateTimeIso)
+          : freshExternalTick();
+      // A legacy editor can duplicate a paragraph while its original offsets
+      // still validate. Do not assign a post ID to an ambiguous copy.
+      final sources = b != null &&
+              !r.readerNoteEquals(b) &&
+              r.excerptSourcesJson != null &&
+              r.excerptSourcesJson == b.excerptSourcesJson
+          ? NoteExcerpts.reanchor(
+              b.readerNote, b.excerptSourcesJson, r.readerNote)
+          : r.excerptSourcesJson;
+      final editText = readerChanged &&
+          r.type != 'bookmark' &&
+          (native == null ||
+              native.isDeleted ||
+              (native.readerNote ?? '') != (r.readerNote ?? '') ||
+              hasSources && native.excerptSourcesJson != sources);
+      var note = SyncNoteRecord(
+        noteKey: key,
+        bookKey: r.bookKey,
+        cfi: r.cfi,
+        type: r.type,
+        content: r.content,
+        chapter: r.chapter,
+        color: r.color,
+        styleHlc: styleChanged ? stamp : HlcTimestamp.zero,
+        referenceJson: r.referenceJson,
+        referenceHlc: referenceChanged ? stamp : HlcTimestamp.zero,
+        readerNote: r.readerNote,
+        readerNoteHlc: HlcTimestamp.zero,
+        createTimeIso: r.createTimeIso,
+        updateTimeIso: r.updateTimeIso,
+        isDeleted: false,
+        deleteHlc: b == null && (native == null || native.isDeleted)
+            ? stamp
+            : HlcTimestamp.zero,
+      );
+      if (editText) {
+        note = note.withHistory(
+            externalEdit(seen, stamp, r.readerNote ?? '', sources));
+      } else if (b != null && !styleChanged && !referenceChanged) {
+        // A previous attempt already committed this edit to SQLite. Retry
+        // the failed upload without manufacturing another text revision.
+        continue;
+      }
+      notes[key] = note;
+      importedCount++;
+    }
+    // A missing note is a deletion only if it was in the actual projection.
+    // Older unprojected files can use the device's last successful baseline.
+    final previousKeys =
+        projectedNotes?.keys ?? baseRaw?.notes.keys ?? const <String>[];
+    for (final key in previousKeys) {
+      if (remoteRaw.notes.containsKey(key) ||
+          keptNotes.contains(key) ||
+          localState?.notes[key]?.isDeleted == true) {
+        continue;
+      }
+      final (b, seen) = projectedNote(key);
+      if (b == null ||
+          b.type.startsWith(BookNote.thoughtPrefix) ||
+          !remoteRaw.books.containsKey(b.bookKey)) {
+        continue;
+      }
+      final stamp = freshExternalTick();
+      final deleted = SyncNoteRecord(
+        noteKey: key,
+        bookKey: b.bookKey,
+        cfi: b.cfi,
+        type: b.type,
+        content: b.content,
+        chapter: b.chapter,
+        color: b.color,
+        styleHlc: HlcTimestamp.zero,
+        readerNoteHlc: HlcTimestamp.zero,
+        createTimeIso: b.createTimeIso,
+        updateTimeIso: DateTime.now().toIso8601String(),
+        isDeleted: true,
+        deleteHlc: stamp,
+      );
+      notes[key] = deleted.tracksText
+          ? deleted.withHistory(externalEdit(seen, stamp, null))
+          : deleted;
+      importedCount++;
     }
 
     // ---- 3. Groups / Tags / BookTags / Themes ----
@@ -535,14 +670,15 @@ class CalibreDbBridge {
   }
 
   /// Projects the locally merged SQLite snapshot back to `/anx/database7.db`
-  /// ONLY if its semantic contents differ from [remoteBeforePush], never
-  /// popping up a conflict dialog. Returns `true` if remote DB was updated.
+  /// when its contents or projection fingerprints are stale.
+  /// Returns `true` if the remote DB was updated.
   static Future<bool> pushMergedSnapshotIfNeeded({
     required SyncClientBase client,
     required SyncMetaStore metaStore,
     required RawSqliteSnapshot localAfterMerge,
     required CalibreBridgePullResult pullResult,
     bool reportConflict = false,
+    Map<String, SyncNoteRecord> mergedNotes = const {},
   }) async {
     // Never overwrite a non-empty remote library with an empty local library.
     final activeLocalBooks =
@@ -556,12 +692,17 @@ class CalibreDbBridge {
         ? _rawSemanticHash(pullResult.remoteRawSnapshot!)
         : null;
 
-    if (pullResult.remoteExists && localSemanticHash == remoteSemanticHash) {
+    // After an external edit, refresh the projection fingerprints and remove
+    // invalidated excerpt offsets that older editors leave in the raw table.
+    if (pullResult.remoteExists &&
+        localSemanticHash == remoteSemanticHash &&
+        !pullResult.refreshNotes) {
       // Remote database7.db already matches our merged view -> just refresh base.
       await _persistBaseline(
         metaStore: metaStore,
         sha: pullResult.remoteSha256,
         raw: localAfterMerge,
+        mergedNotes: mergedNotes,
       );
       return false;
     }
@@ -608,6 +749,7 @@ class CalibreDbBridge {
         metaStore: metaStore,
         sha: uploadedSha,
         raw: localAfterMerge,
+        mergedNotes: mergedNotes,
         remoteMeta: meta,
         fileSize: bytes.length,
       );
@@ -626,13 +768,27 @@ class CalibreDbBridge {
     required SyncMetaStore metaStore,
     required String? sha,
     required RawSqliteSnapshot raw,
+    required Map<String, SyncNoteRecord> mergedNotes,
     RemoteTransferMetadata? remoteMeta,
     int? fileSize,
   }) async {
     if (sha != null) {
       await metaStore.setKv(_kvBaseSha, sha);
     }
-    await metaStore.setKv(_kvBaseJson, jsonEncode(raw.toJson()));
+    // The local baseline alone remembers which visible revisions an external
+    // editor could have observed. Never write device IDs to database7.db.
+    await metaStore.setKv(
+        _kvBaseJson,
+        jsonEncode({
+          ...raw.toJson(),
+          'noteRevisions': {
+            for (final n in mergedNotes.values)
+              if (n.tracksText &&
+                  !n.isThought &&
+                  raw.notes.containsKey(n.noteKey))
+                n.noteKey: _visibleRevisions(n),
+          },
+        }));
     if (remoteMeta != null) {
       final normEtag = SyncClientBase.normalizeEtag(remoteMeta.eTag);
       if (normEtag != null) {
@@ -641,6 +797,9 @@ class CalibreDbBridge {
         await metaStore.setKv(_kvRemoteSig, sig);
       }
     }
+    // A peer may have repaired the mirror before our retry. In that case
+    // the baseline advances without a new upload from this device.
+    await DeletionReview.mirrorPublished(metaStore);
   }
 
   static String _rawSemanticHash(RawSqliteSnapshot snap) {
@@ -669,7 +828,9 @@ class CalibreDbBridge {
                 'content': n.content,
                 'chapter': n.chapter,
                 'color': n.color,
-                'readerNote': n.readerNote,
+                'readerNote': n.readerNote ?? '',
+                'referenceJson': n.referenceJson,
+                'excerptSourcesJson': n.excerptSourcesJson,
               }),
       'groups': _sorted(
           snap.groups,
@@ -702,6 +863,48 @@ class CalibreDbBridge {
     return {for (final k in keys) k: mapper(input[k] as T)};
   }
 
+  static List<String> _visibleRevisions(SyncNoteRecord note) {
+    final history = note.history;
+    final visible = history.identity(history.primary);
+    return [
+      for (final stamp in history.heads.keys)
+        if (history.identity(stamp) == visible) stamp.encode(),
+    ];
+  }
+
+  static bool _acceptProgress(RawBookRow incoming, RawBookRow? before,
+      SyncBookRecord? native, String? projected) {
+    if (native == null) return true;
+    if (projected == _progressHash(incoming)) return false;
+    bool sameAsNative(RawBookRow row) =>
+        row.lastReadPosition == native.lastReadPosition &&
+        (row.readingPercentage - native.readingPercentage).abs() < 1e-6;
+    if (sameAsNative(incoming)) return false;
+    // Keep an explicit reread even if the percentage decreased. A mirror read
+    // happened after the local edit, but the external reading action may not.
+    final outside = DateTime.tryParse(incoming.updateTimeIso);
+    final inside = DateTime.tryParse(native.progressUpdateTimeIso);
+    if (before == null || !sameAsNative(before)) {
+      return outside != null && (inside == null || outside.isAfter(inside));
+    }
+    // Some writers change only the CFI and leave update_time untouched.
+    return outside == null || inside == null || !outside.isBefore(inside);
+  }
+
+  static String _progressHash(RawBookRow row) => sha256
+      .convert(utf8.encode(jsonEncode(
+          [row.lastReadPosition, row.readingPercentage, row.updateTimeIso])))
+      .toString();
+
+  static String? _noteDetailsHash(RawNoteRow n) {
+    if (n.referenceJson == null && n.excerptSourcesJson == null) return null;
+    return sha256
+        .convert(
+            utf8.encode(jsonEncode([n.referenceJson, n.excerptSourcesJson])))
+        .toString();
+  }
+
+  // Keep the original fingerprint readable by 2.0.11 and earlier peers.
   static String _noteHash(RawNoteRow n) => sha256
       .convert(utf8.encode(jsonEncode(
           [n.type, n.content, n.chapter, n.color, n.readerNote ?? ''])))
@@ -729,43 +932,39 @@ class CalibreDbBridge {
       }
       await db.execute('DROP TABLE IF EXISTS anx_v2_projection');
       await db.execute(
-          'CREATE TABLE anx_v2_projection(seconds TEXT, notes TEXT, deletions TEXT)');
+          'CREATE TABLE anx_v2_projection(seconds TEXT, notes TEXT, deletions TEXT, note_details TEXT, progress TEXT)');
       await db.insert('anx_v2_projection', {
         'seconds': jsonEncode(native),
         'deletions': jsonEncode(
             {for (final e in raw.books.entries) e.key: e.value.isDeleted}),
         'notes': jsonEncode(
             {for (final e in raw.notes.entries) e.key: _noteHash(e.value)}),
+        'note_details': jsonEncode({
+          for (final e in raw.notes.entries)
+            if (_noteDetailsHash(e.value) case final digest?) e.key: digest
+        }),
+        'progress': jsonEncode(
+            {for (final e in raw.books.entries) e.key: _progressHash(e.value)}),
       });
     } finally {
       await db.close();
     }
   }
 
-  static Future<
-      (
-        RawSqliteSnapshot,
-        Map<String, int>?,
-        Map<String, String>?,
-        Map<String, bool>?
-      )> _extractFromFile(String path) async {
+  static Future<(RawSqliteSnapshot, Map<String, Object?>?, Set<String>)>
+      _extractFromFile(String path) async {
     final db = await _openMirror(path, readOnly: true);
     try {
       final raw = await SqliteSnapshotCodec.extractRawSnapshot(db);
-      if ((await db.rawQuery(
+      final columns = (await db.rawQuery('PRAGMA table_info(tb_notes)'))
+          .map((column) => column['name'] as String)
+          .toSet();
+      final hasProjection = (await db.rawQuery(
               "SELECT 1 FROM sqlite_master WHERE type='table' AND name='anx_v2_projection'"))
-          .isEmpty) {
-        return (raw, null, null, null);
-      }
-      final row = (await db.query('anx_v2_projection')).single;
-      return (
-        raw,
-        Map<String, int>.from(jsonDecode(row['seconds'] as String)),
-        Map<String, String>.from(jsonDecode(row['notes'] as String)),
-        row['deletions'] == null
-            ? null
-            : Map<String, bool>.from(jsonDecode(row['deletions'] as String))
-      );
+          .isNotEmpty;
+      final row =
+          hasProjection ? (await db.query('anx_v2_projection')).single : null;
+      return (raw, row, columns);
     } finally {
       await db.close();
     }

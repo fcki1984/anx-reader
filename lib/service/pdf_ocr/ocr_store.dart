@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
@@ -47,6 +48,16 @@ class OcrStore {
   final String _bookId;
   final String? bookTitle;
   final Future<Directory> Function() _supportDirectory;
+  static final editRevision = ValueNotifier<int>(0);
+
+  // Keep the comparison and atomic rename/delete together. A local save
+  // queued during a sync write must be the last one applied.
+  static Future<void> _editTail = Future.value();
+  static Future<void> _edit(Future<void> Function() action) {
+    final result = _editTail.then((_) => action());
+    _editTail = result.catchError((_) {});
+    return result;
+  }
 
   static Future<String> _root(Future<Directory> Function() support) async {
     final parent = await support();
@@ -69,11 +80,13 @@ class OcrStore {
   Future<String> get _book async =>
       p.join(await _root(_supportDirectory), _bookId);
 
-  static Future<void> _write(File file, Object value) async {
+  static Future<void> _write(File file, Object value,
+      {void Function()? beforeCommit}) async {
     await file.parent.create(recursive: true);
     final stage = File('${file.path}.${const Uuid().v4()}.tmp');
     try {
       await stage.writeAsString(jsonEncode(value), flush: true);
+      beforeCommit?.call();
       await stage.rename(file.path);
     } finally {
       if (await stage.exists()) await stage.delete();
@@ -229,7 +242,12 @@ class OcrStore {
     final book = await _book;
     final file =
         File(p.join(book, corrected ? 'edits' : 'cache', '$page.json'));
-    if (!corrected && bookTitle != null) {
+    if (corrected) {
+      await _edit(() => _write(file, _encode(lines, partial)));
+      editRevision.value++;
+      return;
+    }
+    if (bookTitle != null) {
       final label = File(p.join(file.parent.path, 'title.json'));
       if (!await label.exists()) await _write(label, {'title': bookTitle});
     }
@@ -349,8 +367,8 @@ class OcrStore {
   }
 
   static Future<void> applyEdit(String id, String? raw,
-      {Future<Directory> Function() support =
-          getApplicationSupportDirectory}) async {
+      {Future<Directory> Function() support = getApplicationSupportDirectory,
+      void Function(String? current)? checkCurrent}) async {
     if (!_idPattern.hasMatch(id)) {
       throw const FormatException('Invalid PDF or page');
     }
@@ -363,10 +381,20 @@ class OcrStore {
         throw const FormatException('Unexpected OCR link');
       }
     }
-    if (raw == null) {
-      if (await file.exists()) await file.delete();
-    } else {
-      await _write(file, jsonDecode(canonicalEdit(id, raw)));
-    }
+    await _edit(() async {
+      final exists = await file.exists();
+      final current = exists && checkCurrent != null
+          ? canonicalEdit(id, await file.readAsString())
+          : null;
+      if (raw == null) {
+        checkCurrent?.call(current);
+        if (exists) await file.delete();
+      } else if (raw == current) {
+        checkCurrent?.call(current);
+      } else {
+        await _write(file, jsonDecode(canonicalEdit(id, raw)),
+            beforeCommit: () => checkCurrent?.call(current));
+      }
+    });
   }
 }

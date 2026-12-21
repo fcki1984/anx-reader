@@ -123,9 +123,18 @@ class DBHelper {
     }
   }
 
+  static Future<void> ensureBookDeletionColumn(DatabaseExecutor db) async {
+    final columns = await db.rawQuery('PRAGMA table_info(tb_books)');
+    if (columns.isNotEmpty &&
+        !columns.any((c) => c['name'] == 'deleted_at_ms')) {
+      await db.execute('ALTER TABLE tb_books ADD COLUMN deleted_at_ms INTEGER');
+    }
+  }
+
   static Future<void> _ensureReaderColumns(Database db) async {
     await ensureNoteReferenceColumn(db);
     await ensureFolderOrderColumn(db);
+    await ensureBookDeletionColumn(db);
   }
 
   static Future<void> ensureNoteReferenceColumn(DatabaseExecutor db) async {

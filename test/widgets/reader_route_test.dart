@@ -1,4 +1,5 @@
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/models/current_reading_state.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/book_index/book_passage.dart';
@@ -13,6 +14,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  setUpAll(() async {
+    // Load the deferred libraries before the widget tests' fake clock.
+    await L10n.delegate.load(const Locale('en'));
+    await L10n.delegate.load(const Locale('zh', 'CN'));
+  });
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
@@ -165,6 +172,65 @@ void main() {
         cover: null, builder: (_) => const Scaffold(body: Text('Reader'))));
     await tester.pumpAndSettle();
     return tester.element(find.text('Reader'));
+  }
+
+  for (final (locale, explanation) in const [
+    (
+      Locale('en'),
+      'the next sync will update your other devices to that position'
+    ),
+    (Locale('zh'), '下次同步会用原位置更新其他设备的进度'),
+    (Locale('zh', 'CN'), '下次同步会用原位置更新其他设备的进度'),
+    (Locale('zh', 'TW'), '下次同步會用原位置更新其他裝置的進度'),
+  ]) {
+    testWidgets(
+        'EPUB and PDF explain the next sync and keep the shortcut, $locale',
+        (tester) async {
+      tester.view.physicalSize = const Size(320, 520);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        locale: locale,
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(1.4)),
+            child: child!),
+        home: const Scaffold(body: Text('Book')),
+      ));
+      await tester.pumpAndSettle();
+      final context = tester.element(find.text('Book'));
+      final l = L10n.of(context);
+      const epub = 'epubcfi(/6/4[chapter]!/4/2/6:12)';
+      final pdf = PdfLocator.encodePageCfi(7);
+      final notices = ReaderProgressNotice();
+      for (final (index, previous) in [epub, pdf].indexed) {
+        final update = ProgressJumpNotice.fromJson({
+          ...notice(index + 1).toJson(),
+          'previousPosition': previous,
+        });
+        String? reverted;
+        notices.show(context, update, (position) => reverted = position);
+        await tester.pumpAndSettle();
+        expect(find.textContaining(explanation), findsOneWidget);
+        expect(find.textContaining(update.sourceDeviceName), findsOneWidget);
+        expect(find.textContaining('60.0%'), findsOneWidget);
+        expect(find.text(l.syncProgressRevertAction('20.0%')), findsOneWidget);
+        final bar = tester.widget<SnackBar>(find.byType(SnackBar));
+        expect(bar.duration, const Duration(seconds: 5));
+        expect(bar.persist, isFalse);
+        expect(bar.dismissDirection, DismissDirection.down);
+        await tester.tap(find.byType(SnackBarAction));
+        await tester.pumpAndSettle();
+        expect(reverted, previous);
+        if (previous == pdf) {
+          expect(PdfLocator.extractPageNumber(reverted!, maxPage: 20), 7);
+        }
+        expect(find.byType(SnackBar), findsNothing);
+        expect(tester.takeException(), isNull);
+      }
+    });
   }
 
   testWidgets('Undo expires after five seconds even with an action',

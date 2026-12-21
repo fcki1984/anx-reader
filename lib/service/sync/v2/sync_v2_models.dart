@@ -113,6 +113,7 @@ class SyncBookRecord {
     required this.isDeleted,
     required this.deleteHlc,
     this.explicitDelete = false,
+    this.deletedAtMs,
   });
 
   final String bookKey;
@@ -135,6 +136,9 @@ class SyncBookRecord {
   final bool isDeleted;
   final HlcTimestamp deleteHlc;
   final bool explicitDelete;
+  // Actual deletion time. Reconnecting, editing progress or approving a
+  // conflict can advance the HLC and must never extend the recovery period.
+  final int? deletedAtMs;
 
   HlcTimestamp get maxHlc {
     var m = metaHlc;
@@ -161,7 +165,8 @@ class SyncBookRecord {
       bookKey == other.bookKey &&
       metaEquals(other) &&
       progressEquals(other) &&
-      isDeleted == other.isDeleted;
+      isDeleted == other.isDeleted &&
+      (!isDeleted || deletedAtMs == other.deletedAtMs);
 
   SyncBookRecord copyWith({
     String? fileMd5,
@@ -181,6 +186,7 @@ class SyncBookRecord {
     bool? isDeleted,
     HlcTimestamp? deleteHlc,
     bool? explicitDelete,
+    int? deletedAtMs,
   }) {
     return SyncBookRecord(
       bookKey: bookKey,
@@ -202,6 +208,9 @@ class SyncBookRecord {
       isDeleted: isDeleted ?? this.isDeleted,
       deleteHlc: deleteHlc ?? this.deleteHlc,
       explicitDelete: explicitDelete ?? this.explicitDelete,
+      deletedAtMs: (isDeleted ?? this.isDeleted)
+          ? deletedAtMs ?? this.deletedAtMs
+          : null,
     );
   }
 
@@ -223,6 +232,7 @@ class SyncBookRecord {
         'progressHlc': progressHlc.encode(),
         'isDeleted': isDeleted,
         'deleteHlc': deleteHlc.encode(),
+        if (isDeleted && deletedAtMs != null) 'deletedAtMs': deletedAtMs,
         if (isDeleted && explicitDelete) 'explicitDelete': true,
       };
 
@@ -247,6 +257,7 @@ class SyncBookRecord {
       progressHlc: HlcTimestamp.parse(json['progressHlc']?.toString()),
       isDeleted: json['isDeleted'] == true,
       deleteHlc: HlcTimestamp.parse(json['deleteHlc']?.toString()),
+      deletedAtMs: (json['deletedAtMs'] as num?)?.toInt(),
       explicitDelete: json['explicitDelete'] == true,
     );
   }

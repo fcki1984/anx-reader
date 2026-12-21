@@ -1,74 +1,70 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/main.dart';
+import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
+import 'package:anx_reader/service/sync/webdav_client.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:dio/dio.dart';
 
 /// Utility class for testing sync connections
 class SyncConnectionTester {
-  /// Test connection result (simple ping test)
   static Future<SyncTestResult> testConnection({
     required SyncProtocol protocol,
     required Map<String, dynamic> config,
-  }) async {
-    try {
-      // Create client with temporary configuration
-      final client = SyncClientFactory.createClient(protocol, config);
+  }) =>
+      _test(protocol, config, full: false);
 
-      // Verify if configuration is complete
-      if (!client.isConfigured) {
-        return SyncTestResult.failure(L10n.of(navigatorKey.currentContext!)
-            .configurationInformationIsIncomplete);
-      }
-
-      // Execute ping test
-      await client.ping();
-
-      AnxLog.info('${protocol.displayName} connection test successful');
-      return SyncTestResult.success(
-          L10n.of(navigatorKey.currentContext!).connectionSuccessful);
-    } catch (e) {
-      final errorMessage = '${getErrorMessage(e)}\n$e';
-      AnxLog.severe(
-          '${protocol.displayName} connection test failed: $errorMessage');
-      return SyncTestResult.failure(errorMessage);
-    }
-  }
-
-  /// Test full connection with CRUD operations (create, upload, download, delete)
   static Future<SyncTestResult> testFullConnection({
     required SyncProtocol protocol,
     required Map<String, dynamic> config,
+  }) =>
+      _test(protocol, config, full: true);
+
+  static Future<SyncTestResult> _test(
+    SyncProtocol protocol,
+    Map<String, dynamic> config, {
+    required bool full,
   }) async {
+    final t = L10n.of(navigatorKey.currentContext!);
+    SyncClientBase? client;
     try {
-      // Create client with temporary configuration
-      final client = SyncClientFactory.createClient(protocol, config);
-
-      // Verify if configuration is complete
+      // The form may point at a different server than the active library.
+      client = SyncClientFactory.createClient(protocol, config);
       if (!client.isConfigured) {
-        return SyncTestResult.failure(L10n.of(navigatorKey.currentContext!)
-            .configurationInformationIsIncomplete);
+        return SyncTestResult.failure(t.configurationInformationIsIncomplete);
       }
-
-      // Execute full capabilities test
-      await client.testFullCapabilities();
-
-      AnxLog.info('${protocol.displayName} full connection test successful');
-      return SyncTestResult.success(
-          L10n.of(navigatorKey.currentContext!).connectionSuccessful);
+      if (full) {
+        await client.testFullCapabilities();
+      } else {
+        await client.ping();
+      }
+      AnxLog.info('${protocol.displayName} connection test successful');
+      return SyncTestResult.success(t.connectionSuccessful);
     } catch (e) {
-      final errorMessage = '${getErrorMessage(e)}\n$e';
-      AnxLog.severe(
-          '${protocol.displayName} full connection test failed: $errorMessage');
-      return SyncTestResult.failure(errorMessage);
+      final message = getErrorMessage(e);
+      AnxLog.severe('${protocol.displayName} connection test failed: $message');
+      return SyncTestResult.failure(message);
+    } finally {
+      if (client is WebdavClient) client.close();
     }
   }
 
   /// Get user-friendly error message
   static String getErrorMessage(dynamic error) {
-    final errorStr = error.toString().toLowerCase();
-
     final context = navigatorKey.currentContext!;
+    if (error is DioException) {
+      switch (error.response?.statusCode) {
+        case 401:
+          return L10n.of(context).testUnauthorized;
+        case 403:
+          return L10n.of(context).testForbidden;
+        case 404:
+          return L10n.of(context).testNotFound;
+      }
+    }
+
+    final errorStr = error.toString().toLowerCase();
 
     if (errorStr.contains('timeout') ||
         errorStr.contains('connection timeout')) {
@@ -102,7 +98,7 @@ class SyncConnectionTester {
       return L10n.of(context).testDnd;
     }
 
-    // Return original error message (but remove overly technical parts)
+    // Transport errors can include the server address and private response data.
     return L10n.of(context).testOther;
   }
 }

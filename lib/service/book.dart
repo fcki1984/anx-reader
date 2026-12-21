@@ -54,8 +54,10 @@ final allowBookExtensions = [
   "cbz"
 ];
 
-/// import book list and **delete file**
-void importBookList(List<File> fileList, BuildContext context, WidgetRef ref) {
+/// Completes after the user closes the import dialog and working copies
+/// have been released. Original files received from other apps are retained.
+Future<void> importBookList(
+    List<File> fileList, BuildContext context, WidgetRef ref) async {
   AnxLog.info('Books selected: ${fileList.length}');
 
   List<File> supportedFiles = fileList.where((file) {
@@ -68,22 +70,7 @@ void importBookList(List<File> fileList, BuildContext context, WidgetRef ref) {
         .contains(file.path.split('.').last.toLowerCase());
   }).toList();
 
-  _checkDuplicatesAndShowDialog(
-    supportedFiles,
-    unsupportedFiles,
-    fileList,
-    context,
-    ref,
-  );
-}
-
-void _checkDuplicatesAndShowDialog(
-    List<File> supportedFiles,
-    List<File> unsupportedFiles,
-    List<File> fileList,
-    BuildContext context,
-    WidgetRef ref) async {
-  showDialog(
+  final loading = DialogRoute<void>(
     context: context,
     barrierDismissible: false,
     builder: (context) => AlertDialog(
@@ -99,26 +86,29 @@ void _checkDuplicatesAndShowDialog(
     ),
   );
 
+  final navigator = Navigator.of(context, rootNavigator: true);
+  unawaited(navigator.push(loading));
+
+  final duplicateFiles = <File>[];
+  final uniqueFiles = <File>[];
+  final missingFiles = <File>[];
+  final duplicateInfo = <String, Book>{};
+  final digests = <String, String>{};
   try {
     final filePaths = supportedFiles.map((f) => f.path).toList();
     final checkResults = await MD5Service.checkImportFiles(filePaths);
-
-    if (!context.mounted) {
-      await releaseImportCopies(fileList);
-      return;
-    }
-    Navigator.of(context).pop();
-
-    List<File> duplicateFiles = [];
-    List<File> uniqueFiles = [];
-    Map<String, Book> duplicateInfo = {};
-    final digests = <String, String>{};
 
     for (int i = 0; i < supportedFiles.length; i++) {
       final file = supportedFiles[i];
       final result = checkResults[i];
 
-      if (result.md5 case final String digest) digests[file.path] = digest;
+      final digest = result.md5;
+      if (digest != null) {
+        digests[file.path] = digest;
+      } else if (!await file.exists()) {
+        missingFiles.add(file);
+        continue;
+      }
       if (result.isDuplicate &&
           result.duplicateBook != null &&
           !needsLocalComic(result.duplicateBook)) {
@@ -128,32 +118,38 @@ void _checkDuplicatesAndShowDialog(
         uniqueFiles.add(file);
       }
     }
-
-    showImportDialog(
-      uniqueFiles,
-      duplicateFiles,
-      duplicateInfo,
-      digests,
-      unsupportedFiles,
-      fileList,
-      ref,
-    );
   } catch (e) {
-    Navigator.of(navigatorKey.currentContext!).pop();
     AnxLog.severe('MD5 check failed (${e.runtimeType})');
-    showImportDialog(
-      supportedFiles,
-      [],
-      {},
-      {},
-      unsupportedFiles,
-      fileList,
-      ref,
-    );
+    duplicateFiles.clear();
+    missingFiles.clear();
+    uniqueFiles
+      ..clear()
+      ..addAll(supportedFiles);
+    duplicateInfo.clear();
+    digests.clear();
   }
+
+  // Another startup dialog may have been pushed during hashing. Never pop
+  // that dialog or the shelf, including when Back already closed this one.
+  final cancelled = !loading.isActive;
+  if (!cancelled) navigator.removeRoute(loading);
+  if (cancelled || !context.mounted || !ref.context.mounted) {
+    await releaseImportCopies(fileList);
+    return;
+  }
+  return showImportDialog(
+    uniqueFiles,
+    duplicateFiles,
+    duplicateInfo,
+    digests,
+    unsupportedFiles,
+    fileList,
+    ref,
+    missingFiles: missingFiles,
+  );
 }
 
-void showImportDialog(
+Future<void> showImportDialog(
   List<File> uniqueFiles,
   List<File> duplicateFiles,
   Map<String, Book> duplicateInfo,
@@ -161,6 +157,7 @@ void showImportDialog(
   List<File> unsupportedFiles,
   List<File> fileList,
   WidgetRef ref, {
+  List<File> missingFiles = const [],
   Future<void> Function(File, WidgetRef, {String? digest}) importer =
       importBook,
 }) {
@@ -255,7 +252,7 @@ void showImportDialog(
   final errorMessages = <String, String>{};
   bool finished = false;
 
-  showDialog(
+  return showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (BuildContext context) {
@@ -305,6 +302,13 @@ void showImportDialog(
                       ],
                       for (var file in unsupportedFiles)
                         bookItem(file.path, const Icon(Icons.error)),
+
+                      if (missingFiles.isNotEmpty) ...[
+                        const Divider(),
+                        Text(L10n.of(context).md5MissingFiles),
+                        for (final file in missingFiles)
+                          bookItem(file.path, const Icon(Icons.error)),
+                      ],
 
                       // show duplicate files
                       if (duplicateFiles.isNotEmpty) ...[
@@ -388,7 +392,7 @@ void showImportDialog(
                             ? null
                             : () async {
                                 if (finished) {
-                                  Navigator.of(context).pop('dialog');
+                                  Navigator.of(context).pop();
                                   return;
                                 }
 
@@ -441,6 +445,7 @@ void showImportDialog(
                                   finished = true;
                                 });
                                 if (errorFiles.isEmpty &&
+                                    missingFiles.isEmpty &&
                                     unsupportedFiles.isEmpty &&
                                     (!skipDuplicates ||
                                         duplicateFiles.isEmpty)) {
@@ -518,6 +523,33 @@ Future<void> importBook(File file, WidgetRef ref, {String? digest}) async {
   ref.read(bookListProvider.notifier).refresh();
 }
 
+// Notes, recent reads and search results can outlive a sync or a replacement.
+// Check the identity before attempting even a missing-file download.
+Future<Book?> _currentEdition(Book book, BuildContext context) async {
+  final origin = ModalRoute.of(context);
+  final latest = book.isDeleted
+      ? null
+      : await bookDao.querySingle(
+          BookDao.table,
+          mapper: Book.fromDb,
+          where: 'id = ?',
+          whereArgs: [book.id],
+        );
+  if (!context.mounted || origin?.isCurrent == false) return null;
+  if (latest == null || latest.isDeleted) {
+    AnxToast.show(L10n.of(context).bookDeleted);
+    return null;
+  }
+  if (latest.filePath != book.filePath ||
+      (book.md5?.isNotEmpty == true &&
+          latest.md5?.isNotEmpty == true &&
+          latest.md5 != book.md5)) {
+    AnxToast.show(L10n.of(context).topicChanged);
+    return null;
+  }
+  return latest;
+}
+
 Future<void> pushToReadingPage(
   WidgetRef ref,
   BuildContext context,
@@ -527,18 +559,32 @@ Future<void> pushToReadingPage(
   String? targetText,
   String? heroTag,
 }) async {
-  if (book.isDeleted) {
-    AnxToast.show(L10n.of(context).bookDeleted);
-    return;
-  }
+  final origin = ModalRoute.of(context);
+  final latest = await _currentEdition(book, context);
+  if (!context.mounted || !ref.context.mounted || latest == null) return;
+  book = latest;
 
   if (!File(book.fileFullPath).existsSync()) {
     if (book.isComic && !Prefs().syncComicFiles) {
       AnxToast.show(L10n.of(context).syncComicFilesDisabled);
       return;
     }
-    ref.read(syncProvider.notifier).downloadBook(book);
-    return;
+    final downloaded = await ref.read(syncProvider.notifier).downloadBook(book);
+    if (!downloaded ||
+        !context.mounted ||
+        !ref.context.mounted ||
+        origin?.isCurrent == false) {
+      return;
+    }
+    // Keep the requested passage, but use the latest progress for Continue.
+    final current = await _currentEdition(book, context);
+    if (!context.mounted ||
+        !ref.context.mounted ||
+        current == null ||
+        !File(current.fileFullPath).existsSync()) {
+      return;
+    }
+    book = current;
   }
 
   if (EnvVar.enableInAppPurchase) {
@@ -558,27 +604,6 @@ Future<void> pushToReadingPage(
     }
   }
   if (book.isComic) {
-    // A folder or search result may still hold the previous shelf snapshot.
-    // ComicSession also checks any newer progress still in the write queue.
-    final latest = await bookDao.querySingle(
-      BookDao.table,
-      mapper: Book.fromDb,
-      where: 'id = ?',
-      whereArgs: [book.id],
-    );
-    if (!context.mounted) return;
-    if (latest == null ||
-        latest.isDeleted ||
-        latest.filePath != book.filePath ||
-        (book.md5?.isNotEmpty == true &&
-            latest.md5?.isNotEmpty == true &&
-            latest.md5 != book.md5)) {
-      AnxToast.show(L10n.of(context).bookDeleted);
-      return;
-    }
-    book.lastReadPosition = latest.lastReadPosition;
-    book.readingPercentage = latest.readingPercentage;
-    book.updateTime = latest.updateTime;
     final shelf = ref.read(bookListProvider.notifier);
     final reading = ref.read(currentReadingProvider.notifier);
     final session = ComicSession(book);
@@ -614,6 +639,9 @@ Future<void> pushToReadingPage(
   final tocSearch = ref.read(tocSearchProvider.notifier);
   final animate = heroTag != null && animateBookOpening(context);
   final initialThemes = await themeDao.selectThemes();
+  if (!context.mounted || !ref.context.mounted || origin?.isCurrent == false) {
+    return;
+  }
 
   while (true) {
     chat.clear();
@@ -649,17 +677,22 @@ Future<void> pushToReadingPage(
     // The reference was explicitly promoted. Wait for the old platform view
     // and its reader key to detach before starting a new reading session.
     await route.completed;
-    book = next.book;
+    final destination = navigatorKey.currentContext;
+    if (destination == null || !destination.mounted) return;
+    final current = await _currentEdition(next.book, destination);
+    if (current == null || !destination.mounted) return;
+    // A reference pane has an explicit handoff position. Citations retain
+    // the latest library progress until the quoted text is verified.
+    book = next.passage == null
+        ? current.copyWith(
+            lastReadPosition: next.book.lastReadPosition,
+            readingPercentage: next.book.readingPercentage)
+        : current;
     cfi = next.passage?.locator;
     targetText = next.passage?.text;
     resumeAtCfi = next.passage != null;
     heroTag = null;
   }
-}
-
-void updateBookRating(Book book, double rating) {
-  book.rating = rating;
-  bookDao.updateBook(book);
 }
 
 Future<void> resetBookCover(Book book) async {
@@ -766,6 +799,7 @@ Future<void> updateMissingCover(Book book, String data) async {
 Future<void> getBookMetadata(File file,
     {Book? book,
     String? md5,
+    bool validateOnly = false,
     AnxHeadlessWebView Function(AnxHeadlessWebView)? wrapForTest}) async {
   final registered = Server().registerBookFile(file.path);
   AnxHeadlessWebView? webview;
@@ -803,6 +837,7 @@ Future<void> getBookMetadata(File file,
             eagerError: true)
         .timeout(const Duration(seconds: 30));
     final data = result.first as Map<String, dynamic>;
+    if (validateOnly) return;
     final cover = data['cover'] as String? ?? '';
     if (book != null) {
       await updateMissingCover(book, cover);

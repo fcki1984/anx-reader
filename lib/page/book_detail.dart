@@ -2,6 +2,7 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'dart:io';
 import 'dart:ui';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/providers/total_reading_time.dart';
 import 'package:anx_reader/enums/hint_key.dart';
@@ -13,7 +14,7 @@ import 'package:anx_reader/models/tag.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/tags.dart';
-import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/service/sync/book_files.dart' show syncFilePath;
 import 'package:anx_reader/utils/date/convert_seconds.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -43,6 +44,7 @@ class BookDetail extends ConsumerStatefulWidget {
 class _BookDetailState extends ConsumerState<BookDetail> {
   late double rating;
   bool isEditing = false;
+  bool _saving = false;
   late Book _book;
   bool _isCollapsed = false;
   final TextEditingController _newTagController = TextEditingController();
@@ -79,6 +81,97 @@ class _BookDetailState extends ConsumerState<BookDetail> {
   void dispose() {
     _newTagController.dispose();
     super.dispose();
+  }
+
+  // Cover paths can be shared, including by a deleted row.
+  Future<void> _discardUnusedCover(String candidate) async {
+    if (candidate.isEmpty) return;
+    try {
+      final relative = syncFilePath(candidate, 'cover');
+      final inUse = await bookDao.querySingle(
+        BookDao.table,
+        columns: ['id'],
+        mapper: (row) => row['id'],
+        where: "replace(cover_path, char(92), '/') = ? COLLATE NOCASE",
+        whereArgs: [relative],
+      );
+      if (inUse != null) return;
+      final file = File(getBasePath(relative));
+      if (await file.exists()) await file.delete();
+    } catch (error) {
+      AnxLog.warning('Cover cleanup failed (${error.runtimeType})');
+    }
+  }
+
+  Future<void> _save(Book book, {File? cover, double? newRating}) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final oldCover = book.coverPath;
+    final now = DateTime.now();
+    final newCover = cover == null
+        ? null
+        : 'cover/${book.id}-${now.microsecondsSinceEpoch}.png';
+    var committed = false;
+    try {
+      if (newCover != null) await cover!.copy(getBasePath(newCover));
+      // A sync or an open reader may have changed progress in the meantime.
+      final count = await bookDao.update(
+        BookDao.table,
+        {
+          if (newCover != null)
+            'cover_path': newCover
+          else if (newRating != null)
+            'rating': newRating
+          else ...{
+            'title': book.title,
+            'author': book.author,
+          },
+          'update_time': now.toIso8601String(),
+        },
+        where: [
+          "id = ? AND is_deleted = 0 AND file_path = ?",
+          "COALESCE(file_md5, '') = ?",
+          if (newCover != null) "COALESCE(cover_path, '') = ?",
+        ].join(' AND '),
+        whereArgs: [
+          book.id,
+          book.filePath,
+          book.md5 ?? '',
+          if (newCover != null) oldCover,
+        ],
+      );
+      if (count != 1) {
+        if (mounted) AnxToast.show(L10n.of(context).topicChanged);
+        return;
+      }
+      committed = true;
+      book.updateTime = now;
+      if (newRating != null) {
+        book.rating = newRating;
+        if (mounted && identical(book, widget.book)) rating = newRating;
+        // Ratings are included in the next sync, as before.
+        return;
+      }
+      if (newCover != null) book.coverPath = newCover;
+      if (mounted && identical(book, widget.book) && newCover == null) {
+        isEditing = false;
+      }
+    } catch (error) {
+      AnxLog.warning('Could not save book details (${error.runtimeType})');
+      if (mounted) AnxToast.show(L10n.of(context).commonError);
+      return;
+    } finally {
+      if (mounted) setState(() => _saving = false);
+      if (newCover != null) {
+        await _discardUnusedCover(committed ? oldCover : newCover);
+      }
+    }
+
+    if (!mounted) return;
+    await ref.read(bookListProvider.notifier).refresh();
+    if (!mounted || !Prefs().webdavStatus || !Prefs().autoSync) return;
+    await ref.read(syncProvider.notifier).syncData(SyncDirection.both, ref,
+        trigger: SyncTrigger.auto);
   }
 
   @override
@@ -184,10 +277,8 @@ class _BookDetailState extends ConsumerState<BookDetail> {
               top: 0 + top,
               child: GestureDetector(
                 onTap: () async {
-                  if (!isEditing) {
-                    return;
-                  }
-
+                  if (!isEditing || _saving) return;
+                  final book = widget.book;
                   FilePickerResult? result;
                   try {
                     result = await FilePicker.platform.pickFiles(
@@ -201,47 +292,11 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                     return;
                   }
 
-                  if (result == null) {
+                  final image = result?.files.single.path;
+                  if (!mounted || !identical(book, widget.book) || image == null) {
                     return;
                   }
-
-                  File image = File(result.files.single.path!);
-
-                  AnxLog.info('BookDetail: Image path: ${image.path}');
-                  // Delete the existing cover image file
-                  final File oldCoverImageFile =
-                      File(widget.book.coverFullPath);
-                  if (await oldCoverImageFile.exists()) {
-                    await oldCoverImageFile.delete();
-                  }
-
-                  String oldName = widget.book.coverPath
-                      .split('-')
-                      .sublist(0, widget.book.coverPath.split('-').length - 1)
-                      .join('');
-                  if (!oldName.startsWith('cover/')) {
-                    oldName = 'cover/$oldName';
-                  }
-
-                  String newPath =
-                      '$oldName-${DateTime.now().millisecondsSinceEpoch.toString()}.png'
-                          .trim();
-
-                  AnxLog.info('BookDetail: New path: $newPath');
-                  String newFullPath = getBasePath(newPath);
-
-                  final File newCoverImageFile = File(newFullPath);
-                  await newCoverImageFile
-                      .writeAsBytes(await image.readAsBytes());
-                  widget.book.coverPath = newPath;
-
-                  setState(() {
-                    widget.book.coverPath = newPath;
-                    bookDao.updateBook(widget.book);
-                    Sync().syncData(SyncDirection.upload, ref,
-                        trigger: SyncTrigger.auto);
-                    ref.read(bookListProvider.notifier).refresh();
-                  });
+                  await _save(book, cover: File(image));
                 },
                 child: Container(
                   decoration: BoxDecoration(
@@ -270,6 +325,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
               top: 240 + top,
               child: RatingBar.builder(
                 initialRating: rating,
+                ignoreGestures: _saving,
                 minRating: 0,
                 direction: Axis.horizontal,
                 allowHalfRating: true,
@@ -280,12 +336,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                   Icons.star,
                   color: Colors.amber,
                 ),
-                onRatingUpdate: (rating) {
-                  setState(() {
-                    this.rating = rating;
-                    updateBookRating(widget.book, rating);
-                  });
-                },
+                onRatingUpdate: (value) => _save(widget.book, newRating: value),
               ),
             ),
             // book title and author
@@ -353,6 +404,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
           // const Spacer(),
           isEditing
               ? OutlinedButton(
+                  onPressed: _saving ? null : () => _save(widget.book),
                   child: Row(
                     children: [
                       const Icon(Icons.save),
@@ -360,15 +412,6 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                       Text(L10n.of(context).bookDetailSave),
                     ],
                   ),
-                  onPressed: () {
-                    setState(() {
-                      isEditing = false;
-                      bookDao.updateBook(widget.book);
-                      Sync().syncData(SyncDirection.upload, ref,
-                          trigger: SyncTrigger.manual);
-                      ref.read(bookListProvider.notifier).refresh();
-                    });
-                  },
                 )
               : OutlinedButton(
                   child: Row(

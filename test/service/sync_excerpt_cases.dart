@@ -407,36 +407,367 @@ void _excerptCases(
     expect(await ThoughtConflicts.list(a.db), isEmpty);
   });
 
-  test('Calibre style-only delta leaves the versioned excerpts intact',
-      () async {
-    await append(a, second);
-    expect((await run(a, bridge: true)).calibreBridgePushed, isTrue);
+  group('Calibre', () {
     final path = CalibreDbBridge.remoteDbPath;
-    expect(path, 'anx/database7.db');
-    final file = File(p.join(root().path, 'mirror.db'));
-    await file.writeAsBytes((await server.readBytes(path))!);
-    final mirror = await _openTempAnxDb(file.path);
-    try {
-      // An older external writer only understands the original v7 note fields.
-      final columns = await mirror.rawQuery('PRAGMA table_info(tb_notes)');
-      if (columns.any((c) => c['name'] == 'excerpt_sources_json')) {
-        await mirror
-            .execute('ALTER TABLE tb_notes DROP COLUMN excerpt_sources_json');
+    final otherReference = reference.replaceFirst('另一处原文', '新的引用');
+
+    Future<void> mirror(Future<void> Function(Database) operation,
+        {bool writeBack = true}) async {
+      final file = File(p.join(root().path, 'mirror.db'));
+      await file.writeAsBytes((await server.readBytes(path))!);
+      final db = await _openTempAnxDb(file.path);
+      try {
+        await operation(db);
+      } finally {
+        await db.close();
       }
+      if (writeBack) await server.writeBytes(path, await file.readAsBytes());
+    }
+
+    Future<Map<String, Object?>> onServer() async {
+      late final Map<String, Object?> row;
+      await mirror((db) async {
+        row = (await db.query('tb_notes', where: whereNote)).single;
+      }, writeBack: false);
+      return row;
+    }
+
+    Future<void> edit(Map<String, Object?> changes) => mirror((db) async {
+          expect(await db.update('tb_notes', changes, where: whereNote), 1);
+        });
+
+    setUp(() async {
+      await append(a, second);
+      expect((await run(a, bridge: true)).calibreBridgePushed, isTrue);
+      await run(b);
+      await verify(b, [second]);
+      expect(path, 'anx/database7.db');
+    });
+
+    for (final legacy in [false, true]) {
+      test('style-only edits preserve both sources, legacy=$legacy', () async {
+        await mirror((db) async {
+          if (legacy) {
+            for (final column in ['reference_json', 'excerpt_sources_json']) {
+              await db.execute('ALTER TABLE tb_notes DROP COLUMN $column');
+            }
+          }
+          await db.update('tb_notes', {'color': '2288FF'}, where: whereNote);
+        });
+        expect((await run(a, bridge: true)).calibreBridgeImported, 1);
+        await run(b);
+        for (final device in [a, b]) {
+          expect((await note(device))['color'], '2288FF');
+          await verify(device, [second]);
+        }
+        final row = await onServer();
+        expect(row['reference_json'], reference);
+        expect(row['excerpt_sources_json'],
+            (await note(b))['excerpt_sources_json']);
+      });
+    }
+
+    test('a legacy projection with no local baseline keeps native sources',
+        () async {
+      await a.meta.setKv('calibre_bridge_base_raw_json', null);
+      await mirror((db) async {
+        for (final column in ['progress', 'note_details']) {
+          await db.execute('ALTER TABLE anx_v2_projection DROP COLUMN $column');
+        }
+        for (final column in ['reference_json', 'excerpt_sources_json']) {
+          await db.execute('ALTER TABLE tb_notes DROP COLUMN $column');
+        }
+        await db.update('tb_notes', {'color': '0033FF'}, where: whereNote);
+      });
+      await run(a, bridge: true);
+      await run(b);
+      for (final device in [a, b]) {
+        expect((await note(device))['color'], '0033FF');
+        await verify(device, [second]);
+      }
+    });
+
+    test('external additions carry both sources on import and first contact',
+        () async {
+      const where = "cfi='external-only'";
+      final source = await onServer();
+      await mirror((db) async {
+        await db.insert(
+            'tb_notes', {...source, 'cfi': 'external-only'}..remove('id'));
+      });
+      await run(a, bridge: true);
+      await run(b);
+      for (final device in [a, b]) {
+        final row = (await device.db.query('tb_notes', where: where)).single;
+        expect(row['reference_json'], reference);
+        expect(row['excerpt_sources_json'], source['excerpt_sources_json']);
+      }
+      // A standalone v7 database has no projection or device snapshots.
+      final standalone = _FakeSyncV2WebdavClient();
+      await mirror((db) => db.execute('DROP TABLE anx_v2_projection'));
+      await standalone.writeBytes(path, (await server.readBytes(path))!);
+      final meta =
+          SyncMetaStore(dbPathOverride: p.join(root().path, 'initial.db'));
+      addTearDown(meta.close);
+      final pull = await CalibreDbBridge.pullExternalDelta(
+          client: standalone, metaStore: meta, clock: await meta.loadClock());
+      final fresh = pull.deltaSnapshot!.notes.values
+          .singleWhere((n) => n.cfi == 'external-only');
+      expect(fresh.referenceJson, reference);
+      expect(fresh.excerptSourcesJson, source['excerpt_sources_json']);
+    });
+
+    test('same-text source and reference changes round-trip independently',
+        () async {
+      final firstSource = NoteExcerpts.append(draft, null,
+          postId: first, body: body, label: '我');
+      expect(firstSource.text, (await note(a))['reader_note']);
+      await edit({'excerpt_sources_json': firstSource.sourcesJson});
+      expect((await run(a, bridge: true)).calibreBridgeImported, 1);
+      await run(b);
+      await verify(b, [first]);
+
+      await edit({'reference_json': otherReference});
+      await run(a, bridge: true);
+      await run(b);
+      expect((await note(b))['reference_json'], otherReference);
+      expect((await note(b))['excerpt_sources_json'], firstSource.sourcesJson);
+      await edit({'reference_json': null, 'excerpt_sources_json': null});
+      await run(a, bridge: true);
+      await run(b);
+      for (final device in [a, b]) {
+        final row = await note(device);
+        expect(row['reader_note'], firstSource.text);
+        expect(row['reference_json'], isNull);
+        expect(row['excerpt_sources_json'], isNull);
+        expect(await ThoughtConflicts.list(device.db), isEmpty);
+      }
+
+      await update(b, {'reference_json': reference});
+      await run(b);
+      expect((await run(a, bridge: true)).calibreBridgePushed, isTrue);
+      expect((await onServer())['reference_json'], reference);
+      await update(b, {'excerpt_sources_json': firstSource.sourcesJson});
+      await run(b);
+      expect((await run(a, bridge: true)).calibreBridgePushed, isTrue);
       expect(
-          await mirror.update('tb_notes', {'color': '2288FF'},
-              where: whereNote),
-          1);
-    } finally {
-      await mirror.close();
-    }
-    await server.writeBytes(path, await file.readAsBytes());
-    expect((await run(a, bridge: true)).calibreBridgeImported, 1);
-    await run(b);
-    for (final device in [a, b]) {
-      expect((await note(device))['color'], '2288FF');
-      await verify(device, [second]);
-    }
+          (await onServer())['excerpt_sources_json'], firstSource.sourcesJson);
+      expect((await run(a, bridge: true)).calibreBridgeImported, 0);
+    });
+
+    test(
+        'external rewrite, clear and deletion supersede only the mirrored revision',
+        () async {
+      for (final text in ['外部重写的批注', '', '再次写入']) {
+        await edit({'reader_note': text});
+        await run(a, bridge: true);
+        await run(b);
+        for (final device in [a, b]) {
+          final row = await note(device);
+          expect(row['reader_note'], text);
+          expect(row['excerpt_sources_json'], isNull);
+          expect(row['reference_json'], reference);
+          expect(await ThoughtConflicts.list(device.db), isEmpty);
+        }
+        expect((await onServer())['excerpt_sources_json'], isNull);
+      }
+      await mirror((db) async {
+        expect(await db.delete('tb_notes', where: whereNote), 1);
+      });
+      for (final device in [a, b, a, b]) {
+        await run(device, bridge: device == a);
+        expect(await device.db.query('tb_notes', where: whereNote), isEmpty);
+        expect(await ThoughtConflicts.list(device.db), isEmpty);
+      }
+    });
+
+    test('an external editor sees the other device’s newer projection',
+        () async {
+      final originalDir = documentPath;
+      final secondDir = p.join(root().path, 'device-b');
+      final bLibrary = p.join(secondDir, 'databases', 'app_database.db');
+      Directory(p.dirname(bLibrary)).createSync(recursive: true);
+      final cached = File(b.db.path);
+      await b.db.close();
+      await cached.copy(bLibrary);
+      Future<void> switchTo({required bool firstDevice}) async {
+        await DBHelper.close();
+        documentPath = firstDevice ? originalDir : secondDir;
+        testDocumentsPathOverride = documentPath;
+        final db = await DBHelper().initDB();
+        if (firstDevice) {
+          a = (db: db, meta: a.meta);
+        } else {
+          b = (db: db, meta: b.meta);
+        }
+      }
+
+      await switchTo(firstDevice: false);
+      await run(b, bridge: true);
+      await switchTo(firstDevice: true);
+      await update(a, {'reader_note': '甲端新稿', 'excerpt_sources_json': null});
+      await run(a, bridge: true);
+      expect((await onServer())['reader_note'], '甲端新稿');
+      await edit({'reader_note': '顺着甲端新稿改写'});
+      for (final firstDevice in [false, true, false]) {
+        await switchTo(firstDevice: firstDevice);
+        final current = firstDevice ? a : b;
+        await run(current, bridge: true);
+        expect((await note(current))['reader_note'], '顺着甲端新稿改写');
+        expect(await ThoughtConflicts.list(current.db), isEmpty);
+      }
+    });
+
+    test(
+        'a duplicated excerpt left by a legacy editor cannot identify the original post',
+        () async {
+      final original = (await onServer())['reader_note'] as String;
+      final duplicated = '$original\n\n[我] $body';
+      await edit({'reader_note': duplicated});
+      await run(a, bridge: true);
+      await run(b);
+      for (final device in [a, b]) {
+        final row = await note(device);
+        expect(row['reader_note'], duplicated);
+        expect(row['excerpt_sources_json'], isNull);
+        expect(row['reference_json'], reference);
+        expect(await ThoughtConflicts.list(device.db), isEmpty);
+      }
+    });
+
+    test(
+        'deletion on a verified projection survives a reset of the bridge cache',
+        () async {
+      await a.meta.setKv('calibre_bridge_base_raw_json', null);
+      await mirror((db) async {
+        expect(await db.delete('tb_notes', where: whereNote), 1);
+      });
+      await run(a, bridge: true);
+      await run(b);
+      for (final device in [a, b]) {
+        expect(await device.db.query('tb_notes', where: whereNote), isEmpty);
+        expect(await ThoughtConflicts.list(device.db), isEmpty);
+      }
+    });
+
+    test('concurrent native and external rewrites keep both versions',
+        () async {
+      await update(a, {'reader_note': '本机离线改写', 'excerpt_sources_json': null});
+      await edit({'reader_note': '外部改写'});
+      await run(a, bridge: true);
+      await run(b);
+      for (final device in [a, b]) {
+        final conflict = (await ThoughtConflicts.list(device.db)).single;
+        expect(conflict.versions.heads.values,
+            unorderedEquals(['本机离线改写', '外部改写']));
+        expect(conflict.versions.sources, isEmpty);
+      }
+    });
+
+    test(
+        'interrupted projection retries after restart without duplicating text',
+        () async {
+      await edit({'reader_note': '外部批注'});
+      await update(a, {'reference_json': otherReference});
+      server.failWrites.add(path);
+      final interrupted = await run(a, bridge: true, fail: true);
+      expect(interrupted.report.failedModules, {SyncV2Module.calibre});
+      expect((await onServer())['reference_json'], reference);
+      server.failWrites.clear();
+      await a.meta.close();
+      final retried = await run(a, bridge: true);
+      expect(retried.calibreBridgePushed, isTrue);
+      expect(retried.remoteStateUploaded, isFalse);
+      final row = await onServer();
+      expect(row['reference_json'], otherReference);
+      expect(row['reader_note'], '外部批注');
+      expect(row['excerpt_sources_json'], isNull);
+      await run(b);
+      for (final device in [a, b]) {
+        expect((await note(device))['reader_note'], '外部批注');
+        expect(await ThoughtConflicts.list(device.db), isEmpty);
+        expect((await run(device, bridge: device == a)).remoteStateUploaded,
+            isFalse);
+      }
+    });
+
+    test('retry cleans invalidated legacy offsets even without other changes',
+        () async {
+      await edit({'reader_note': '外部已覆盖'});
+      server.failWrites.add(path);
+      await run(a, bridge: true, fail: true);
+      server.failWrites.clear();
+      expect((await onServer())['excerpt_sources_json'], isNotNull);
+      await a.meta.close();
+      final retry = await run(a, bridge: true);
+      expect(retry.remoteStateUploaded, isFalse);
+      expect(retry.calibreBridgePushed, isTrue);
+      expect((await onServer())['excerpt_sources_json'], isNull);
+      expect((await run(a, bridge: true)).calibreBridgePushed, isFalse);
+    });
+
+    test(
+        'progress uses the newer reading position and ignores replayed projections',
+        () async {
+      Future<void> move(Database db, int percent, int hour) async {
+        await db.update(
+            'tb_books',
+            {
+              'last_read_position': 'position-$percent',
+              'reading_percentage': percent / 100,
+              'update_time': DateTime(2026, 12, 9, hour).toIso8601String(),
+            },
+            where: "file_md5='original'");
+      }
+
+      Future<void> check(Database db, int percent) async {
+        final row =
+            (await db.query('tb_books', where: "file_md5='original'")).single;
+        expect(row['last_read_position'], 'position-$percent');
+        expect(row['reading_percentage'], percent / 100);
+      }
+
+      await move(a.db, 70, 10);
+      await run(a, bridge: true);
+      final stale = (await server.readBytes(path))!;
+      await mirror((db) => move(db, 90, 11));
+      await move(a.db, 20, 12);
+      final local = await run(a, bridge: true);
+      await check(a.db, 20);
+      expect(local.progressNotices, isEmpty);
+      await mirror((db) => check(db, 20), writeBack: false);
+
+      await mirror((db) => move(db, 10, 14));
+      await move(a.db, 80, 13);
+      final external = await run(a, bridge: true);
+      final notice = external.progressNotices.single;
+      expect(notice.sourceDeviceName, 'anx-calibre-manager');
+      expect(notice.previousPercentage, 0.8);
+      expect(notice.syncedPercentage, 0.1);
+      await check(a.db, 10);
+      await run(b);
+      await check(b.db, 10);
+      await server.writeBytes(path, stale);
+      final replayed = await run(a, bridge: true);
+      expect(replayed.progressNotices, isEmpty);
+      await check(a.db, 10);
+      await mirror((db) => check(db, 10), writeBack: false);
+
+      await move(b.db, 25, 16);
+      await run(b);
+      await mirror((db) => move(db, 95, 15));
+      final peer = await run(a, bridge: true);
+      expect(peer.progressNotices.single.syncedPercentage, 0.25);
+      await check(a.db, 25);
+      await mirror((db) => check(db, 25), writeBack: false);
+
+      // A second external reading session can return to a previous position.
+      for (final (percentage, hour) in [(50, 17), (25, 18)]) {
+        await mirror((db) => move(db, percentage, hour));
+        await run(a, bridge: true);
+        await check(a.db, percentage);
+      }
+    });
   });
 
   test(

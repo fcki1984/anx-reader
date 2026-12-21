@@ -18,6 +18,10 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 const double _tagSentinel = 1.0;
 const double _relationSentinel = 2.0;
 
+class LibraryChangedDuringSync implements Exception {
+  const LibraryChangedDuringSync();
+}
+
 /// Unstamped raw snapshot extracted directly from a schema-v7 SQLite database
 /// (`app_database.db` or remote `database7.db`).
 class RawSqliteSnapshot {
@@ -110,6 +114,7 @@ class RawBookRow {
     required this.lastReadPosition,
     required this.readingPercentage,
     required this.isDeleted,
+    this.deletedAtMs,
     required this.createTimeIso,
     required this.updateTimeIso,
   });
@@ -127,6 +132,7 @@ class RawBookRow {
   final String lastReadPosition;
   final double readingPercentage;
   final bool isDeleted;
+  final int? deletedAtMs;
   final String createTimeIso;
   final String updateTimeIso;
 
@@ -158,6 +164,7 @@ class RawBookRow {
         'lastReadPosition': lastReadPosition,
         'readingPercentage': readingPercentage,
         'isDeleted': isDeleted,
+        if (deletedAtMs != null) 'deletedAtMs': deletedAtMs,
         'createTimeIso': createTimeIso,
         'updateTimeIso': updateTimeIso,
       };
@@ -177,6 +184,7 @@ class RawBookRow {
         readingPercentage:
             (json['readingPercentage'] as num?)?.toDouble() ?? 0.0,
         isDeleted: json['isDeleted'] == true,
+        deletedAtMs: (json['deletedAtMs'] as num?)?.toInt(),
         createTimeIso: json['createTimeIso']?.toString() ?? '',
         updateTimeIso: json['updateTimeIso']?.toString() ?? '',
       );
@@ -460,6 +468,7 @@ class SqliteSnapshotCodec {
       final filePath = row['file_path']?.toString() ?? '';
       var fileMd5 = row['file_md5']?.toString().trim();
       if ((fileMd5 == null || fileMd5.isEmpty) &&
+          row['is_deleted'] != 1 &&
           computeMissingLocalMd5 &&
           filePath.isNotEmpty) {
         fileMd5 = await _tryBackfillLocalBookMd5(db, id, filePath);
@@ -475,6 +484,9 @@ class SqliteSnapshotCodec {
       final groupKey = groupIdToKey[groupId] ?? 'group:root';
 
       final candidate = RawBookRow(
+        deletedAtMs: row['is_deleted'] == 1
+            ? (row['deleted_at_ms'] as num?)?.toInt()
+            : null,
         localId: id,
         bookKey: bookKey,
         fileMd5: (fileMd5 == null || fileMd5.isEmpty) ? null : fileMd5,
@@ -714,7 +726,10 @@ class SqliteSnapshotCodec {
           progressUpdateTimeIso: cur.updateTimeIso,
           progressHlc: stamp,
           isDeleted: cur.isDeleted,
-          deleteHlc: stamp,
+          deletedAtMs: cur.deletedAtMs,
+          explicitDelete: cur.isDeleted && cur.deletedAtMs != null && !restored,
+          deleteHlc:
+              cur.deletedAtMs != null && !restored ? clock.tick() : stamp,
         );
       } else {
         final metaChanged = prev.fileMd5 != cur.fileMd5 ||
@@ -727,7 +742,10 @@ class SqliteSnapshotCodec {
             prev.groupKey != cur.groupKey;
         final progressChanged = prev.lastReadPosition != cur.lastReadPosition ||
             (prev.readingPercentage - cur.readingPercentage).abs() >= 1e-6;
-        final deleteChanged = prev.isDeleted != cur.isDeleted;
+        final deleteChanged = prev.isDeleted != cur.isDeleted ||
+            (cur.isDeleted &&
+                cur.deletedAtMs != null &&
+                cur.deletedAtMs != prev.deletedAtMs);
 
         books[key] = SyncBookRecord(
           bookKey: key,
@@ -750,6 +768,11 @@ class SqliteSnapshotCodec {
           deleteHlc: deleteChanged && !(restored && cur.isDeleted)
               ? clock.tick()
               : prev.deleteHlc,
+          deletedAtMs: restored && cur.isDeleted
+              ? prev.deletedAtMs
+              : cur.isDeleted
+                  ? cur.deletedAtMs ?? prev.deletedAtMs
+                  : null,
           explicitDelete: cur.isDeleted &&
               (!restored && deleteChanged || prev.explicitDelete),
         );
@@ -902,7 +925,12 @@ class SqliteSnapshotCodec {
           name: cur.name,
           parentKey: cur.parentKey,
           isDeleted: cur.isDeleted,
-          createTimeIso: cur.createTimeIso ?? prev.createTimeIso,
+          // Root is created independently on every install and is not
+          // replaced in SQLite. Keep the agreed creation timestamp with the
+          // agreed version rather than republishing the local install time.
+          createTimeIso: key == 'group:root'
+              ? prev.createTimeIso
+              : cur.createTimeIso ?? prev.createTimeIso,
           updateTimeIso: changed ? cur.updateTimeIso : prev.updateTimeIso,
           hlc: changed ? clock.tick() : prev.hlc,
         );
@@ -1131,6 +1159,7 @@ class SqliteSnapshotCodec {
       await db.transaction((txn) async {
         // ---- 1. Groups ----
         await DBHelper.ensureFolderOrderColumn(txn);
+        await DBHelper.ensureBookDeletionColumn(txn);
         final existingGroups = await _safeQuery(txn, 'tb_groups');
         final existingGroupIdByKey = <String, int>{};
         final existingGroupParentIds = <int, int?>{};
@@ -1236,19 +1265,27 @@ class SqliteSnapshotCodec {
             filePath: row['file_path']?.toString() ?? '',
             title: row['title']?.toString(),
           );
-          if (existingBookIdByKey.putIfAbsent(key, () => id) != id) continue;
+          final old = before.books[key];
+          if (old == null) throw const LibraryChangedDuringSync();
+          // Use the same row chosen during extraction when an old import
+          // left a deleted duplicate beside the active copy.
+          if (old.localId != id) continue;
+          existingBookIdByKey[key] = id;
+          if (old.isDeleted != (row['is_deleted'] == 1) ||
+              old.isDeleted && old.deletedAtMs != row['deleted_at_ms'] ||
+              old.filePath != (row['file_path'] ?? '') ||
+              old.title != (row['title'] ?? '') ||
+              old.author != (row['author'] ?? '') ||
+              old.coverPath != (row['cover_path'] ?? '') ||
+              old.description != row['description'] ||
+              old.rating != (row['rating'] ?? 0)) {
+            throw const LibraryChangedDuringSync();
+          }
 
           // Reading can continue during the network round trip. Check inside
           // this transaction, including intentional moves to earlier pages.
-          final old = before.books[key];
           final merged = outcome.books[key];
-          if (old == null ||
-              merged == null ||
-              old.localId != id ||
-              old.filePath != row['file_path'] ||
-              old.isDeleted ||
-              merged.isDeleted ||
-              row['is_deleted'] == 1) {
+          if (merged == null || old.isDeleted || merged.isDeleted) {
             continue;
           }
           final position = row['last_read_position']?.toString() ?? '';
@@ -1265,6 +1302,9 @@ class SqliteSnapshotCodec {
           );
         }
 
+        if (existingBookIdByKey.length != before.books.length) {
+          throw const LibraryChangedDuringSync();
+        }
         final bookKeyToLocalId = <String, int>{};
         for (final merged in outcome.books.values) {
           final book = liveProgress[merged.bookKey] ?? merged;
@@ -1278,6 +1318,7 @@ class SqliteSnapshotCodec {
             'reading_percentage': book.readingPercentage,
             'author': book.author,
             'is_deleted': book.isDeleted ? 1 : 0,
+            'deleted_at_ms': book.isDeleted ? book.deletedAtMs : null,
             'description': book.description,
             'rating': book.rating,
             'group_id': groupId,
@@ -1499,7 +1540,7 @@ class SqliteSnapshotCodec {
           for (final row in await txn.query('anx_pending_time_delete')) {
             if (localIds.contains(row['book_id']) &&
                 !before.pendingTimeDeletes.containsKey(row['token'])) {
-              throw StateError('Reading time cleared during sync');
+              throw const LibraryChangedDuringSync();
             }
           }
         }
@@ -1521,7 +1562,7 @@ class SqliteSnapshotCodec {
             (acc, r) => acc + ((r['reading_time'] as num?)?.toInt() ?? 0),
           );
           if (currentSum != (before.readingTotals[entry.key] ?? 0)) {
-            throw StateError('Reading time changed during sync');
+            throw const LibraryChangedDuringSync();
           }
           if (targetSeconds == 0) {
             if (existing.isNotEmpty) {
@@ -1600,14 +1641,18 @@ class SqliteSnapshotCodec {
       final digest = await md5.bind(file.openRead()).first;
       final hex = digest.toString();
       await SyncDirtyTracker.instance.runSuppressed(() async {
-        await db.update(
+        final changed = await db.update(
           'tb_books',
           {'file_md5': hex},
-          where: 'id = ?',
-          whereArgs: [bookId],
+          where:
+              "id = ? AND file_path = ? AND is_deleted=0 AND TRIM(COALESCE(file_md5, '')) = ''",
+          whereArgs: [bookId, filePath],
         );
+        if (changed != 1) throw const LibraryChangedDuringSync();
       });
       return hex;
+    } on LibraryChangedDuringSync {
+      rethrow;
     } catch (e) {
       AnxLog.warning('SyncV2: failed to backfill MD5 for $filePath: $e');
       return null;

@@ -18,6 +18,7 @@ import 'package:anx_reader/utils/import_book.dart';
 import 'package:anx_reader/utils/color/hash_color.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/widgets/bookshelf/book_folder.dart';
+import 'package:anx_reader/widgets/bookshelf/recently_deleted_page.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_button.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
@@ -685,6 +686,14 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                         style: Theme.of(context).textTheme.headlineSmall,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis)),
+                if (ref.read(bookListProvider.notifier).hasRecentlyDeleted)
+                  IconButton(
+                    tooltip: l10n.shelfRecentlyDeleted,
+                    icon: const Icon(Icons.restore_from_trash_outlined),
+                    onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                            builder: (_) => const RecentlyDeletedPage())),
+                  ),
                 if (wide) ...[
                   const SizedBox(width: 24),
                   Flexible(

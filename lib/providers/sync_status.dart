@@ -1,10 +1,15 @@
 import 'dart:io';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/sync_status.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/sync/book_files.dart';
+import 'package:anx_reader/service/sync/sync_client_factory.dart';
+import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -14,206 +19,152 @@ part 'sync_status.g.dart';
 @Riverpod(keepAlive: true)
 class SyncStatus extends _$SyncStatus {
   List<Book> allBooksInBookShelf = [];
+
   @override
   Future<SyncStatusModel> build() async {
-    allBooksInBookShelf = await _listAllBooksInBookShelf();
-    final allBooksInBookShelfIds =
-        allBooksInBookShelf.map((e) => e.id).toList();
-    final remoteFiles = await _listRemoteFiles(allBooksInBookShelf);
-    final localFiles = await _listLocalFiles(allBooksInBookShelf);
+    if (Prefs().webdavStatus && SyncClientFactory.currentClient == null) {
+      SyncClientFactory.initializeCurrentClient();
+    }
+    final selection = SyncClientFactory.currentClient;
+    var stale = false;
+    void checkAccount() {
+      if (!identical(selection, SyncClientFactory.currentClient)) {
+        // Riverpod normally shows the previous value while refreshing. A
+        // new account must not inherit the previous list of downloadable IDs.
+        if (state.hasValue) {
+          state = const AsyncData(SyncStatusModel(
+            directoryKnown: false,
+            localOnly: [],
+            remoteOnly: [],
+            both: [],
+            nonExistent: [],
+            downloading: [],
+            uploading: [],
+          ));
+        }
+        ref.invalidateSelf();
+      }
+    }
 
-    final localOnly =
-        localFiles.where((e) => !remoteFiles.contains(e)).toList();
-    final remoteOnly =
-        remoteFiles.where((e) => !localFiles.contains(e)).toList();
-    final both = localFiles.where((e) => remoteFiles.contains(e)).toList();
-    final nonExistent = allBooksInBookShelfIds
-        .where((e) => !localFiles.contains(e) && !remoteFiles.contains(e))
-        .toList();
-    final webdavInfo = ref.read(syncProvider);
+    Prefs().addListener(checkAccount);
+    ref.onDispose(() {
+      stale = true;
+      Prefs().removeListener(checkAccount);
+    });
+    final sync = ref.read(syncProvider.notifier);
+    final books = await bookDao.selectNotDeleteBooks();
+    final remoteFiles = selection == null || !Prefs().webdavStatus
+        ? null
+        : await _listRemoteFiles(sync, () => stale);
+    Set<String>? localFiles;
+    if (remoteFiles != null && !stale) {
+      try {
+        localFiles = await getFileDir()
+            .list()
+            .where((entry) => entry is File)
+            .map((file) => syncFileName(file.path))
+            .toSet();
+      } on FileSystemException catch (e) {
+        AnxLog.info('Could not list local files (${e.runtimeType})');
+      }
+    }
+    if (stale) {
+      // Riverpod discards the obsolete build. Do not mutate the notifier's
+      // cached book list with a response for a previous account.
+      throw StateError('File sync account changed');
+    }
+    allBooksInBookShelf = books;
 
-    // The active transfer may be a cover, snapshot, or a removed book.
-    final active = webdavInfo.isSyncing && webdavInfo.fileName.isNotEmpty
-        ? allBooksInBookShelf
-            .where(
-                (book) => book.filePath.split('/').last == webdavInfo.fileName)
-            .map((book) => book.id)
-            .toList()
-        : <int>[];
-    final downloading =
-        webdavInfo.direction == SyncDirection.download ? active : <int>[];
-    final uploading =
-        webdavInfo.direction == SyncDirection.upload ? active : <int>[];
+    final remoteDetails = <int, SyncBookFile>{};
+    final localOnly = <int>[];
+    final remoteOnly = <int>[];
+    final both = <int>[];
+    final nonExistent = <int>[];
+    for (final book in books) {
+      // A failed directory request cannot prove that a cloud copy is absent.
+      if (remoteFiles == null || localFiles == null) break;
+      final name = syncFileName(book.filePath);
+      final destination =
+          switch ((localFiles.contains(name), remoteFiles.containsKey(name))) {
+        (true, true) => both,
+        (true, false) => localOnly,
+        (false, true) => remoteOnly,
+        (false, false) => nonExistent,
+      };
+      destination.add(book.id);
+      if (!localFiles.contains(name)) {
+        remoteDetails[book.id] = SyncBookFile(
+          title: book.title,
+          bytes: remoteFiles[name],
+          comic: SyncClientBase.isComicTransfer(book.filePath),
+        );
+      }
+    }
     return SyncStatusModel(
+      directoryKnown: remoteFiles != null && localFiles != null,
+      remoteDetails: remoteDetails,
       localOnly: localOnly,
       remoteOnly: remoteOnly,
       both: both,
       nonExistent: nonExistent,
-      downloading: downloading,
-      uploading: uploading,
+      downloading: _activeBooks(sync, SyncDirection.download),
+      uploading: _activeBooks(sync, SyncDirection.upload),
     );
   }
 
   Future<void> refresh() async {
-    state = AsyncData(await build());
+    ref.invalidateSelf();
+    await future;
   }
 
-  Future<List<int>> _listRemoteFiles(List<Book> books) async {
-    Future<List<int>> core() async {
-      final remoteFiles =
-          await ref.read(syncProvider.notifier).listRemoteBookFiles();
-      final remoteFilesIds = books
-          .map((e) {
-            final filePath = e.filePath.split('/').last;
-            final isExist = remoteFiles.contains(filePath);
-            return isExist ? e.id : null;
-          })
-          .whereType<int>()
-          .toList();
-      return remoteFilesIds;
-    }
-
-    int count = 0;
-    const maxCount = 2;
-    while (true) {
+  Future<Map<String, int?>?> _listRemoteFiles(
+    Sync sync,
+    bool Function() stale,
+  ) async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (stale()) break;
       try {
-        return await core();
+        return {
+          for (final entry in await sync.listRemoteBookFiles())
+            entry.name!: entry.size,
+        };
       } catch (e) {
-        AnxLog.info(
-            'Webdav: Failed to list remote files: $e try again $count/$maxCount');
-        count++;
-        if (count >= maxCount) {
-          AnxLog.info('Webdav: Failed to list remote files: $e');
-          return [];
-        }
+        AnxLog.info('Could not list remote files (${e.runtimeType})');
+        if (SyncFailure.classify(e) == SyncFailure.access) break;
       }
     }
+    return null;
   }
 
-  Future<List<int>> _listLocalFiles(List<Book> books) async {
-    final localFiles = (await getFileDir().list().toList())
-        .map((e) => e.path.split(Platform.pathSeparator).last)
-        .toList();
+  List<int> _activeBooks(Sync sync, SyncDirection direction) => [
+        for (final book in allBooksInBookShelf)
+          if (sync.isFileActive(book.filePath, direction)) book.id,
+      ];
 
-    final localFilesIds = books
-        .map((e) {
-          final filePath = e.filePath.split('/').last;
-          final isExist = localFiles.contains(filePath);
-          return isExist ? e.id : null;
-        })
-        .whereType<int>()
-        .toList();
-    return localFilesIds;
-  }
-
-  Future<List<Book>> _listAllBooksInBookShelf() async {
-    return await bookDao.selectNotDeleteBooks();
+  void refreshTransfers() {
+    final current = state.asData?.value;
+    if (state.isLoading || current == null) return;
+    final sync = ref.read(syncProvider.notifier);
+    state = AsyncData(current.copyWith(
+      downloading: _activeBooks(sync, SyncDirection.download),
+      uploading: _activeBooks(sync, SyncDirection.upload),
+    ));
   }
 
   Future<int?> pathToBookId(String filePath) async {
-    if (filePath.endsWith('.db')) {
-      return null;
-    }
+    final path = filePath.replaceAll('\\', '/');
+    if (path.endsWith('.db')) return null;
     int? find() {
       for (final book in allBooksInBookShelf) {
-        if (filePath == book.filePath ||
-            filePath.endsWith('/${book.filePath}')) {
-          return book.id;
-        }
+        final relative = book.filePath.replaceAll('\\', '/');
+        if (path == relative || path.endsWith('/$relative')) return book.id;
       }
       return null;
     }
 
     final cached = find();
     if (cached != null) return cached;
-    allBooksInBookShelf = await _listAllBooksInBookShelf();
+    allBooksInBookShelf = await bookDao.selectNotDeleteBooks();
     return find();
-  }
-
-  bool isCover(String filePath) {
-    return filePath.contains("/cover/");
-  }
-
-  Future<void> addDownloading(String filePath) async {
-    if (isCover(filePath)) {
-      return;
-    }
-    final bookId = await pathToBookId(filePath);
-    if (bookId == null || state.value == null) {
-      return;
-    }
-    state = AsyncData(
-      SyncStatusModel(
-        localOnly: state.value!.localOnly,
-        remoteOnly: state.value!.remoteOnly,
-        both: state.value!.both,
-        nonExistent: state.value!.nonExistent,
-        downloading: [...state.value!.downloading, bookId],
-        uploading: state.value!.uploading,
-      ),
-    );
-  }
-
-  Future<void> addUploading(String filePath) async {
-    if (isCover(filePath)) {
-      return;
-    }
-    final bookId = await pathToBookId(filePath);
-    if (bookId == null || state.value == null) {
-      return;
-    }
-    state = AsyncData(
-      SyncStatusModel(
-        localOnly: state.value!.localOnly,
-        remoteOnly: state.value!.remoteOnly,
-        both: state.value!.both,
-        nonExistent: state.value!.nonExistent,
-        downloading: state.value!.downloading,
-        uploading: [...state.value!.uploading, bookId],
-      ),
-    );
-  }
-
-  Future<void> removeDownloading(String filePath) async {
-    if (isCover(filePath)) {
-      return;
-    }
-    final bookId = await pathToBookId(filePath);
-    if (bookId == null || state.value == null) {
-      return;
-    }
-    state = AsyncData(
-      SyncStatusModel(
-        localOnly: state.value!.localOnly,
-        remoteOnly: state.value!.remoteOnly,
-        both: state.value!.both,
-        nonExistent: state.value!.nonExistent,
-        downloading:
-            state.value!.downloading.where((e) => e != bookId).toList(),
-        uploading: state.value!.uploading,
-      ),
-    );
-    ref.invalidateSelf();
-  }
-
-  Future<void> removeUploading(String filePath) async {
-    if (isCover(filePath)) {
-      return;
-    }
-    final bookId = await pathToBookId(filePath);
-    if (bookId == null || state.value == null) {
-      return;
-    }
-    state = AsyncData(
-      SyncStatusModel(
-        localOnly: state.value!.localOnly,
-        remoteOnly: state.value!.remoteOnly,
-        both: state.value!.both,
-        nonExistent: state.value!.nonExistent,
-        downloading: state.value!.downloading,
-        uploading: state.value!.uploading.where((e) => e != bookId).toList(),
-      ),
-    );
-    ref.invalidateSelf();
   }
 }

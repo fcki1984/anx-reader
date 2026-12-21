@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/chapter_split_presets.dart';
 import 'package:anx_reader/models/chapter_split_rule.dart';
@@ -13,6 +12,7 @@ import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'sync_v2_report.dart';
+import 'thought_conflicts.dart';
 
 /// Definitions only. App settings, local activation, machine results, previous
 /// drafts and private merge history have no representation on this wire.
@@ -38,12 +38,8 @@ enum ReadingData {
 
   static String? get account {
     final prefs = Prefs();
-    if (!prefs.webdavStatus ||
-        !prefs.syncV2Enabled ||
-        (prefs.syncProtocol ?? 'webdav') != 'webdav') {
-      return null;
-    }
-    return prefs.webdavAccountId(prefs.getSyncInfo(SyncProtocol.webdav));
+    if (!prefs.webdavStatus || !prefs.syncV2Enabled) return null;
+    return prefs.syncAccountScope;
   }
 
   String _key(String scope) => 'localReadingSync.$scope.$name';
@@ -147,7 +143,17 @@ class ReadingDataStore {
   const ReadingDataStore({this.support = getApplicationSupportDirectory});
   final Future<Directory> Function() support;
 
-  Future<Map<String, String>> read(ReadingData kind) async {
+  String _definition(CatalogItem item) =>
+      jsonEncode({'name': item.name, 'body': item.body});
+  String _memory(PersonalMemory item) =>
+      jsonEncode({'text': item.text, 'tags': item.tags});
+
+  Future<Map<String, String>> read(ReadingData kind) async =>
+      kind == ReadingData.corrections
+          ? OcrStore.edits(support: support)
+          : readPreferences(kind);
+
+  Map<String, String> readPreferences(ReadingData kind) {
     final result = <String, String>{};
     void put(String id, String text) {
       if (result.containsKey(id)) {
@@ -161,7 +167,7 @@ class ReadingDataStore {
       case ReadingData.skills:
         for (final v in CompanionCatalog.items(
             skill: kind == ReadingData.skills, strict: true)) {
-          put(v.id, jsonEncode({'name': v.name, 'body': v.body}));
+          put(v.id, _definition(v));
         }
       case ReadingData.chapters:
         for (final v in Prefs().readChapterRules(strict: true)) {
@@ -173,18 +179,35 @@ class ReadingDataStore {
         }
       case ReadingData.memories:
         for (final v in PersonalMemory.all(strict: true)) {
-          put(v.id, jsonEncode({'text': v.text, 'tags': v.tags}));
+          put(v.id, _memory(v));
         }
       case ReadingData.corrections:
-        return OcrStore.edits(support: support);
+        throw UnsupportedError('OCR corrections are stored on disk');
     }
     return result;
   }
 
-  Future<void> apply(ReadingData kind, Map<String, String?> changes,
-      void Function() check) async {
+  Future<void> apply(
+      ReadingData kind, Map<String, String?> changes, void Function() check,
+      {Map<String, String?>? expected}) async {
     if (changes.isEmpty) return;
     check();
+    void verify(String id, String? current) {
+      if (expected != null && expected[id] != current) {
+        throw const ThoughtChangedDuringSync();
+      }
+    }
+
+    // Recheck synchronously before writing preferences. A user can edit the
+    // visible version while the sync metadata or review dialog is loading.
+    if (expected != null && kind != ReadingData.corrections) {
+      final current = readPreferences(kind);
+      for (final id in changes.keys) {
+        verify(id, current[id]);
+      }
+      // Keeping the displayed copy must not replace its local undo history.
+      if (changes.entries.every((e) => e.value == current[e.key])) return;
+    }
     switch (kind) {
       case ReadingData.roles:
       case ReadingData.skills:
@@ -194,7 +217,9 @@ class ReadingDataStore {
           await CompanionCatalog.applyDefinition(
               e.key,
               kind == ReadingData.skills,
-              v == null ? null : CompanionCatalog.draft(v['name'], v['body']));
+              v == null ? null : CompanionCatalog.draft(v['name'], v['body']),
+              checkCurrent: (old) =>
+                  verify(e.key, old == null ? null : _definition(old)));
         }
       case ReadingData.chapters:
         final rules = {
@@ -224,12 +249,10 @@ class ReadingDataStore {
           throw StateError('Rule write failed');
         }
       case ReadingData.memories:
-        final memories = {
-          for (final v in PersonalMemory.all(strict: true)) v.id: v
-        };
         for (final e in changes.entries) {
           check();
-          final old = memories[e.key];
+          final old = PersonalMemory.find(e.key);
+          verify(e.key, old == null ? null : _memory(old));
           if (e.value == null) {
             await old?.forget();
           } else {
@@ -243,7 +266,11 @@ class ReadingDataStore {
       case ReadingData.corrections:
         for (final e in changes.entries) {
           check();
-          await OcrStore.applyEdit(e.key, e.value, support: support);
+          await OcrStore.applyEdit(e.key, e.value, support: support,
+              checkCurrent: (current) {
+            check();
+            verify(e.key, current);
+          });
         }
     }
   }

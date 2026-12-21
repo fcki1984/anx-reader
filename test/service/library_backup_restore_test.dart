@@ -10,7 +10,9 @@ import 'package:anx_reader/models/note_excerpts.dart';
 import 'package:anx_reader/page/settings_page/sync.dart'
     show createLibraryBackup;
 import 'package:anx_reader/service/backup/backup_restore_service.dart';
+import 'package:anx_reader/service/backup/backup_file_summary.dart';
 import 'package:anx_reader/service/backup/library_backup.dart';
+import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
@@ -106,6 +108,55 @@ void main() {
   Future<Directory> backup() async =>
       unzip(await createLibraryBackup(await root.createTemp('export-')));
 
+  test(
+      'ZIP counts actual originals independently of catalogue and target files',
+      () async {
+    final db = await device({}, {1: 'local', 2: 'cloud', 3: 'deleted'});
+    await db.update('tb_books', {'title': 'Local', 'file_path': r'file\1.epub'},
+        where: 'id=1');
+    await db.update('tb_books', {'title': 'Cloud'}, where: 'id=2');
+    await db.update('tb_books', {'is_deleted': 1}, where: 'id=3');
+    await db.insert('tb_notes', {'book_id': 2, 'reader_note': 'Cloud note'});
+    await File(getBasePath('file/2.epub')).delete();
+    await File(getBasePath('file/3.epub')).delete();
+    await File(getBasePath('file/2.epub.part')).writeAsString('interrupted');
+    await File(getBasePath('databases/sync_meta.db')).writeAsString('private');
+    final before = await BackupFileSummary.read(db, await getAnxDocumentDir());
+    expect(before.books, 2);
+    expect(before.available, 1);
+    expect(before.missing, ['Cloud']);
+    final extracted = await backup();
+    final path = p.join(extracted.path, 'databases', 'app_database.db');
+    expect(
+        File(p.join(extracted.path, 'databases', 'sync_meta.db')).existsSync(),
+        isFalse);
+    expect(File(p.join(extracted.path, 'file', '1.epub')).readAsStringSync(),
+        'Book local');
+    expect(
+        File(p.join(extracted.path, 'file', '2.epub')).existsSync(), isFalse);
+    expect(File(p.join(extracted.path, 'file', '2.epub.part')).existsSync(),
+        isFalse);
+
+    // The destination has exactly the file that the source did not have.
+    final target = await device({}, {2: 'cloud'});
+    final zip =
+        await DatabaseSyncManager.compareBackup(target, path, full: true);
+    final old = await DatabaseSyncManager.compareBackup(target, path);
+    expect(zip.files.books, 2);
+    expect(zip.files.available, 1);
+    expect(zip.files.missing, ['Cloud']);
+    expect(old.files.missing, ['Local']);
+    expect(await restoreLibraryBackup(extracted), 0);
+    await DBHelper.close();
+    final restored = await DBHelper().initDB();
+    expect((await restored.query('tb_books', where: 'id=2')).single['title'],
+        'Cloud');
+    expect(
+        (await restored.query('tb_notes')).single['reader_note'], 'Cloud note');
+    expect(await File(getBasePath('file/2.epub')).exists(), isFalse);
+    expect(await File(getBasePath('file/1.epub')).readAsString(), 'Book local');
+  });
+
   Future<EpubTranslationSession> open(int id) async {
     final db = await DBHelper().database;
     final row =
@@ -113,6 +164,59 @@ void main() {
     return EpubTranslationSession(id,
         bookKey: glossaryBookKey(Book.fromDb(row)));
   }
+
+  test(
+      'database-only restore remaps translation grants and undoes a failed swap',
+      () async {
+    await device({}, {1: 'unrelated', 7: 'same'});
+    final snapshot = await DBHelper.prepareUploadSnapshot();
+    await device({'bookTranslationModes': '{"1":"bilingual","3":"sentence"}'},
+        {1: 'same', 3: null});
+    final path = p.join(documentPath, 'databases', 'app_database.db');
+    final failed = await DatabaseSyncManager.replaceDatabaseSafely(
+        sourceDbPath: snapshot,
+        localDbPath: path,
+        remapLocalTranslations: true,
+        validateFn: (candidate) async => candidate == path
+            ? DatabaseValidationResult.invalid('simulate post-swap failure')
+            : DatabaseValidationResult.valid());
+    expect(failed.isSuccess, isFalse);
+    await DBHelper.close();
+    await DBHelper().initDB();
+    expect((await open(1)).active, isTrue);
+    expect((await open(3)).active, isTrue);
+    expect(await File(getBasePath('file/1.epub')).readAsString(), 'Book same');
+
+    var sessionCurrent = true;
+    final stale = await DatabaseSyncManager.replaceDatabaseSafely(
+        sourceDbPath: snapshot,
+        localDbPath: path,
+        isCurrent: () => sessionCurrent,
+        remapLocalTranslations: true,
+        validateFn: (candidate) async {
+          if (candidate == path) sessionCurrent = false;
+          return DatabaseValidationResult.valid();
+        });
+    expect(sessionCurrent, isFalse);
+    expect(stale.isSuccess, isFalse);
+    await DBHelper.close();
+    final live = await DBHelper().initDB();
+    expect((await live.query('tb_books', where: 'id=1')).single['file_md5'],
+        'same');
+    expect((await open(1)).active, isTrue);
+    expect((await open(3)).active, isTrue);
+
+    final restored = await DatabaseSyncManager.replaceDatabaseSafely(
+        sourceDbPath: snapshot,
+        localDbPath: path,
+        remapLocalTranslations: true);
+    expect(restored.isSuccess, isTrue, reason: restored.message);
+    await DBHelper.close();
+    await DBHelper().initDB();
+    expect((await open(1)).active, isFalse);
+    expect((await open(7)).active, isTrue);
+    expect(Prefs().bookTranslationModes, {'7': TranslationModeEnum.bilingual});
+  });
 
   for (final legacy in [false, true]) {
     test(
@@ -222,6 +326,10 @@ void main() {
         2: 'duplicate',
         3: null
       });
+      // A ZIP must preserve the destination's explicitly confirmed grants.
+      expect(Prefs().syncGeneralSettings, isFalse);
+      await Prefs().resolveLegacySyncPermissions(
+          accountScope: Prefs().syncAccountScope!, adopt: true);
       final logs = <String>[];
       final listener = AnxLog.log.onRecord.listen((e) => logs.add(e.message));
       addTearDown(listener.cancel);
@@ -296,7 +404,11 @@ void main() {
       await sync(retry);
       final payload = first.payload('local');
       expect(retry.payload('local'), payload);
-      expect(payload, isNot(contains('source')));
+      // The public capability flag contains the word 'source'. Check
+      // every other field and value for data from the original account.
+      final restoredPayload = jsonDecode(payload) as Map;
+      expect(restoredPayload.remove('sourceCapable'), isTrue);
+      expect(jsonEncode(restoredPayload), isNot(contains('source')));
       expect(payload.contains('local-secret'), !legacy);
       final entries = jsonDecode(payload)['entries'] as Map;
       expect(entries['locale']['entry']['value'], 'zh-CN');
@@ -367,6 +479,10 @@ void main() {
         {'bookTranslationModes': '{"1":"bilingual"}'}, {1: 'original'});
     await expectLater(
         restoreLibraryBackup(extracted), throwsA(isA<DatabaseException>()));
+    await DBHelper.close();
+    final dbAfterFailure = await DBHelper().initDB();
+    expect((await dbAfterFailure.query('tb_books')).single['file_md5'],
+        'original');
     expect((await open(1)).active, isTrue);
     expect(
         await File(getBasePath('file/1.epub')).readAsString(), 'Book original');

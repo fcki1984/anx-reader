@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -101,6 +102,23 @@ void main() {
       }
       await root.delete(recursive: true);
     });
+  });
+
+  test('pending chat titles follow edits, deletion and the uploaded revision',
+      () async {
+    final tracker = SyncDirtyTracker.instance;
+    tracker.resetForTesting();
+    addTearDown(tracker.resetForTesting);
+    await AiHistoryStore.upsertEntry(_entry('old', 10));
+    await AiHistoryStore.upsertEntry(_entry('new', 20));
+    final started = tracker.localRevision;
+    await AiHistoryStore.renameEntry('new', 'Edited');
+    tracker.markSyncedUpTo(started, clearAiHistory: true);
+    expect(tracker.changedChats.single.title, 'Edited');
+    await AiHistoryStore.removeEntry('new');
+    expect(tracker.changedChats.single.removed, isTrue);
+    await AiHistoryStore.clear();
+    expect(tracker.changedChats, isEmpty);
   });
 
   Future<String?> sync(
@@ -766,7 +784,8 @@ void main() {
     expect(AiChatHistoryEntry.fromSyncJson(raw).evidence, isEmpty);
   });
 
-  test('obsolete answer cache limit does not trim local or remote history', () async {
+  test('obsolete answer cache limit does not trim local or remote history',
+      () async {
     await Prefs().prefs.setInt('maxAiCacheCount', 1);
     await AiHistoryStore.upsertEntry(_entry('old', 1));
     await sync('a');

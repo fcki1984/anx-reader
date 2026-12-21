@@ -9,9 +9,68 @@ class _HistoryReviews {
   final resolved = <String>{};
   final pending = <String, AiChatHistoryEntry>{};
 
-  static Future<_HistoryReviews> read() async {
+  static Future<_HistoryReviews> read(String? scope) async {
+    final root = await getAnxDocumentsPath();
+    final legacy = File(p.join(root, 'ai_history_review.json'));
+    final owner = Prefs().legacySyncAccountScope;
+    if (scope == null && owner == null) return _readFile(legacy);
+    if (owner == null &&
+        !Prefs().hasLegacySyncRecords &&
+        await legacy.exists()) {
+      await Prefs().flagLegacySyncRecords();
+    }
     final file =
-        File(p.join(await getAnxDocumentsPath(), 'ai_history_review.json'));
+        File(p.join(root, 'ai_history_review.${scope ?? 'offline'}.json'));
+    if (scope != null && scope == owner && await legacy.exists()) {
+      // A user may already have edited this account while deciding which
+      // account should resume the older queue. Keep both sets of messages.
+      if (!await file.exists()) {
+        await legacy.rename(file.path);
+      } else {
+        final older = await _readFile(legacy);
+        final current = await _readFile(file);
+        for (final entry in older.deleted.entries) {
+          (current.deleted[entry.key] ??= {}).addAll(entry.value);
+        }
+        current.resolved.addAll(older.resolved);
+        for (final entry in older.pending.entries) {
+          final id = entry.value.id;
+          final scopedId = current._reviewId(id);
+          final existing = current.pending[entry.key];
+          if (current.resolved.contains(id) ||
+              current.resolved.contains(scopedId) ||
+              existing?.id == scopedId ||
+              existing?.id == id) {
+            continue;
+          }
+          // Both files can contain a different reply to the same deleted
+          // conversation. Preserve the earlier one for a separate decision.
+          current.pending[existing == null ? entry.key : id] = entry.value;
+        }
+        await current.save();
+        await legacy.delete();
+        return current;
+      }
+    }
+    return _readFile(file);
+  }
+
+  /// All accounts share the image directory. A cleanup on B must preserve
+  /// photos referenced only by a pending recovery on A or an unclaimed file.
+  static Future<List<AiChatHistoryEntry>> allPending(Directory root) async {
+    final pending = <AiChatHistoryEntry>[];
+    await for (final entry in root.list(followLinks: false)) {
+      final name = p.basename(entry.path);
+      if (entry is File &&
+          name.startsWith('ai_history_review.') &&
+          name.endsWith('.json')) {
+        pending.addAll((await _readFile(entry)).pending.values);
+      }
+    }
+    return pending;
+  }
+
+  static Future<_HistoryReviews> _readFile(File file) async {
     final result = _HistoryReviews(file);
     if (!await file.exists()) return result;
     // Never overwrite unreadable recovery data with an empty list.
@@ -32,6 +91,13 @@ class _HistoryReviews {
       'resolved': resolved.toList(),
       'pending': {for (final e in pending.entries) e.key: e.value.toJson()},
     });
+  }
+
+  String _reviewId(String legacyId) {
+    final name = p.basename(file.path);
+    if (name == 'ai_history_review.json') return legacyId;
+    final key = legacyId.replaceFirst('recovered_', '');
+    return 'recovered_${sha256.convert(utf8.encode('$name/$key'))}';
   }
 
   /// A deleted parent is never copied into the new topic. Preserve explicit
@@ -59,7 +125,15 @@ class _HistoryReviews {
     }
     if (messages.isEmpty) return;
     final key = sha256.convert(utf8.encode(jsonEncode([source.id, ...ids])));
-    final reviewId = 'recovered_$key';
+    // Identical transcripts can be waiting on two accounts. A stale dialog
+    // must not resolve the other account's copy. Honor old resolved IDs, too.
+    final legacyId = 'recovered_$key';
+    if (resolved.contains(legacyId) ||
+        pending.containsKey(legacyId) ||
+        pending[source.id]?.id == legacyId) {
+      return;
+    }
+    final reviewId = _reviewId(legacyId);
     if (resolved.contains(reviewId)) return;
     pending[source.id] = AiChatHistoryEntry(
       id: reviewId,

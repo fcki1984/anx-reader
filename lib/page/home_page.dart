@@ -37,6 +37,84 @@ import 'package:url_launcher/url_launcher.dart';
 
 WebViewEnvironment? webViewEnvironment;
 
+// Neither receiving the launch intent nor checking WebView2 requires WebDAV.
+StreamSubscription<dynamic>? startHomeServices(
+  WidgetRef ref, {
+  required AnxPlatformEnum platform,
+}) {
+  Future<void> sync() async {
+    try {
+      final service = ref.read(syncProvider.notifier);
+      await service.init();
+      if (!ref.context.mounted || !Prefs().webdavStatus) return;
+      await service.syncData(SyncDirection.both, ref,
+          trigger: SyncTrigger.auto);
+    } catch (error) {
+      AnxLog.warning('Startup sync failed (${error.runtimeType})');
+    }
+  }
+
+  Future<void> prepareLibrary() async {
+    if (platform == AnxPlatformEnum.windows) {
+      try {
+        await _checkWindowsWebview(ref.context);
+      } catch (error) {
+        AnxLog.warning('WebView2 check failed (${error.runtimeType})');
+      }
+    }
+    // Cover extraction can use WebView2, so keep that dependency in order.
+    if (ref.context.mounted && DBHelper.needsCoverRepair) {
+      DBHelper.needsCoverRepair = false;
+      await repairMissingCovers();
+    }
+  }
+
+  if (Prefs().webdavStatus) unawaited(sync());
+  unawaited(prepareLibrary());
+  if (platform == AnxPlatformEnum.android ||
+      platform == AnxPlatformEnum.ios ||
+      platform == AnxPlatformEnum.ohos) {
+    return receiveShareIntent(ref);
+  }
+  return null;
+}
+
+Future<void> _checkWindowsWebview(BuildContext context) async {
+  final availableVersion = await WebViewEnvironment.getAvailableVersion();
+  if (!context.mounted) return;
+  AnxLog.info('WebView2 version: $availableVersion');
+
+  if (availableVersion == null) {
+    SmartDialog.show(
+      builder: (context) => AlertDialog(
+        title: const Icon(Icons.error),
+        content: Text(L10n.of(context).webview2NotInstalled),
+        actions: [
+          TextButton(
+            onPressed: () => {
+              launchUrl(
+                  Uri.parse(
+                      'https://developer.microsoft.com/en-us/microsoft-edge/webview2'),
+                  mode: LaunchMode.externalApplication)
+            },
+            child: Text(L10n.of(context).webview2Install),
+          ),
+        ],
+      ),
+    );
+  } else {
+    final environment = await WebViewEnvironment.create(
+      settings: WebViewEnvironmentSettings(
+          userDataFolder: (await getAnxTempDir()).path),
+    );
+    if (context.mounted) {
+      webViewEnvironment = environment;
+    } else {
+      await environment.dispose();
+    }
+  }
+}
+
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({super.key});
 
@@ -62,36 +140,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => initAnx());
   }
 
-  Future<void> _checkWindowsWebview() async {
-    final availableVersion = await WebViewEnvironment.getAvailableVersion();
-    AnxLog.info('WebView2 version: $availableVersion');
-
-    if (availableVersion == null) {
-      SmartDialog.show(
-        builder: (context) => AlertDialog(
-          title: const Icon(Icons.error),
-          content: Text(L10n.of(context).webview2NotInstalled),
-          actions: [
-            TextButton(
-              onPressed: () => {
-                launchUrl(
-                    Uri.parse(
-                        'https://developer.microsoft.com/en-us/microsoft-edge/webview2'),
-                    mode: LaunchMode.externalApplication)
-              },
-              child: Text(L10n.of(context).webview2Install),
-            ),
-          ],
-        ),
-      );
-    } else {
-      webViewEnvironment = await WebViewEnvironment.create(
-        settings: WebViewEnvironmentSettings(
-            userDataFolder: (await getAnxTempDir()).path),
-      );
-    }
-  }
-
   void _showDbUpdatedDialog() {
     SmartDialog.show(
       clickMaskDismiss: false,
@@ -110,7 +158,8 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
-  Future<void> initAnx() async {
+  void initAnx() {
+    if (!mounted) return;
     unawaited(AiHistoryStore.ensureMigrated().catchError((Object error) {
       AnxLog.warning(
           'Could not migrate conversations (${error.runtimeType}). Will retry when opened.');
@@ -121,25 +170,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     AnxToast.init(context);
     checkUpdate(false);
     InitializationCheck.check();
-    if (Prefs().webdavStatus) {
-      await Sync().init();
-      await Sync().syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto);
-    }
+    _shares ??= startHomeServices(ref, platform: AnxPlatform.type);
     loadDefaultFont();
 
-    if (AnxPlatform.isWindows) {
-      await _checkWindowsWebview();
-    }
-
-    if (AnxPlatform.isAndroid || AnxPlatform.isIOS || AnxPlatform.isOhos) {
-      if (!mounted) return;
-      _shares ??= receiveShareIntent(ref);
-    }
-
-    if (DBHelper.needsCoverRepair) {
-      DBHelper.needsCoverRepair = false;
-      unawaited(repairMissingCovers());
-    }
     if (DBHelper.updatedDB) {
       _showDbUpdatedDialog();
     }

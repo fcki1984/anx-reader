@@ -1,3 +1,13 @@
+## 2.0.12
+- Choose a settings source for your WebDAV account. Follow only the groups you want. Books, notes and progress still sync both ways.
+- Check pending changes, conflicts and individual file failures. Switching accounts keeps permissions and retries separate.
+- Restore a removed book from Recently Deleted for 30 days, including progress, notes and any retained files. Replacing a shared book keeps both editions.
+- Confirm uploads before freeing space when the original is missing from WebDAV. Backup previews now list missing originals.
+- 可为 WebDAV 账号指定设置主设备，按组跟随。书目、进度和笔记仍双向同步。
+- 在同步中心查看待传更改、冲突和失败的文件。不同账号的授权、记录和重试任务分开保存。
+- 书架删除后可在「最近删除」中恢复书目、进度、笔记和留存的文件，保留 30 天。已同步的书替换时另存新版。
+- 释放空间前若缺云端原件，先确认上传，核对一致才移除本机副本。备份时可查看缺少原件的书。
+
 ## 2.0.11
 - Start at the first sentence when changing EPUB chapters. Keep the sleep timer across panel changes. Resume at the same sentence after a voice sample or service change.
 - Save identical replies separately and find their notes after switching languages or syncing between updated devices.

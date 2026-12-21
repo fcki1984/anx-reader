@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
@@ -13,10 +14,16 @@ class ProviderSettingsSync {
   static const _historyKey = 'opt_provider_history';
   final Set<String> _known;
   final Set<String> _hadKeys;
+  final Set<String> _legacyRemoved;
   final ProviderSyncCounts counts;
-  final Map<String, dynamic>? entry;
 
-  ProviderSettingsSync._(this._known, this._hadKeys, this.counts, this.entry);
+  /// The app has one local provider list. Credentials restored through
+  /// another account must not reappear in this account's deleted slots.
+  final Map<String, dynamic>? entry;
+  final Map<String, dynamic>? localEntry;
+
+  ProviderSettingsSync._(this._known, this._hadKeys, this._legacyRemoved,
+      this.counts, this.entry, this.localEntry);
 
   static Future<ProviderSyncCounts?> lastCounts(SyncMetaStore store) async {
     final raw = await store.getKv(_historyKey);
@@ -108,24 +115,37 @@ class ProviderSettingsSync {
         }
       }
     }
-    // An explicitly emptied list from a pre-history build cannot tell us
-    // which providers were deleted. Do not silently restore that snapshot.
-    if (raw == null && local?['value'] == '[]' && known.isEmpty) {
-      known.addAll(candidates.keys);
+    // Older builds may have removed a provider without recording its ID.
+    // Infer these once on adoption. Later an empty local list can equally
+    // mean another account removed the same ID from this shared installation.
+    final legacyRemoved = <String>{
+      ...?(history?['legacyRemoved'] as List?)?.cast<String>(),
+    };
+    if (store.accountScope == null ||
+        (store.accountScope == Prefs().legacySyncAccountScope &&
+            history?['legacyRemoved'] == null)) {
+      if (raw == null && local?['value'] == '[]' && known.isEmpty) {
+        legacyRemoved.addAll(candidates.keys);
+      }
+      for (final id in known) {
+        final row = current[id];
+        if (row == null ||
+            hadKeys.contains(id) && AiProvider.fromJson(row).apiKeys.isEmpty) {
+          legacyRemoved.add(id);
+        }
+      }
     }
     var added = 0;
     for (final row in candidates.entries) {
       final id = row.key;
-      if (removed.contains(id)) continue;
+      if (removed.contains(id) || legacyRemoved.contains(id)) continue;
       final existing = current[id];
       if (existing == null) {
-        if (known.contains(id)) continue;
         current[id] = row.value;
       } else {
         final here = AiProvider.fromJson(existing);
         final there = AiProvider.fromJson(row.value);
-        if (hadKeys.contains(id) ||
-            here.apiKeys.isNotEmpty ||
+        if (here.apiKeys.isNotEmpty ||
             here.url.trim().isEmpty ||
             here.url != there.url ||
             here.protocol != there.protocol ||
@@ -139,14 +159,23 @@ class ProviderSettingsSync {
       }
       added++;
     }
-    remember(current);
+    Map<String, dynamic>? encode(Map<String, Map<String, dynamic>> rows) =>
+        rows.isEmpty
+            ? null
+            : {'type': 'string', 'value': jsonEncode(rows.values.toList())};
+
+    final localEntry = encode(current);
+    final outgoing = removed.isEmpty
+        ? current
+        : (Map.of(current)..removeWhere((id, _) => removed.contains(id)));
+    remember(outgoing);
     return ProviderSettingsSync._(
         known,
         hadKeys,
+        legacyRemoved,
         (remote: candidates.length, added: added),
-        current.isEmpty
-            ? null
-            : {'type': 'string', 'value': jsonEncode(current.values.toList())});
+        removed.isEmpty ? localEntry : encode(outgoing),
+        localEntry);
   }
 
   Future<void> save(SyncMetaStore store) => store.setKv(
@@ -154,6 +183,7 @@ class ProviderSettingsSync {
       jsonEncode({
         'known': _known.toList(),
         'hadKeys': _hadKeys.toList(),
+        'legacyRemoved': _legacyRemoved.toList(),
         'remote': counts.remote,
         'added': counts.added,
       }));

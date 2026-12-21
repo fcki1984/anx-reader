@@ -1,3 +1,4 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -59,11 +60,13 @@ class SyncReportView extends StatelessWidget {
     required this.onRetry,
     this.pendingOnly = false,
     this.historical = false,
+    this.awaitingReview = const {},
   });
   final SyncV2Report report;
   final VoidCallback? onRetry;
   final bool pendingOnly;
   final bool historical;
+  final Set<SyncV2Module> awaitingReview;
 
   @override
   Widget build(BuildContext context) {
@@ -86,21 +89,71 @@ class SyncReportView extends StatelessWidget {
       SyncV2Module.aiHistory: t.syncV2ReportAi,
       SyncV2Module.vectors: t.vectorCloud,
       SyncV2Module.settings: t.syncV2ReportSettings,
-      for (final kind in ReadingData.values)
-        if (report.modules[kind.module] != null &&
-            report.modules[kind.module] != SyncV2Status.disabled &&
-            report.modules[kind.module] != SyncV2Status.skipped)
-          kind.module: kind.label(t),
+      for (final kind in ReadingData.values) kind.module: kind.label(t),
       SyncV2Module.calibre: 'Calibre',
       SyncV2Module.manifest: t.syncV2ReportManifest,
     };
 
+    final groups = {
+      t.syncGroupRecords: [
+        SyncV2Module.library,
+        SyncV2Module.manifest,
+        SyncV2Module.calibre
+      ],
+      t.syncGroupFiles: [SyncV2Module.files, SyncV2Module.vectors],
+      t.syncGroupPersonal: [
+        SyncV2Module.aiHistory,
+        for (final kind in ReadingData.values) kind.module
+      ],
+      t.syncGroupPreferences: [SyncV2Module.settings],
+    };
+    String? skippedReason(SyncV2Module module) {
+      if (module == SyncV2Module.vectors && report.vectors != null) return null;
+      if (report.errors.containsValue(SyncFailure.access)) {
+        return t.syncBlockedByAccess;
+      }
+      if (failed.contains(SyncV2Module.library) &&
+          const {
+            SyncV2Module.manifest,
+            SyncV2Module.files,
+            SyncV2Module.vectors,
+            SyncV2Module.aiHistory,
+            SyncV2Module.calibre
+          }.contains(module)) {
+        return t.syncBlockedByLibrary;
+      }
+      if (module == SyncV2Module.files && report.published) {
+        return t.syncFilesNotDue;
+      }
+      if (failed.contains(SyncV2Module.manifest) &&
+          (module == SyncV2Module.files || module == SyncV2Module.vectors)) {
+        return t.syncWaitingForManifest;
+      }
+      if (module == SyncV2Module.vectors) return t.syncCheckVectorOptions;
+      return t.syncSkippedUnknown;
+    }
+
     Widget row(SyncV2Module module) {
       final status = report.modules[module] ?? SyncV2Status.skipped;
+      final objects = switch (module) {
+        SyncV2Module.files => report.failedFiles,
+        SyncV2Module.library => report.failedDevices,
+        _ => const <String, SyncFailure>{},
+      };
       final (icon, label, color) = switch (status) {
+        SyncV2Status.completed when awaitingReview.contains(module) => (
+            Icons.difference_outlined,
+            t.syncReviewOutstanding,
+            colors.tertiary
+          ),
         SyncV2Status.completed => (
             Icons.check_circle_outline,
-            t.syncV2Checked,
+            report.uploaded.contains(module) ||
+                    report.applied.contains(module) ||
+                    (module == SyncV2Module.library &&
+                        (changed || report.remoteStateUploaded))
+                ? t.syncV2Checked
+                : t.syncNoTransfers,
             colors.primary
           ),
         SyncV2Status.failed => (
@@ -123,9 +176,11 @@ class SyncReportView extends StatelessWidget {
         report.uploaded.contains(module),
         report.applied.contains(module)
       )) {
-        (true, true) => t.syncV2Both,
+        (true, true) =>
+          module == SyncV2Module.files ? t.syncFilesBoth : t.syncV2Both,
         (true, false) => t.syncV2Uploaded,
-        (false, true) => t.syncV2Applied,
+        (false, true) =>
+          module == SyncV2Module.files ? t.syncDownloaded : t.syncV2Applied,
         _ => null,
       };
       return Padding(
@@ -151,12 +206,53 @@ class SyncReportView extends StatelessWidget {
                 child: Text(direction,
                     style: theme.textTheme.bodySmall
                         ?.copyWith(color: colors.primary))),
+          if (module == SyncV2Module.settings &&
+              (report.errors[module] == SyncFailure.data ||
+                  (status == SyncV2Status.completed &&
+                      report.sourceMissing > 0)))
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 26, top: 4),
+              child: Text(
+                  report.errors[module] == SyncFailure.data
+                      ? t.syncSourceCheck
+                      : t.syncSourceKept(report.sourceMissing),
+                  style: theme.textTheme.bodySmall),
+            ),
           if (module == SyncV2Module.vectors && report.vectors != null)
             Padding(
                 padding: const EdgeInsetsDirectional.only(start: 26, top: 4),
                 child: Text(vectorSummary(t, report.vectors!),
                     style: theme.textTheme.bodySmall)),
-          if (status == SyncV2Status.failed)
+          if (status == SyncV2Status.skipped)
+            if (skippedReason(module) case final String reason)
+              Padding(
+                  padding: const EdgeInsetsDirectional.only(start: 26, top: 4),
+                  child: Text(reason, style: theme.textTheme.bodySmall)),
+          if (objects.isNotEmpty)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 26, top: 4),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                        module == SyncV2Module.files
+                            ? t.syncFailedFileList
+                            : t.syncFailedDeviceList,
+                        style: theme.textTheme.labelLarge),
+                    for (final item in objects.entries) ...[
+                      const SizedBox(height: 6),
+                      Text(item.key, style: theme.textTheme.bodyMedium),
+                      Text(
+                          module == SyncV2Module.files &&
+                                  item.value == SyncFailure.conflict
+                              ? t.syncFileConflict
+                              : _failure(item.value, t),
+                          style: theme.textTheme.bodySmall
+                              ?.copyWith(color: colors.error)),
+                    ]
+                  ]),
+            )
+          else if (status == SyncV2Status.failed)
             Padding(
                 padding: const EdgeInsetsDirectional.only(start: 26, top: 4),
                 child: Text(_failure(report.errors[module], t),
@@ -193,6 +289,11 @@ class SyncReportView extends StatelessWidget {
                       Text(report.published
                           ? t.syncV2Published
                           : t.syncV2Unpublished),
+                    if (report.uploaded.isNotEmpty &&
+                        (pendingOnly ||
+                            !report.remoteStateUploaded ||
+                            !report.published))
+                      Text(t.syncCloudReceipt),
                     if (!report.success) ...[
                       const SizedBox(height: 8),
                       FilledButton.icon(
@@ -205,21 +306,39 @@ class SyncReportView extends StatelessWidget {
           ),
         ),
       const SizedBox(height: 10),
-      for (final module in failed) row(module),
-      if (!pendingOnly) ...[
-        if (libraryChecked || changed)
-          Text(
-              changed
-                  ? t.syncV2LocalChanges(report.booksMerged, report.notesMerged,
-                      report.readingTimeCellsUpdated)
-                  : t.syncV2LibraryNoChanges,
-              style: theme.textTheme.bodyMedium),
-        if (report.changes.isNotEmpty)
-          _BookChanges(
-              key: ValueKey(report.completedAt), changes: report.changes),
-        for (final module in rows.keys.where((m) => !failed.contains(m)))
-          row(module),
-        if (!historical) ...[
+      for (final group in groups.entries)
+        if (group.value.any((m) => pendingOnly
+            ? failed.contains(m)
+            : report.modules.containsKey(m))) ...[
+          Padding(
+              padding: const EdgeInsets.only(top: 12, bottom: 4),
+              child: Text(group.key, style: theme.textTheme.titleMedium)),
+          for (final module in group.value)
+            if (pendingOnly
+                ? failed.contains(module)
+                : report.modules.containsKey(module))
+              row(module),
+          if (!pendingOnly && group.value.contains(SyncV2Module.library)) ...[
+            if (libraryChecked || changed)
+              Text(
+                  changed
+                      ? t.syncV2LocalChanges(report.booksMerged,
+                          report.notesMerged, report.readingTimeCellsUpdated)
+                      : t.syncV2LibraryNoChanges,
+                  style: theme.textTheme.bodyMedium),
+            if (report.changes.isNotEmpty)
+              _BookChanges(
+                  key: ValueKey(report.completedAt), changes: report.changes),
+          ],
+        ],
+      if (!historical) ...[
+        if (!pendingOnly || failed.contains(SyncV2Module.settings))
+          const _CurrentPermissions(),
+        const SizedBox(height: 10),
+        Text(t.syncDisableNotice,
+            style: theme.textTheme.bodySmall
+                ?.copyWith(color: colors.onSurfaceVariant)),
+        if (!pendingOnly) ...[
           const SizedBox(height: 6),
           Text(t.syncV2LocalOnly,
               style: theme.textTheme.bodySmall
@@ -228,6 +347,43 @@ class SyncReportView extends StatelessWidget {
         ],
       ],
     ]);
+  }
+}
+
+/// The report records a settings transfer as a whole. Never infer that
+/// credentials were transferred from the switch position today.
+class _CurrentPermissions extends StatelessWidget {
+  const _CurrentPermissions();
+
+  @override
+  Widget build(BuildContext context) {
+    final t = L10n.of(context);
+    final theme = Theme.of(context);
+    final prefs = Prefs();
+    return ListenableBuilder(
+      listenable: prefs,
+      builder: (context, _) {
+        if (prefs.syncAccountScope == null) return const SizedBox.shrink();
+        Widget permission(String title, bool enabled) => Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Text(
+                '$title · ${enabled ? t.syncPermissionGranted : t.syncPermissionDenied}'));
+        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Divider(height: 24),
+          Text(t.syncCurrentPermissions,
+              style: theme.textTheme.labelLarge
+                  ?.copyWith(color: theme.colorScheme.primary)),
+          permission(t.syncGeneralGroup, prefs.syncGeneralSettings),
+          permission(t.syncAppearanceGroup, prefs.syncAppearanceSettings),
+          const SizedBox(height: 4),
+          Text(t.syncReportThemeScope, style: theme.textTheme.bodySmall),
+          const SizedBox(height: 12),
+          Text(t.syncGroupSecrets, style: theme.textTheme.titleMedium),
+          permission(t.syncSecretsGroup,
+              prefs.syncGeneralSettings && prefs.syncAiApiKeys),
+        ]);
+      },
+    );
   }
 }
 
@@ -262,6 +418,12 @@ class _BookChangesState extends ConsumerState<_BookChanges> {
           from == to
               ? t.syncV2Moved
               : '${t.syncV2Progress} ${from == null ? to : "$from → $to"}',
+        if (to != null && change.progressSource != null)
+          '${t.syncProgressSource} ${change.progressSource}',
+        if (change.noteColorsChanged > 0)
+          '${t.syncNoteColorChanges} ${change.noteColorsChanged}',
+        if (change.noteTextChanged > 0)
+          '${t.syncNoteTextChanges} ${change.noteTextChanged}',
         if (change.otherNotes > 0) '${t.syncV2Notes} ${change.otherNotes}',
         if (change.thoughtsAdded > 0)
           '${t.thoughtAdded} ${change.thoughtsAdded}',
@@ -305,6 +467,7 @@ class SyncHistoryView extends ConsumerWidget {
 
   Future<void> _confirmClear(BuildContext context, WidgetRef ref) async {
     final t = L10n.of(context);
+    final scope = Prefs().syncAccountScope;
     final clear = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -320,7 +483,7 @@ class SyncHistoryView extends ConsumerWidget {
         ],
       ),
     );
-    if (clear == true && context.mounted) {
+    if (clear == true && context.mounted && scope == Prefs().syncAccountScope) {
       await ref.read(syncProvider.notifier).clearSyncV2History();
     }
   }
@@ -330,6 +493,7 @@ class SyncHistoryView extends ConsumerWidget {
     final t = L10n.of(context);
     final theme = Theme.of(context);
     return ref.watch(syncV2HistoryProvider).when(
+          skipLoadingOnRefresh: false,
           loading: () => const LinearProgressIndicator(),
           error: (_, __) => Text(t.syncV2ReadError),
           data: (items) =>

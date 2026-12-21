@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 
 enum AiScenario { chat, inline, translate, ocr, title, followUp }
 
@@ -59,6 +60,7 @@ AiReasoningEffort? getScenarioEffort(AiScenario scenario) {
 Future<void> setScenarioEffort(
     AiScenario scenario, AiReasoningEffort? effort) async {
   await Prefs().prefs.setString(_effortKey(scenario), effort?.code ?? '');
+  SyncDirtyTracker.instance.scheduleSettingsCheck();
 }
 
 AiRoute? getAiRoute(AiScenario scenario) {
@@ -95,6 +97,7 @@ Future<void> setAiRoute(AiScenario scenario, AiRoute? route) async {
         _key(scenario),
         route == null ? '' : jsonEncode(route.toJson()),
       );
+  SyncDirtyTracker.instance.scheduleSettingsCheck();
 }
 
 // Compatible gateways can expose arbitrary model aliases. Hide the control

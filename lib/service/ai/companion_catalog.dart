@@ -6,6 +6,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/ai/reading_skill.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:uuid/uuid.dart';
@@ -120,7 +121,8 @@ abstract final class CompanionCatalog {
 
   // A downloaded skill never opts the reader into running new instructions.
   static Future<void> applyDefinition(
-      String id, bool skill, CatalogDraft? content) async {
+      String id, bool skill, CatalogDraft? content,
+      {void Function(CatalogItem? current)? checkCurrent}) async {
     final prefs = Prefs().prefs;
     final old = items(skill: skill, strict: true)
         .where((item) => item.id == id)
@@ -128,6 +130,7 @@ abstract final class CompanionCatalog {
     if (old == null && prefs.containsKey(_prefix + id)) {
       throw StateError('Wrong catalog type');
     }
+    checkCurrent?.call(old);
     if (content == null) {
       if (old != null) await delete(old);
       return;
@@ -183,6 +186,7 @@ abstract final class CompanionCatalog {
     if (!await Prefs().prefs.setString(_prefix + item.id, item._encoded)) {
       throw StateError('Could not save');
     }
+    SyncDirtyTracker.instance.scheduleSettingsCheck();
   }
 
   static Future<void> delete(CatalogItem item) async {
@@ -191,6 +195,7 @@ abstract final class CompanionCatalog {
     if (!await prefs.remove(_prefix + item.id)) {
       throw StateError('Could not delete');
     }
+    SyncDirtyTracker.instance.scheduleSettingsCheck();
     if (prefs.getString(_selection) == item.id) await prefs.remove(_selection);
   }
 

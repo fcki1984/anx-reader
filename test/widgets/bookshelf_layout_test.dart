@@ -29,7 +29,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _OfflineSync extends Notifier<SyncStateModel> implements Sync {
   @override
-  SyncStateModel build() => Sync().build();
+  SyncStateModel build() => Sync.initialState;
   int downloads = 0;
   @override
   Future<bool> downloadBook(Book book) async {
@@ -152,6 +152,19 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
     Prefs().setShowHint(HintKey.dragAndDropToCreateFolder, false);
+  });
+
+  testWidgets('A27 a narrow empty shelf keeps recently deleted discoverable',
+      (tester) async {
+    final shelf = await _open(tester, [], width: 320, scale: 1.55);
+    final restore = find.byTooltip('Recently deleted');
+    expect(restore, findsNothing);
+    shelf.hasRecentlyDeleted = true;
+    await shelf.refresh();
+    await tester.pumpAndSettle();
+    expect(restore, findsOneWidget);
+    expect(tester.takeException(), isNull);
+    expect(tester.getRect(restore).right, lessThan(320));
   });
 
   testWidgets('the first comic reveals tabs, each with its own resume card',

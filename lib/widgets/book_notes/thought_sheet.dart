@@ -600,7 +600,8 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
           ? l.readerSelf
           : l.thoughtOld;
 
-  Widget actions(BookNote note, L10n l) {
+  Widget actions(ThoughtRow row, L10n l) {
+    final note = row.post;
     if (pending[note.id] case final review?) {
       return IconButton(
         tooltip: l.thoughtReview,
@@ -608,7 +609,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
         onPressed: busy
             ? null
             : () async {
-                await reviewThought(context, review);
+                await reviewThought(context, review, row: row);
                 if (mounted) await load();
               },
       );
@@ -704,7 +705,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                           color: colors.primary, fontWeight: FontWeight.w600))),
-              actions(note, l),
+              actions(row, l),
             ]),
             if (ReadingQuestion.isQuestion(note))
               Text(

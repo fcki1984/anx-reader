@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.media.session.PlaybackState
 import android.content.Intent
 import android.os.Build
+import android.os.StatFs
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -31,6 +32,24 @@ class MainActivity : AudioServiceActivity() {
                         controller.playbackState?.state == PlaybackState.STATE_PLAYING &&
                         narrationForeground()
                 )
+            } else {
+                result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.anxcye.anx_reader/book_storage"
+        ).setMethodCallHandler { call, result ->
+            if (call.method == "availableBytes") {
+                val path = call.arguments as? String
+                result.success(path?.let {
+                    try {
+                        StatFs(it).availableBytes
+                    } catch (_: RuntimeException) {
+                        null
+                    }
+                })
             } else {
                 result.notImplemented()
             }

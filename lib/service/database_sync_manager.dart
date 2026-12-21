@@ -1,4 +1,7 @@
 import 'dart:io' as io;
+import 'package:anx_reader/service/backup/backup_file_summary.dart';
+import 'package:anx_reader/service/backup/local_translations.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/dao/database.dart';
@@ -32,6 +35,7 @@ class DatabaseSyncManager {
   static Future<DatabaseSyncResult> safeDownloadDatabase({
     required SyncClientBase client,
     required String remoteDbFileName,
+    bool Function()? isCurrent,
     void Function(int received, int total)? onProgress,
   }) async {
     final databasesPath = await getAnxDataBasesPath();
@@ -74,6 +78,9 @@ class DatabaseSyncManager {
           'DatabaseSync: Validation passed, proceeding with atomic replacement');
 
       // Step 3: Backup current database to cache (if present)
+      if (isCurrent?.call() == false) {
+        throw StateError('WebDAV session changed');
+      }
       final backupPath = await _createBackup(localDbPath);
       if (backupPath != null) {
         AnxLog.info('DatabaseSync: Created backup');
@@ -84,6 +91,8 @@ class DatabaseSyncManager {
       final replaceResult = await replaceDatabaseSafely(
         sourceDbPath: tempDbPath,
         localDbPath: localDbPath,
+        isCurrent: isCurrent,
+        remapLocalTranslations: true,
         backupPath: backupPath,
         requireNonEmptyBooks: true,
         transferMetadata: transferMetadata,
@@ -207,9 +216,11 @@ class DatabaseSyncManager {
     }
   }
 
-  static Future<RestoreDiff> compareBackup(Database live, String path) async {
-    if (!await io.File(path).exists())
+  static Future<RestoreDiff> compareBackup(Database live, String path,
+      {bool full = false}) async {
+    if (!await io.File(path).exists()) {
       throw const FormatException('Missing backup');
+    }
     final before = await SqliteSnapshotCodec.extractRawSnapshot(live);
     final desktop =
         AnxPlatform.isWindows || AnxPlatform.isLinux || AnxPlatform.isIOS;
@@ -218,48 +229,58 @@ class DatabaseSyncManager {
             options: OpenDatabaseOptions(singleInstance: false, readOnly: true))
         : await openDatabase(path, singleInstance: false, readOnly: true);
     try {
+      final files =
+          full ? io.File(path).parent.parent : await getAnxDocumentDir();
       return RestoreDiff(
-          before, await SqliteSnapshotCodec.extractRawSnapshot(db));
+          before,
+          await SqliteSnapshotCodec.extractRawSnapshot(db),
+          await BackupFileSummary.read(db, files));
     } finally {
       await db.close();
     }
   }
 
   static Future<bool> confirmRestore(String path, {bool full = false}) async {
-    final diff = await compareBackup(await DBHelper().database, path);
-    return await SmartDialog.show<bool>(builder: (context) {
-          final t = L10n.of(context);
-          return AlertDialog(
-              title: Text(t.confirmRestore),
-              scrollable: true,
-              content: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(full ? t.restoreFullWarning : t.restoreWarning),
-                    const Divider(height: 24),
-                    Text(t.restoreDiff(diff.books, diff.notes),
-                        style: Theme.of(context).textTheme.titleSmall),
-                    for (final group in [
-                      (t.restoreOnlyLocal, diff.localOnly),
-                      (t.restoreOnlyBackup, diff.backupOnly),
-                      (t.restoreModified, diff.changed)
-                    ])
-                      if (group.$2.isNotEmpty) ...[
+    final diff =
+        await compareBackup(await DBHelper().database, path, full: full);
+    return await showDialog<bool>(
+            context: navigatorKey.currentContext!,
+            builder: (context) {
+              final t = L10n.of(context);
+              return AlertDialog(
+                  title: Text(t.confirmRestore),
+                  scrollable: true,
+                  content: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(full ? t.restoreFullWarning : t.restoreWarning),
+                        if (!full) Text(t.backupDatabaseOnly),
                         const SizedBox(height: 12),
-                        Text(group.$1,
-                            style: Theme.of(context).textTheme.labelLarge),
-                        Text(group.$2.join(' · ')),
-                      ]
-                  ]),
-              actions: [
-                TextButton(
-                    onPressed: () => SmartDialog.dismiss(result: false),
-                    child: Text(t.commonCancel)),
-                FilledButton(
-                    onPressed: () => SmartDialog.dismiss(result: true),
-                    child: Text(t.restore))
-              ]);
-        }) ==
+                        Text(diff.files.describe(t)),
+                        const Divider(height: 24),
+                        Text(t.restoreDiff(diff.books, diff.notes),
+                            style: Theme.of(context).textTheme.titleSmall),
+                        for (final group in [
+                          (t.restoreOnlyLocal, diff.localOnly),
+                          (t.restoreOnlyBackup, diff.backupOnly),
+                          (t.restoreModified, diff.changed)
+                        ])
+                          if (group.$2.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            Text(group.$1,
+                                style: Theme.of(context).textTheme.labelLarge),
+                            Text(group.$2.join(' · ')),
+                          ]
+                      ]),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: Text(t.commonCancel)),
+                    FilledButton(
+                        onPressed: () => Navigator.pop(context, true),
+                        child: Text(t.restore))
+                  ]);
+            }) ==
         true;
   }
 
@@ -268,8 +289,9 @@ class DatabaseSyncManager {
   static Future<void> replayBackupWal(String source, String stage) async {
     final wal = io.File('$source-wal');
     if (!await wal.exists() || await wal.length() == 0) return;
-    if (await wal.length() < 32)
+    if (await wal.length() < 32) {
       throw const FormatException('Truncated backup WAL');
+    }
     await wal.copy('$stage-wal');
     final desktop =
         AnxPlatform.isWindows || AnxPlatform.isLinux || AnxPlatform.isIOS;
@@ -281,8 +303,9 @@ class DatabaseSyncManager {
       try {
         final status =
             (await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)')).single;
-        if (status.values.any((v) => v != 0))
+        if (status.values.any((v) => v != 0)) {
           throw StateError('Cannot checkpoint backup WAL');
+        }
       } finally {
         await db.close();
       }
@@ -307,6 +330,8 @@ class DatabaseSyncManager {
   static Future<DatabaseSyncResult> replaceDatabaseSafely({
     required String sourceDbPath,
     required String localDbPath,
+    bool remapLocalTranslations = false,
+    bool Function()? isCurrent,
     String? backupPath,
     bool requireNonEmptyBooks = true,
     RemoteTransferMetadata? transferMetadata,
@@ -362,12 +387,24 @@ class DatabaseSyncManager {
     bool installed = false;
     bool movedLiveToPrev = false;
     bool dbClosed = false;
+    LocalTranslations? translations;
     try {
+      if (isCurrent?.call() == false) {
+        throw StateError('WebDAV session changed');
+      }
+      if (remapLocalTranslations) {
+        translations =
+            await LocalTranslations.capture(await DBHelper().database);
+      }
       await closeDb();
       dbClosed = true;
       checkClosedDatabase(localDbPath);
       await DBHelper.cleanupWalFiles(localDbPath);
 
+      await translations?.detach();
+      if (isCurrent?.call() == false) {
+        throw StateError('WebDAV session changed');
+      }
       final liveFile = io.File(localDbPath);
       if (liveFile.existsSync()) {
         await liveFile.rename(prevPath);
@@ -385,6 +422,10 @@ class DatabaseSyncManager {
         );
       }
 
+      await translations?.remap(await DBHelper().database);
+      if (isCurrent?.call() == false) {
+        throw StateError('WebDAV session changed');
+      }
       await _cleanupTempFile(prevPath);
       return DatabaseSyncResult.success(
         'Database replaced successfully',
@@ -411,7 +452,10 @@ class DatabaseSyncManager {
           await io.File(backupPath).copy(localDbPath);
           recovered = true;
         }
-        if (dbClosed && recovered) await openDb();
+        if (dbClosed && recovered) {
+          await openDb();
+          await translations?.undo();
+        }
       } catch (rollbackErr) {
         recovered = false;
         AnxLog.severe(
@@ -467,15 +511,22 @@ class DatabaseSyncManager {
     }
   }
 
+  // Keep each database and its SQLite sidecars as one recovery point.
+  static Future<List<io.File>> _backupFiles() async {
+    final cache = await getAnxCacheDir();
+    return cache
+        .listSync(followLinks: false)
+        .whereType<io.File>()
+        .where((file) {
+      final name = basename(file.path);
+      return name.startsWith(_backupDbPrefix) && name.endsWith('.db');
+    }).toList();
+  }
+
   /// Cleanup expired backup files
   static Future<void> _cleanupOldBackups() async {
     try {
-      final cacheDir = await getAnxCacheDir();
-      final backupFiles = cacheDir
-          .listSync()
-          .where((file) => file.path.contains(_backupDbPrefix))
-          .cast<io.File>()
-          .toList();
+      final backupFiles = await _backupFiles();
 
       // Sort by modification time, keep the latest ones
       backupFiles
@@ -485,6 +536,7 @@ class DatabaseSyncManager {
         final filesToDelete = backupFiles.skip(_maxBackupCount);
         for (final file in filesToDelete) {
           await file.delete();
+          await DBHelper.cleanupWalFiles(file.path);
           AnxLog.info('DatabaseSync: Cleaned up old backup: ${file.path}');
         }
       }
@@ -552,13 +604,8 @@ class DatabaseSyncManager {
   /// Get available backup files
   static Future<List<String>> getAvailableBackups() async {
     try {
-      final cacheDir = await getAnxCacheDir();
-      final backupFiles = cacheDir
-          .listSync()
-          .where((file) => file.path.contains(_backupDbPrefix))
-          .cast<io.File>()
-          .map((file) => file.path)
-          .toList();
+      final backupFiles =
+          (await _backupFiles()).map((file) => file.path).toList();
 
       backupFiles.sort((a, b) => b.compareTo(a));
       return backupFiles;
@@ -620,7 +667,9 @@ enum DatabaseSyncFailureType {
 }
 
 class RestoreDiff {
-  RestoreDiff(RawSqliteSnapshot live, RawSqliteSnapshot backup) {
+  final BackupFileSummary files;
+
+  RestoreDiff(RawSqliteSnapshot live, RawSqliteSnapshot backup, this.files) {
     final a = {
       for (final b in live.books.values)
         if (!b.isDeleted) b.bookKey: b.title
@@ -655,7 +704,9 @@ class RestoreDiff {
           x.readerNoteEquals(y) &&
           x.styleEquals(y) &&
           x.referenceJson == y.referenceJson &&
-          x.conflict == y.conflict) continue;
+          x.conflict == y.conflict) {
+        continue;
+      }
       final book = (x ?? y!).bookKey;
       if (a.containsKey(book) && b.containsKey(book)) affected.add(book);
     }

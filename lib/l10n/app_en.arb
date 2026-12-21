@@ -1,4 +1,88 @@
 {
+  "bookActionSaveEdition": "Save new edition",
+  "syncMoreChangedBooks": "And {count} other books",
+  "@syncMoreChangedBooks": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "syncCompatibility": "Compatibility",
+  "syncModeUseV2": "Switch to device sync?",
+  "syncModeUseLegacy": "Switch to legacy database sync?",
+  "syncModeV2Explanation": "Your next sync merges each device’s changes. Previous sync choices and the settings source for this account apply again. Check the Calibre option if other apps use database7.db.",
+  "syncModeLegacyExplanation": "Legacy sync can replace the entire library database, including notes, progress and reading time. Device settings and personal data groups stop syncing here. This change does not switch your other devices.",
+  "syncCompletionHint": "Show a success message after manual sync. Failures still appear in the sync report.",
+  "syncAutoHint": "Device sync runs on startup, when you return, and shortly after edits. The app also tries to send pending changes when you leave. Force closing can interrupt this.",
+  "syncSourceKept": "The source did not provide {count} settings. Your local values were kept.",
+  "@syncSourceKept": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "syncSourceCheck": "Check the settings source and other devices’ settings files. The last valid settings were kept.",
+  "releaseUploadTitle": "Upload before freeing space?",
+  "releaseUploadMessage": "No cloud copy was found. Upload this file to {target}? The local file will be removed only after the uploaded copy has been read back and verified.",
+  "@releaseUploadMessage": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "releaseUploadConfirm": "Upload and verify",
+  "shelfRecentlyDeleted": "Recently deleted",
+  "shelfRecentlyDeletedEmpty": "No items to restore",
+  "shelfTrashConfirm": "Move “{name}” to Recently deleted? After sync it will also leave your other shelves. You have 30 days to restore its entry, progress, notes and any saved files. WebDAV originals are kept.",
+  "@shelfTrashConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "shelfTrashMissing": "No original is available on this device. Only the entry, progress and notes can be restored. Reading requires an available copy on another device or WebDAV, or reimporting the original.",
+  "shelfTrashRestore": "Restore",
+  "shelfTrashRestoreConfirm": "Restore “{name}” to the shelf? Your other devices will follow on their next sync.",
+  "@shelfTrashRestoreConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "shelfTrashDaysLeft": "{days} day(s) remaining",
+  "@shelfTrashDaysLeft": {
+    "placeholders": {
+      "days": {
+        "type": "int"
+      }
+    }
+  },
+  "shelfTrashSaved": "Original saved",
+  "shelfTrashUnavailable": "No saved original",
+  "shelfTrashChanged": "The item has changed, expired or conflicts with another edition. Refresh the shelf and check the file.",
+  "shelfTrashBusy": "Wait for file transfer or sync to finish and try again.",
+  "syncV2ResetMetadataWarning": "Clear only the rebuildable sync cache for this account on this device. The next sync will fetch other devices’ data again and republish this device’s snapshot. Your library, pending changes, conflicts and deletion decisions will be kept.",
+  "backupFileSummary": "{books} books in the library. {available} original files found.",
+  "@backupFileSummary": {
+    "placeholders": {
+      "books": {
+        "type": "int"
+      },
+      "available": {
+        "type": "int"
+      }
+    }
+  },
+  "backupMissingFiles": "Books with missing files",
+  "backupExportScope": "The ZIP only includes local files. Cloud originals will not be downloaded. Credentials, device permissions and local paths are excluded. Keep your personal books and notes private.",
+  "backupDatabaseOnly": "Only the database will be restored. Counts refer to files on this device. Retrieve missing files separately.",
+  "legacyUploadWarning": "Replace the legacy WebDAV database with this library, including books, notes, progress and reading time. Changes will not be merged. Book files and covers will sync afterwards.",
+  "legacyDownloadWarning": "Replace this library with the legacy WebDAV database, including books, notes, progress and reading time. Unsynced changes on this device may be lost. Book files and covers will sync afterwards.",
   "settingsLanguageFollowSystem": "Follow system",
   "ttsMediaUnavailable": "Android could not start media playback. Narration paused. Try again from the reader.",
   "aiManageChats": "Manage AI conversations",
@@ -799,6 +883,23 @@
   "fontFailedToLoadFonts": "Failed to load fonts",
   "fontDownloading": "Downloading {progress}",
   "fontCancelled": "Cancelled {progress}",
+  "bookCardLocal": "Only on this device. You can read offline. Sync from here to make the file available on other devices.",
+  "bookCardCloud": "Only in the cloud. Tap the book to download and open it.",
+  "bookCardBoth": "On this device and in the cloud. You can read offline. Before freeing space, the app checks that the two copies match.",
+  "bookCardAbsent": "The file is missing from this device and the cloud. Sync from a device that still has it, or import the original again.",
+  "bookCardWaiting": "Waiting to download",
+  "bookCardRemaining": "{size} left",
+  "@bookCardRemaining": {"placeholders": {"size": {"type": "String"}}},
+  "bookCardVerifying": "Checking file",
+  "bookCardMismatch": "File mismatch",
+  "bookCardNetwork": "Network error",
+  "bookCardAccess": "Access denied",
+  "bookCardStorage": "Storage error",
+  "bookCardServer": "Server error",
+  "bookCardMissing": "Cloud file missing",
+  "bookCardChanged": "File changed",
+  "bookCardConnection": "Check WebDAV",
+  "bookCardRetry": "Tap the book to try downloading again.",
   "bookSyncStatusNotSyncing": "Not syncing",
   "bookSyncStatusUploadingTitle": "Uploading",
   "bookSyncStatusDownloadingTitle": "Downloading",
@@ -814,9 +915,10 @@
   "bookSyncStatusDownloadButton": "Download",
   "bookSyncStatusReleaseSpace": "Release Space",
   "bookSyncStatusReleaseSpaceDialogTitle": "Release Space",
-  "bookSyncStatusReleaseSpaceDialogContent": "The app will read the full cloud copy to verify it. If missing, it will upload this file first. The local file is removed only after the copies match. Large books may use a lot of data.",
+  "bookSyncStatusReleaseSpaceDialogContent": "The app will read the cloud file to verify its contents. A missing file requires separate approval before upload. Only the local copy is removed. Wi-Fi is recommended for large files.",
   "bookSyncStatusReleaseKept": "Couldn’t verify the cloud copy. The local file was kept.",
   "bookSyncStatusFileMismatch": "The downloaded file doesn’t match this book. Check the cloud copy and try again.",
+  "bookSyncStatusUnverifiedText": "Couldn’t verify this TXT conversion. You can download the EPUB from anx/data/file on your cloud drive and import it separately. Notes and progress stay with the original book.",
   "bookSyncStatusDoNotShowAgain": "Do not show again",
   "bookSyncStatusWebdavConnectionFailed": "WebDAV connection failed\n{error}",
   "bookSyncStatusWebdavPingFailed": "WebDAV connection failed, ping failed",
@@ -1001,8 +1103,8 @@
   "thoughtReviewHelp": "Your devices made different changes to this thought. Your choice will reach them on the next sync.",
   "thoughtKeep": "Keep this version",
   "thoughtKeepAll": "Keep all as separate thoughts",
-  "thoughtDeleted": "Deleted in one version",
-  "thoughtConfirmDelete": "Delete all versions?",
+  "thoughtDeleted": "Deleted. The sync record does not contain the previous text.",
+  "thoughtConfirmDelete": "Delete all versions below? Your other devices will delete them on the next sync.",
   "thoughtReviewFirst": "Review the conflicting versions of this thought first.",
   "thoughtHandled": "Saved. Other devices will update on the next sync.",
   "thoughtAdded": "Thoughts added",
@@ -1334,7 +1436,13 @@
   "bookBottomSheetReplaceFile": "Replace File",
   "bookBottomSheetOriginalFileSize": "Original file size: {size}",
   "bookBottomSheetNewFileSize": "New file size: {size}",
-  "bookBottomSheetReplaceWarning": "Replacing the file may cause highlights to be displaced or lost because the book content might be different",
+  "bookBottomSheetReplaceWarning": "Highlights may move or disappear if the content changes.",
+  "bookBottomSheetReplaceAsCopy": "This book has been synced. The original will stay on your shelf. A new edition will be saved with a copy of your notes.",
+  "bookBottomSheetReplaceInPlace": "This book is only on this device. The original file will be replaced and your notes will be kept.",
+  "bookBottomSheetReplaceKeepProgress": "Your reading position and progress will carry over.",
+  "bookBottomSheetReplaceResetProgress": "The format or chapter layout has changed. Reading will start from the beginning.",
+  "bookBottomSheetReplaceEditionTitle": "{title} (New edition)",
+  "bookBottomSheetReplaceChanged": "Sync is in progress or the book has changed. Please try again.",
   "bookBottomSheetUnsupportedFileFormat": "Unsupported file format: {extension}",
   "bookBottomSheetReplaceFailed": "Replacement failed: {error}",
   "useBookStyles": "Use Book Styles",
@@ -1563,11 +1671,11 @@
   "aiMindmapFullscreen": "Fullscreen",
   "aiMindmapCopyOutline": "Copy Outline",
   "settingsAiPromptOcr": "Scanned PDF OCR",
-  "syncV2SectionTitle": "Sync v2 & Optional Modules",
-  "syncV2EnableTitle": "Per-Device Smart Sync (v2)",
-  "syncV2EnableSubtitle": "Zero-conflict multi-device merging with no blocking sync prompts",
+  "syncV2SectionTitle": "What to sync",
+  "syncV2EnableTitle": "Device sync (Sync v2)",
+  "syncV2EnableSubtitle": "Merge library changes across devices. Turn off only for legacy database sync.",
   "syncV2CalibreBridgeTitle": "anx-calibre-manager Bridge",
-  "syncV2CalibreBridgeSubtitle": "Silently bridge Calibre book pushes, KOReader progress & database7.db",
+  "syncV2CalibreBridgeSubtitle": "Exchange books, progress and supported annotations through database7.db. Other apps may omit reply threads and excerpt sources.",
   "syncV2CalibreRescanTitle": "Rescan Calibre / database7.db",
   "syncV2AiHistoryTitle": "Sync AI Chat History",
   "syncV2AiHistorySubtitle": "Merge conversations across devices linked by book fingerprint",
@@ -1593,7 +1701,7 @@
       }
     }
   },
-  "syncProgressUpdatedBanner": "Synced reading progress from {device} ({percent})",
+  "syncProgressUpdatedBanner": "Synced from {device} ({percent}).\nIf you go back, the next sync will update your other devices to that position.",
   "@syncProgressUpdatedBanner": {
     "placeholders": {
       "device": {
@@ -2246,5 +2354,111 @@
   "certificateTrustPreviewFailed": "Could not read the server certificate.",
   "certificateTrustSaved": "Certificate trust saved on this device.",
   "certificateTrustSaveFailed": "Could not save certificate trust.",
-  "certificateTrustRevokeFailed": "Could not revoke certificate trust."
+  "certificateTrustRevokeFailed": "Could not revoke certificate trust.",
+  "syncGroupRecords": "Library records",
+  "syncGroupFiles": "Files and vectors",
+  "syncGroupPersonal": "Personal data",
+  "syncGroupPreferences": "Preferences",
+  "syncGroupSecrets": "API keys",
+  "syncNoTransfers": "No changes",
+  "syncBlockedByLibrary": "Waiting for the library to sync successfully.",
+  "syncBlockedByAccess": "Check your WebDAV sign-in and permissions before retrying.",
+  "syncFilesNotDue": "No file check was needed in this run.",
+  "syncSkippedUnknown": "No result recorded for this item.",
+  "syncFailedDeviceList": "Devices that could not be read",
+  "syncFailedFileList": "Files that need attention",
+  "syncDeletionSources": "Deletion reported by",
+  "syncCloudReceipt": "An upload confirms that WebDAV received the data. Other devices may still need to sync.",
+  "syncDisableNotice": "Turning sync off stops future transfers. Copies on WebDAV and other devices are kept.",
+  "syncCurrentPermissions": "Current permissions on this device",
+  "syncGeneralGroup": "General and AI",
+  "syncAppearanceGroup": "Layout and appearance",
+  "syncSecretsGroup": "AI and translation keys",
+  "syncPermissionGranted": "Allowed",
+  "syncPermissionDenied": "Not allowed",
+  "syncLegacyTitle": "Review previous sync permissions",
+  "syncLegacySummary": "Confirm which account owns earlier permissions and sync records before using them.",
+  "syncLegacyAccount": "Current WebDAV account",
+  "syncLegacyWarning": "Only use these records if they belong to this account. They may include pending deletions that will sync next time. Your newer choices for this account take priority.",
+  "syncLegacyEnabled": "Previously enabled",
+  "syncLegacyDiscardHint": "If you choose to start fresh, no account will use the old records or permissions. Your local library stays intact. Cancel to switch accounts first.",
+  "syncLegacyAdopt": "Use for this account",
+  "syncLegacyDiscard": "Start fresh",
+  "syncLegacyChanged": "The account or permissions changed. Review them again.",
+  "syncNoteColorChanges": "Only the color changed",
+  "syncNoteTextChanges": "Excerpt or note text changed",
+  "syncFileConflict": "The file changed on WebDAV. It was left untouched. Check the copies before retrying.",
+  "syncReportThemeScope": "Saved reading themes sync with the library. Your current font and margins follow the layout and appearance permission.",
+  "syncProgressSource": "Progress from",
+  "syncWaitingForManifest": "Waiting for the device manifest to be published.",
+  "syncDownloaded": "Downloaded from WebDAV",
+  "syncFilesBoth": "Downloaded and uploaded files",
+  "syncCheckVectorOptions": "Check the local model, automatic transfer options and any active indexing task.",
+  "syncReviewOutstanding": "Versions to review",
+  "syncDirectoryLoading": "Checking book files…",
+  "syncDirectoryUnknown": "Could not check the file list. Book locations are unknown.",
+  "syncNothingAvailable": "No books are available to download.",
+  "syncAllLocal": "All books on this shelf have a local file.",
+  "syncBatchReady": "Books to download",
+  "syncBatchSize": "Total download size",
+  "syncBatchUnknownSize": "Size unknown",
+  "syncBatchFree": "Available on this device",
+  "syncBatchUnknownSpace": "Available space unknown",
+  "syncBatchFull": "There is not enough space for these books. Free up space before downloading.",
+  "syncBatchCaution": "Check that you have enough space before continuing.",
+  "syncBatchSkippedComics": "Skipped because comic file sync is off",
+  "syncBatchSkippedMissing": "Skipped because neither copy exists",
+  "syncBatchSkippedLocal": "Already on this device",
+  "syncBatchChanged": "The account, permissions or file list changed. Check the list again.",
+  "syncLocalChanges": "Local changes awaiting sync",
+  "syncSourceTitle": "Settings source",
+  "syncSourceChoose": "Choose a settings source",
+  "syncSourceNotSet": "Without a source, settings sync both ways. Tap to check.",
+  "syncSourceCurrent": "Current source · {name}",
+  "syncSourcePermission": "First enable general or appearance sync in WebDAV settings.",
+  "syncSourceLoadFailed": "Could not verify the settings source. Check WebDAV and refresh the preview.",
+  "syncSourceChanged": "The source or its settings may have changed. Check the refreshed preview before saving again.",
+  "syncSourceUnavailable": "The current source has no usable settings. Your settings are unchanged. Sync that device or choose another one.",
+  "syncSourcePick": "Select a device to preview the settings it can provide.",
+  "syncSourceUploaded": "Uploaded {time}",
+  "syncSourceNoUpload": "Upload time unknown",
+  "syncSourceNoValues": "No settings available for these groups",
+  "syncSourceOld": "Settings unavailable. Sync or upgrade on this device.",
+  "syncSourceModels": "AI models",
+  "syncSourceStyle": "Reading style",
+  "syncSourceGeneral": "General preferences",
+  "syncSourceFollowCount": "Groups to follow on this device · {count}",
+  "syncSourceProvides": "Settings shared by this device",
+  "syncSourceCompare": "Current → After following",
+  "syncSourceKeep": "Keep current value",
+  "syncSourceMissing": "Not provided. Keep current value.",
+  "syncSourceReset": "Reset to default",
+  "syncSourceDetails": "Review all settings",
+  "syncSourcePrivate": "Configured",
+  "syncSourceDifferent": "Different content",
+  "syncSourceLocalHint": "Making this device the source shares only the groups enabled here. Other devices receive changes the next time they sync.",
+  "syncSourceFollowHint": "Edit followed settings on the source device. Local edits will be replaced at the next sync and never sent back. Uncheck a group to keep its last values here.",
+  "syncSourcePeers": "Other devices on this account may follow their enabled groups",
+  "syncSourceLimits": "Service addresses, keys, permissions and volume stay separate. Set up missing services or models on this device. Books, progress and notes sync as before.",
+  "syncSourceUpgrade": "Older versions cannot follow a source. Upgrade them first.",
+  "syncSourceSetHere": "Make this device the source",
+  "syncSourceFollow": "Keep following {name}",
+  "syncSourceSave": "Save groups for this device",
+  "syncSourceSwitch": "Change source",
+  "syncSourceSwitchPrompt": "Switch from {before} to {after}?",
+  "syncSourceSwitchEffect": "This changes the source for this account. The old source stops publishing these settings. Other devices receive the new source’s allowed groups the next time they sync.",
+  "syncSourceRemove": "Remove source",
+  "syncSourceRemovePrompt": "Remove the settings source for this account?",
+  "syncSourceRemoveEffect": "All devices on this account will resume two-way sync for allowed groups. Previously paused groups may also change. To keep them independent, turn off their sync permissions first.",
+  "syncSourceLocalChanged": "The account or permissions changed. Close this preview and open it again.",
+  "syncSourceFrom": "Source language",
+  "syncSourceTo": "Target language",
+  "syncSourceOn": "On",
+  "syncSourceStatusBar": "Hide status bar",
+  "syncSourceView": "Bookshelf list view",
+  "syncSourceDark": "Pure black background",
+  "syncSourceReasoning": "Reasoning effort",
+  "syncSourceSetThere": "This device has no settings to share yet. To make it the source, choose it on that device.",
+  "syncSourcePrimaryTag": "Source",
+  "syncSourceUnsupported": "This WebDAV server cannot verify versions or prevent simultaneous writes. A settings source cannot be selected safely. Your existing sync settings are preserved."
 }

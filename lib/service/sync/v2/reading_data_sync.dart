@@ -21,6 +21,8 @@ typedef ReadingConflict = ({
   String? local,
 });
 
+typedef PendingReadingItem = ({String name, int? page, bool removed});
+
 /// As with private thoughts, two offline edits are independent heads. Only
 /// explicit review can supersede both. The selected local head is private.
 class _Snapshot {
@@ -104,12 +106,18 @@ class ReadingDataSync {
     final file = await _file(scope, kind);
     await file.parent.create(recursive: true);
     final temp = File('${file.path}.tmp');
-    await temp.writeAsString(snapshot.encode(kind, local: true), flush: true);
-    await temp.rename(file.path);
+    try {
+      await temp.writeAsString(snapshot.encode(kind, local: true), flush: true);
+      _check(scope, kind);
+      await temp.rename(file.path);
+    } finally {
+      if (await temp.exists()) await temp.delete();
+    }
   }
 
-  static void _check(String scope, ReadingData kind) {
-    if (!kind.allowed(scope)) {
+  void _check(String scope, ReadingData kind) {
+    if ((meta.accountScope != null && meta.accountScope != scope) ||
+        !kind.allowed(scope)) {
       throw StateError('Reading data sync is no longer authorized');
     }
   }
@@ -123,6 +131,43 @@ class ReadingDataSync {
     } finally {
       _busy.remove(key);
     }
+  }
+
+  // Requested only by the open panel, never by the sync timer. Compare
+  // with the last locally applied revision. Do not retain prompts, private
+  // memory text or OCR paragraphs in activity reports.
+  Future<List<PendingReadingItem>> localEdits(ReadingData kind) async {
+    final scope = ReadingData.account;
+    if (scope == null || !kind.allowed(scope)) return [];
+    final baseline = await _load(scope, kind);
+    _check(scope, kind);
+    final current = await store.read(kind);
+    _check(scope, kind);
+    final items = <PendingReadingItem>[];
+    for (final id in {...current.keys, ...baseline.entries.keys}) {
+      final old = baseline.value(id);
+      final raw = current[id];
+      if (old == raw) continue;
+      if (kind == ReadingData.corrections) {
+        final page = int.tryParse(id.split('/').last);
+        if (page != null && id.length > 8) {
+          items.add(
+              (name: id.substring(0, 8), page: page, removed: raw == null));
+        }
+      } else {
+        final data = jsonDecode(raw ?? old!) as Map;
+        final name = switch (kind) {
+          ReadingData.replacements => data['find'] as String,
+          ReadingData.memories => [
+              ...List<String>.from(data['tags']),
+              '#$id',
+            ].join(' · '),
+          _ => data['name'] as String,
+        };
+        items.add((name: name, page: null, removed: raw == null));
+      }
+    }
+    return items;
   }
 
   Future<List<ReadingConflict>> pending() async {
@@ -156,6 +201,7 @@ class ReadingDataSync {
         if (current == null ||
             !current.pending ||
             current.conflict != versions.conflict ||
+            snapshot.value(id) != local ||
             !current.heads.containsValue(chosen) ||
             (await store.read(kind))[id] != local) {
           throw const ThoughtChangedDuringSync();
@@ -164,7 +210,7 @@ class ReadingDataSync {
             nodeId: await meta.getOrCreateDeviceId(),
             initial: current.ordered.first);
         final stamp = clock.tick();
-        if (local != chosen) await store.apply(kind, {id: chosen}, check);
+        await store.apply(kind, {id: chosen}, check, expected: {id: local});
         snapshot.entries[id] = current.write(stamp, chosen);
         snapshot.displayed[id] = stamp;
         await _save(account, kind, snapshot);
@@ -256,10 +302,7 @@ class ReadingDataSync {
         }
         check();
         if (updates.isNotEmpty) {
-          if (!mapEquals(local, await store.read(kind))) {
-            throw const ThoughtChangedDuringSync();
-          }
-          await store.apply(kind, updates, check);
+          await store.apply(kind, updates, check, expected: local);
           onApplied();
         }
         // Commit local revisions before the PUT. Retrying an interrupted PUT

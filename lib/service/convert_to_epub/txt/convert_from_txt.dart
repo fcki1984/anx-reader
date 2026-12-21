@@ -7,9 +7,12 @@ import 'package:anx_reader/service/convert_to_epub/create_epub.dart';
 import 'package:anx_reader/service/convert_to_epub/section.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:charset/charset.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as path;
 
-String readFileWithEncoding(File file) {
+String readFileWithEncoding(File file) => _decodeText(file.readAsBytesSync());
+
+String _decodeText(List<int> bytes) {
   bool checkGarbled(String content) {
     final garbledPattern = RegExp(
         r'Õ|Ê|�|Ç|³|¾|Ð|Ó|Î|Á|É|�|Ã|Ä|Å|Æ|Ë|Ì|Í|Ï|Ò|Ó|Ô|Õ|Ö|Ù|Ú|Û|Ü|Ý|à|á|â|ã|ä|å|æ|è|é|ê|ë|ì|í|î|ï|ð|ñ|ò|ó|ô|õ|ö|ù|ú|û|ü|ý|ÿ|\x00-\x1F\x7F|｡｢｣､･ｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ|€|�');
@@ -23,7 +26,6 @@ String readFileWithEncoding(File file) {
     return garbledCount / sampleContent.length > 20 / 500;
   }
 
-  final bytes = file.readAsBytesSync();
   try {
     final text = utf8.decode(bytes);
     if (!text.contains('\x00')) return text;
@@ -133,7 +135,9 @@ Future<File> convertFromTxt(File file) async {
       RegExp(r'(?<=作者：).*').firstMatch(filename)?.group(0) ?? 'Unknown';
 
   // read file
-  String content = readFileWithEncoding(file);
+  final bytes = file.readAsBytesSync();
+  final sourceMd5 = md5.convert(bytes).toString();
+  String content = _decodeText(bytes);
   content = _normalizeLineBreaks(content);
 
   // content = content.replaceAll(RegExp(r'(\n*|^)(\s|　)+'), '\n');
@@ -170,7 +174,8 @@ Future<File> convertFromTxt(File file) async {
 
   AnxLog.info('Convert: Starting EPUB creation...');
   try {
-    final epubFile = await createEpub(titleString, authorString, sections);
+    final epubFile = await createEpub(titleString, authorString, sections,
+        sourceMd5: sourceMd5);
     AnxLog.info('Convert: EPUB created successfully');
     return epubFile;
   } catch (e) {

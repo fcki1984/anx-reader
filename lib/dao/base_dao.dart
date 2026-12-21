@@ -105,7 +105,8 @@ abstract class BaseDao {
       values,
       conflictAlgorithm: conflictAlgorithm,
     );
-    SyncDirtyTracker.instance.markCoreDirty();
+    SyncDirtyTracker.instance.markCoreDirty(
+        bookId: table == 'tb_books' ? result : values['book_id'] as int?);
     return result;
   }
 
@@ -115,6 +116,7 @@ abstract class BaseDao {
     String? where,
     List<Object?>? whereArgs,
     ConflictAlgorithm? conflictAlgorithm,
+    int? changedBookId,
   }) async {
     final database = await _database;
     final count = await database.update(
@@ -125,7 +127,7 @@ abstract class BaseDao {
       conflictAlgorithm: conflictAlgorithm,
     );
     if (count > 0) {
-      SyncDirtyTracker.instance.markCoreDirty();
+      SyncDirtyTracker.instance.markCoreDirty(bookId: changedBookId);
     }
     return count;
   }
@@ -147,10 +149,11 @@ abstract class BaseDao {
     return count;
   }
 
-  Future<R> writeTransaction<R>(
-      Future<R> Function(Transaction txn) action) async {
+  Future<R> writeTransaction<R>(Future<R> Function(Transaction txn) action,
+      {int? changedBookId, int? Function(R)? changedBookFromResult}) async {
     final result = await transaction(action);
-    SyncDirtyTracker.instance.markCoreDirty();
+    SyncDirtyTracker.instance.markCoreDirty(
+        bookId: changedBookFromResult?.call(result) ?? changedBookId);
     return result;
   }
 

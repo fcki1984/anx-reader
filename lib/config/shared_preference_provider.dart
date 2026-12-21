@@ -58,7 +58,16 @@ const String localChatSummaryPrefix = 'localChatSummary.';
 const String localChatBudgetPrefix = 'localChatBudget.';
 const String pendingAiHistoryDeletesKey = 'pendingAiHistoryDeletes';
 
-const String _removedTranslations = 'localRemovedTranslationServices';
+const _syncPermissionKeys = {
+  'syncGeneralSettings',
+  'syncAppearanceSettings',
+  'syncAiHistory',
+  'syncAiApiKeys',
+};
+const _syncAccountPrefix = 'localSyncAccount.';
+const _legacyOwner = '${_syncAccountPrefix}legacyOwner';
+const _legacyRecords = '${_syncAccountPrefix}legacyRecords';
+const _removedTranslations = 'localRemovedTranslationServices';
 const String removedProviderKeys = 'localRemovedProviderKeys';
 const String aiDefaultModelPrefix = 'aiDefaultModel_';
 
@@ -66,6 +75,11 @@ bool _localOnly(String key) =>
     _isLocalCertificatePreference(key) ||
     key == 'lastAppVersion' ||
     key == 'customStoragePath' ||
+    _syncPermissionKeys.contains(key) ||
+    key == 'lastUploadBookDate' ||
+    key == 'lastUploadBookEtag' ||
+    key.startsWith(_syncAccountPrefix) ||
+    key.startsWith('localSettingsSource.') ||
     key == removedProviderKeys ||
     key == _removedTranslations ||
     key == pendingAiHistoryDeletesKey ||
@@ -129,8 +143,6 @@ bool _excludeFromLibraryBackup(String key) =>
       'httpProxyTestUrl',
       'windowInfo',
       'lastServerPort',
-      'lastUploadBookDate',
-      'lastUploadBookEtag',
       'developerOptionsEnabled',
       'aiEnabledTools',
       'enabledAiTools',
@@ -156,10 +168,6 @@ bool _excludeFromLibraryBackup(String key) =>
       'onlySyncWhenWifi',
       'syncV2Enabled',
       'syncCalibreBridgeEnabled',
-      'syncGeneralSettings',
-      'syncAppearanceSettings',
-      'syncAiHistory',
-      'syncAiApiKeys',
       'enableJsForEpub',
     }.contains(key);
 
@@ -507,8 +515,118 @@ class Prefs extends ChangeNotifier {
     return account.toString();
   }
 
-  Future<bool> setReadingDataSyncEnabled(String key, bool enabled) async {
-    final saved = await prefs.setBool(key, enabled);
+  /// Turning sync off does not forget which account owns offline edits.
+  String? get syncAccountScope {
+    if ((syncProtocol ?? 'webdav') != 'webdav') return null;
+    try {
+      return webdavAccountId(getSyncInfo(SyncProtocol.webdav));
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  /// Legacy flags have no evidence of ownership. A saved address alone
+  /// doesn't establish which account was active when the flag was set.
+  Set<String> get legacySyncPermissions => prefs.containsKey(_legacyOwner)
+      ? {}
+      : _syncPermissionKeys.where((key) => prefs.get(key) == true).toSet();
+
+  bool get hasLegacySyncRecords =>
+      !prefs.containsKey(_legacyOwner) &&
+      [
+        _legacyRecords,
+        pendingAiHistoryDeletesKey,
+        removedProviderKeys,
+        _removedTranslations,
+        'lastUploadBookDate',
+        'lastUploadBookEtag',
+      ].any(prefs.containsKey);
+
+  /// Some older installations only have a database or recovery file left.
+  Future<void> flagLegacySyncRecords() async {
+    if (legacySyncAccountScope != null || hasLegacySyncRecords) return;
+    await prefs.setBool(_legacyRecords, true);
+    notifyListeners();
+  }
+
+  String? get legacySyncAccountScope => prefs.getString(_legacyOwner);
+
+  /// Confirm ownership once for this installation, including after a restart.
+  /// Only the named account may consult the old records. Explicit new choices
+  /// take precedence even when the user confirms an old grant afterwards.
+  Future<void> resolveLegacySyncPermissions({
+    required String accountScope,
+    required bool adopt,
+  }) async {
+    if (accountScope != syncAccountScope || prefs.containsKey(_legacyOwner)) {
+      throw StateError('WebDAV account or legacy permissions changed');
+    }
+    if (adopt) {
+      // Deletions can continue while the user is deciding. Preserve both
+      // queues when a newer account-specific list already exists.
+      for (final key in [removedProviderKeys, _removedTranslations]) {
+        final newer = syncRecordKey(key, accountScope);
+        if (!prefs.containsKey(newer) || !prefs.containsKey(key)) continue;
+        final ids = {
+          ...?prefs.getStringList(key),
+          ...?prefs.getStringList(newer)
+        };
+        if (!await prefs.setStringList(newer, ids.toList())) {
+          throw StateError('Could not retain previous service deletions');
+        }
+      }
+      if (accountScope != syncAccountScope || prefs.containsKey(_legacyOwner)) {
+        throw StateError('WebDAV account or legacy permissions changed');
+      }
+    }
+    try {
+      if (!await prefs.setString(_legacyOwner, adopt ? accountScope : '')) {
+        throw StateError('Could not save legacy WebDAV account choice');
+      }
+    } catch (_) {
+      // SharedPreferences updates its cache before the platform write.
+      await prefs.remove(_legacyOwner);
+      rethrow;
+    }
+    notifyListeners();
+  }
+
+  /// Pass the account captured before an asynchronous operation. An
+  /// unconfigured installation has no authority over a configured account.
+  String syncRecordKey(String key, String? scope) {
+    final scoped = '$_syncAccountPrefix${scope ?? 'offline'}.$key';
+    final owner = legacySyncAccountScope;
+    if (scope == null) {
+      if (owner == null && !_syncPermissionKeys.contains(key)) return key;
+    } else if (scope == owner &&
+        prefs.containsKey(key) &&
+        !prefs.containsKey(scoped)) {
+      return key;
+    }
+    return scoped;
+  }
+
+  Set<String> get removedAiProviders =>
+      prefs
+          .getStringList(syncRecordKey(removedProviderKeys, syncAccountScope))
+          ?.toSet() ??
+      {};
+
+  void recordRemovedAiProviders(Set<String> ids,
+      {Set<String> restored = const {}}) {
+    final key = syncRecordKey(removedProviderKeys, syncAccountScope);
+    final removed = {...removedAiProviders, ...ids}..removeAll(restored);
+    prefs.setStringList(key, removed.toList());
+  }
+
+  String get _removedTranslationsKey =>
+      syncRecordKey(_removedTranslations, syncAccountScope);
+
+  Future<bool> setReadingDataSyncEnabled(String key, bool enabled) {
+    // Revoke in-flight requests as soon as the in-memory preference changes.
+    final saved = prefs.setBool(key, enabled);
     notifyListeners();
     return saved;
   }
@@ -830,12 +948,12 @@ class Prefs extends ChangeNotifier {
   }
 
   Set<String> get removedTranslationServices =>
-      prefs.getStringList(_removedTranslations)?.toSet() ?? {};
+      prefs.getStringList(_removedTranslationsKey)?.toSet() ?? {};
 
   void addTranslationService(TranslateService service) {
     final removed = removedTranslationServices;
     if (removed.remove(service.name)) {
-      prefs.setStringList(_removedTranslations, removed.toList());
+      prefs.setStringList(_removedTranslationsKey, removed.toList());
     }
     final added = {
       ...?prefs.getStringList('translationServices'),
@@ -846,9 +964,10 @@ class Prefs extends ChangeNotifier {
   }
 
   bool removeTranslationService(TranslateService service) {
-    if (translateService == service || fullTextTranslateService == service)
+    if (translateService == service || fullTextTranslateService == service) {
       return false;
-    prefs.setStringList(_removedTranslations,
+    }
+    prefs.setStringList(_removedTranslationsKey,
         {...removedTranslationServices, service.name}.toList());
     prefs.remove('translateServiceConfig_${service.name}');
     prefs.setStringList(
@@ -1601,41 +1720,27 @@ class Prefs extends ChangeNotifier {
     return prefs.getBool('syncCalibreBridgeEnabled') ?? true;
   }
 
-  set syncAiHistory(bool status) {
-    prefs.setBool('syncAiHistory', status);
+  void _setSyncPermission(String key, bool status) {
+    prefs.setBool(syncRecordKey(key, syncAccountScope), status);
     notifyListeners();
   }
 
-  bool get syncAiHistory {
-    return prefs.getBool('syncAiHistory') ?? false;
-  }
+  bool _syncPermission(String key) =>
+      prefs.get(syncRecordKey(key, syncAccountScope)) == true;
 
-  set syncGeneralSettings(bool status) {
-    prefs.setBool('syncGeneralSettings', status);
-    notifyListeners();
-  }
+  set syncAiHistory(bool status) => _setSyncPermission('syncAiHistory', status);
+  bool get syncAiHistory => _syncPermission('syncAiHistory');
 
-  bool get syncGeneralSettings {
-    return prefs.getBool('syncGeneralSettings') ?? false;
-  }
+  set syncGeneralSettings(bool status) =>
+      _setSyncPermission('syncGeneralSettings', status);
+  bool get syncGeneralSettings => _syncPermission('syncGeneralSettings');
 
-  set syncAiApiKeys(bool status) {
-    prefs.setBool('syncAiApiKeys', status);
-    notifyListeners();
-  }
+  set syncAiApiKeys(bool status) => _setSyncPermission('syncAiApiKeys', status);
+  bool get syncAiApiKeys => _syncPermission('syncAiApiKeys');
 
-  bool get syncAiApiKeys {
-    return prefs.getBool('syncAiApiKeys') ?? false;
-  }
-
-  set syncAppearanceSettings(bool status) {
-    prefs.setBool('syncAppearanceSettings', status);
-    notifyListeners();
-  }
-
-  bool get syncAppearanceSettings {
-    return prefs.getBool('syncAppearanceSettings') ?? false;
-  }
+  set syncAppearanceSettings(bool status) =>
+      _setSyncPermission('syncAppearanceSettings', status);
+  bool get syncAppearanceSettings => _syncPermission('syncAppearanceSettings');
 
   set readingInfo(ReadingInfoModel info) {
     prefs.setString('readingInfo', jsonEncode(info.toJson()));
@@ -1709,23 +1814,36 @@ class Prefs extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _clearUploadRecord(String key) {
+    final scope = syncAccountScope;
+    final active = syncRecordKey(key, scope);
+    if (scope != null && scope == legacySyncAccountScope && active != key) {
+      prefs.remove(key);
+    }
+    prefs.remove(active);
+  }
+
   DateTime? get lastUploadBookDate {
-    String? lastUploadBookDateStr = prefs.getString('lastUploadBookDate');
+    String? lastUploadBookDateStr =
+        prefs.getString(syncRecordKey('lastUploadBookDate', syncAccountScope));
     if (lastUploadBookDateStr == null) return null;
     return DateTime.parse(lastUploadBookDateStr);
   }
 
   set lastUploadBookDate(DateTime? date) {
     if (date == null) {
-      prefs.remove('lastUploadBookDate');
+      _clearUploadRecord('lastUploadBookDate');
     } else {
-      prefs.setString('lastUploadBookDate', date.toIso8601String());
+      prefs.setString(syncRecordKey('lastUploadBookDate', syncAccountScope),
+          date.toIso8601String());
     }
     notifyListeners();
   }
 
   String? get lastUploadBookEtag {
-    final etag = prefs.getString('lastUploadBookEtag')?.trim();
+    final etag = prefs
+        .getString(syncRecordKey('lastUploadBookEtag', syncAccountScope))
+        ?.trim();
     if (etag == null || etag.isEmpty) return null;
     return etag;
   }
@@ -1733,9 +1851,10 @@ class Prefs extends ChangeNotifier {
   set lastUploadBookEtag(String? etag) {
     final normalized = etag?.trim();
     if (normalized == null || normalized.isEmpty) {
-      prefs.remove('lastUploadBookEtag');
+      _clearUploadRecord('lastUploadBookEtag');
     } else {
-      prefs.setString('lastUploadBookEtag', normalized);
+      prefs.setString(
+          syncRecordKey('lastUploadBookEtag', syncAccountScope), normalized);
     }
     notifyListeners();
   }

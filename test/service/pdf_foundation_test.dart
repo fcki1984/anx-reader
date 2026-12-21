@@ -6,6 +6,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
+import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
@@ -1122,10 +1123,12 @@ trailer
     late Sync syncNotifier;
     late _InMemorySyncClient fakeClient;
 
-    setUpAll(() {
+    setUpAll(() async {
       TestWidgetsFlutterBinding.ensureInitialized();
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
+      SharedPreferences.setMockInitialValues({});
+      await Prefs().initPrefs();
       // Sync() is a process-wide singleton Notifier; bind it to one container
       // for the group so Riverpod never rebinds a disposed Notifier.
       container = ProviderContainer();
@@ -1167,6 +1170,7 @@ trailer
 
     tearDown(() async {
       syncNotifier.resetSyncCoordinationForTesting();
+      await syncNotifier.closeSyncV2StoreForTesting();
       SyncClientFactory.resetCurrentClient();
       PdfPersistenceCoordinator.instance.resetForTesting();
       await DBHelper.close();
@@ -1709,6 +1713,63 @@ trailer
           PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
     });
 
+    for (final duringDownload in [false, true]) {
+      test(
+          'real Sync.syncData: switch account during ${duringDownload ? 'GET' : '412 confirmation'} keeps both libraries and tracking intact',
+          () async {
+        fakeClient = _InMemorySyncClient(tempDir: tempRoot, config: const {
+          'url': 'https://saved.invalid/dav',
+          'username': 'saved',
+        });
+        Prefs().setSyncInfo(SyncProtocol.webdav, fakeClient.config);
+        SyncClientFactory.setClientForTesting(fakeClient);
+        final book = await seedBookInLocalDb(title: 'Server A');
+        final snapshot = File(await DBHelper.prepareUploadSnapshot());
+        final bytes = await snapshot.readAsBytes();
+        await snapshot.delete();
+        book.title = 'Local';
+        await bookDao.updateBook(book);
+        const key = 'anx/database$currentDbVersion.db';
+        fakeClient.seedRemoteDb(key, bytes, eTag: '"before"');
+        final other = _InMemorySyncClient(tempDir: tempRoot, config: const {
+          'url': 'https://other.invalid/dav',
+          'username': 'other',
+        });
+        other.seedRemoteDb(key, bytes, eTag: '"after"');
+        var switched = false;
+        void switchAccount() {
+          Prefs().setSyncInfo(SyncProtocol.webdav, other.config);
+          SyncClientFactory.setClientForTesting(other);
+          switched = true;
+        }
+
+        if (duringDownload) {
+          fakeClient.onAfterDbDownload = switchAccount;
+        } else {
+          fakeClient.onBeforeDbPut =
+              () => fakeClient.seedRemoteDb(key, bytes, eTag: '"after"');
+          syncNotifier.testDirectionConflictHandler = (_, __) async {
+            switchAccount();
+            return SyncDirection.upload;
+          };
+        }
+        await syncNotifier.syncData(
+          duringDownload ? SyncDirection.download : SyncDirection.upload,
+          null,
+          trigger: SyncTrigger.manual,
+        );
+        await syncNotifier.waitUntilSyncQueueIdleForTesting();
+        expect(switched, isTrue);
+        expect((await bookDao.selectBookById(book.id)).title, 'Local');
+        expect(other.uploadedAllPaths, isEmpty);
+        expect(other.dbDownloadCount, 0);
+        expect(other.currentEtag(key), '"after"');
+        expect(Prefs().lastUploadBookEtag, isNull);
+        expect(Prefs().lastUploadBookDate, isNull);
+        expect(container.read(syncProvider).isSyncing, isFalse);
+      });
+    }
+
     test(
         'real Sync.syncData: readProps 503 error aborts cleanly with zero deletes/uploads and preserves pending local progress',
         () async {
@@ -2223,7 +2284,7 @@ trailer
 }
 
 class _InMemorySyncClient extends SyncClientBase {
-  _InMemorySyncClient({required this.tempDir});
+  _InMemorySyncClient({required this.tempDir, this.config = const {}});
 
   final Directory tempDir;
   final Map<String, Uint8List> _files = {};
@@ -2518,7 +2579,7 @@ class _InMemorySyncClient extends SyncClientBase {
   String get protocolName => 'FakeSync';
 
   @override
-  Map<String, dynamic> get config => const {};
+  final Map<String, dynamic> config;
 
   @override
   void updateConfig(Map<String, dynamic> newConfig) {}

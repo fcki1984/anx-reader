@@ -46,10 +46,14 @@ class MD5Service {
         continue;
       }
 
+      final path = book.filePath;
       final md5 = await calculateFileMd5(book.fileFullPath);
       if (md5 != null) {
-        await bookDao.updateBookMd5(book.id, md5);
-        calculated++;
+        if (await bookDao.backfillBookMd5(book.id, path, md5)) {
+          calculated++;
+        } else {
+          skipped++;
+        }
       } else {
         failed++;
       }

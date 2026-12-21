@@ -43,7 +43,7 @@ class BookNoteDao extends BaseDao {
       {bool keepAll = false, HlcTimestamp? revision}) async {
     await ThoughtConflicts.resolve(await database, conflict, keep,
         keepAll: keepAll, revision: revision);
-    SyncDirtyTracker.instance.markCoreDirty();
+    SyncDirtyTracker.instance.markCoreDirty(bookId: conflict.note.bookId);
     _changes.add(conflict.note.bookId);
   }
 
@@ -99,7 +99,7 @@ class BookNoteDao extends BaseDao {
         if (parent.isEmpty) throw StateError('Reply target changed');
         return txn.insert(table, note.toMap());
       });
-      SyncDirtyTracker.instance.markCoreDirty();
+      SyncDirtyTracker.instance.markCoreDirty(bookId: bookId);
     }
     _changes.add(bookId);
     return note;
@@ -178,7 +178,7 @@ class BookNoteDao extends BaseDao {
           whereArgs: args);
     });
     if (count != 1) throw StateError('Thought has changed');
-    SyncDirtyTracker.instance.markCoreDirty();
+    SyncDirtyTracker.instance.markCoreDirty(bookId: original.bookId);
     _changes.add(original.bookId);
   }
 
@@ -204,7 +204,7 @@ class BookNoteDao extends BaseDao {
         await txn.delete(table, where: where, whereArgs: args);
       }
     });
-    SyncDirtyTracker.instance.markCoreDirty();
+    SyncDirtyTracker.instance.markCoreDirty(bookId: bookId);
     _changes.add(bookId);
   }
 
@@ -257,7 +257,7 @@ class BookNoteDao extends BaseDao {
       return note;
     });
     if (changed) {
-      SyncDirtyTracker.instance.markCoreDirty();
+      SyncDirtyTracker.instance.markCoreDirty(bookId: bookId);
       _changes.add(bookId);
     }
     return result;
@@ -361,7 +361,7 @@ class BookNoteDao extends BaseDao {
           },
           where: where,
           whereArgs: args);
-    });
+    }, changedBookId: bookNote.bookId);
     _changes.add(bookNote.bookId);
   }
 
@@ -424,7 +424,8 @@ class BookNoteDao extends BaseDao {
         if (count != 1) throw StateError('Note changed');
       }
     });
-    SyncDirtyTracker.instance.markCoreDirty();
+    SyncDirtyTracker.instance
+        .markCoreDirty(bookIds: notes.map((n) => n.bookId));
     for (final id in notes.map((n) => n.bookId).toSet()) {
       _changes.add(id);
     }

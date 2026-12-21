@@ -1,5 +1,7 @@
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
+import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/webdav/test_webdav.dart';
@@ -15,12 +17,20 @@ Future<void> showSyncDiagnosticsSheet(
     useSafeArea: true,
     isScrollControlled: true,
     showDragHandle: true,
-    builder: (_) => const _SyncDiagnosticsSheet(),
+    builder: (_) => ListenableBuilder(
+      listenable: Prefs(),
+      builder: (context, _) => _SyncDiagnosticsSheet(
+        key: ValueKey(Prefs().syncAccountScope),
+        onManual: () => chooseDirection(ref),
+      ),
+    ),
   );
 }
 
 class _SyncDiagnosticsSheet extends ConsumerStatefulWidget {
-  const _SyncDiagnosticsSheet();
+  const _SyncDiagnosticsSheet({super.key, required this.onManual});
+
+  final VoidCallback onManual;
 
   @override
   ConsumerState<_SyncDiagnosticsSheet> createState() =>
@@ -42,11 +52,14 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
 
   Future<void> _reload() async {
     final notifier = ref.read(syncProvider.notifier);
+    final account = Prefs().syncAccountScope;
     final devId = await notifier.getLocalDeviceId();
     final devName = await notifier.getLocalDeviceName();
+    if (!mounted || account != Prefs().syncAccountScope) return;
     final devices = await notifier.listKnownDevices();
+    if (!mounted || account != Prefs().syncAccountScope) return;
     final logs = await notifier.listSyncLogs(limit: 40);
-    if (!mounted) return;
+    if (!mounted || account != Prefs().syncAccountScope) return;
     setState(() {
       _deviceId = devId;
       _deviceName = devName;
@@ -81,9 +94,53 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
       ),
     );
     controller.dispose();
-    if (saved != null && saved.isNotEmpty) {
+    if (mounted && saved != null && saved.isNotEmpty) {
       await ref.read(syncProvider.notifier).setLocalDeviceName(saved);
+      if (mounted) await _reload();
+    }
+  }
+
+  Future<void> _confirmReset() async {
+    final notifier = ref.read(syncProvider.notifier);
+    if (!notifier.canResetSyncV2) return;
+    final account = Prefs().syncAccountScope;
+    if (SyncClientFactory.currentClient == null) {
+      SyncClientFactory.initializeCurrentClient();
+    }
+    final client = SyncClientFactory.currentClient;
+    if (client == null) return;
+    final t = L10n.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(t.syncV2ResetMetadata),
+        scrollable: true,
+        content: Text(t.syncV2ResetMetadataWarning),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(t.commonCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(t.syncV2ResetMetadata),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        confirmed != true ||
+        account != Prefs().syncAccountScope ||
+        !identical(client, SyncClientFactory.currentClient)) {
+      return;
+    }
+    try {
+      final reset = await notifier.resetSyncV2Metadata();
+      if (!mounted || !reset) return;
+      AnxToast.show(t.commonSuccess);
       await _reload();
+    } catch (_) {
+      if (mounted) AnxToast.show(t.commonFailed);
     }
   }
 
@@ -91,6 +148,8 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l10n = L10n.of(context);
+    ref.watch(syncProvider.select((state) => state.isSyncing));
+    final sync = ref.read(syncProvider.notifier);
 
     return DraggableScrollableSheet(
       expand: false,
@@ -173,29 +232,27 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
                 OutlinedButton.icon(
                   icon: const Icon(Icons.refresh_outlined, size: 18),
                   label: Text(l10n.syncV2CalibreRescanTitle),
-                  onPressed: () async {
-                    Navigator.pop(context);
-                    await ref
-                        .read(syncProvider.notifier)
-                        .forceCalibreBridgeRescan(ref);
-                  },
+                  onPressed: sync.canRescanCalibre
+                      ? () {
+                          Navigator.pop(context);
+                          sync.forceCalibreBridgeRescan(null);
+                        }
+                      : null,
                 ),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.restart_alt, size: 18),
                   label: Text(l10n.syncV2ResetMetadata),
-                  onPressed: () async {
-                    await ref.read(syncProvider.notifier).resetSyncV2Metadata();
-                    AnxToast.show(l10n.commonSuccess);
-                    await _reload();
-                  },
+                  onPressed: sync.canResetSyncV2 ? _confirmReset : null,
                 ),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.swap_vert, size: 18),
                   label: Text(l10n.syncV2LegacyManualTitle),
-                  onPressed: () {
-                    Navigator.pop(context);
-                    chooseDirection(ref);
-                  },
+                  onPressed: sync.canRunDiagnosticAction
+                      ? () {
+                          Navigator.pop(context);
+                          widget.onManual();
+                        }
+                      : null,
                 ),
               ],
             ),

@@ -36,6 +36,40 @@ class _Dav extends SettingsWebDav {
   }
 }
 
+String _edited(ReadingData kind, String raw, String by) {
+  final v = jsonDecode(raw);
+  switch (kind) {
+    case ReadingData.roles:
+    case ReadingData.skills:
+      v['body'] = by;
+    case ReadingData.memories:
+      v['text'] = by;
+    case ReadingData.replacements:
+      v['replacement'] = by;
+    case ReadingData.chapters:
+      v['name'] = by;
+    case ReadingData.corrections:
+      v['lines'][0]['text'] = by;
+  }
+  return jsonEncode(v);
+}
+
+// Model a user saving another edit between reading the visible copy and
+// committing a selection from an already-open review dialog.
+class _EditAfterRead extends ReadingDataStore {
+  _EditAfterRead(Future<Directory> Function() support, this.edit)
+      : super(support: support);
+
+  final Future<void> Function() edit;
+
+  @override
+  Future<Map<String, String>> read(ReadingData kind) async {
+    final values = await super.read(kind);
+    await edit();
+    return values;
+  }
+}
+
 class _Device {
   _Device(this.id, this.root, this.client);
   final String id;
@@ -58,6 +92,28 @@ class _Device {
     for (final kind in ReadingData.values) {
       await kind.enable(ReadingData.account!, true);
     }
+  }
+
+  Future<_Device> restart() async {
+    await meta.close();
+    SharedPreferences.setMockInitialValues({
+      for (final key in prefs.getKeys()) key: prefs.get(key)!,
+    });
+    await Prefs().initPrefs();
+    return _Device(id, root, client)
+      ..prefs = Prefs().prefs
+      ..uploads = uploads
+      ..applies = applies;
+  }
+
+  Future<void> put(ReadingData kind, String key, String? raw) async {
+    use();
+    await data.apply(kind, {key: raw}, () {});
+  }
+
+  Future<ReadingConflict> conflict() async {
+    use();
+    return (await service.pending()).single;
   }
 
   Future<void> sync(ReadingData kind) async {
@@ -145,6 +201,30 @@ void main() {
     await a.meta.close();
     await b.meta.close();
     await root.delete(recursive: true);
+  });
+
+  test(
+      'pending names compare each local item, redact text and skip disabled groups',
+      () async {
+    await a.seed();
+    for (final kind in ReadingData.values) {
+      final item = (await a.service.localEdits(kind)).single;
+      expect(item.removed, isFalse);
+      expect(item.name, isNot(contains('instruction-A')));
+      expect(item.name, isNot(contains('memo-A')));
+      expect(item.name, isNot(contains('correction-A')));
+      if (kind == ReadingData.corrections) expect(item.page, 2);
+      if (kind == ReadingData.skills) expect(item.name, 'role-A');
+      await a.sync(kind);
+      expect(await a.service.localEdits(kind), isEmpty);
+      final id = (await a.data.read(kind)).keys.single;
+      await a.put(kind, id, null);
+      final removed = (await a.service.localEdits(kind)).single;
+      expect(removed.name, item.name);
+      expect(removed.removed, isTrue);
+      await kind.enable(ReadingData.account!, false);
+      expect(await a.service.localEdits(kind), isEmpty);
+    }
   });
 
   test(
@@ -304,23 +384,7 @@ void main() {
     await b.all();
     for (final kind in ReadingData.values) {
       final first = (await a.data.read(kind)).entries.single;
-      String edit(String by) {
-        final v = jsonDecode(first.value);
-        switch (kind) {
-          case ReadingData.roles:
-          case ReadingData.skills:
-            v['body'] = by;
-          case ReadingData.memories:
-            v['text'] = by;
-          case ReadingData.replacements:
-            v['replacement'] = by;
-          case ReadingData.chapters:
-            v['name'] = by;
-          case ReadingData.corrections:
-            v['lines'][0]['text'] = by;
-        }
-        return jsonEncode(v);
-      }
+      String edit(String by) => _edited(kind, first.value, by);
 
       for (final device in [a, b]) {
         device.use();
@@ -349,33 +413,240 @@ void main() {
     }
   });
 
-  test(
-      'offline delete versus edit is reviewable and stale writers cannot revive a chosen deletion',
+  for (final kind in ReadingData.values) {
+    group(kind.name, () {
+      Future<void> expectConverged(String id, String? value) async {
+        await a.sync(kind);
+        await b.sync(kind);
+        final before = (a.uploads, b.uploads, a.applies, b.applies);
+        for (var round = 0; round < 2; round++) {
+          for (final device in [a, b]) {
+            await device.sync(kind);
+            expect(await device.service.pending(), isEmpty);
+            expect(
+                await device.data.read(kind), value == null ? {} : {id: value});
+          }
+        }
+        expect((a.uploads, b.uploads, a.applies, b.applies), before);
+      }
+
+      test('pre-existing versions survive restart and reject stale choices',
+          () async {
+        await a.seed();
+        final entry = (await a.data.read(kind)).entries.single;
+        final id = entry.key;
+        String edit(String by) => _edited(kind, entry.value, by);
+        await b.put(kind, id, edit('peer'));
+        await a.sync(kind);
+        await b.sync(kind);
+        await a.sync(kind);
+        a = await a.restart();
+        b = await b.restart();
+        expect((await b.conflict()).local, edit('peer'));
+        final original = await a.conflict();
+        expect(original.local, entry.value);
+        expect(original.versions.heads.values.toSet(),
+            {entry.value, edit('peer')});
+
+        final raced = ReadingDataSync(a.meta,
+            store: _EditAfterRead(
+                a.data.support, () => a.put(kind, id, edit('new local'))));
+        await expectLater(raced.resolve(original, edit('peer')),
+            throwsA(isA<ThoughtChangedDuringSync>()));
+        expect((await a.data.read(kind))[id], edit('new local'));
+        await a.put(kind, id, entry.value);
+        await expectLater(raced.resolve(original, original.local),
+            throwsA(isA<ThoughtChangedDuringSync>()));
+        await expectLater(a.service.resolve(original, edit('peer')),
+            throwsA(isA<ThoughtChangedDuringSync>()));
+        await a.sync(kind);
+        final updated = await a.conflict();
+        expect(updated.versions.heads.values.toSet(),
+            {edit('new local'), edit('peer')});
+
+        await b.put(kind, id, edit('new peer'));
+        await b.sync(kind);
+        await a.sync(kind);
+        await expectLater(a.service.resolve(updated, edit('peer')),
+            throwsA(isA<ThoughtChangedDuringSync>()));
+        final latest = await a.conflict();
+        expect(latest.local, edit('new local'));
+        expect(latest.versions.heads.values.toSet(),
+            {edit('new local'), edit('new peer')});
+        await a.service.resolve(latest, edit('new peer'));
+        await expectConverged(id, edit('new peer'));
+      });
+
+      test('a choice cannot discard a peer edit still offline at review time',
+          () async {
+        await a.seed();
+        final entry = (await a.data.read(kind)).entries.single;
+        final id = entry.key;
+        String edit(String by) => _edited(kind, entry.value, by);
+        await a.sync(kind);
+        await b.sync(kind);
+        await a.put(kind, id, edit('local'));
+        await b.put(kind, id, edit('peer'));
+        await a.sync(kind);
+        await b.sync(kind);
+        await a.sync(kind);
+        final conflict = await a.conflict();
+        await b.put(kind, id, edit('new peer'));
+        a.use();
+        await a.service.resolve(conflict, edit('peer'));
+        await a.sync(kind);
+        await b.sync(kind);
+        expect((await b.conflict()).local, edit('new peer'));
+        await a.sync(kind);
+        final latest = await a.conflict();
+        expect(latest.versions.heads.values.toSet(),
+            {edit('peer'), edit('new peer')});
+        await a.service.resolve(latest, edit('new peer'));
+        await expectConverged(id, edit('new peer'));
+      });
+
+      for (final remove in [true, false]) {
+        test(
+            'offline delete versus edit, keep ${remove ? 'deletion' : 'edit'} after retry',
+            () async {
+          await a.seed();
+          final entry = (await a.data.read(kind)).entries.single;
+          final id = entry.key;
+          final edit = _edited(kind, entry.value, 'late edit');
+          await a.sync(kind);
+          await b.sync(kind);
+          final path = 'reading-${kind.name}.json';
+          final stale = dav.files['anx/sync_v2/devices/B/$path']!;
+          await b.put(kind, id, edit);
+          await a.put(kind, id, null);
+          dav.offline = true;
+          await expectLater(a.sync(kind), throwsA(isA<SocketException>()));
+          dav.offline = false;
+          await b.sync(kind);
+          await a.sync(kind);
+          await b.sync(kind);
+          a = await a.restart();
+          b = await b.restart();
+          final peer = await b.conflict();
+          expect(peer.local, edit);
+          final conflict = await a.conflict();
+          expect(conflict.local, isNull);
+          expect(conflict.versions.heads.values.toSet(), {null, edit});
+          expect(conflict.versions.conflict, peer.versions.conflict);
+          expect(await a.data.read(kind), isEmpty);
+          final selected = remove ? null : edit;
+          await a.service.resolve(conflict, selected);
+          dav.failUpload = true;
+          await expectLater(a.sync(kind), throwsA(isA<SocketException>()));
+          a = await a.restart();
+          expect(await a.service.pending(), isEmpty);
+          dav.failUpload = false;
+          dav.files['anx/sync_v2/devices/legacy/$path'] = stale;
+          await expectConverged(id, selected);
+        });
+      }
+    });
+  }
+
+  for (final kind in [
+    ReadingData.roles,
+    ReadingData.skills,
+    ReadingData.memories,
+  ]) {
+    test('${kind.name} rechecks the next record after each asynchronous write',
+        () async {
+      await a.seed();
+      final entry = (await a.data.read(kind)).entries.single;
+      String edit(String by) => _edited(kind, entry.value, by);
+      const other = '42';
+      await a.put(kind, other, edit('second'));
+      final original = await a.data.read(kind);
+      final editDuringWrite =
+          Future.microtask(() => a.put(kind, other, edit('new local')));
+      await expectLater(
+          a.data.apply(
+              kind,
+              {entry.key: edit('first from peer'), other: edit('old peer')},
+              () {},
+              expected: original),
+          throwsA(isA<ThoughtChangedDuringSync>()));
+      await editDuringWrite;
+      expect(await a.data.read(kind),
+          {entry.key: edit('first from peer'), other: edit('new local')});
+    });
+  }
+
+  test('OCR checks authorization before replacing or removing a correction',
       () async {
-    const kind = ReadingData.memories;
+    const kind = ReadingData.corrections;
+    final revision = OcrStore.editRevision.value;
     await a.seed();
-    await a.sync(kind);
-    await b.sync(kind);
-    final stale = dav.files['anx/sync_v2/devices/B/reading-memories.json']!;
-    await PersonalMemory.all().single.copyWith(text: 'late edit').save();
-    a.use();
-    await PersonalMemory.all().single.forget();
-    dav.offline = true;
-    await expectLater(a.sync(kind), throwsA(isA<SocketException>()));
-    dav.offline = false;
-    await b.sync(kind);
-    await a.sync(kind);
-    final conflict = (await a.service.pending()).single;
-    expect(conflict.local, isNull);
-    expect(PersonalMemory.all(), isEmpty);
-    await a.service.resolve(conflict, null);
-    await a.sync(kind);
-    await b.sync(kind);
-    expect(PersonalMemory.all(), isEmpty);
-    dav.files['anx/sync_v2/devices/legacy/reading-memories.json'] = stale;
-    await b.sync(kind);
-    await a.sync(kind);
-    expect(PersonalMemory.all(), isEmpty);
+    expect(OcrStore.editRevision.value, revision + 1);
+    final original = (await a.data.read(kind)).entries.single;
+    final next = _edited(kind, original.value, 'next');
+    for (final value in [next, null]) {
+      await expectLater(
+          OcrStore.applyEdit(original.key, value, support: a.data.support,
+              checkCurrent: (current) {
+            expect(current, original.value);
+            throw StateError('Account changed while staging a correction');
+          }),
+          throwsStateError);
+      expect((await a.data.read(kind))[original.key], original.value);
+      expect(
+          await a.root
+              .list(recursive: true)
+              .where((file) => file.path.endsWith('.tmp'))
+              .isEmpty,
+          isTrue);
+    }
+    await a.put(kind, original.key, next);
+    expect((await a.data.read(kind))[original.key], next);
+    expect(OcrStore.editRevision.value, revision + 1);
+  });
+
+  test(
+      'account changes isolate all six reviews and password changes retain them',
+      () async {
+    await a.seed();
+    for (final kind in ReadingData.values) {
+      a.use();
+      final entry = (await a.data.read(kind)).entries.single;
+      await b.put(kind, entry.key, _edited(kind, entry.value, 'other'));
+    }
+    await a.all();
+    await b.all();
+    await a.all();
+    final pending = await a.service.pending();
+    expect(pending.map((item) => item.kind), ReadingData.values);
+    final oldStore = SyncMetaStore(
+        dbPathOverride: '${a.root.path}/db.sqlite',
+        accountScope: ReadingData.account);
+    addTearDown(oldStore.close);
+    final oldSession = ReadingDataSync(oldStore, store: a.data);
+    expect(await oldSession.pending(), hasLength(6));
+
+    Prefs().setSyncInfo(SyncProtocol.webdav, {...account, 'username': 'other'});
+    expect(ReadingData.enabled, isEmpty);
+    for (final kind in ReadingData.values) {
+      await kind.enable(ReadingData.account!, true);
+    }
+    a = await a.restart();
+    expect(await a.service.pending(), isEmpty);
+    await expectLater(oldSession.pending(), throwsStateError);
+    for (final conflict in pending) {
+      await expectLater(
+          a.service.resolve(conflict, conflict.local), throwsStateError);
+    }
+    Prefs()
+        .setSyncInfo(SyncProtocol.webdav, {...account, 'password': 'changed'});
+    expect(ReadingData.enabled, ReadingData.values.toSet());
+    expect(await oldSession.pending(), hasLength(6));
+    expect((await a.service.pending()).map((item) => item.versions.conflict),
+        pending.map((item) => item.versions.conflict));
+    for (final conflict in pending) {
+      await a.service.resolve(conflict, conflict.local);
+    }
     expect(await a.service.pending(), isEmpty);
   });
 

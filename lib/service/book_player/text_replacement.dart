@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:crypto/crypto.dart';
 
 /// Local display preferences. The book file, index and cached translations
@@ -77,11 +78,14 @@ class TextReplacement {
     return rules;
   }
 
-  static Future<bool> save(List<TextReplacement> rules) =>
-      Prefs().prefs.setStringList(_key, [
-        for (final rule in rules)
-          jsonEncode({...rule.toJson(), if (rule.id != null) 'id': rule.id})
-      ]);
+  static Future<bool> save(List<TextReplacement> rules) async {
+    final saved = await Prefs().prefs.setStringList(_key, [
+      for (final rule in rules)
+        jsonEncode({...rule.toJson(), if (rule.id != null) 'id': rule.id})
+    ]);
+    if (saved) SyncDirtyTracker.instance.scheduleSettingsCheck();
+    return saved;
+  }
 }
 
 /// Sparse updates keyed by text node index. Each pass records the UTF-16

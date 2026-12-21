@@ -251,7 +251,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
 
   static const empty = SizedBox.shrink();
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  late Book _book;
+  late final Book _book;
+  late final bool _deletedAtOpen;
   late Widget _currentPage = empty;
   final Stopwatch _readTimeWatch = Stopwatch();
   DateTime? _sessionStart;
@@ -273,6 +274,30 @@ class ReadingPageState extends ConsumerState<ReadingPage>
 
   @override
   void initState() {
+    super.initState();
+    _book = widget.book;
+    _deletedAtOpen = _book.isDeleted;
+    if (_deletedAtOpen) {
+      // Wait until the navigator has finished pushing this route. Another
+      // route may already have covered it or the caller may have backed out.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final route = ModalRoute.of(context);
+        if (route == null || !route.isActive || route.isFirst) return;
+        if (route.isCurrent) {
+          final message = L10n.of(context).bookDeleted;
+          Navigator.of(context).pop();
+          if (navigatorKey.currentContext != null &&
+              AnxToast.fToast.context?.mounted == true) {
+            AnxToast.show(message);
+          }
+        } else {
+          route.navigator?.removeRoute(route);
+        }
+      });
+      return;
+    }
+
     _readerFocusNode = FocusNode(debugLabel: 'reading_page_focus');
     HardwareKeyboard.instance.addHandler(_globalReaderKeyHandler);
 
@@ -280,11 +305,6 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     _aiChatWidth = Prefs().aiPanelWidth;
     _aiChatHeight = Prefs().aiPanelHeight;
 
-    if (widget.book.isDeleted) {
-      Navigator.pop(context);
-      AnxToast.show(L10n.of(context).bookDeleted);
-      return;
-    }
     if (Prefs().hideStatusBar) {
       hideStatusBar();
     }
@@ -294,14 +314,12 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     _sessionStart = DateTime.now();
     setAwakeTimer(Prefs().awakeTime);
 
-    _book = widget.book;
     // _volumeKeyBoard = VolumeKeyBoard.instance;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         requestReaderFocus();
       }
     });
-    super.initState();
   }
 
   final _progressNotice = ReaderProgressNotice();
@@ -317,6 +335,10 @@ class ReadingPageState extends ConsumerState<ReadingPage>
 
   @override
   void dispose() {
+    if (_deletedAtOpen) {
+      super.dispose();
+      return;
+    }
     _readTimeWatch.stop();
     final elapsedSeconds = _readTimeWatch.elapsed.inSeconds;
     final startedAt = _sessionStart;
@@ -891,6 +913,9 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
+    if (_deletedAtOpen) {
+      return Scaffold(body: Center(child: Text(l.bookDeleted)));
+    }
     final player = epubPlayerKey.currentState;
     final canFind = BookIndex.supports(_book);
     final size = MediaQuery.sizeOf(context);
