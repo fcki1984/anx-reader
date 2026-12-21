@@ -387,27 +387,49 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
   }
   # Inspect the live stack only. The history below it includes old owners.
   check_narration_focus() {
-    local expected="$1" dump stack
-    dump="$(adb shell dumpsys audio </dev/null)"
-    if ! grep -qi 'Audio Focus stack entries' <<<"$dump"; then
-      echo "::error::Android did not expose a readable audio focus stack"
-      return 1
-    fi
-    stack="$(awk '
-      /Audio Focus stack entries/ { reading=1; next }
-      reading && /source:/ { print; next }
-      reading && /[^[:space:]]/ { exit }
-    ' <<<"$dump")"
-    if [[ "$expected" == "held" ]]; then
-      if ! tail -n 1 <<<"$stack" | grep -qF 'com.anxcye.anx_reader'; then
-        echo "::error::Anx Reader does not own Android audio focus during narration"
+    local expected="$1" dump stack attempt
+    # Screen transitions and focus callbacks are asynchronous. Require the
+    # actual owner to settle within three seconds, including on slow AVDs.
+    for attempt in {0..12}; do
+      if (( attempt > 0 )); then sleep 0.25; fi
+      dump="$(adb shell dumpsys audio </dev/null)"
+      if ! grep -qi 'Audio Focus stack entries' <<<"$dump"; then
+        echo "::error::Android did not expose a readable audio focus stack"
         return 1
       fi
-    elif grep -qF 'com.anxcye.anx_reader' <<<"$stack"; then
-      echo "::error::Android still lists Anx Reader in the audio focus stack"
+      stack="$(awk '
+        /Audio Focus stack entries/ { reading=1; next }
+        reading && /source:/ { print; next }
+        reading && /[^[:space:]]/ { exit }
+      ' <<<"$dump")"
+      if [[ "$expected" == "held" ]]; then
+        tail -n 1 <<<"$stack" | grep -qF 'com.anxcye.anx_reader' || continue
+      elif grep -qF 'com.anxcye.anx_reader' <<<"$stack"; then
+        continue
+      fi
+      echo "Android narration audio focus $expected: PASS (retries=$attempt)"
+      return 0
+    done
+    echo "::error::Expected Android narration audio focus $expected, active entries: $(grep -c 'source:' <<<"$stack" || true)"
+    return 1
+  }
+  control_narration() {
+    # Global dispatch can go to the last app that produced audio. The long
+    # EPUB fixture simulates speech, so address its real media session.
+    local command="$1" sessions reply
+    sessions="$(adb shell cmd media_session list-sessions </dev/null)"
+    if ! grep -qF 'tag=media-session, package=com.anxcye.anx_reader' <<<"$sessions" ||
+       [[ "$(grep -cF 'tag=media-session,' <<<"$sessions")" != 1 ]]; then
+      echo "::error::No unique active Anx Reader media session for $command"
       return 1
     fi
-    echo "Android narration audio focus $expected: PASS"
+    reply="$(printf '%s\nq\n' "$command" | adb shell -T cmd media_session monitor media-session 2>&1)"
+    if [[ "$reply" != *"Monitoring session media-session"* ]] ||
+       grep -Eqi 'error|failed to dispatch|invalid command' <<<"$reply"; then
+      echo "::error::Could not send $command to Anx Reader media session"
+      return 1
+    fi
+    echo "Android narration sent $command to Anx Reader media session"
   }
   flutter test integration_test/pdf_e2e_test.dart -r expanded -d "${DEVICE_ID:-emulator-5554}" \
     --dart-define="TEST_MODEL_DOWNLOAD=${TEST_MODEL_DOWNLOAD:-false}" \
@@ -442,9 +464,9 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
         fi
         echo 'Android narration notification listed while asleep'
       elif [[ "$line" == *ANX_TTS_LONG_PAUSE* ]]; then
-        adb shell cmd media_session dispatch pause </dev/null
+        control_narration pause
       elif [[ "$line" == *ANX_TTS_LONG_PLAY* ]]; then
-        adb shell cmd media_session dispatch play </dev/null
+        control_narration play
       elif [[ "$line" == *ANX_TTS_LONG_WAKE* ]]; then
         adb shell input keyevent KEYCODE_WAKEUP </dev/null
         adb shell wm dismiss-keyguard </dev/null

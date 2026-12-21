@@ -17,6 +17,7 @@ import 'package:anx_reader/providers/storage_info.dart';
 import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/get_path/log_file.dart';
 import 'package:anx_reader/widgets/settings/about.dart';
 import 'package:flutter/material.dart';
@@ -51,6 +52,7 @@ void main() {
     root = await Directory.systemTemp.createTemp('reader-settings-');
     testDocumentsPathOverride = root.path;
     testCacheDirOverride = await root.createTemp('cache-');
+    testTempDirOverride = await root.createTemp('temp-');
     await Directory('${root.path}/databases').create();
     await initBasePath();
     await DBHelper().initDB();
@@ -70,6 +72,7 @@ void main() {
     await DBHelper.close();
     testDocumentsPathOverride = null;
     testCacheDirOverride = null;
+    testTempDirOverride = null;
     await root.delete(recursive: true);
   });
   Widget app(Widget home) => ProviderScope(
@@ -161,6 +164,8 @@ void main() {
       'narration shortcut selects only audio and keeps translations for both books',
       (t) async {
     await t.pumpWidget(app(const Scaffold(body: NarrateSettings())));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.byType(ReadingCacheTile));
     await t.pumpAndSettle();
     await t.tap(find.byType(ReadingCacheTile));
     await waitFor(t, find.text('Atlas'));

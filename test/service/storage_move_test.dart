@@ -14,6 +14,7 @@ import 'package:anx_reader/service/reading_cache.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/get_path/storage_migration.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,6 +34,7 @@ void main() {
     destination = (await root.createTemp('new-')).path;
     testDocumentsPathOverride = source;
     testCacheDirOverride = await root.createTemp('cache-');
+    testTempDirOverride = await root.createTemp('temp-');
     await initBasePath();
     await Directory(p.join(source, 'databases')).create();
     await DBHelper().initDB();
@@ -41,8 +43,22 @@ void main() {
     await DBHelper.close();
     testDocumentsPathOverride = null;
     testCacheDirOverride = null;
+    testTempDirOverride = null;
     await root.delete(recursive: true);
   });
+
+  test('Windows moves the old TEMP cache into the app cache once', () async {
+    final path = p.join(testTempDirOverride!.path, ReadingCache.fileName);
+    final old = ReadingCache(path: path);
+    await old.write('book', 'text', 'saved', revision: old.revision);
+    await old.close();
+    final cache = ReadingCache.instance;
+    addTearDown(cache.close);
+    expect(await cache.read('book', 'text', null), 'saved');
+    expect(File(path).existsSync(), isFalse);
+    await cache.close();
+    expect(await cache.read('book', 'text', null), 'saved');
+  }, skip: !Platform.isWindows);
 
   Future<void> put(String name, String content) async {
     final file = File(p.join(source, name));

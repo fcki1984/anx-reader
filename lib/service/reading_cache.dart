@@ -5,10 +5,10 @@ import 'dart:typed_data';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 String readingDigest(Object value) =>
@@ -58,8 +58,7 @@ class ReadingCache {
       // Android and Apple already kept v1 in the app cache directory. On
       // Windows TEMP belongs to this user but differs from the app cache.
       if (path == null && AnxPlatform.isWindows && !await File(file).exists()) {
-        final old =
-            File(p.join((await getTemporaryDirectory()).path, fileName));
+        final old = File(p.join((await getAnxTempDir()).path, fileName));
         if (await old.exists()) {
           try {
             await old.rename(file);

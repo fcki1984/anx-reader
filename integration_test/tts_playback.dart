@@ -444,9 +444,13 @@ void registerTtsPlaybackTest() {
     resumed.complete();
     await Future<void>.delayed(const Duration(milliseconds: 500));
     expect(sentences.length, 145);
+    expect(handler.playbackState.value.playing, isFalse);
+    expect(await AndroidMediaSession.isPlaying(), isFalse);
     debugPrint('ANX_TTS_LONG_PLAY');
     await waitFor(() => sentences.length > 145, 'lock screen play failed');
     expect(sentences.last, '“第144句。”');
+    expect(await AndroidMediaSession.waitForPlayback(() => handler.isPlaying),
+        isTrue);
     expect(tester.binding.lifecycleState, AppLifecycleState.paused);
     await handler.pause();
     debugPrint('ANX_TTS_LONG_WAKE');

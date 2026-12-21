@@ -68,11 +68,19 @@ void main() {
           await db.execute('ALTER TABLE tb_notes ADD COLUMN reader_note TEXT');
         }
       });
+      addTearDown(() async {
+        if (legacy.isOpen) await legacy.close();
+      });
       const prefix = 'file/Long book title matching another book';
       final files = [
         '$prefix 1.epub',
         '$prefix 2.epub',
-        if (old < 6) '$prefix-2019-08-03 14:02:13.epub',
+        // Windows cannot create a path containing colons. Keep the original
+        // Android timestamp fixture on filesystems that can represent it.
+        if (old < 6)
+          Platform.isWindows
+              ? '$prefix-2019-08-03 14-02-13.epub'
+              : '$prefix-2019-08-03 14:02:13.epub',
         if (old == 6) r'file\older-windows.epub',
       ];
       final other = File(getBasePath('file/unrelated.dat'))
