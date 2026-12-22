@@ -4,7 +4,7 @@
 
 | 阶段 | 重点 | 怎么验收 |
 | --- | --- | --- |
-| [2.0.16 开发中](reading-2.0.16-plan.md) | 统一 Sync v2，退出 Manager 兼容，[轻量自托管 WebDAV](../deploy/webdav/README.md)，设备与主从设置，阅读交互 | [分项验证](reading-2.0.16-verification.md) · [250 本书的同步对照](reading-2.0.16-webdav.md) |
+| [2.0.16 正式版](reading-2.0.16-plan.md) | 统一 Sync v2，退出 Manager 兼容，[轻量自托管 WebDAV](../deploy/webdav/README.md)，设备与主从设置，阅读交互 | [下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.16-11b2614) · [分项验证](reading-2.0.16-verification.md) · [250 本书的同步对照](reading-2.0.16-webdav.md) |
 | 2.0.17～2.0.18 预留 | 根据实机反馈继续迭代，随后转入 2.1.x Web | 不预排新功能，按实际需要使用版号 |
 | 2.0.15 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.15-5c02fb2) · AI 会话、工具、本机检索、设置和两端回归 | [发布记录](reading-2.0-release.md) |
 | 2.0.14 正式版 | [Android 和 Windows 下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.14-4feb9bc) · EPUB 与翻译、PDF 与漫画、书架与统计 | [发布记录](reading-2.0-release.md) |

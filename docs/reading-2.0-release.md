@@ -1,6 +1,27 @@
 # Anx Reader 2.0 发布与验收
 
-当前正式版为 [2.0.15](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.15-5c02fb2)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+当前正式版为 [2.0.16](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.16-11b2614)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+
+## 2.0.16 发布前复核
+
+[正式版下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.16-11b2614) · [应用提交](https://github.com/fcki1984/anx-reader/tree/11b2614767c3669a20a1daaee5a3233a11756822) · [构建与模拟器](https://github.com/fcki1984/anx-reader/actions/runs/51105008039) · [10 项逐条核对](reading-2.0.16-verification.md#发布前核对) · [长会话复测](reading-2.0.16-chat.md)
+
+第 106 次构建的 4 个 APK 和 2 份 Windows 文件已发布。Android 13～16 模拟器通过安装和朗读，Android 14 通过 18 条覆盖升级路径，包含 2.0.15 直升。跨端样例完成 Android → Windows → Android 接读。Windows 通过 516 项常规检查、原生语音和退出验证。两个平台各完成 7 项长会话测试。带出处会话切换仍可能不够流畅，开书、目录和键盘的真机体验另验。
+
+已有标准 WebDAV 可继续用。旧 Manager 数据库停止写回，升级各端前先在旧版同步和备份。仅有旧库时可先预览再选择是否迁移。指定主设备或移除设备需要强 ETag 和条件写入。详见[升级说明](reading-2.0.16-verification.md#升级时怎么看)、[传输实测](reading-2.0.16-webdav.md)和[轻量自托管 WebDAV](../deploy/webdav/README.md)。
+
+## 2.0.16 下载校验
+
+安装版本为 `2.0.16+6858`，Android 包名 `com.anxcye.anx_reader`，APK 签名证书 SHA-256 为 `8d1d12774f4f86a24c4b040581d7b4a1b4cc4e363e0d782acbda17d3f61a17df`。Windows 为 x64，安装版应用标识保持不变，安装版和便携版均未签名。公开前核对了草稿附件的名称、大小和摘要。公开后从六个下载链接重新取回文件，与构建产物逐个核对一致。
+
+| 安装文件 | SHA-256 |
+|---|---|
+| Anx-Reader-android-2.0.16-arm64-v8a.apk | `b1d47d2c3c928c084445c96d6ffa6ecf52c7ad7353174ef8cded41d3d1fcb7cc` |
+| Anx-Reader-android-2.0.16-armeabi-v7a.apk | `45a5c4b3a17c6fc17b9c87eec4ce6713fe708a34d8b50b78de5f7511b275ee8d` |
+| Anx-Reader-android-2.0.16-x86_64.apk | `f8a68bf5b605c8e29188d31e2352e60030f64bdf19d1f94d846d607a2380cbf3` |
+| Anx-Reader-android-2.0.16-universal.apk | `af9ed726457f194450ccabb507b20c615b9c13a91f7361afcfd7f5271e1a7711` |
+| Anx-Reader-windows-2.0.16.exe | `80b712c6b798ed56cee4ffe487968e164d73b975ebd84d51d83e1d61dedfbd9c` |
+| Anx-Reader-windows-2.0.16.zip | `955c3c0354584f7f5bb1d0af7a97db226d00e470947602708a20efe6d30282f8` |
 
 ## 2.0.15 发布前复核
 
