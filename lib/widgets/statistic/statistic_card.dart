@@ -1,4 +1,5 @@
 import 'package:anx_reader/enums/chart_mode.dart';
+import 'package:anx_reader/dao/reading_time.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/statistic_data.dart';
 import 'package:anx_reader/utils/date/week_of_year.dart';
@@ -10,36 +11,44 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
 
+DateTime statisticsPeriodDate({
+  required ChartMode mode,
+  required DateTime current,
+  required DateTime first,
+  required DateTime now,
+  required bool forward,
+}) {
+  final step = forward ? 1 : -1;
+  final date = switch (mode) {
+    ChartMode.week =>
+      DateTime(current.year, current.month, current.day + step * 7),
+    ChartMode.month => DateTime(current.year, current.month + step),
+    ChartMode.year => DateTime(current.year + step, current.month),
+    ChartMode.heatmap => current,
+  };
+  if (date.isAfter(now) || first.isAfter(now)) return now;
+  return date.isBefore(first) ? first : date;
+}
+
 class StatisticCard extends ConsumerWidget {
   const StatisticCard({super.key});
 
-  void _changeDate(
+  Future<void> _changeDate(
     WidgetRef ref,
     bool isPlus,
     ChartMode currentMode,
     DateTime currentDate,
-  ) {
-    DateTime newDate = currentDate;
-    final durationMap = {
-      ChartMode.week: () => isPlus
-          ? currentDate.add(const Duration(days: 7))
-          : currentDate.subtract(const Duration(days: 7)),
-      ChartMode.month: () => DateTime(currentDate.year,
-          isPlus ? currentDate.month + 1 : currentDate.month - 1),
-      ChartMode.year: () => DateTime(
-          isPlus ? currentDate.year + 1 : currentDate.year - 1,
-          currentDate.month),
-    };
-
-    newDate = durationMap[currentMode]!();
-
-    if (newDate.isAfter(DateTime.now())) {
-      newDate = DateTime.now();
-    } else if (newDate.isBefore(DateTime(2024))) {
-      return;
-    }
-
-    ref.read(statisticDataProvider.notifier).setDate(newDate);
+  ) async {
+    final first = await readingTimeDao.selectEarliestReadingDate();
+    if (!ref.context.mounted) return;
+    final now = DateTime.now();
+    ref.read(statisticDataProvider.notifier).setDate(statisticsPeriodDate(
+          mode: currentMode,
+          current: currentDate,
+          first: first ?? now,
+          now: now,
+          forward: isPlus,
+        ));
   }
 
   @override
@@ -99,14 +108,25 @@ class StatisticCard extends ConsumerWidget {
                   const Spacer(),
                   TextButton(
                     onPressed: () async {
+                      final earliest =
+                          await readingTimeDao.selectEarliestReadingDate();
+                      if (!context.mounted) return;
+                      final now = DateTime.now();
+                      final first = earliest == null || earliest.isAfter(now)
+                          ? now
+                          : earliest;
                       final newDate = await showDatePicker(
                         context: context,
                         initialEntryMode: DatePickerEntryMode.calendarOnly,
-                        firstDate: DateTime(2024),
-                        lastDate: DateTime.now(),
-                        initialDate: data.date,
+                        firstDate: first,
+                        lastDate: now,
+                        initialDate: data.date.isBefore(first)
+                            ? first
+                            : data.date.isAfter(now)
+                                ? now
+                                : data.date,
                       );
-                      if (newDate != null) {
+                      if (context.mounted && newDate != null) {
                         ref
                             .read(statisticDataProvider.notifier)
                             .setDate(newDate);

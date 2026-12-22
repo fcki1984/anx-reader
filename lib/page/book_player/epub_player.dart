@@ -117,6 +117,27 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   bool focusedReading = false;
   bool _footnoteOpen = false;
   int _displayRevision = 0;
+  bool _bookScripts = false;
+  bool get bookScripts => _bookScripts && !widget.reference;
+  bool fixedLayout = false;
+  bool chapterNavigation = false;
+
+  void setBookScripts(bool allow) {
+    if (!mounted || !_pageReady || widget.reference || _bookScripts == allow ||
+        !book.filePath.toLowerCase().endsWith('.epub')) return;
+    removeOverlay();
+    setState(() {
+      _bookScripts = allow;
+      _reloadAtCurrentPosition();
+    });
+  }
+
+  void _reloadAtCurrentPosition() {
+    _pageReady = false;
+    focusedReading = false;
+    _footnoteOpen = false;
+    _displayRevision++;
+  }
   bool _ruleError = false;
   late List<TextReplacement> _rules = _loadRules();
 
@@ -151,10 +172,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     setState(() {
       _rules = rules;
       _ruleError = false;
-      _pageReady = false;
-      focusedReading = false;
-      _footnoteOpen = false;
-      _displayRevision++;
+      _reloadAtCurrentPosition();
     });
   }
 
@@ -1023,16 +1041,23 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     controller.addJavaScriptHandler(
         handlerName: 'onLoadEnd',
         callback: (args) {
-          if (!mounted) return;
+          if (!mounted || controller != webViewController) return;
+          final capabilities = args.isEmpty ? null : args.first;
+          if (capabilities is Map) {
+            fixedLayout = capabilities['fixedLayout'] == true;
+            chapterNavigation = capabilities['chapterNavigation'] == true;
+          }
           _applyTranslationMode();
           _pageReady = true;
           unawaited(refreshThoughts());
           widget.onLoadEnd();
+          if (!widget.reference) widget.updateParent();
         });
 
     controller.addJavaScriptHandler(
         handlerName: 'onRelocated',
         callback: (args) {
+          if (!mounted || controller != webViewController) return;
           Map<String, dynamic> location = args[0];
           final nextCfi = location['cfi'] as String?;
           final value = double.tryParse(location['percentage'].toString());
@@ -1449,7 +1474,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     book.updateTime = now;
     if (cacheChapter) unawaited(LocalBookChapter.save(book, chapter));
     if (mounted) {
-      ref.read(bookListProvider.notifier).refresh();
+      ref.read(bookListProvider.notifier).scheduleProgressRefresh();
     }
   }
 
@@ -1709,6 +1734,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       initialTargetText:
           _displayRevision == 0 ? widget.initialTargetText : null,
       replaceText: _rules.any((r) => !r.translation),
+      allowBookScripts: bookScripts,
       backgroundColor: backgroundColor,
       textColor: textColor,
       isDarkMode: Theme.of(context).brightness == Brightness.dark,

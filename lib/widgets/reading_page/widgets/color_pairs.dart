@@ -199,6 +199,21 @@ class _ColorEditorState extends State<_ColorEditor> {
                     color: Color(int.parse(pair.textColor, radix: 16)),
                     fontSize: 24)),
           ),
+          if (_contrastRatio(
+                Color(int.parse(pair.textColor, radix: 16)),
+                Color(int.parse(pair.backgroundColor, radix: 16)),
+              ) <
+              4.5)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                l.readingPageLowContrastTip,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontSize: 12,
+                ),
+              ),
+            ),
           TextButton.icon(
               icon: const Icon(Icons.format_color_fill),
               label: Text(l.paperColor),
@@ -223,5 +238,15 @@ class _ColorEditorState extends State<_ColorEditor> {
             child: Text(l.commonSave)),
       ],
     );
+  }
+
+  double _contrastRatio(Color first, Color second) {
+    final firstLuminance = first.computeLuminance();
+    final secondLuminance = second.computeLuminance();
+    final lighter =
+        firstLuminance > secondLuminance ? firstLuminance : secondLuminance;
+    final darker =
+        firstLuminance > secondLuminance ? secondLuminance : firstLuminance;
+    return (lighter + 0.05) / (darker + 0.05);
   }
 }

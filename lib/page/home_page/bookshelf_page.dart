@@ -2,6 +2,7 @@ import 'package:anx_reader/utils/anx_ui.dart';
 import 'dart:math';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/dao/tag.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/enums/sort_field.dart';
 import 'package:anx_reader/enums/sort_order.dart';
@@ -199,6 +200,23 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
             ref.read(bookListProvider.notifier).refresh();
           },
           onDelete: () async {
+            final bookIds = await bookTagDao.fetchBookIdsForTag(tag.id);
+            if (!context.mounted) return;
+            final removeEverywhere = await showDialog<bool>(
+              context: context,
+              builder: (context) => AlertDialog(
+                content: Text(l10n.tagDeleteImpact(bookIds.length)),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: Text(l10n.commonCancel)),
+                  TextButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: Text(l10n.commonDelete)),
+                ],
+              ),
+            );
+            if (removeEverywhere != true || !context.mounted) return;
             await ref.read(tagListProvider.notifier).deleteTag(tag.id);
             if (selectedTags.contains(tag.id)) {
               ref.read(tagSelectionProvider.notifier).toggle(tag.id);
@@ -258,65 +276,83 @@ class BookshelfPageState extends ConsumerState<BookshelfPage>
                   child: StatefulBuilder(
                     builder: (context, setStateMenu) {
                       return SingleChildScrollView(
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (tags.isEmpty)
-                              Text(
-                                L10n.of(context).tagsEmptyHint,
-                                style: Theme.of(context).textTheme.bodyMedium,
-                              ),
-                            // "No tag" virtual option - only show when there are tags
-                            if (tags.isNotEmpty)
-                              TagChip(
-                                label: L10n.of(context).noTagFilter,
-                                color: Colors.grey,
-                                selected: liveSelected.contains(kNoTagFilterId),
-                                onTap: () {
-                                  setStateMenu(() {
-                                    if (liveSelected.contains(kNoTagFilterId)) {
-                                      liveSelected.remove(kNoTagFilterId);
-                                    } else {
-                                      // Mutual exclusion: clear other tags when selecting "no tag"
-                                      liveSelected.clear();
-                                      liveSelected.add(kNoTagFilterId);
-                                    }
-                                  });
-                                  ref
-                                      .read(tagSelectionProvider.notifier)
-                                      .toggle(kNoTagFilterId);
-                                  ref.read(bookListProvider.notifier).refresh();
-                                },
-                                dense: false,
-                              ),
-                            for (final tag in tags)
-                              TagChip(
-                                label: tag.name,
-                                color: tag.color,
-                                selected: liveSelected.contains(tag.id),
-                                onTap: () {
-                                  setStateMenu(() {
-                                    if (liveSelected.contains(tag.id)) {
-                                      liveSelected.remove(tag.id);
-                                    } else {
-                                      // Mutual exclusion: clear "no tag" when selecting a regular tag
-                                      liveSelected.remove(kNoTagFilterId);
-                                      liveSelected.add(tag.id);
-                                    }
-                                  });
-                                  ref
-                                      .read(tagSelectionProvider.notifier)
-                                      .toggle(tag.id);
-                                  ref.read(bookListProvider.notifier).refresh();
-                                },
-                                onLongPress: () {
-                                  Navigator.of(context).pop();
-                                  Future.microtask(
-                                      () => showTagEditDialog(tag));
-                                },
-                                dense: false,
-                              ),
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: Text(
+                                  L10n.of(context).bookshelfFilterTagsTooltip),
+                            ),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                if (tags.isEmpty)
+                                  Text(
+                                    L10n.of(context).tagsEmptyHint,
+                                    style:
+                                        Theme.of(context).textTheme.bodyMedium,
+                                  ),
+                                // "No tag" virtual option - only show when there are tags
+                                if (tags.isNotEmpty)
+                                  TagChip(
+                                    label: L10n.of(context).noTagFilter,
+                                    color: Colors.grey,
+                                    selected:
+                                        liveSelected.contains(kNoTagFilterId),
+                                    onTap: () {
+                                      setStateMenu(() {
+                                        if (liveSelected
+                                            .contains(kNoTagFilterId)) {
+                                          liveSelected.remove(kNoTagFilterId);
+                                        } else {
+                                          // Mutual exclusion: clear other tags when selecting "no tag"
+                                          liveSelected.clear();
+                                          liveSelected.add(kNoTagFilterId);
+                                        }
+                                      });
+                                      ref
+                                          .read(tagSelectionProvider.notifier)
+                                          .toggle(kNoTagFilterId);
+                                      ref
+                                          .read(bookListProvider.notifier)
+                                          .refresh();
+                                    },
+                                    dense: false,
+                                  ),
+                                for (final tag in tags)
+                                  TagChip(
+                                    label: tag.name,
+                                    color: tag.color,
+                                    selected: liveSelected.contains(tag.id),
+                                    onTap: () {
+                                      setStateMenu(() {
+                                        if (liveSelected.contains(tag.id)) {
+                                          liveSelected.remove(tag.id);
+                                        } else {
+                                          // Mutual exclusion: clear "no tag" when selecting a regular tag
+                                          liveSelected.remove(kNoTagFilterId);
+                                          liveSelected.add(tag.id);
+                                        }
+                                      });
+                                      ref
+                                          .read(tagSelectionProvider.notifier)
+                                          .toggle(tag.id);
+                                      ref
+                                          .read(bookListProvider.notifier)
+                                          .refresh();
+                                    },
+                                    onLongPress: () {
+                                      Navigator.of(context).pop();
+                                      Future.microtask(
+                                          () => showTagEditDialog(tag));
+                                    },
+                                    dense: false,
+                                  ),
+                              ],
+                            ),
                           ],
                         ),
                       );

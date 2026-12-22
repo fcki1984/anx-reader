@@ -5,6 +5,7 @@ import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/pdf_ocr/vision_ocr.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:anx_reader/page/book_player/pdf/pdf_region_recognition.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_ocr_area.dart';
 import 'package:image/image.dart' as img;
 import 'package:anx_reader/models/ai_provider.dart';
@@ -75,6 +76,21 @@ Future<L10n> _show(WidgetTester tester, _Session session) async {
 }
 
 void main() {
+  test('preview and batch agree on corrections, crops and single page refresh',
+      () {
+    for (final replace in [true, false]) {
+      for (final partial in [true, false]) {
+        for (final corrected in [true, false]) {
+          final page =
+              OcrPage(lines: const [], corrected: corrected, partial: partial);
+          expect(skipOcrPage(page, replace: replace),
+              corrected || (!replace && !partial));
+        }
+      }
+      expect(skipOcrPage(null, replace: replace), isFalse);
+    }
+  });
+
   testWidgets('crop uses displayed page bounds and clamps reversed drags',
       (t) async {
     final bytes =
@@ -152,6 +168,17 @@ void main() {
     final session = _Session()..defaultEngine = OcrEngine.vision;
     final l = await _show(tester, session);
     expect(find.text('image-model · vision.invalid'), findsOneWidget);
+    final pending = recognizePdfRegion(
+        tester.element(find.byType(PdfOcrSheet)), Uint8List(3),
+        allowCopy: true);
+    await tester.pumpAndSettle();
+    expect(find.text(l.ocrRegionText), findsOneWidget);
+    expect(find.text(l.ocrRegionFormula), findsOneWidget);
+    expect(find.text(l.ocrRegionConfirm), findsOneWidget);
+    await tester.tap(find.text(l.commonCancel));
+    await tester.pumpAndSettle();
+    expect(await pending, isNull);
+    expect(session.calls, isEmpty);
     await tester.ensureVisible(find.text(l.pdfOcrStart));
     await tester.tap(find.text(l.pdfOcrStart));
     await tester.pumpAndSettle();
@@ -192,6 +219,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(l.pdfOcrLocalInfo), findsOneWidget);
     expect((await session.readConfig()).engine, OcrEngine.mineru);
+    expect(session.calls, isEmpty);
+  });
+
+  testWidgets('local batch confirmation states cached and new page counts',
+      (tester) async {
+    final session = _Session();
+    final l = await _show(tester, session);
+    await tester.ensureVisible(find.text(l.pdfOcrDownload));
+    await tester.tap(find.text(l.pdfOcrDownload));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(l.pdfOcrBatchCounts(1, 0)), findsOneWidget);
+    await tester.tap(find.text(l.commonCancel));
+    await tester.pumpAndSettle();
     expect(session.calls, isEmpty);
   });
 

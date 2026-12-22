@@ -59,8 +59,18 @@ class FontsSettingPage extends ConsumerWidget {
                               fontWeight: FontWeight.bold,
                             ),
                           ),
+                          Text(
+                            L10n.of(context).fontDownloadSize(
+                              _formatDownloadSize(font.size),
+                            ),
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
                           const SizedBox(height: 8),
                           Text(font.desc),
+                          Text(
+                            L10n.of(context).fontLocalCleanupLocation,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
                           const SizedBox(height: 8),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.end,
@@ -116,6 +126,12 @@ class FontsSettingPage extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  String _formatDownloadSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
   Widget _buildDownloadButton(

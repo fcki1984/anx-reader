@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/comic/comic_progress.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
+import 'package:anx_reader/utils/reading_session.dart';
 import 'package:flutter/widgets.dart';
 
 /// CBZ and PDF have the same database and pre-sync durability requirements.
@@ -21,8 +22,7 @@ class ComicSession with WidgetsBindingObserver {
   final Book book;
   final PdfPersistenceCoordinator queue;
   late final ComicProgress initial;
-  final _watch = Stopwatch();
-  DateTime? _startedAt;
+  final _readingTime = ForegroundReadingTime();
   ComicProgress? _pending;
   Timer? _timer;
   bool _closed = false;
@@ -34,10 +34,7 @@ class ComicSession with WidgetsBindingObserver {
   void onProgress(int page, int total, double fraction) {
     if (_closed || page < 1 || total < page || !fraction.isFinite) return;
     _read = true;
-    if (_active && !_watch.isRunning) {
-      _watch.start();
-      _startedAt ??= DateTime.now();
-    }
+    if (_active) _readingTime.start();
     final point = ComicProgress(page: page, total: total, fraction: fraction);
     final position = point.encode();
     // Image load and mode changes can report the same synced position.
@@ -53,12 +50,12 @@ class ComicSession with WidgetsBindingObserver {
     final point = _pending;
     _pending = null;
     PendingPdfReadingTime? time;
-    final seconds = _watch.elapsed.inSeconds;
-    if (seconds >= 5) {
+    final session = _readingTime.take(finish: !_active || _closed);
+    if (session != null) {
       time = PendingPdfReadingTime(
-          bookId: book.id, readingSeconds: seconds, startedAt: _startedAt);
-      _watch.reset();
-      _startedAt = _watch.isRunning ? DateTime.now() : null;
+          bookId: book.id,
+          readingSeconds: session.seconds,
+          startedAt: session.start);
     }
     if (point != null || time != null) _hasChanges = true;
     return PdfActiveSessionSnapshot(
@@ -77,12 +74,8 @@ class ComicSession with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _active = state == AppLifecycleState.resumed;
     if (_active) {
-      if (_read) {
-        _watch.start();
-        _startedAt ??= DateTime.now();
-      }
+      if (_read) _readingTime.start();
     } else {
-      _watch.stop();
       _timer?.cancel();
       unawaited(queue.flushAll());
     }
@@ -93,7 +86,6 @@ class ComicSession with WidgetsBindingObserver {
     _closed = true;
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
-    _watch.stop();
     queue.captureActiveSessionSnapshot();
     queue.unregisterActiveSession(this);
     final flushed = await queue.flushAll();

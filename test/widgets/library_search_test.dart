@@ -5,6 +5,7 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/search/search_page.dart';
+import 'package:anx_reader/page/search/library_results.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/search.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
@@ -125,6 +126,8 @@ void main() {
     await job.run(() {});
     expect(job.done, 2);
     expect(job.skipped, isEmpty);
+    expect(job.results.map((group) => group.book.id),
+        unorderedEquals([a.id, b.id]));
   });
 
   test('shelf search limits matches to the selected field', () async {
@@ -182,6 +185,50 @@ void main() {
     expect(second.related, isEmpty);
   });
 
+  testWidgets('cross-book hit previews and cancel preserves stored progress',
+      (t) async {
+    final savedPosition = a.lastReadPosition;
+    final job = LibrarySearch('Freedom');
+    await t.runAsync(() => job.run(() {}));
+    final hit =
+        job.results.singleWhere((group) => group.book.id == a.id).shown.single;
+    expect(await t.runAsync(() => hit.currentBook()), isNotNull);
+    await t.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            home: Scaffold(
+                body: LibraryResults(
+                    job: job,
+                    semantic: false,
+                    onSemantic: (_) {},
+                    onSubmit: () {},
+                    onStop: () {})))));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Freedom means personal choice!!!'));
+    for (var i = 0;
+        i < 40 &&
+            find.text('Continue reading here').evaluate().isEmpty &&
+            find
+                .text(
+                    'Open the matching edition on this device to see the original text.')
+                .evaluate()
+                .isEmpty;
+        i++) {
+      await t.pump(const Duration(milliseconds: 100));
+      await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)));
+    }
+    expect(find.text('Liberty · Chapter'), findsOneWidget);
+    expect(find.text('Continue reading here'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(
+        (await t.runAsync(() => bookDao.selectBookById(a.id)))!
+            .lastReadPosition,
+        savedPosition);
+  });
+
   test('load more and reject changed pages', () async {
     final multi = await add('Long',
         List.generate(8, (i) => '<h1>Chapter $i</h1><p>Example $i</p>').join());
@@ -194,6 +241,49 @@ void main() {
     expect(result.shown.length, 6);
     await File(a.fileFullPath).copy(multi.fileFullPath);
     await expectLater(result.more(), throwsStateError);
+  });
+
+  test('same-title subsections in two volumes keep distinct source locations',
+      () async {
+    final archive = Archive();
+    for (final entry in {
+      'META-INF/container.xml':
+          '<container><rootfiles><rootfile full-path="package.opf"/></rootfiles></container>',
+      'package.opf': '''
+        <package><metadata/><manifest>
+          <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+          <item id="v1" href="v1.xhtml" media-type="application/xhtml+xml"/>
+          <item id="v2" href="v2.xhtml" media-type="application/xhtml+xml"/>
+        </manifest><spine><itemref idref="v1"/><itemref idref="v2"/></spine></package>
+      ''',
+      'nav.xhtml': '''
+        <html><body><nav epub:type="toc">
+          <a href="v1.xhtml#same">同名小节</a>
+          <a href="v2.xhtml#same">同名小节</a>
+        </nav></body></html>
+      ''',
+      'v1.xhtml':
+          '<html><head><title>第一卷</title></head><body><section id="same"><p>共同短语在第一卷。</p></section></body></html>',
+      'v2.xhtml':
+          '<html><head><title>第二卷</title></head><body><section id="same"><p>共同短语在第二卷。</p></section></body></html>',
+    }.entries) {
+      archive.addFile(ArchiveFile.string(entry.key, entry.value));
+    }
+    await File(a.fileFullPath).writeAsBytes(ZipEncoder().encode(archive));
+
+    final search = LibrarySearch('共同短语');
+    await search.run(() {});
+    final group = search.results.single;
+    expect(group.book.id, a.id);
+    expect(group.count, 2);
+    await group.more();
+    expect(group.shown.map((hit) => hit.passage.chapter), ['同名小节', '同名小节']);
+    expect(
+        group.shown.map((hit) => hit.passage.chapterId).toSet(), hasLength(2));
+    expect(group.shown.map((hit) => hit.passage.text), [
+      '共同短语在第一卷。',
+      '共同短语在第二卷。',
+    ]);
   });
 
   final models = Platform.environment['ANX_TEST_MODELS'];
@@ -212,6 +302,7 @@ void main() {
     final search = LibrarySearch('personal', semantic: true);
     await search.run(() {});
     expect(search.semanticBooks, 2);
+    expect(search.semanticAvailableBooks, 2);
     expect(search.results.length, 2);
     expect(search.related.single.excerpt.book.id, b.id);
     final plain = LibrarySearch('personal');

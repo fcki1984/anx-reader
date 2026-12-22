@@ -11,7 +11,6 @@ import 'package:anx_reader/widgets/ai/interactive_reply.dart';
 import 'package:anx_reader/service/ai/chat_citation.dart';
 import 'package:anx_reader/widgets/ai/chat_citation_picker.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
-import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
@@ -240,41 +239,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         _pendingImageBytes = ctx!.imageBytes;
       }
     });
-    _resumeInlineConversation();
   }
 
-  Future<void> _resumeInlineConversation() async {
-    final quote = _quoteContext;
-    if (quote == null ||
-        _isStreaming ||
-        (quote.inlineTurns.isEmpty && quote.inlineDraft.isEmpty)) {
-      return;
-    }
-    await ref.read(aiChatProvider.future);
-    if (!mounted || !identical(quote, _quoteContext) || _isStreaming) return;
-    if (quote.inlineDraft.isNotEmpty) {
-      inputController.text = quote.inlineDraft;
-    }
-    if (quote.inlineTurns.isEmpty) return;
-
-    // Continue in a separate session without replaying requests or writing
-    // over the chat that was open before the user expanded this selection.
-    final messages = <ChatMessage>[];
-    for (final turn in quote.inlineTurns) {
-      messages.add(ChatMessage.humanText(messages.isEmpty
-          ? quote.buildPromptEnvelope(turn.question)
-          : turn.question));
-      messages.add(ChatMessage.ai(turn.answer));
-    }
-    ref.read(aiChatProvider.notifier).restore(
-          messages,
-          sessionId: DateTime.now().microsecondsSinceEpoch.toString(),
-        );
-    setState(() {
-      _quoteContext = null;
-      _pendingImageBytes = null;
-      _memories = {};
-    });
+  String get currentTopic {
+    final entry = _activeHistory;
+    return entry == null ? '' : ConversationTitle.display(entry);
   }
 
   @override
@@ -306,29 +275,15 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final chat = ref.read(aiChatProvider.notifier);
     final revision = chat.revision;
     try {
-      if (_quoteContext?.inlineTurns.isNotEmpty == true) {
-        await _resumeInlineConversation();
-      } else if (id != null) {
+      if (id != null) {
         // Read the full library, independent of the current shelf filters.
         final books = await ref.read(conversationBooksProvider.future);
         if (!mounted) return;
         final entries = ref.read(aiHistoryProvider).valueOrNull ??
             await AiHistoryStore.readHistory();
         if (!mounted || revision != chat.revision || _scopeBookId != id) return;
-        final candidates = entries
-            .where((e) => !e.archived && books.resolve(e)?.id == id)
-            .toList()
-          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-        final book = books.byId(id);
-        _resumeKey = book == null
-            ? null
-            : 'localReadingCache.lastChat.${cacheBookHash(book)}';
-        final preferred =
-            _resumeKey == null ? null : Prefs().prefs.getString(_resumeKey!);
-        final entry = preferred == ''
-            ? null
-            : candidates.where((e) => e.id == preferred).firstOrNull ??
-                candidates.firstOrNull;
+        _resumeKey = books.resumeKey(id);
+        final entry = books.resumeTopic(id, entries);
         if (entry == null) {
           chat.clear();
           _memories = {};
@@ -343,8 +298,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           _rememberTopic(entry.id);
           _memories = {};
         }
-        if (_quoteContext?.inlineDraft.isNotEmpty == true)
-          await _resumeInlineConversation();
       }
     } catch (_) {
       if (mounted && revision == chat.revision) {
@@ -504,7 +457,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     if (rawInput.isEmpty &&
         references.items.isEmpty &&
         (pendingImage == null || pendingImage.isEmpty) &&
-        (activeQuote == null || !activeQuote.hasText)) {
+        (activeQuote == null || activeQuote.isEmpty)) {
       return;
     }
 
@@ -654,9 +607,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     final done = chat.startReply(stream, route);
     final id = chat.currentSessionId;
     if (id != null) _rememberTopic(id);
-    unawaited(done.then((_) {
-      if (mounted && chat.currentSessionId == id) _resumeInlineConversation();
-    }, onError: (Object error, StackTrace stack) {
+    unawaited(done.catchError((Object error, StackTrace stack) {
       if (!mounted || chat.currentSessionId != id) return;
       if (pendingImage != null &&
           inputController.text.isEmpty &&
@@ -1075,18 +1026,28 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
               ),
             ],
           ),
-          if (quote.hasText)
-            Padding(
-              padding: const EdgeInsets.only(top: 4, bottom: 6),
-              child: Text(
-                quote.selectedText!.trim(),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+          for (final (source, text) in [
+            if (quote.hasText) (true, quote.selectedText!),
+            if (quote.hasResult) (false, quote.quickResult!),
+          ])
+            Row(children: [
+              Expanded(
+                  child: Text(text.trim(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant))),
+              if (quote.hasText && quote.hasResult)
+                IconButton(
+                  key: ValueKey(
+                      source ? 'remove-selected-text' : 'remove-quick-result'),
+                  icon: const Icon(Icons.remove_circle_outline, size: 18),
+                  tooltip: l10n.commonRemove,
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => setState(() => _quoteContext =
+                      quote.copyWith(clearText: source, clearResult: !source)),
                 ),
-              ),
-            ),
+            ]),
         ],
       ),
     );

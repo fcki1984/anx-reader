@@ -11,7 +11,8 @@ class ReadingTimeDao extends BaseDao {
   ReadingTimeDao();
 
   final _recorded = StreamController<int>.broadcast();
-  Stream<int> recordedFor(int bookId) => _recorded.stream.where((id) => id == bookId);
+  Stream<int> recordedFor(int bookId) =>
+      _recorded.stream.where((id) => id == bookId);
 
   static const String table = 'tb_reading_time';
 
@@ -19,36 +20,40 @@ class ReadingTimeDao extends BaseDao {
     ReadingTime readingTime, {
     DateTime? startedAt,
   }) async {
-    final resolvedDay = _resolveDayString(readingTime, startedAt);
-
+    if (readingTime.readingTime <= 0) return;
+    final sessionStart = readingTime.startedAt ?? startedAt;
+    final segments = _splitByLocalDay(
+      sessionStart ?? DateTime.now(),
+      readingTime.readingTime,
+    );
+    final resolvedDay = segments.keys.first;
     readingTime.date ??= resolvedDay;
 
     await writeTransaction((txn) async {
-      final existing = await txn.rawQuery(
-        'SELECT id, reading_time FROM $table WHERE book_id = ? AND DATE(date) = DATE(?) LIMIT 1',
-        [readingTime.bookId, resolvedDay],
-      );
+      for (final segment in segments.entries) {
+        final existing = await txn.rawQuery(
+          'SELECT id, reading_time FROM $table WHERE book_id = ? AND DATE(date) = DATE(?) LIMIT 1',
+          [readingTime.bookId, segment.key],
+        );
 
-      if (existing.isNotEmpty) {
-        final current = existing.first['reading_time'] as int? ?? 0;
-        await txn.update(
-          table,
-          {
-            'reading_time': current + readingTime.readingTime,
-            // keep legacy date value unchanged to avoid churn
-          },
-          where: 'id = ?',
-          whereArgs: [existing.first['id']],
-        );
-      } else {
-        await txn.insert(
-          table,
-          {
-            'book_id': readingTime.bookId,
-            'date': resolvedDay,
-            'reading_time': readingTime.readingTime,
-          },
-        );
+        if (existing.isNotEmpty) {
+          final current = existing.first['reading_time'] as int? ?? 0;
+          await txn.update(
+            table,
+            {'reading_time': current + segment.value},
+            where: 'id = ?',
+            whereArgs: [existing.first['id']],
+          );
+        } else {
+          await txn.insert(
+            table,
+            {
+              'book_id': readingTime.bookId,
+              'date': segment.key,
+              'reading_time': segment.value,
+            },
+          );
+        }
       }
     }, changedBookId: readingTime.bookId);
     _recorded.add(readingTime.bookId);
@@ -68,22 +73,31 @@ class ReadingTimeDao extends BaseDao {
     await insertReadingTime(session, startedAt: startedAt);
   }
 
-  String _resolveDayString(ReadingTime readingTime, DateTime? startedAt) {
-    final fromModel = readingTime.startedAt;
-    if (fromModel != null) {
-      return _dayKey(fromModel);
+  /// Splits elapsed whole seconds at local midnight. Calendar boundaries are
+  /// constructed in local time so DST days naturally last 23 or 25 hours.
+  Map<String, int> _splitByLocalDay(DateTime start, int seconds) {
+    if (seconds <= 0) return {_dayKey(start): seconds};
+    final localStart = start.toLocal();
+    final localEnd = localStart.add(Duration(seconds: seconds));
+    var cursor = localStart;
+    var allocatedSeconds = 0;
+    final segments = <String, int>{};
+    while (cursor.isBefore(localEnd)) {
+      final nextMidnight = DateTime(cursor.year, cursor.month, cursor.day + 1);
+      final segmentEnd =
+          nextMidnight.isBefore(localEnd) ? nextMidnight : localEnd;
+      final elapsedAtBoundary =
+          segmentEnd.difference(localStart).inMicroseconds;
+      final cumulativeSeconds = segmentEnd == localEnd
+          ? seconds
+          : elapsedAtBoundary ~/ Duration.microsecondsPerSecond;
+      final portion = cumulativeSeconds - allocatedSeconds;
+      final day = _dayKey(cursor);
+      if (portion > 0) segments[day] = (segments[day] ?? 0) + portion;
+      allocatedSeconds = cumulativeSeconds;
+      cursor = segmentEnd;
     }
-
-    if (startedAt != null) {
-      return _dayKey(startedAt);
-    }
-
-    final raw = readingTime.date;
-    if (raw != null && raw.length >= 10) {
-      return raw.substring(0, 10);
-    }
-
-    return _dayKey(DateTime.now());
+    return segments;
   }
 
   String _dayKey(DateTime dateTime) =>
@@ -105,6 +119,27 @@ class ReadingTimeDao extends BaseDao {
     return result ?? 0;
   }
 
+  /// Use the recorded calendar date, including old rows with a time suffix.
+  /// No matching row means the book has not yet accrued any reading time.
+  Future<int?> selectBookOrdinal(int bookId) => rawQuerySingle<int>(
+        """
+    WITH first_read AS (
+      SELECT book_id, MIN(substr(date, 1, 10)) AS first_day
+      FROM $table
+      WHERE reading_time > 0 AND date(date) IS NOT NULL
+      GROUP BY book_id
+    )
+    SELECT COUNT(*) AS ordinal
+    FROM first_read target
+    JOIN first_read prior ON prior.first_day < target.first_day
+      OR (prior.first_day = target.first_day AND prior.book_id <= target.book_id)
+    WHERE target.book_id = ?
+    HAVING COUNT(*) > 0
+    """,
+        arguments: [bookId],
+        mapper: (row) => row['ordinal'] as int,
+      );
+
   Future<int> selectTotalNumberOfBook() async {
     final result = await rawQuerySingle(
       'SELECT COUNT(DISTINCT book_id) AS total_count FROM $table',
@@ -121,6 +156,15 @@ class ReadingTimeDao extends BaseDao {
     return result ?? 0;
   }
 
+  Future<DateTime?> selectEarliestReadingDate() async {
+    final value = await rawQuerySingle(
+      'SELECT MIN(DATE(date)) AS earliest_day FROM $table',
+      mapper: (row) => row['earliest_day'] as String?,
+    );
+    if (value == null) return null;
+    return DateTime.tryParse(value);
+  }
+
   Future<int> selectTotalNumberOfNotes() async {
     final result = await rawQuerySingle(
       'SELECT COUNT(*) AS total_count FROM tb_notes',
@@ -130,8 +174,9 @@ class ReadingTimeDao extends BaseDao {
   }
 
   Future<List<int>> selectReadingTimeOfWeek(DateTime dateTime) async {
-    final start = dateTime.subtract(Duration(days: dateTime.weekday - 1));
-    final end = start.add(const Duration(days: 6));
+    final start = DateTime(
+        dateTime.year, dateTime.month, dateTime.day - dateTime.weekday + 1);
+    final end = DateTime(start.year, start.month, start.day + 6);
     final rows = await rawQueryList(
       '''
       SELECT DATE(date) AS day, SUM(reading_time) AS total_sum 
@@ -152,7 +197,7 @@ class ReadingTimeDao extends BaseDao {
     };
 
     return List<int>.generate(7, (index) {
-      final day = start.add(Duration(days: index));
+      final day = DateTime(start.year, start.month, start.day + index);
       final key = day.toIso8601String().substring(0, 10);
       return totals[key] ?? 0;
     });
@@ -183,7 +228,7 @@ class ReadingTimeDao extends BaseDao {
 
     final daysInMonth = lastDay.day;
     return List<int>.generate(daysInMonth, (index) {
-      final day = firstDay.add(Duration(days: index));
+      final day = DateTime(firstDay.year, firstDay.month, firstDay.day + index);
       final key = day.toIso8601String().substring(0, 10);
       return totals[key] ?? 0;
     });
@@ -270,8 +315,9 @@ class ReadingTimeDao extends BaseDao {
   }
 
   Future<List<Map<int, int>>> selectThisWeekBooks() async {
+    final today = DateTime.now();
     final monday =
-        DateTime.now().subtract(Duration(days: DateTime.now().weekday - 1));
+        DateTime(today.year, today.month, today.day - today.weekday + 1);
     final rows = await rawQueryList(
       '''
       SELECT book_id, SUM(reading_time) AS total_sum 
@@ -325,8 +371,13 @@ class ReadingTimeDao extends BaseDao {
 
     final result = <DateTime, int>{};
     for (final row in rows) {
-      final date = DateTime.parse(row['day'] as String);
-      result[date] = row['total_time'] as int? ?? 0;
+      // SQLite DATE() returns null for an unparseable legacy date. Keep the
+      // stored row intact, but do not discard all the other heatmap days.
+      final day = row['day'] as String?;
+      if (day == null) continue;
+      final date = DateTime.tryParse(day);
+      if (date != null)
+        result[date] = (row['total_time'] as num?)?.toInt() ?? 0;
     }
     return result;
   }
@@ -394,7 +445,8 @@ class ReadingTimeDao extends BaseDao {
     required int bookId,
     required int days,
   }) async {
-    final startDate = DateTime.now().subtract(Duration(days: days - 1));
+    final today = DateTime.now();
+    final startDate = DateTime(today.year, today.month, today.day - days + 1);
 
     return rawQueryList(
       '''

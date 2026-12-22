@@ -58,6 +58,7 @@ import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/utils/coordinates_to_part.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:anx_reader/utils/reading_session.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
@@ -162,8 +163,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   bool _chromeHidden = true;
   _PdfBottomPanelType _activePanel = _PdfBottomPanelType.none;
   int _drawerFocusSearchToken = 0;
-  final Stopwatch _readTimeWatch = Stopwatch();
-  DateTime? _sessionStart;
+  final _readingTime = ForegroundReadingTime();
+  bool _foreground = true;
   Timer? _awakeTimer;
   Timer? _progressSaveTimer;
   Timer? _searchSyncTimer;
@@ -238,6 +239,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       annotationManager: _annotationManager,
       getDocument: () => _document,
       getCurrentPage: () => _currentPage,
+      loadOcrPage: (pageNumber) async {
+        final document = _document;
+        if (document == null) return null;
+        final session = await _ocrSession(document);
+        return session?.store.read(pageNumber);
+      },
       // Tickers stop with the screen off. Narration must not await a
       // page transition animation before it can read the next sentence.
       onGoToPage: (page) async {
@@ -274,8 +281,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     if (Prefs().hideStatusBar) {
       hideStatusBar();
     }
-    _readTimeWatch.start();
-    _sessionStart = DateTime.now();
+    _readingTime.start();
     _setAwakeTimer(Prefs().awakeTime);
 
     _loadInitialAnnotations();
@@ -335,47 +341,29 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    switch (state) {
-      case AppLifecycleState.resumed:
-        if (!_readTimeWatch.isRunning) {
-          _readTimeWatch.start();
-        }
-        _sessionStart ??= DateTime.now();
-      case AppLifecycleState.inactive:
-      case AppLifecycleState.paused:
-      case AppLifecycleState.hidden:
-      case AppLifecycleState.detached:
-        if (_readTimeWatch.isRunning) {
-          _readTimeWatch.stop();
-        }
-        if (state == AppLifecycleState.paused ||
-            state == AppLifecycleState.hidden ||
-            state == AppLifecycleState.detached) {
-          // Flush into the shared app-level persistence coordinator so root
-          // background sync (main.dart -> Sync.syncData) strictly awaits this
-          // SQLite write before snapshotting the DB.
-          unawaited(PdfPersistenceCoordinator.instance.flushAll());
-        }
+    if (_exitCommitScheduled) return;
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground) {
+      _readingTime.start();
+    } else {
+      // flushAll captures synchronously before enqueuing the SQLite write.
+      unawaited(PdfPersistenceCoordinator.instance.flushAll());
     }
   }
 
   /// Synchronously hands off any dirty reading progress and accumulated reading
   /// time to the app-level [PdfPersistenceCoordinator] without mutating [_book]
   /// until SQLite confirms the write.
-  PdfActiveSessionSnapshot _capturePersistenceSnapshot({
-    int minReadingSeconds = 5,
-  }) {
+  PdfActiveSessionSnapshot _capturePersistenceSnapshot() {
     PendingPdfReadingTime? readingTime;
     if (!_progressGuard.isPasswordCancelled) {
-      final elapsed = _readTimeWatch.elapsed.inSeconds;
-      if (elapsed >= minReadingSeconds) {
+      final session = _readingTime.take(finish: !_foreground);
+      if (session != null) {
         readingTime = PendingPdfReadingTime(
           bookId: _book.id,
-          readingSeconds: elapsed,
-          startedAt: _sessionStart,
+          readingSeconds: session.seconds,
+          startedAt: session.start,
         );
-        _readTimeWatch.reset();
-        _sessionStart = _readTimeWatch.isRunning ? DateTime.now() : null;
       }
     }
 
@@ -426,10 +414,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     _ocr = null;
 
     _progressSaveTimer?.cancel();
-    _readTimeWatch.stop();
+    _foreground = false;
 
     final wasPasswordCancelled = _progressGuard.isPasswordCancelled;
-    final finalSnapshot = _capturePersistenceSnapshot(minReadingSeconds: 1);
+    final finalSnapshot = _capturePersistenceSnapshot();
     if (finalSnapshot.progress != null) {
       PdfPersistenceCoordinator.instance
           .recordPendingProgress(finalSnapshot.progress!);
@@ -625,6 +613,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     if (!mounted || pageNumber == null || pageNumber < 1) return;
     if (_totalPages > 0 && pageNumber > _totalPages) return;
     if (_currentPage == pageNumber && _progressGuard.isDocumentReady) return;
+    final actualPage = _pdfController.pageNumber;
+    final manualTurn = _ttsAdapter.onReaderPageChanged(
+      pageNumber,
+      actualPageNumber: actualPage,
+    );
+    // A delayed callback must not restore either audio or the saved position.
+    if (actualPage != null && pageNumber != actualPage) return;
+    if (manualTurn) unawaited(TtsHandler().close(this));
 
     _progressGuard.onPageChanged(pageNumber);
     _ocrSelection = null;
@@ -1529,6 +1525,38 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     });
   }
 
+  Future<void> _showReflowOriginalPage() async {
+    final bytes = await _captureCurrentPagePng();
+    if (!mounted) return;
+    if (bytes == null) {
+      AnxToast.show(L10n.of(context).pdfReflowOriginalUnavailable);
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (context) => Dialog(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(L10n.of(context).pdfReflowCompareOriginal),
+            ),
+            Flexible(
+              child: InteractiveViewer(
+                child: Image.memory(bytes, fit: BoxFit.contain),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<Uint8List?> _captureCurrentPagePng() async {
     final doc = _document;
     if (doc == null || _currentPage < 1 || _currentPage > doc.pages.length) {
@@ -1903,7 +1931,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: true,
-        builder: (_) => PdfOcrSheet(session: activeSession, page: page),
+        builder: (_) => PdfOcrSheet(
+            session: activeSession,
+            page: page,
+            allowCopy: doc.permissions?.allowsCopying != false),
       );
     } catch (_) {
       if (mounted) AnxToast.show(L10n.of(context).pdfOcrError);
@@ -2410,17 +2441,20 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       _ttsAdapter.highlightByLocation(location);
 
   Future<void> _startTts({String? fromLocation}) {
-    return TtsHandler().open(Narration(
-      owner: this,
-      book: book,
-      chapter: () => chapterTitle,
-      locate: () => _ttsAdapter.init(fromLocation: fromLocation),
-      next: _ttsAdapter.next,
-      previous: _ttsAdapter.prev,
-      collect: (count) => _ttsAdapter.collectDetails(count: count, includeCurrent: true),
-      highlight: _ttsAdapter.highlightByLocation,
-      clear: _ttsAdapter.stop,
-    ), restart: true);
+    return TtsHandler().open(
+        Narration(
+          owner: this,
+          book: book,
+          chapter: () => chapterTitle,
+          locate: () => _ttsAdapter.init(fromLocation: fromLocation),
+          next: _ttsAdapter.next,
+          previous: _ttsAdapter.prev,
+          collect: (count) =>
+              _ttsAdapter.collectDetails(count: count, includeCurrent: true),
+          highlight: _ttsAdapter.highlightByLocation,
+          clear: _ttsAdapter.stop,
+        ),
+        restart: true);
   }
 
   // ==================== Build ====================
@@ -2553,6 +2587,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                 onOrderChanged: (order) =>
                     _updatePdfConfig(_pdfConfig.copyWith(columnOrder: order)),
                 onRecognize: (page) => _openOcr(pageNumber: page),
+                onCompareOriginal: _showReflowOriginalPage,
                 onFontSizeChanged: (nextSize) {
                   _updatePdfConfig(
                     _pdfConfig.copyWith(reflowFontSize: nextSize),
@@ -2950,6 +2985,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       case _PdfBottomPanelType.style:
         return PdfStylePanel(
           config: _pdfConfig,
+          document: _document,
+          currentPage: _currentPage,
+          cropCache: _cropCache,
           currentZoom:
               _pdfController.isReady ? _pdfController.currentZoom : 1.0,
           isDocumentReady: _isDocumentReady,

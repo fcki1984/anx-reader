@@ -72,12 +72,13 @@ class ReadingStreak extends _$ReadingStreak {
     }
 
     var streak = 1;
-    var expectedDay = lastDay.subtract(const Duration(days: 1));
+    var expectedDay = DateTime(lastDay.year, lastDay.month, lastDay.day - 1);
     for (var i = sortedDays.length - 2; i >= 0; i--) {
       final day = sortedDays[i];
       if (_isSameDay(day, expectedDay)) {
         streak++;
-        expectedDay = expectedDay.subtract(const Duration(days: 1));
+        expectedDay =
+            DateTime(expectedDay.year, expectedDay.month, expectedDay.day - 1);
       } else if (day.isBefore(expectedDay)) {
         break;
       }

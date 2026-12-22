@@ -472,6 +472,20 @@ class BookNoteDao extends BaseDao {
     return result ?? const {'numberOfNotes': 0, 'numberOfBooks': 0};
   }
 
+  Future<Map<String, int>> selectNoteBreakdown() async {
+    final result = await rawQuerySingle(
+      '''SELECT
+        SUM(CASE WHEN type GLOB '${BookNote.thoughtPrefix}*' THEN 1 ELSE 0 END) AS thoughts,
+        SUM(CASE WHEN $_typeFilter THEN 1 ELSE 0 END) AS annotations
+      FROM $table WHERE $_visibleFilter''',
+      mapper: (row) => <String, int>{
+        'thoughts': row['thoughts'] as int? ?? 0,
+        'annotations': row['annotations'] as int? ?? 0,
+      },
+    );
+    return result ?? const {'thoughts': 0, 'annotations': 0};
+  }
+
   Future<void> deleteSelected(List<BookNote> notes) async {
     if (notes.isEmpty) return;
     await transaction((txn) async {
@@ -636,7 +650,7 @@ class BookNoteDao extends BaseDao {
 
   Future<BookNote?> selectRandomNote() async {
     return rawQuerySingle(
-      'SELECT * FROM $table WHERE $_typeFilter ORDER BY RANDOM() LIMIT 1',
+      'SELECT $table.* FROM $table INNER JOIN tb_books ON tb_books.id = $table.book_id WHERE tb_books.is_deleted = 0 AND $_typeFilter ORDER BY RANDOM() LIMIT 1',
       mapper: BookNote.fromDb,
     );
   }

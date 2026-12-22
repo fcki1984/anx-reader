@@ -231,9 +231,9 @@ class View {
       display: 'none',
       width: '100%', height: '100%',
     })
-    // `allow-scripts` is needed for events because of WebKit bug
-    // https://bugs.webkit.org/show_bug.cgi?id=218086
-    this.#iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
+    // This sandbox also covers inline handlers and scripts outside the manifest.
+    this.#iframe.setAttribute('sandbox', container.allowBookScripts
+      ? 'allow-same-origin allow-scripts' : 'allow-same-origin')
     this.#iframe.setAttribute('scrolling', 'no')
   }
   get element() {
@@ -281,6 +281,13 @@ class View {
       this.#iframe.src = src
     })
   }
+  refreshDirection() {
+    const direction = getDirection(this.document)
+    this.#vertical = direction.vertical
+    this.#rtl = direction.rtl
+    this.#writingMode = direction.writingMode
+    return direction
+  }
   render(layout) {
     if (!layout) return
     this.#column = layout.flow !== 'scrolled'
@@ -301,6 +308,7 @@ class View {
     })
     setStylesImportant(doc.body, {
       [vertical ? 'max-height' : 'max-width']: `${columnWidth}px`,
+      [vertical ? 'max-width' : 'max-height']: 'none',
       'margin': 'auto',
     })
     this.setImageSize()
@@ -320,9 +328,8 @@ class View {
       'column-width': `${Math.trunc(columnWidth)}px`,
       'column-gap': `${gap}px`,
       'column-fill': 'auto',
-      ...(vertical
-        ? { 'width': `${width}px` }
-        : { 'height': `${height}px` }),
+      'width': vertical ? `${width}px` : 'auto',
+      'height': vertical ? 'auto' : `${height}px`,
       'padding': vertical ? verticlePadding : horizontalPadding,
       'overflow': 'hidden',
       // force wrap long words
@@ -660,17 +667,18 @@ export class Paginator extends HTMLElement {
     }
     this.#mediaQuery.addEventListener('change', this.#mediaQueryListener)
   }
-  attributeChangedCallback(name, _, value) {
+  attributeChangedCallback(name, previous, value) {
+    if (previous === value) return
     switch (name) {
       case 'curl':
       case 'flow':
         this.render()
         break
-      case 'top-margin':
       case 'max-block-size':
       case 'background-color':
         this.#top.style.setProperty('--_' + name, value)
         break
+      case 'top-margin':
       case 'bottom-margin':
       case 'gap':
       case 'max-column-count':
@@ -689,6 +697,7 @@ export class Paginator extends HTMLElement {
     }
   }
   open(book) {
+    this.allowBookScripts = book.allowScript === true
     this.bookDir = book.dir
     this.sections = book.sections
   }
@@ -759,7 +768,7 @@ export class Paginator extends HTMLElement {
       : maxColumnCount
     const spread = flow !== 'scrolled' && !vertical && width > height && divisor === 2
     this.#top.classList.toggle('spread', spread)
-    if (spread) this.#top.style.setProperty('--spine-width', Math.min(56, Math.max(2, gap)) + 'px')
+    if (spread) this.#top.style.setProperty('--spine-width', Math.min(56, Math.max(0, gap)) + 'px')
     if (flow === 'scrolled') {
       this.#container.style.overflowX = 'auto'
       this.#container.style.overflowY = 'auto'
@@ -805,6 +814,13 @@ export class Paginator extends HTMLElement {
     // this.#footer.replaceChildren(...feet)
 
     return { height, width, margin, gap, columnWidth, topMargin, bottomMargin }
+  }
+  refreshDirection() {
+    if (!this.#view?.document?.body) return
+    const { vertical, rtl } = this.#view.refreshDirection()
+    this.#vertical = vertical
+    this.#rtl = rtl
+    this.render()
   }
   render() {
     this.#clearCurl()
@@ -1547,9 +1563,11 @@ export class Paginator extends HTMLElement {
     const [$beforeStyle, $style] = $$styles
     if (Array.isArray(styles)) {
       const [beforeStyle, style] = styles
+      if ($beforeStyle.textContent === beforeStyle && $style.textContent === style) return
       $beforeStyle.textContent = beforeStyle
       $style.textContent = style
-    } else $style.textContent = styles
+    } else if ($style.textContent === styles) return
+    else $style.textContent = styles
 
     this.#applyBackground()
 

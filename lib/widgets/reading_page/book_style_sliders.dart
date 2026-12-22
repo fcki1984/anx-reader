@@ -234,7 +234,29 @@ class _BookStyleSlidersState extends State<BookStyleSliders> {
             ],
           ),
         ),
+        if (!enabled)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                l10n.useBookStylesControlledHint,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          ),
         for (final control in controls) slider(control),
+        if (widget.group == StyleGroup.text)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                l10n.readingPageFontSupportTip,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          ),
       ],
     );
   }

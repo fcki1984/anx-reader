@@ -10,11 +10,13 @@ part 'notes_statistics.g.dart';
 class NotesStatistics extends _$NotesStatistics {
   @override
   Future<Map<String, int>> build() async {
+    final subscription = bookNoteDao.changesFor(null).listen((_) => refresh());
+    ref.onDispose(subscription.cancel);
     return _getNotesStatistics();
   }
 
   Future<Map<String, int>> _getNotesStatistics() async {
-    return await bookNoteDao.selectNumberOfNotesAndBooks();
+    return await bookNoteDao.selectNoteBreakdown();
   }
 
   Future<void> refresh() async {
@@ -27,6 +29,12 @@ class NotesStatistics extends _$NotesStatistics {
 class BookIdAndNotes extends _$BookIdAndNotes {
   @override
   Future<List<Map<String, dynamic>>> build() async {
+    final subscription = bookNoteDao.changesFor(null).listen((_) => refresh());
+    ref.onDispose(subscription.cancel);
+    return _loadRows();
+  }
+
+  Future<List<Map<String, dynamic>>> _loadRows() async {
     final bookDataList = await _getBookIdAndNotes();
     final result = <Map<String, dynamic>>[];
 
@@ -51,7 +59,7 @@ class BookIdAndNotes extends _$BookIdAndNotes {
 
   Future<void> refresh() async {
     state = const AsyncValue.loading();
-    state = AsyncValue.data(await _getBookIdAndNotes());
+    state = AsyncValue.data(await _loadRows());
   }
 }
 

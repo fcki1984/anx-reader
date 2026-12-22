@@ -12,6 +12,11 @@ import 'package:anx_reader/service/pdf_ocr/rapid_ocr.dart';
 import 'package:flutter/foundation.dart';
 import 'package:pdfrx/pdfrx.dart';
 
+// A single page deliberately refreshes existing recognition. Retrying the
+// last page of a multi-page batch must preserve the original skip policy.
+bool skipOcrPage(OcrPage? cached, {required bool replace}) =>
+    cached != null && (cached.corrected || (!replace && !cached.partial));
+
 /// Lives as long as the reader, independently of the settings sheet.
 class PdfOcrSession {
   PdfOcrSession._(this.document, this.store)
@@ -102,9 +107,7 @@ class PdfOcrSession {
         },
         process: (page, replace) async {
           final cached = await store.read(page);
-          if (batch.closed ||
-              (cached != null &&
-                  ((!replace && !cached.partial) || cached.corrected))) {
+          if (batch.closed || skipOcrPage(cached, replace: replace)) {
             return;
           }
           final png = await render(page, area: area);

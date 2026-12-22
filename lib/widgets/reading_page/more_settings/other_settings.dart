@@ -4,6 +4,8 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/page_turn_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/page/settings_page/settings_page.dart';
+import 'package:anx_reader/page/settings_page/translate.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/diagram.dart';
@@ -21,6 +23,8 @@ class OtherSettings extends StatefulWidget {
 class _OtherSettingsState extends State<OtherSettings> {
   @override
   Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    final reader = epubPlayerKey.currentState;
     Widget screenTimeout() {
       return ListTile(
         contentPadding: EdgeInsets.zero,
@@ -73,7 +77,6 @@ class _OtherSettingsState extends State<OtherSettings> {
 
     Widget pageTurningControl() {
       int currentType = Prefs().pageTurningType;
-      ScrollController scrollController = ScrollController();
       PageTurnMode currentMode = PageTurnMode.fromCode(Prefs().pageTurnMode);
 
       return StatefulBuilder(builder: (
@@ -102,14 +105,14 @@ class _OtherSettingsState extends State<OtherSettings> {
 
         return ListTile(
           contentPadding: EdgeInsets.zero,
-          title: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          title: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
-              Text(
-                L10n.of(context).readingPagePageTurningMethod,
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const Spacer(),
+              Text(L10n.of(context).readingPagePageTurningMethod,
+                  style: Theme.of(context).textTheme.titleMedium),
               AnxSegmentedButton<PageTurnMode>(
                 segments: [
                   SegmentButtonItem(
@@ -134,7 +137,6 @@ class _OtherSettingsState extends State<OtherSettings> {
                 SizedBox(
                   height: 120,
                   child: ListView.builder(
-                    controller: scrollController,
                     itemCount: pageTurningTypes.length,
                     shrinkWrap: true,
                     scrollDirection: Axis.horizontal,
@@ -143,7 +145,17 @@ class _OtherSettingsState extends State<OtherSettings> {
                         padding: const EdgeInsets.all(8.0),
                         child: getPageTurningDiagram(
                           context,
-                          pageTurningTypes[index],
+                          Prefs().swapPageTurnArea
+                              ? pageTurningTypes[index]
+                                  .map((type) => switch (type) {
+                                        PageTurningType.next =>
+                                          PageTurningType.prev,
+                                        PageTurningType.prev =>
+                                          PageTurningType.next,
+                                        _ => type,
+                                      })
+                                  .toList()
+                              : pageTurningTypes[index],
                           pageTurningIcons[index],
                           currentType == index,
                           () {
@@ -206,19 +218,6 @@ class _OtherSettingsState extends State<OtherSettings> {
       });
     }
 
-    Widget autoTranslateSelection() {
-      return ListTile(
-        contentPadding: EdgeInsets.zero,
-        trailing: Switch(
-          value: Prefs().autoTranslateSelection,
-          onChanged: (bool value) => setState(() {
-            Prefs().autoTranslateSelection = value;
-          }),
-        ),
-        title: Text(L10n.of(context).readingPageAutoTranslateSelection),
-      );
-    }
-
     Widget autoMarkSelection() {
       return ListTile(
         contentPadding: EdgeInsets.zero,
@@ -265,7 +264,14 @@ class _OtherSettingsState extends State<OtherSettings> {
       return ListTile(
         contentPadding: EdgeInsets.zero,
         title: Text(L10n.of(context).readingPageSwapPageTurnArea),
-        subtitle: Text(L10n.of(context).readingPageSwapPageTurnAreaTips),
+        subtitle: Text(L10n.of(context).readingPageSwapDirectionNextPrev(
+          Prefs().swapPageTurnArea
+              ? L10n.of(context).readingPageTurnLeft
+              : L10n.of(context).readingPageTurnRight,
+          Prefs().swapPageTurnArea
+              ? L10n.of(context).readingPageTurnRight
+              : L10n.of(context).readingPageTurnLeft,
+        )),
         trailing: Switch(
           value: Prefs().swapPageTurnArea,
           onChanged: (bool value) => setState(() {
@@ -313,12 +319,67 @@ class _OtherSettingsState extends State<OtherSettings> {
           // if (PageTurnMode.fromCode(Prefs().pageTurnMode) ==
           //     PageTurnMode.simple)
           swapPageTurnArea(),
-          showMenuOnHover(),
+          ListenableBuilder(
+            listenable: WidgetsBinding.instance.mouseTracker,
+            builder: (_, __) =>
+                WidgetsBinding.instance.mouseTracker.mouseIsConnected
+                    ? showMenuOnHover()
+                    : const SizedBox.shrink(),
+          ),
           if (AnxPlatform.isDesktop) keyboardShortcutTurnPage(),
           autoAdjustReadingTheme(),
-          autoTranslateSelection(),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(L10n.of(context).readingPageAutoTranslateSelection),
+            subtitle:
+                Text(L10n.of(context).readingPageAutoTranslateSelectionTip),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => SettingsPageBody(
+                title: L10n.of(context).settingsTranslate,
+                isMobile: true,
+                sections: const TranslateSetting(),
+              ),
+            )),
+          ),
           autoMarkSelection(),
           screenTimeout(),
+          if (reader != null &&
+              reader.book.filePath.toLowerCase().endsWith('.epub'))
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(l.epubScriptsSession),
+              value: reader.bookScripts,
+              onChanged: !reader.ready
+                  ? null
+                  : (allow) async {
+                      if (allow) {
+                        final confirmed = await showDialog<bool>(
+                          context: context,
+                          builder: (context) => AlertDialog(
+                            title: Text(l.settingsAdvancedJavascript),
+                            content:
+                                Text(l.epubScriptsWarning(reader.book.title)),
+                            actions: [
+                              TextButton(
+                                  onPressed: () =>
+                                      Navigator.pop(context, false),
+                                  child: Text(l.commonCancel)),
+                              FilledButton(
+                                  onPressed: () => Navigator.pop(context, true),
+                                  child: Text(l.epubScriptsAllow)),
+                            ],
+                          ),
+                        );
+                        if (confirmed != true) return;
+                      }
+                      if (!context.mounted ||
+                          !reader.mounted ||
+                          epubPlayerKey.currentState != reader) return;
+                      reader.setBookScripts(allow);
+                      Navigator.pop(context);
+                    },
+            ),
           pageTurningControl(),
         ],
       ),

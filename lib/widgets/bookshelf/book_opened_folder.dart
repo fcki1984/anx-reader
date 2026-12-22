@@ -52,16 +52,17 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
 
     try {
       final group = await ref.read(groupDaoProvider.notifier).getGroup(groupId);
-      if (group == null) return;
+      if (!mounted || group == null) return;
       final updatedGroup = group.copyWith(name: _nameController.text);
       await ref.read(groupDaoProvider.notifier).updateGroup(updatedGroup);
+      if (!mounted) return;
 
       setState(() {
         currentGroupName = _nameController.text;
         isEditingName = false;
       });
     } catch (e) {
-      // Handle error
+      if (!mounted) return;
       setState(() {
         isEditingName = false;
       });
@@ -99,32 +100,37 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
   @override
   Widget build(BuildContext context) {
     final comic = widget.books.first.isComic;
-    if (comic) {
-      ref.listen(bookListProvider, (_, next) {
-        if (!next.hasValue || next.isLoading) return;
-        final id = widget.books.first.groupId;
-        final members = next.requireValue
-            .where((group) => group.first.isComic && group.first.groupId == id)
-            .firstOrNull;
-        if (members == null) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
-              Navigator.pop(context);
-            }
-          });
-        } else {
-          setState(() => books = [...members]);
-        }
-      });
-    }
-    Future<void> removeComics(List<Book> members) async {
+    ref.listen(bookListProvider, (_, next) {
+      if (!next.hasValue || next.isLoading) return;
+      final id = widget.books.first.groupId;
+      final members = next.requireValue
+          .where((group) =>
+              group.first.isComic == comic && group.first.groupId == id)
+          .firstOrNull;
+      if (members == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+            Navigator.pop(context);
+          }
+        });
+      } else {
+        setState(() => books = [...members]);
+      }
+    });
+    Future<void> removeMembers(List<Book> members) async {
+      if (members.isEmpty) return;
       try {
-        await ref
-            .read(bookListProvider.notifier)
-            .groupComics(members, target: 0);
+        final shelf = ref.read(bookListProvider.notifier);
+        if (comic) {
+          await shelf.groupComics(members, target: 0);
+        } else {
+          await shelf.createBookGroup(members, target: 0);
+        }
       } catch (_) {
         if (context.mounted) {
-          AnxToast.show(L10n.of(context).shelfComicGroupFailed);
+          AnxToast.show(comic
+              ? L10n.of(context).shelfComicGroupFailed
+              : L10n.of(context).commonFailed);
         }
       }
     }
@@ -139,17 +145,7 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
                 right: 0,
                 top: 0,
                 child: IconButton.filled(
-                  onPressed: () {
-                    if (comic) {
-                      removeComics([books[index]]);
-                      return;
-                    }
-                    ref
-                        .read(bookListProvider.notifier)
-                        .removeFromGroup(books[index]);
-                    setState(() => books.removeAt(index));
-                    if (books.isEmpty) Navigator.pop(context);
-                  },
+                  onPressed: () => removeMembers([books[index]]),
                   icon: const Icon(Icons.remove_circle_outline),
                 ),
               ),
@@ -212,17 +208,23 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
       content: SizedBox(
         width: MediaQuery.sizeOf(context).width * .8,
         height: MediaQuery.sizeOf(context).height * .55,
-        child: widget.list
-            ? ListView.builder(
-                itemCount: books.length, itemBuilder: itemBuilder)
-            : LayoutBuilder(
-                builder: (context, constraints) => GridView.builder(
-                      gridDelegate: shelfGridDelegate(
-                          context, constraints.maxWidth,
-                          gap: 10),
-                      itemCount: books.length,
-                      itemBuilder: itemBuilder,
-                    )),
+        child: Column(children: [
+          if (isEditing)
+            Text(L10n.of(context).shelfFolderEmptyHint,
+                style: Theme.of(context).textTheme.bodySmall),
+          Expanded(
+              child: widget.list
+                  ? ListView.builder(
+                      itemCount: books.length, itemBuilder: itemBuilder)
+                  : LayoutBuilder(
+                      builder: (context, constraints) => GridView.builder(
+                            gridDelegate: shelfGridDelegate(
+                                context, constraints.maxWidth,
+                                gap: 10),
+                            itemCount: books.length,
+                            itemBuilder: itemBuilder,
+                          ))),
+        ]),
       ),
       actions: [
         if (!isEditing && books.isNotEmpty && books.first.groupId > 0)
@@ -232,17 +234,12 @@ class _BookOpenedFolderState extends ConsumerState<BookOpenedFolder> {
               onPressed: _order),
         TextButton(
             onPressed: () {
-              if (comic) {
-                final id = widget.books.first.groupId;
-                removeComics(ref
-                    .read(bookListProvider.notifier)
-                    .library
-                    .where((book) => book.isComic && book.groupId == id)
-                    .toList());
-                return;
-              }
-              ref.read(bookListProvider.notifier).dissolveGroup(books);
-              Navigator.pop(context);
+              final id = widget.books.first.groupId;
+              removeMembers(ref
+                  .read(bookListProvider.notifier)
+                  .library
+                  .where((book) => book.groupId == id && book.isComic == comic)
+                  .toList());
             },
             child: Text(L10n.of(context).commonDissolve)),
         TextButton(

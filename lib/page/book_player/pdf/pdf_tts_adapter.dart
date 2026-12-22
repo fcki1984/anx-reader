@@ -1,6 +1,7 @@
 import 'package:anx_reader/page/book_player/pdf/pdf_annotation_manager.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 class PdfSentenceSpan {
@@ -9,18 +10,22 @@ class PdfSentenceSpan {
     required this.start,
     required this.end,
     required this.text,
+    this.hasNativePosition = true,
   });
 
   final int pageNumber;
   final int start;
   final int end;
   final String text;
+  final bool hasNativePosition;
 
-  String get cfi => PdfLocator.encodeSelectionAnchor(
-        startPage: pageNumber,
-        startOffset: start,
-        endOffset: end,
-      );
+  String? get cfi => hasNativePosition
+      ? PdfLocator.encodeSelectionAnchor(
+          startPage: pageNumber,
+          startOffset: start,
+          endOffset: end,
+        )
+      : null;
 
   TtsSentence toTtsSentence() => TtsSentence(text: text, cfi: cfi);
 }
@@ -41,6 +46,7 @@ class PdfTtsAdapter {
     required this.getCurrentPage,
     required this.onGoToPage,
     required this.onEnsureRectVisible,
+    this.loadOcrPage,
   });
 
   final PdfAnnotationManager annotationManager;
@@ -48,16 +54,19 @@ class PdfTtsAdapter {
   final int Function() getCurrentPage;
   final Future<void> Function(int pageNumber) onGoToPage;
   final Future<void> Function(int pageNumber, PdfRect rect) onEnsureRectVisible;
+  final Future<OcrPage?> Function(int pageNumber)? loadOcrPage;
 
   static const int _maxConsecutiveEmptyPages = 20;
 
   int _generation = 0;
+  int? _narrationPageTransition;
   int _pageNumber = 1;
   List<PdfSentenceSpan> _sentences = const [];
   int _sentenceIndex = -1;
 
   Future<String> init({String? fromLocation}) async {
     final generation = ++_generation;
+    _narrationPageTransition = null;
     final doc = getDocument();
     if (doc == null || doc.pages.isEmpty) return '';
 
@@ -88,6 +97,13 @@ class PdfTtsAdapter {
       return '';
     }
 
+    // OCR has no native character rectangles to bring a skipped page into
+    // view. Move only when playback starts, never while prefetching.
+    if (_pageNumber != getCurrentPage()) {
+      await _goToNarrationPage(_pageNumber);
+      if (generation != _generation) return '';
+    }
+
     if (targetOffset != null && _pageNumber == targetPage) {
       final idx = _sentences.indexWhere((s) => s.end > targetOffset!);
       _sentenceIndex = idx >= 0 ? idx : 0;
@@ -100,12 +116,41 @@ class PdfTtsAdapter {
 
   void stop() {
     _generation++;
+    _narrationPageTransition = null;
     _sentences = const [];
     _sentenceIndex = -1;
     annotationManager.setTtsHighlight(null);
   }
 
+  /// Called for viewport changes that did not originate from TTS navigation.
+  /// A reader page turn invalidates asynchronous preparation and the old
+  /// sentence cursor so late work cannot restore a highlight on the old page.
+  bool onReaderPageChanged(int pageNumber, {int? actualPageNumber}) {
+    // pdfrx queues onPageChanged with Future.microtask after it commits the
+    // controller page. An older queued callback can arrive after a later
+    // manual navigation; never treat that callback as the current viewport.
+    if (actualPageNumber != null && actualPageNumber != pageNumber) {
+      if (_narrationPageTransition == pageNumber) {
+        _narrationPageTransition = null;
+      }
+      return false;
+    }
+    if (_narrationPageTransition == pageNumber) {
+      _narrationPageTransition = null;
+      return false;
+    }
+    // A different committed page superseded a pending TTS destination.
+    _narrationPageTransition = null;
+    _generation++;
+    _sentences = const [];
+    _sentenceIndex = -1;
+    _pageNumber = pageNumber;
+    annotationManager.setTtsHighlight(null);
+    return true;
+  }
+
   Future<String> prepare() async {
+    var generation = _generation;
     if (_sentences.isEmpty || _sentenceIndex < 0) {
       return await init();
     }
@@ -118,6 +163,7 @@ class PdfTtsAdapter {
       _pageNumber + 1,
       doc.pages.length,
     );
+    if (generation != _generation) return '';
     return nextSentences.isNotEmpty ? nextSentences.first.text : '';
   }
 
@@ -140,7 +186,7 @@ class PdfTtsAdapter {
         await _loadPageWithForwardSkip(_pageNumber + 1, doc.pages.length);
     if (generation != _generation || !loaded || _sentences.isEmpty) return '';
     _sentenceIndex = 0;
-    await onGoToPage(_pageNumber);
+    await _goToNarrationPage(_pageNumber);
     if (generation != _generation) return '';
     return _syncHighlightAndViewport();
   }
@@ -163,7 +209,7 @@ class PdfTtsAdapter {
     final loaded = await _loadPageWithBackwardSkip(_pageNumber - 1);
     if (generation != _generation || !loaded || _sentences.isEmpty) return '';
     _sentenceIndex = _sentences.length - 1;
-    await onGoToPage(_pageNumber);
+    await _goToNarrationPage(_pageNumber);
     if (generation != _generation) return '';
     return _syncHighlightAndViewport();
   }
@@ -176,7 +222,7 @@ class PdfTtsAdapter {
     final loaded = await _loadPageWithForwardSkip(target, doc.pages.length);
     if (generation != _generation || !loaded || _sentences.isEmpty) return '';
     _sentenceIndex = 0;
-    await onGoToPage(_pageNumber);
+    await _goToNarrationPage(_pageNumber);
     if (generation != _generation) return '';
     return _syncHighlightAndViewport();
   }
@@ -189,7 +235,7 @@ class PdfTtsAdapter {
     final loaded = await _loadPageWithBackwardSkip(target);
     if (generation != _generation || !loaded || _sentences.isEmpty) return '';
     _sentenceIndex = 0;
-    await onGoToPage(_pageNumber);
+    await _goToNarrationPage(_pageNumber);
     if (generation != _generation) return '';
     return _syncHighlightAndViewport();
   }
@@ -199,11 +245,13 @@ class PdfTtsAdapter {
     bool includeCurrent = false,
     int offset = 1,
   }) async {
+    var generation = _generation;
     final doc = getDocument();
     if (doc == null || doc.pages.isEmpty) return const [];
     if (_sentences.isEmpty || _sentenceIndex < 0) {
       await init();
       if (_sentences.isEmpty) return const [];
+      generation = _generation;
     }
 
     final result = <TtsSentence>[];
@@ -223,10 +271,9 @@ class PdfTtsAdapter {
           emptySkipped >= _maxConsecutiveEmptyPages) {
         break;
       }
-      final pageText = await annotationManager.loadPageStructuredText(page);
-      spans = pageText == null
-          ? const <PdfSentenceSpan>[]
-          : splitStructuredTextIntoSentences(page, pageText.fullText);
+      final spansForPage = await _loadPageSentences(page);
+      if (generation != _generation) return const [];
+      spans = spansForPage;
       if (spans.isEmpty) {
         emptySkipped++;
       } else {
@@ -236,6 +283,19 @@ class PdfTtsAdapter {
     }
 
     return result;
+  }
+
+  Future<void> _goToNarrationPage(int pageNumber) async {
+    final currentPage = getCurrentPage();
+    _narrationPageTransition = pageNumber == currentPage ? null : pageNumber;
+    try {
+      await onGoToPage(pageNumber);
+    } catch (_) {
+      if (_narrationPageTransition == pageNumber) {
+        _narrationPageTransition = null;
+      }
+      rethrow;
+    }
   }
 
   Future<void> highlightByLocation(String location) async {
@@ -249,7 +309,7 @@ class PdfTtsAdapter {
     if (anchor == null) return;
 
     if (anchor.startPage != _pageNumber) {
-      await onGoToPage(anchor.startPage);
+      await _goToNarrationPage(anchor.startPage);
       if (generation != _generation) return;
     }
     annotationManager.setTtsHighlight(anchor);
@@ -264,11 +324,8 @@ class PdfTtsAdapter {
     int page = startPage;
     int emptyCount = 0;
     while (page <= pageCount && emptyCount < _maxConsecutiveEmptyPages) {
-      final pageText = await annotationManager.loadPageStructuredText(page);
+      final spans = await _loadPageSentences(page);
       if (generation != _generation) return false;
-      final spans = pageText == null
-          ? const <PdfSentenceSpan>[]
-          : splitStructuredTextIntoSentences(page, pageText.fullText);
       if (spans.isNotEmpty) {
         _pageNumber = page;
         _sentences = spans;
@@ -285,11 +342,8 @@ class PdfTtsAdapter {
     int page = startPage;
     int emptyCount = 0;
     while (page >= 1 && emptyCount < _maxConsecutiveEmptyPages) {
-      final pageText = await annotationManager.loadPageStructuredText(page);
+      final spans = await _loadPageSentences(page);
       if (generation != _generation) return false;
-      final spans = pageText == null
-          ? const <PdfSentenceSpan>[]
-          : splitStructuredTextIntoSentences(page, pageText.fullText);
       if (spans.isNotEmpty) {
         _pageNumber = page;
         _sentences = spans;
@@ -308,13 +362,34 @@ class PdfTtsAdapter {
     int page = startPage;
     int emptyCount = 0;
     while (page <= pageCount && emptyCount < _maxConsecutiveEmptyPages) {
-      final pageText = await annotationManager.loadPageStructuredText(page);
-      final spans = pageText == null
-          ? const <PdfSentenceSpan>[]
-          : splitStructuredTextIntoSentences(page, pageText.fullText);
+      final spans = await _loadPageSentences(page);
       if (spans.isNotEmpty) return spans;
       emptyCount++;
       page++;
+    }
+    return const <PdfSentenceSpan>[];
+  }
+
+  Future<List<PdfSentenceSpan>> _loadPageSentences(int page) async {
+    OcrPage? ocrPage;
+    try {
+      ocrPage = await loadOcrPage?.call(page);
+    } catch (_) {
+      // Damaged OCR cache must not prevent reading the native text layer.
+    }
+    final fullOcr = ocrPage != null && !ocrPage.partial
+        ? ocrPage.lines.map((line) => line.text).join('\n')
+        : '';
+    final hasOcr = fullOcr.trim().isNotEmpty;
+    if (!hasOcr || ocrPage?.corrected != true) {
+      final nativePage = await annotationManager.loadPageStructuredText(page);
+      if (nativePage != null && nativePage.fullText.trim().isNotEmpty) {
+        return splitStructuredTextIntoSentences(page, nativePage.fullText);
+      }
+    }
+    if (hasOcr) {
+      return splitStructuredTextIntoSentences(page, fullOcr,
+          hasNativePosition: false);
     }
     return const <PdfSentenceSpan>[];
   }
@@ -323,6 +398,10 @@ class PdfTtsAdapter {
     final generation = _generation;
     if (_sentenceIndex < 0 || _sentenceIndex >= _sentences.length) return '';
     final current = _sentences[_sentenceIndex];
+    if (!current.hasNativePosition) {
+      annotationManager.setTtsHighlight(null);
+      return current.text;
+    }
     final anchor = PdfSelectionAnchor(
       startPage: current.pageNumber,
       startOffset: current.start,
@@ -341,12 +420,15 @@ class PdfTtsAdapter {
   /// `[start, end)` indices in `fullText`.
   static List<PdfSentenceSpan> splitStructuredTextIntoSentences(
     int pageNumber,
-    String fullText,
-  ) {
+    String fullText, {
+    bool hasNativePosition = true,
+  }) {
     if (fullText.trim().isEmpty) return const <PdfSentenceSpan>[];
 
     final spans = <PdfSentenceSpan>[];
-    final boundaryRe = RegExp(r'[。！？!?\n]+|(?<=\.)\s+');
+    // A single newline in PDF structured text usually separates visual lines.
+    // Join those into one request; blank lines retain paragraph boundaries.
+    final boundaryRe = RegExp(r'[。！？!?]+|(?<=\.)\s+|\n\s*\n+');
     int cursor = 0;
 
     void emitRange(int start, int end) {
@@ -368,6 +450,7 @@ class PdfTtsAdapter {
           start: s,
           end: e,
           text: normalized,
+          hasNativePosition: hasNativePosition,
         ),
       );
     }

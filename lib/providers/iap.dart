@@ -318,7 +318,6 @@ class Iap extends _$Iap {
     if (snapshot.hasPurchase == true && snapshot.isPurchaseStatusReliable) {
       purchased = true;
       _writePurchaseCache(true, now);
-      return;
     } else if (snapshot.receiptRefreshFailed && cachedPurchased) {
       // Receipt refresh failed but user has cached purchase - trust the cache
       // and attempt restore to verify. Don't clear their purchase status.
@@ -351,7 +350,7 @@ class Iap extends _$Iap {
       ),
     );
 
-    await _restoreSilently();
+    if (!purchased || snapshot.receiptRefreshFailed) await _restoreSilently();
   }
 
   void _invalidateCachedPurchase() {

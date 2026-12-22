@@ -58,7 +58,7 @@ void stageNoteReference(
   ScaffoldMessenger.of(context)
     ..removeCurrentSnackBar()
     ..showSnackBar(SnackBar(
-        content: Text(l.noteReferenceStaged),
+        content: Text(l.noteReferenceSessionCount(_staged.length)),
         action: SnackBarAction(
             label: l.commonUndo,
             onPressed: () {

@@ -6,6 +6,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/chapter_split_presets.dart';
 import 'package:anx_reader/models/toc_item.dart';
+import 'package:anx_reader/page/settings_page/subpage/chapter_split_rules_page.dart';
 import 'package:anx_reader/service/ai/tools/chapter_rule_tool.dart';
 import 'package:anx_reader/service/book_player/epub_outline.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
@@ -75,6 +76,14 @@ void main() {
           startPage: 0,
           startPercentage: 0,
         );
+    final repeated = row('Same title');
+    final original = EpubOutline.original([
+      row('A', [
+        row('Chapter', [row('Same title')])
+      ]),
+      row('B', [repeated]),
+    ]);
+    expect(original.previewLabel(repeated), 'B › Same title');
     final items = [
       row('v1', [row('a'), row('b'), row('b')]),
       row('v2', [row('c'), row('d')]),
@@ -258,11 +267,21 @@ void main() {
     await expectLater(
         tool.run({'action': 'delete', 'id': 'default_chapter_rule'}),
         throwsFormatException);
+    await expectLater(tool.run({'action': 'preview', 'pattern': '.*'}),
+        throwsFormatException);
     final draft = {
       'action': 'create',
       'pattern': '^Chapter',
       'name': 'Example'
     };
+    final draftPreview = await tool.run({
+      'action': 'preview',
+      'pattern': '^Chapter',
+      'name': 'Example',
+    });
+    expect(draftPreview['matches'], 6);
+    expect(draftPreview['entries'], contains('第一卷 › 第一章 › 第一节'));
+    expect(draftPreview['truncated'], false);
     expect((await run(draft, l.commonCancel))['cancelled'], true);
     expect(Prefs().chapterSplitCustomRules, isEmpty);
     final id = (await run(draft, l.commonSave))['id'];
@@ -276,6 +295,24 @@ void main() {
     await run({'action': 'delete', 'id': id}, l.commonDelete);
     expect(Prefs().chapterSplitCustomRules, isEmpty);
     expect((await EpubOutline.open(book, original, web)).items, same(original));
+  });
+
+  testWidgets('chapter presets show side-by-side Chinese examples',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: L10n.supportedLocales,
+      localizationsDelegates: L10n.localizationsDelegates,
+      home: const ChapterSplitRulesPage(),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('中文标题示例'), findsOneWidget);
+    expect(find.textContaining('第一章 起始之地'), findsWidgets);
+    expect(find.textContaining('第一节 出发'), findsWidgets);
+    expect(find.textContaining('第十二回 故人相见'), findsWidgets);
+    expect(find.textContaining('第一章 提到的例子'), findsOneWidget);
+    expect(getDefaultChapterSplitRule().buildRegExp().hasMatch('第一章 提到的例子'),
+        isTrue);
   });
 
   testWidgets(
@@ -351,7 +388,7 @@ void main() {
     expect(find.text('Original'), findsOneWidget);
     await tester.tap(find.text('分章规则'));
     await tester.pumpAndSettle();
-    expect(find.text('第一卷'), findsOneWidget);
+    expect(find.text('第一卷'), findsWidgets);
     expect(find.text('第一章'), findsOneWidget);
     expect((await EpubOutline.open(book, original, web)).items, same(original));
     await tester.ensureVisible(find.text('第一章'));

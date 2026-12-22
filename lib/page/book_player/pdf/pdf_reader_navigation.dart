@@ -150,12 +150,19 @@ class TrackingPdfTextSearchSession extends PdfTextSearchSession {
 
   int _observedSessionId = -1;
   final Set<int> _observedPages = {};
+  final Set<int> _pagesWithText = {};
+  final Set<int> _pagesWithoutText = {};
   bool _observedNonEmptyText = false;
+
+  Set<int> get pagesWithText => Set.unmodifiable(_pagesWithText);
+  Set<int> get pagesWithoutText => Set.unmodifiable(_pagesWithoutText);
 
   void _syncObservationSession() {
     if (_observedSessionId != searchSession) {
       _observedSessionId = searchSession;
       _observedPages.clear();
+      _pagesWithText.clear();
+      _pagesWithoutText.clear();
       _observedNonEmptyText = false;
     }
   }
@@ -172,6 +179,8 @@ class TrackingPdfTextSearchSession extends PdfTextSearchSession {
   @override
   void resetTextSearch() {
     _observedPages.clear();
+    _pagesWithText.clear();
+    _pagesWithoutText.clear();
     _observedNonEmptyText = false;
     _observedSessionId = -1;
     super.resetTextSearch();
@@ -186,6 +195,11 @@ class TrackingPdfTextSearchSession extends PdfTextSearchSession {
       _observedPages.add(pageNumber);
       if (text.trim().isNotEmpty) {
         _observedNonEmptyText = true;
+        _pagesWithText.add(pageNumber);
+        _pagesWithoutText.remove(pageNumber);
+      } else {
+        _pagesWithoutText.add(pageNumber);
+        _pagesWithText.remove(pageNumber);
       }
     }
     return text;
@@ -200,6 +214,11 @@ class TrackingPdfTextSearchSession extends PdfTextSearchSession {
       _observedPages.add(pageNumber);
       if (pageText.fullText.trim().isNotEmpty) {
         _observedNonEmptyText = true;
+        _pagesWithText.add(pageNumber);
+        _pagesWithoutText.remove(pageNumber);
+      } else {
+        _pagesWithoutText.add(pageNumber);
+        _pagesWithText.remove(pageNumber);
       }
     }
     return pageText;

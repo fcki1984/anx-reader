@@ -145,6 +145,8 @@ class PdfBackgroundSearchService {
     final results = <Map<String, dynamic>>[];
     int scannedPages = 0;
     int pagesWithText = 0;
+    final searchablePages = <int>[];
+    final noTextLayerPages = <int>[];
     int? firstMatchDurationMs;
 
     bool hitResultLimit = false;
@@ -177,8 +179,12 @@ class PdfBackgroundSearchService {
           break;
         }
 
-        if (fullText.trim().isEmpty) continue;
+        if (fullText.trim().isEmpty) {
+          noTextLayerPages.add(pageNumber);
+          continue;
+        }
         pagesWithText++;
+        searchablePages.add(pageNumber);
 
         final lowerText = fullText.toLowerCase();
         int searchFrom = 0;
@@ -261,6 +267,8 @@ class PdfBackgroundSearchService {
       'searchDurationMs': watch.elapsedMilliseconds,
       'firstMatchDurationMs': firstMatchDurationMs,
       'scannedPages': scannedPages,
+      'searchablePages': searchablePages,
+      'noTextLayerPages': noTextLayerPages,
       'totalPages': totalPages,
       'completed': completed,
       'status': status.wireName,

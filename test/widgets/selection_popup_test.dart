@@ -188,7 +188,26 @@ void main() {
     await tap(t, '翻译');
     expect(find.text('译文'), findsOneWidget);
     expect(find.text('Traduction'), findsOneWidget);
-    expect(find.text('就此追问'), findsNothing);
+    expect(find.text('就此追问'), findsOneWidget);
+    await tap(t, '就此追问');
+    expect(find.text('新话题'), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsNWidgets(2));
+    await t.tap(find.text('附上选文'));
+    await t.pumpAndSettle();
+    expect(
+        t
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '确认'))
+            .onPressed,
+        isNotNull);
+    await t.tap(find.text('附上快查结果'));
+    await t.pumpAndSettle();
+    expect(
+        t
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '确认'))
+            .onPressed,
+        isNull);
+    await tap(t, '取消');
+    await t.pumpAndSettle();
     expect(find.text('翻译'), findsOneWidget);
     await t.tap(output);
     await t.tapAt(t.getBottomLeft(card) + const Offset(18, -7));

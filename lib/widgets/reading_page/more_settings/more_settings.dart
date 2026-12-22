@@ -13,7 +13,7 @@ enum ReadingSettings { theme, style }
 void showMoreSettings(ReadingSettings settings) {
   BuildContext context = navigatorKey.currentContext!;
   // Navigator.of(context).pop();
-  readingPageKey.currentState!.showOrHideAppBarAndBottomBar(false);
+  readingPageKey.currentState?.showOrHideAppBarAndBottomBar(false);
 
   List<Tab> tabs = [
     Tab(text: L10n.of(context).readingPageReading),
@@ -67,5 +67,5 @@ void showMoreSettings(ReadingSettings settings) {
         ),
       );
     },
-  );
+  ).whenComplete(tabController.dispose);
 }

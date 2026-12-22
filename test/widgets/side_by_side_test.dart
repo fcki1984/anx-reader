@@ -2,6 +2,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/book_player/reference_position.dart';
+import 'package:anx_reader/widgets/reading_page/progress_widget.dart';
 import 'package:anx_reader/widgets/reading_page/side_by_side.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,33 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
+  });
+  testWidgets(
+      'fixed pages hide chapter controls and reflowable pages explain layout counts',
+      (t) async {
+    for (final fixed in [true, false]) {
+      await t.pumpWidget(MaterialApp(
+          locale: const Locale('zh', 'CN'),
+          localizationsDelegates: L10n.localizationsDelegates,
+          supportedLocales: L10n.supportedLocales,
+          home: Scaffold(
+              body: ReaderProgressBar(
+                  chapter: '章',
+                  progress: .4,
+                  pages: (2, 5),
+                  fixedLayout: fixed,
+                  onPrevious: fixed ? null : () {},
+                  onNext: fixed ? null : () {},
+                  onSeek: (_) {}))));
+      await t.pumpAndSettle();
+      expect(find.byIcon(Icons.skip_next_outlined),
+          fixed ? findsNothing : findsOneWidget);
+      expect(find.byIcon(Icons.skip_previous_outlined),
+          fixed ? findsNothing : findsOneWidget);
+      expect(find.textContaining(fixed ? '固定版式' : '本章页数会随字号'), findsOneWidget);
+      expect(find.byType(Slider), findsOneWidget);
+      expect(t.takeException(), isNull);
+    }
   });
   test('reference positions are local, separate and tied to the exact file',
       () async {
@@ -62,6 +90,7 @@ void main() {
         ))));
     await t.pumpAndSettle();
     final a = find.byKey(primary), b = find.byKey(reference);
+    expect(find.text('参考'), findsOneWidget);
     final oldA = t.element(a), oldB = t.element(b);
     expect(t.getBottomLeft(a).dy, lessThan(t.getTopLeft(b).dy));
     await t.tap(a);

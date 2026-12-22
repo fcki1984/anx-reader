@@ -15,6 +15,14 @@ final bookDetailTimesProvider =
   return dao.selectReadingTimeByBookId(id);
 });
 
+final bookDetailOrdinalProvider =
+    FutureProvider.autoDispose.family<int?, int>((ref, id) async {
+  final dao = ref.watch(bookDetailTimeDaoProvider);
+  final entries = await ref.watch(bookDetailTimesProvider(id).future);
+  if (entries.isEmpty) return null;
+  return dao.selectBookOrdinal(id);
+});
+
 @riverpod
 class TotalReadingTime extends _$TotalReadingTime {
   @override

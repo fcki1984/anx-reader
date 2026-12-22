@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
@@ -8,7 +10,21 @@ import 'package:anx_reader/service/translate/index.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _TestHttp extends HttpOverrides {
+  _TestHttp(this.port);
+  final int port;
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      super.createHttpClient(context)
+        ..findProxy = (uri) {
+          if (uri.host != '127.0.0.1' || uri.port != port)
+            throw StateError('Unexpected translation destination');
+          return 'DIRECT';
+        };
+}
 
 void main() {
   test(
@@ -173,5 +189,71 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('供应商配置中心'), findsOneWidget);
     expect(find.byKey(const ValueKey(AiScenario.translate)), findsOneWidget);
+  });
+
+  testWidgets(
+      'translation test failure keeps the editor open for correction and retry',
+      (t) async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    await t.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(const MaterialApp(
+        locale: Locale('zh', 'CN'),
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        home: Scaffold(body: TranslateSetting())));
+    await t.pumpAndSettle();
+    final addService = find.text('添加服务');
+    await t.ensureVisible(addService);
+    await t.tap(addService);
+    await t.pumpAndSettle();
+    final deepl = TranslateService.deepl;
+    await t.tap(find.text(deepl.getLabel(t.element(find.byType(BottomSheet)))));
+    await t.pumpAndSettle();
+
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.text('保存并测试'), findsOneWidget);
+    await t.tap(find.text('保存并测试'));
+    await t.pumpAndSettle();
+    expect(find.text('测试失败。请检查服务设置后重试。'), findsOneWidget);
+    await t.tap(find.text('好'));
+    await t.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.text('保存并测试'), findsOneWidget);
+    expect(Prefs().translationServices, contains(deepl));
+
+    final server = (await t.runAsync(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        await request.drain<void>();
+        request.response.headers.contentType = ContentType.json;
+        request.response.persistentConnection = false;
+        request.response.write('{"translations":[{"text":"你好"}]}');
+        await request.response.close();
+      });
+      return server;
+    }))!;
+    final original = HttpOverrides.current;
+    HttpOverrides.global = _TestHttp(server.port);
+    addTearDown(() async {
+      HttpOverrides.global = original;
+      await server.close(force: true);
+    });
+    await t.enterText(find.byType(TextField).first,
+        'http://127.0.0.1:${server.port}/translate');
+    await t.enterText(find.byType(TextField).last, 'test-key');
+    await t.tap(find.text('保存并测试'));
+    for (var i = 0; i < 80 && find.text('你好').evaluate().isEmpty; i++) {
+      await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)));
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    await t.pumpAndSettle();
+    expect(find.text('你好'), findsOneWidget);
+    await t.tap(find.text('好'));
+    await t.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(Prefs().getTranslateServiceConfig(deepl)?['api_key'], 'test-key');
   });
 }

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/dao/reading_time.dart';
 import 'package:anx_reader/service/comic/comic_import.dart';
 import 'package:anx_reader/service/comic/comic_progress.dart';
 import 'package:anx_reader/service/comic/comic_session.dart';
@@ -69,7 +70,11 @@ void main() {
     final session = ComicSession(book);
     session.onProgress(2, 3, .563);
     await bookDao.updateBook(book.copyWith(groupId: 14, title: '河谷'));
+    await Future<void>.delayed(const Duration(milliseconds: 5100));
     expect(await session.finish(), true);
+    final timeRows = await readingTimeDao.selectReadingTimeByBookId(book.id);
+    expect(timeRows.fold<int>(0, (sum, row) => sum + row.readingTime),
+        greaterThanOrEqualTo(5));
     await File(book.fileFullPath).delete();
     expect(needsLocalComic(book), true);
     await staged.writeAsBytes(original);

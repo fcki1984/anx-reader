@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
@@ -251,8 +252,18 @@ class BookList extends _$BookList {
     return groups;
   }
 
+  Timer? _progressRefresh;
+
+  // Persist positions immediately, but coalesce shelf queries during a flick.
+  void scheduleProgressRefresh() {
+    _progressRefresh?.cancel();
+    _progressRefresh =
+        Timer(const Duration(milliseconds: 350), ref.invalidateSelf);
+  }
+
   @override
   Future<List<List<Book>>> build() async {
+    ref.onDispose(() => _progressRefresh?.cancel());
     return _buildWithFilters();
   }
 
@@ -267,16 +278,28 @@ class BookList extends _$BookList {
     if (books.isEmpty || books.any((book) => !book.isComic)) {
       throw ArgumentError('Expected comic volumes');
     }
+    return _assignGroup(books, target: target, name: name);
+  }
+
+  Future<void> createBookGroup(List<Book> books, {int? target}) {
+    if (books.isEmpty ||
+        books.any((b) => b.isComic) ||
+        (target == null && books.length < 2)) {
+      throw ArgumentError('Expected ordinary books');
+    }
+    return _assignGroup(books, target: target);
+  }
+
+  Future<void> _assignGroup(List<Book> books,
+      {int? target, String? name}) async {
     final db = await bookDao.database;
     await db.transaction((txn) async {
       var id = target;
       if (id == null) {
         final now = DateTime.now();
-        id = books.first.id;
-        // A volume may already have lent its ID to another series.
-        final taken = await txn.query('tb_groups',
-            columns: ['id'], where: 'id = ?', whereArgs: [id]);
-        if (taken.isNotEmpty) id = now.millisecondsSinceEpoch;
+        final rows = await txn
+            .rawQuery('SELECT COALESCE(MAX(id), 0) + 1 AS id FROM tb_groups');
+        id = (rows.single['id'] as num).toInt();
         await txn.insert('tb_groups', {
           'id': id,
           'name': name?.trim().isNotEmpty == true
@@ -294,8 +317,9 @@ class BookList extends _$BookList {
             [id]);
         if (members.isEmpty ||
             members.any((row) =>
-                !(row['file_path'] as String).toLowerCase().endsWith('.cbz'))) {
-          throw StateError('Comic group no longer available');
+                (row['file_path'] as String).toLowerCase().endsWith('.cbz') !=
+                books.first.isComic)) {
+          throw StateError('Group no longer available');
         }
       }
       for (final book in books) {
@@ -303,7 +327,7 @@ class BookList extends _$BookList {
             where:
                 'id = ? AND is_deleted = 0 AND file_path = ? AND group_id = ?',
             whereArgs: [book.id, book.filePath, book.groupId]);
-        if (count != 1) throw StateError('Volume changed');
+        if (count != 1) throw StateError('Book changed');
       }
       for (final old in books.map((b) => b.groupId).toSet()) {
         if (old == 0 || old == id) continue;
@@ -317,32 +341,6 @@ class BookList extends _$BookList {
     SyncDirtyTracker.instance.markCoreDirty(bookIds: books.map((b) => b.id));
     ref.invalidate(groupDaoProvider);
     await refresh();
-  }
-
-  void moveBook(Book data, int groupId) {
-    updateBook(data.copyWith(groupId: groupId));
-    // insert a new group if not exists
-    ref.read(groupDaoProvider.notifier).insertGroup(groupId);
-    refresh();
-  }
-
-  void updateBook(Book book) {
-    bookDao.updateBook(book);
-    refresh();
-  }
-
-  void dissolveGroup(List<Book> books) {
-    for (var book in books) {
-      updateBook(book.copyWith(groupId: 0));
-    }
-    // delete the group
-    ref.read(groupDaoProvider.notifier).hardDeleteGroup(books.first.groupId);
-    refresh();
-  }
-
-  void removeFromGroup(Book book) {
-    updateBook(book.copyWith(groupId: 0));
-    refresh();
   }
 
   void reorder(List<List<Book>> books) {

@@ -43,7 +43,8 @@ class ReadingDurationTrendData {
     final now = DateTime.now();
     List<DateTime> dates(int days) => List.generate(
           days,
-          (index) => now.subtract(Duration(days: (days - 1) - index)),
+          (index) =>
+              DateTime(now.year, now.month, now.day - (days - 1) + index),
         );
 
     return ReadingDurationTrendData(
@@ -82,7 +83,7 @@ class ReadingDurationTrend extends _$ReadingDurationTrend {
   }
 
   Future<ReadingDurationSeries> _seriesForDays(DateTime now, int days) async {
-    final startDate = now.subtract(Duration(days: days - 1));
+    final startDate = DateTime(now.year, now.month, now.day - days + 1);
     final aggregation =
         await readingTimeDao.selectDailyReadingTimeSince(startDate);
     final labels = <String>[];
@@ -92,8 +93,7 @@ class ReadingDurationTrend extends _$ReadingDurationTrend {
     final formatter = DateFormat('MM/dd');
 
     for (var i = 0; i < days; i++) {
-      final day = DateTime(startDate.year, startDate.month, startDate.day)
-          .add(Duration(days: i));
+      final day = DateTime(startDate.year, startDate.month, startDate.day + i);
       final total = aggregation[day] ?? 0;
       runningTotal += total;
       cumulative.add(runningTotal);

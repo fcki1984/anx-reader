@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -7,8 +6,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/constants/note_annotations.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
-import 'package:anx_reader/service/ai/ai_ocr_service.dart';
-import 'package:anx_reader/service/ai/index.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_region_recognition.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/save_img.dart';
@@ -17,13 +15,12 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
 /// Fullscreen interactive marquee selection overlay for capturing a rectangular
 /// region of the current PDF viewport (ideal for scanned/image-only PDF notes,
 /// persistent area highlights, formulas, diagrams, and multimodal Vision AI).
-class PdfRegionCaptureOverlay extends ConsumerStatefulWidget {
+class PdfRegionCaptureOverlay extends StatefulWidget {
   const PdfRegionCaptureOverlay({
     super.key,
     required this.repaintBoundaryKey,
@@ -55,12 +52,11 @@ class PdfRegionCaptureOverlay extends ConsumerStatefulWidget {
   final VoidCallback onClose;
 
   @override
-  ConsumerState<PdfRegionCaptureOverlay> createState() =>
+  State<PdfRegionCaptureOverlay> createState() =>
       _PdfRegionCaptureOverlayState();
 }
 
-class _PdfRegionCaptureOverlayState
-    extends ConsumerState<PdfRegionCaptureOverlay> {
+class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
   Offset? _dragStart;
   Offset? _dragCurrent;
   bool _capturing = false;
@@ -85,8 +81,7 @@ class _PdfRegionCaptureOverlayState
         return;
       }
 
-      final pixelRatio =
-          math.min(2.5, MediaQuery.of(context).devicePixelRatio);
+      final pixelRatio = math.min(2.5, MediaQuery.of(context).devicePixelRatio);
       final fullImage = await boundary.toImage(pixelRatio: pixelRatio);
       Uint8List? pngBytes;
       try {
@@ -117,7 +112,8 @@ class _PdfRegionCaptureOverlayState
             Paint()..filterQuality = FilterQuality.medium,
           );
           final picture = recorder.endRecording();
-          final cropped = await picture.toImage(outW, outH);
+          final cropped =
+              await picture.toImage(outW, outH).whenComplete(picture.dispose);
           try {
             final byteData =
                 await cropped.toByteData(format: ui.ImageByteFormat.png);
@@ -136,7 +132,8 @@ class _PdfRegionCaptureOverlayState
       }
 
       final regionAnchor = widget.resolveRegionAnchor?.call(rect);
-      final extractedText = (await widget.extractTextInViewportRect(rect)).trim();
+      final extractedText =
+          (await widget.extractTextInViewportRect(rect)).trim();
       if (!mounted) return;
 
       await _showCapturePreviewSheet(
@@ -160,10 +157,7 @@ class _PdfRegionCaptureOverlayState
     final targetPage = regionAnchor?.pageNumber ?? widget.currentPage;
     final noteController = TextEditingController();
     final ocrController = TextEditingController(text: extractedText);
-    bool isRunningOcr = false;
     bool hasOcrPanel = extractedText.isNotEmpty;
-    String? ocrError;
-    StreamSubscription<String>? ocrSub;
     String selectedColor = notesColors.contains(Prefs().annotationColor)
         ? Prefs().annotationColor
         : notesColors.first;
@@ -178,40 +172,13 @@ class _PdfRegionCaptureOverlayState
             final currentText = ocrController.text.trim();
 
             Future<void> runOcr() async {
-              if (isRunningOcr) return;
+              final result = await recognizePdfRegion(ctx, pngBytes,
+                  allowCopy: widget.allowCopyText);
+              if (!ctx.mounted || result == null) return;
               setSheetState(() {
-                isRunningOcr = true;
                 hasOcrPanel = true;
-                ocrError = null;
-                ocrController.text = '';
+                ocrController.text = result;
               });
-              await ocrSub?.cancel();
-              ocrSub = AiOcrService.recognizeImageStream(
-                pngBytes,
-                bookTitle: widget.bookTitle,
-                pageNumber: targetPage,
-                ref: ref,
-              ).listen(
-                (chunk) {
-                  if (!ctx.mounted) return;
-                  setSheetState(() {
-                    ocrController.text = chunk;
-                  });
-                },
-                onError: (err) {
-                  if (!ctx.mounted) return;
-                  setSheetState(() {
-                    isRunningOcr = false;
-                    ocrError = err.toString();
-                  });
-                },
-                onDone: () {
-                  if (!ctx.mounted) return;
-                  setSheetState(() {
-                    isRunningOcr = false;
-                  });
-                },
-              );
             }
 
             return SafeArea(
@@ -255,39 +222,9 @@ class _PdfRegionCaptureOverlayState
                       ),
                       if (hasOcrPanel) ...[
                         const SizedBox(height: 10),
-                        if (isRunningOcr)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Row(
-                              children: [
-                                const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  l10n.aiOcrRunning,
-                                  style: Theme.of(ctx).textTheme.bodySmall,
-                                ),
-                              ],
-                            ),
-                          ),
-                        if (ocrError != null)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Text(
-                              l10n.aiOcrFailed(ocrError!),
-                              style: Theme.of(ctx)
-                                  .textTheme
-                                  .bodySmall
-                                  ?.copyWith(color: Colors.red),
-                            ),
-                          ),
                         TextField(
                           controller: ocrController,
+                          enableInteractiveSelection: widget.allowCopyText,
                           maxLines: 5,
                           minLines: 2,
                           onChanged: (_) => setSheetState(() {}),
@@ -399,25 +336,15 @@ class _PdfRegionCaptureOverlayState
                             ),
                           if (EnvVar.enableAIFeature)
                             OutlinedButton.icon(
-                              icon: isRunningOcr
-                                  ? const SizedBox(
-                                      width: 14,
-                                      height: 14,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(
-                                      Icons.document_scanner_outlined,
-                                      size: 18,
-                                    ),
-                              label: Text(l10n.aiOcrButton),
-                              onPressed: isRunningOcr ? null : runOcr,
+                              icon: const Icon(Icons.document_scanner_outlined,
+                                  size: 18),
+                              label: Text(l10n.ocrRegionSelect),
+                              onPressed: runOcr,
                             ),
                           if (widget.onSaveRegionNote != null)
                             FilledButton.tonalIcon(
-                              icon: const Icon(Icons.note_add_outlined,
-                                  size: 18),
+                              icon:
+                                  const Icon(Icons.note_add_outlined, size: 18),
                               label: Text(l10n.pdfSaveRegionNote),
                               onPressed: () async {
                                 final comment = noteController.text.trim();
@@ -449,9 +376,8 @@ class _PdfRegionCaptureOverlayState
                               onPressed: () {
                                 Navigator.of(ctx).pop();
                                 widget.onClose();
-                                final prompt = currentText.isNotEmpty
-                                    ? currentText
-                                    : '';
+                                final prompt =
+                                    currentText.isNotEmpty ? currentText : '';
                                 widget.onAskAi(prompt, imageBytes: pngBytes);
                               },
                             ),
@@ -466,10 +392,6 @@ class _PdfRegionCaptureOverlayState
         ),
       );
     } finally {
-      if (isRunningOcr) {
-        cancelActiveAiRequest();
-      }
-      await ocrSub?.cancel();
       noteController.dispose();
       ocrController.dispose();
     }

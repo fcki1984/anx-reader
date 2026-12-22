@@ -23,14 +23,8 @@ abstract class _BaseReadingDurationTile extends StatisticsDashboardTileBase {
   final String Function(L10n l10n) descriptionBuilder;
   final int days;
 
-  ReadingDurationSeries _selectSeries(ReadingDurationTrendData data) {
-    return days == 7 ? data.lastSevenDays : data.lastThirtyDays;
-  }
-
   @override
-  Widget buildCorner(BuildContext context, WidgetRef ref) {
-    return cornerText(context, '$days ');
-  }
+  String get title => l10nLocal.readerTrend;
 
   @override
   StatisticsDashboardTileMetadata get metadata {
@@ -51,11 +45,53 @@ abstract class _BaseReadingDurationTile extends StatisticsDashboardTileBase {
     return AsyncSkeletonWrapper<ReadingDurationTrendData>(
       asyncValue: asyncValue,
       mock: ReadingDurationTrendData.mock(),
-      builder: (data, _) => _ReadingDurationTileBody(
-        series: _selectSeries(data),
+      builder: (data, _) => _SelectableReadingDurationBody(
+        data: data,
+        initialDays: days,
       ),
     );
   }
+}
+
+class _SelectableReadingDurationBody extends StatefulWidget {
+  const _SelectableReadingDurationBody(
+      {required this.data, required this.initialDays});
+
+  final ReadingDurationTrendData data;
+  final int initialDays;
+
+  @override
+  State<_SelectableReadingDurationBody> createState() =>
+      _SelectableReadingDurationBodyState();
+}
+
+class _SelectableReadingDurationBodyState
+    extends State<_SelectableReadingDurationBody> {
+  late int days = widget.initialDays;
+
+  @override
+  Widget build(BuildContext context) => Column(children: [
+        SegmentedButton<int>(
+          style: const ButtonStyle(visualDensity: VisualDensity.compact),
+          segments: [
+            ButtonSegment(
+                value: 7,
+                label: Text(L10n.of(context).tileReadingDuration7Title,
+                    maxLines: 1, overflow: TextOverflow.ellipsis)),
+            ButtonSegment(
+                value: 30,
+                label: Text(L10n.of(context).tileReadingDuration30Title,
+                    maxLines: 1, overflow: TextOverflow.ellipsis)),
+          ],
+          selected: {days},
+          onSelectionChanged: (value) => setState(() => days = value.first),
+        ),
+        Expanded(
+            child: _ReadingDurationTileBody(
+                series: days == 7
+                    ? widget.data.lastSevenDays
+                    : widget.data.lastThirtyDays)),
+      ]);
 }
 
 class ReadingDurationLast7Tile extends _BaseReadingDurationTile {

@@ -20,6 +20,7 @@ String generateUrl(
   bool? importing,
   bool isDarkMode = false,
   bool replaceText = false,
+  bool allowBookScripts = false,
 }) {
   String indexHtmlPath =
       "http://127.0.0.1:${Server().port}/foliate-js/index.html";
@@ -96,7 +97,7 @@ String generateUrl(
     'bgimgBlur': Prefs().bgimg.blur,
     'bgimgOpacity': Prefs().bgimg.opacity,
     'bgimgFit': Prefs().bgimgFit.code,
-    'allowScript': Prefs().enableJsForEpub,
+    'allowScript': allowBookScripts && importing != true,
     'customCSS': Prefs().customCSS,
     'customCSSEnabled': Prefs().customCSSEnabled,
     'useBookStyles': Prefs().useBookStyles,

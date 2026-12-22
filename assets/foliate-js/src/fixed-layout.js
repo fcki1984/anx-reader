@@ -132,9 +132,9 @@ export class FixedLayout extends HTMLElement {
             display: 'none',
             overflow: 'hidden',
         })
-        // `allow-scripts` is needed for events because of WebKit bug
-        // https://bugs.webkit.org/show_bug.cgi?id=218086
-        iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
+        // This sandbox also covers inline handlers and scripts outside the manifest.
+        iframe.setAttribute('sandbox', this.book?.allowScript === true
+          ? 'allow-same-origin allow-scripts' : 'allow-same-origin')
         iframe.setAttribute('scrolling', 'no')
         iframe.setAttribute('part', 'filter')
         parent.append(element)
@@ -319,7 +319,8 @@ export class FixedLayout extends HTMLElement {
             return arr
         }, [{}])
     }
-    attributeChangedCallback(name, _, value) {
+    attributeChangedCallback(name, previous, value) {
+        if (previous === value) return
         if (!this.book) return
         if (name === 'flow') {
             const flow = value === 'scrolled' ? 'scrolled' : 'paginated'

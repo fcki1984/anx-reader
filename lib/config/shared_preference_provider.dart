@@ -73,6 +73,7 @@ const String aiDefaultModelPrefix = 'aiDefaultModel_';
 
 bool _localOnly(String key) =>
     _isLocalCertificatePreference(key) ||
+    key == 'enableJsForEpub' ||
     key == 'lastAppVersion' ||
     key == 'customStoragePath' ||
     key == 'pendingStorageMove' ||
@@ -2137,15 +2138,6 @@ class Prefs extends ChangeNotifier {
 
   set bgimg(BgimgModel bgimg) {
     prefs.setString('bgimg', jsonEncode(bgimg.toJson()));
-    notifyListeners();
-  }
-
-  bool get enableJsForEpub {
-    return prefs.getBool('enableJsForEpub') ?? false;
-  }
-
-  set enableJsForEpub(bool enable) {
-    prefs.setBool('enableJsForEpub', enable);
     notifyListeners();
   }
 

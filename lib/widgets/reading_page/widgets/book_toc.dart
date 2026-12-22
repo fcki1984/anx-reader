@@ -726,7 +726,9 @@ class TocItemWidget extends StatelessWidget {
                 ),
                 if (onThoughts != null)
                   IconButton(
-                    tooltip: L10n.of(context).tocThoughts,
+                    tooltip: tocItem.href.isEmpty && tocItem.subitems.isNotEmpty
+                        ? L10n.of(context).tocThoughtsContainer
+                        : L10n.of(context).tocThoughts,
                     onPressed: onThoughts,
                     icon: Badge.count(
                       count: thoughtCount,

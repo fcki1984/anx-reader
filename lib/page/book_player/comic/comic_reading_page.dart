@@ -8,6 +8,7 @@ import 'package:anx_reader/service/comic/comic_archive.dart';
 import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import 'comic_images.dart';
@@ -256,6 +257,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
   late int _width;
   late _Layout _pageLayout;
   bool _second = false;
+  bool _showWholeSpread = false;
   void _readPreferences() {
     _mode = _Mode.values.asNameMap()[Prefs().prefs.getString(_modeKey)] ??
         _preferredMode;
@@ -418,6 +420,25 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
     }
   }
 
+  KeyEventResult _keyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+      _turn(-1);
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+      _turn(1);
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_controls.value) {
+        _controls.value = false;
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
   void _go(int page, {bool second = false}) {
     if (page < 1 || page > _images!.length) return;
     setState(() {
@@ -491,81 +512,98 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
         textTheme: theme.textTheme
             .apply(bodyColor: Colors.white, displayColor: Colors.white),
       ),
-      child: Scaffold(
-        resizeToAvoidBottomInset: false,
-        backgroundColor: const Color(0xff121715),
-        body: SafeArea(
-          child: ValueListenableBuilder<bool>(
-              valueListenable: _controls,
-              child: RepaintBoundary(
-                  child: images == null
-                      ? Center(
-                          child: _failed
-                              ? _Problem(
-                                  message: l.comicOpenError,
-                                  action: l.commonRetry,
-                                  onPressed: _open)
-                              : const CircularProgressIndicator())
-                      : LayoutBuilder(builder: (context, constraints) {
-                          final size = constraints.biggest;
-                          return _ComicViewport(
-                            key: ValueKey((_revision, size)),
-                            images: images,
-                            size: size,
-                            width: size.width * _width / 100,
-                            initialPage: _page,
-                            initialFraction: _fraction,
-                            strip: _strip,
-                            split: _split,
-                            partner: _partner,
-                            rtl: _mode == _Mode.rtl,
-                            rightHalf: _second != (_mode == _Mode.rtl),
-                            onToggle: () => _controls.value = !_controls.value,
-                            onTurn: _turn,
-                            onSkip: (page) =>
-                                _go(page, second: _split && page < _page),
-                            onProgress: _progress,
-                          );
-                        })),
-              builder: (context, visible, viewport) =>
-                  Stack(fit: StackFit.expand, children: [
-                    viewport!,
-                    if (visible || _failed)
-                      Positioned(
-                          top: 0,
-                          left: 0,
-                          right: 0,
-                          child: ColoredBox(
-                            color: _bar,
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(4, 4, 18, 4),
-                              child: Row(children: [
-                                const BackButton(color: Colors.white),
-                                const SizedBox(width: 4),
-                                Expanded(
-                                    child: Text(widget.book.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.w500,
-                                            fontSize: 16))),
-                                if (images != null)
-                                  IconButton(
-                                      tooltip: l.comicReadingDefaults,
-                                      onPressed: _configure,
-                                      icon: const Icon(Icons.tune)),
-                              ]),
-                            ),
-                          )),
-                    if (visible && images != null)
-                      Positioned(
-                          bottom: 0,
-                          left: 0,
-                          right: 0,
-                          child: StatefulBuilder(
-                              builder: (_, update) =>
-                                  _tray(l, images.length, update))),
-                  ])),
+      child: Focus(
+        autofocus: true,
+        onKeyEvent: _keyEvent,
+        child: Scaffold(
+          resizeToAvoidBottomInset: false,
+          backgroundColor: const Color(0xff121715),
+          body: SafeArea(
+            child: ValueListenableBuilder<bool>(
+                valueListenable: _controls,
+                child: RepaintBoundary(
+                    child: images == null
+                        ? Center(
+                            child: _failed
+                                ? _Problem(
+                                    message: l.comicOpenError,
+                                    action: l.commonRetry,
+                                    onPressed: _open)
+                                : const CircularProgressIndicator())
+                        : LayoutBuilder(builder: (context, constraints) {
+                            final size = constraints.biggest;
+                            return _ComicViewport(
+                              key: ValueKey((_revision, size)),
+                              images: images,
+                              size: size,
+                              width: size.width * _width / 100,
+                              initialPage: _page,
+                              initialFraction: _fraction,
+                              strip: _strip,
+                              split: _split && !_showWholeSpread,
+                              partner: _partner,
+                              rtl: _mode == _Mode.rtl,
+                              rightHalf: _second != (_mode == _Mode.rtl),
+                              onToggle: () =>
+                                  _controls.value = !_controls.value,
+                              onTurn: _turn,
+                              onSkip: (page) =>
+                                  _go(page, second: _split && page < _page),
+                              onProgress: _progress,
+                            );
+                          })),
+                builder: (context, visible, viewport) =>
+                    Stack(fit: StackFit.expand, children: [
+                      viewport!,
+                      if (visible || _failed)
+                        Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            child: ColoredBox(
+                              color: _bar,
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(4, 4, 18, 4),
+                                child: Row(children: [
+                                  const BackButton(color: Colors.white),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                      child: Text(widget.book.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                              fontWeight: FontWeight.w500,
+                                              fontSize: 16))),
+                                  if (images != null)
+                                    if (_wide)
+                                      IconButton(
+                                          tooltip: _showWholeSpread
+                                              ? l.comicShowSplitSpread
+                                              : l.comicShowWholeSpread,
+                                          onPressed: () => setState(() =>
+                                              _showWholeSpread =
+                                                  !_showWholeSpread),
+                                          icon: Icon(_showWholeSpread
+                                              ? Icons.call_split
+                                              : Icons.fit_screen)),
+                                  if (images != null)
+                                    IconButton(
+                                        tooltip: l.comicReadingDefaults,
+                                        onPressed: _configure,
+                                        icon: const Icon(Icons.tune)),
+                                ]),
+                              ),
+                            )),
+                      if (visible && images != null)
+                        Positioned(
+                            bottom: 0,
+                            left: 0,
+                            right: 0,
+                            child: StatefulBuilder(
+                                builder: (_, update) =>
+                                    _tray(l, images.length, update))),
+                    ])),
+          ),
         ),
       ),
     );
@@ -586,7 +624,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
 
     final page = _preview ?? _page;
     final half = _wide && page == _page
-        ? (_second ? l.comicSecondHalf : l.comicFirstHalf)
+        ? '${_second ? l.comicSecondHalf : l.comicFirstHalf}${_split ? ' · ${l.comicHalfLocalOnly}' : ''}'
         : '';
     final paired = _preview == null && _paired;
     final start = page - page % 2;

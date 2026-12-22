@@ -55,7 +55,7 @@ class BookDailyReading extends _$BookDailyReading {
 
     final now = DateTime.now();
     for (int i = days - 1; i >= 0; i--) {
-      final date = now.subtract(Duration(days: i));
+      final date = DateTime(now.year, now.month, now.day - i);
       final dateKey = date.toIso8601String().substring(0, 10);
       final readingTime = readingTimeMap[dateKey] ?? 0;
 

@@ -73,12 +73,11 @@ class _Books extends BookList {
 
   @override
   Future<void> refresh() async => state = AsyncData(await build());
+
   @override
-  void updateBook(Book book) {}
-  @override
-  void moveBook(Book data, int groupId) {
-    moved = data.id;
-    target = groupId;
+  Future<void> createBookGroup(List<Book> books, {int? target}) async {
+    moved = books.first.id;
+    this.target = target ?? books.last.id;
   }
 }
 

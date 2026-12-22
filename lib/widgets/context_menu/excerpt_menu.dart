@@ -387,8 +387,8 @@ class ExcerptMenuState extends State<ExcerptMenu> {
             active: widget.mode == SelectionMode.explain,
             onTap: () => widget.toggleTranslationMenu(SelectionMode.explain)),
         if (widget.owner?.widget.reference != true)
-          item(Icons.chat_bubble_outline, l.navBarAI,
-              onTap: widget.openCompanion),
+          item(Icons.chat_bubble_outline, l.selectionAskFollowUp,
+              onTap: () => widget.followUp?.call()?.call()),
       ],
       if (widget.selection != null)
         item(Icons.border_color_outlined, l.selectionMark, onTap: () async {
@@ -462,14 +462,6 @@ class ExcerptMenuState extends State<ExcerptMenu> {
                                 'cleanup',
                                 Icons.find_replace_outlined,
                                 l.cleanupTitle
-                              ),
-                            if (widget.owner?.widget.reference != true &&
-                                EnvVar.enableAIFeature &&
-                                widget.followUp?.call() != null)
-                              (
-                                'follow',
-                                Icons.chat_bubble_outline,
-                                l.selectionAskFollowUp
                               ),
                           ])
                             SelectionAction(

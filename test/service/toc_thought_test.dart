@@ -97,6 +97,10 @@ void main() {
               onThoughts: () => events.add('discussion'))),
     ));
     await t.pumpAndSettle();
+    expect(
+        find.byTooltip(
+            'Discuss this volume or section; its note starts at the first linked child.'),
+        findsOneWidget);
     expect(find.text('3'), findsOneWidget);
     await t.tap(find.byIcon(Icons.chat_bubble_outline_rounded));
     expect(events, ['discussion']);

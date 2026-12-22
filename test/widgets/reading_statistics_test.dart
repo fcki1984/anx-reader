@@ -1,6 +1,8 @@
+import 'package:anx_reader/widgets/statistic/statistic_card.dart';
 import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/dao/reading_time.dart';
 import 'package:anx_reader/dao/reading_time_edit.dart';
@@ -8,11 +10,13 @@ import 'package:anx_reader/enums/chart_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/page/book_detail.dart';
 import 'package:anx_reader/providers/book_filters.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/dashboard_tiles_provider.dart';
 import 'package:anx_reader/providers/reading_completion_provider.dart';
+import 'package:anx_reader/providers/notes_statistics.dart';
 import 'package:anx_reader/providers/total_reading_time.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
@@ -162,6 +166,41 @@ void main() {
     await t.runAsync(() => Future.delayed(const Duration(milliseconds: 120)));
     await t.pump();
   });
+  testWidgets('unread books have no ordinal, first day and book id decide ties',
+      (t) async {
+    final a = (await t.runAsync(() => add(0)))!;
+    final b = (await t.runAsync(() => add(0)))!;
+    await t.pumpWidget(host(BookDetail(book: b)));
+    Future<void> settle() async {
+      for (var i = 0; i < 10; i++) {
+        await t
+            .runAsync(() => Future.delayed(const Duration(milliseconds: 12)));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    await settle();
+    final l = L10n.of(t.element(find.byType(BookDetail)));
+    expect(find.text(l.bookshelfFilterNotStarted), findsOneWidget);
+    expect(
+        await t.runAsync(() => readingTimeDao.selectBookOrdinal(b.id)), isNull);
+    for (final item in [(a, 2), (b, 2)]) {
+      await t.runAsync(() => readingTimeDao.insertReadingSession(
+          bookId: item.$1.id,
+          readingTime: 50,
+          startedAt: DateTime(2026, 1, item.$2)));
+    }
+    await settle();
+    expect(find.text(l.bookshelfFilterNotStarted), findsNothing);
+    expect(find.byTooltip(l.bookDetailOrdinalHint), findsOneWidget);
+    expect(await t.runAsync(() => readingTimeDao.selectBookOrdinal(b.id)), 2);
+    await t.runAsync(() => readingTimeDao.insertReadingSession(
+        bookId: b.id, readingTime: 50, startedAt: DateTime(2026, 1, 1)));
+    await settle();
+    expect(container.read(bookDetailOrdinalProvider(b.id)).valueOrNull, 1);
+    expect(await t.runAsync(() => readingTimeDao.selectBookOrdinal(a.id)), 2);
+  });
+
   testWidgets('detail scroll reuses one query, switch and time edits refresh',
       (t) async {
     final a = (await t.runAsync(() => add(60)))!;
@@ -218,6 +257,147 @@ void main() {
     expect(find.text('2026-01-03'), findsOneWidget);
     expect(queries, [a.id, b.id, b.id, b.id]);
     await t.pumpWidget(const SizedBox());
+  });
+  test('continue reading stays in saved layouts but cannot be newly added', () {
+    const tile = StatisticsDashboardTileType.continueReading;
+    Prefs().statisticsDashboardTiles = [
+      tile,
+      StatisticsDashboardTileType.readingDaysTotal,
+    ];
+    final notifier = container.read(dashboardTilesProvider.notifier);
+    expect(notifier.workingTiles, contains(tile));
+    notifier.removeTile(tile);
+    notifier.saveLayout();
+    expect(notifier.availableTiles, isNot(contains(tile)));
+    notifier.addTile(tile);
+    expect(notifier.workingTiles, isNot(contains(tile)));
+    expect(Prefs().statisticsDashboardTiles, isNot(contains(tile)));
+  });
+  test('the first partial month and week remain reachable', () {
+    final first = DateTime(2021, 4, 29);
+    for (final mode in [ChartMode.month, ChartMode.week, ChartMode.year]) {
+      expect(
+          statisticsPeriodDate(
+              mode: mode,
+              current: DateTime(2021, 5, 1),
+              first: first,
+              now: DateTime(2025),
+              forward: false),
+          first);
+    }
+  });
+  test('concurrent folder creation and filtered dissolution preserve progress',
+      () async {
+    final books = [for (var i = 1; i <= 4; i++) await add(i)];
+    container.listen(bookListProvider, (_, __) {});
+    await container.read(bookListProvider.future);
+    final shelf = container.read(bookListProvider.notifier);
+    await Future.wait([
+      shelf.createBookGroup(books.take(2).toList()),
+      shelf.createBookGroup(books.skip(2).toList())
+    ]);
+    final groups = await container.read(bookListProvider.future);
+    expect(groups.map((g) => g.first.groupId).toSet().length, 2);
+    final folder = groups.first;
+    expect(folder.length, 2);
+    final first = folder.first;
+    await bookDao.updateReadingProgress(
+        bookId: first.id,
+        expectedFilePath: first.filePath,
+        expectedMd5: first.md5,
+        lastReadPosition: 'p20',
+        readingPercentage: 0.66,
+        updateTime: DateTime.now());
+    await shelf.createBookGroup(
+        shelf.library.where((b) => b.groupId == first.groupId).toList(),
+        target: 0);
+    container.invalidate(bookListProvider);
+    final saved = (await container.read(bookListProvider.future))
+        .expand((g) => g)
+        .toList();
+    expect(saved.where((b) => b.groupId == 0), hasLength(2));
+    expect(saved.firstWhere((b) => b.id == first.id).lastReadPosition, 'p20');
+  });
+
+  test('eight quick relocations produce a single shelf reload', () async {
+    await add(12);
+    int loads = 0;
+    container.listen(bookListProvider, (_, next) {
+      if (!next.isLoading && next.hasValue) loads++;
+    });
+    await container.read(bookListProvider.future);
+    final initial = loads;
+    for (var i = 0; i < 8; i++) {
+      container.read(bookListProvider.notifier).scheduleProgressRefresh();
+    }
+    final done = container.read(bookListProvider.future);
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    await container.read(bookListProvider.future);
+    expect(loads - initial, 1);
+    expect(await done, isNotEmpty);
+  });
+  testWidgets('7 and 30 day tiles can coexist and switch independently',
+      (t) async {
+    await t.pumpWidget(host(Row(children: [
+      for (final type in [
+        StatisticsDashboardTileType.readingDurationLast7,
+        StatisticsDashboardTileType.readingDurationLast30
+      ])
+        SizedBox(
+            width: 330,
+            height: 174,
+            child: Consumer(
+                builder: (context, ref, _) =>
+                    dashboardTileRegistry[type]!.buildTile(context, ref))),
+    ])));
+    for (var i = 0; i < 8; i++) {
+      await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)));
+      await t.pump(const Duration(milliseconds: 130));
+    }
+    final controls = find.byType(SegmentedButton<int>);
+    expect(controls, findsNWidgets(2));
+    expect(t.widget<SegmentedButton<int>>(controls.first).selected, {7});
+    expect(t.widget<SegmentedButton<int>>(controls.last).selected, {30});
+    await t.tap(
+        find.descendant(of: controls.first, matching: find.byType(Text)).last);
+    await t.pump();
+    expect(t.widget<SegmentedButton<int>>(controls.first).selected, {30});
+    await t.pumpWidget(const SizedBox());
+  });
+  test('note counts use visible entries and refresh when notes change',
+      () async {
+    final book = await add(77);
+    container.listen(notesStatisticsProvider, (_, __) {});
+    expect(await container.read(notesStatisticsProvider.future),
+        {'thoughts': 0, 'annotations': 0});
+
+    await bookNoteDao.save(BookNote(
+      bookId: book.id,
+      content: 'highlight text',
+      cfi: 'one',
+      chapter: '1',
+      type: 'highlight',
+      color: '000000',
+      updateTime: DateTime(2026, 1, 1),
+    ));
+    await bookNoteDao.save(BookNote(
+      bookId: book.id,
+      content: 'thought text',
+      cfi: 'two',
+      chapter: '1',
+      type: 'thought:v1:user:one',
+      color: '000000',
+      readerNote: 'idea',
+      updateTime: DateTime(2026, 1, 1),
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(await container.read(notesStatisticsProvider.future),
+        {'thoughts': 1, 'annotations': 1});
+    expect((await bookNoteDao.selectRandomNote())?.content, 'highlight text');
+    await (await bookDao.database).update('tb_books', {'is_deleted': 1},
+        where: 'id=?', whereArgs: [book.id]);
+    expect(await bookNoteDao.selectRandomNote(), isNull);
   });
 }
 

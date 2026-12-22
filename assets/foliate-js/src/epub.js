@@ -625,7 +625,8 @@ class Loader {
         this.assets = resources.manifest
 
         var urlParams = new URLSearchParams(window.location.search)
-        this.allowScript = JSON.parse(urlParams.get('style')).allowScript
+        this.allowScript = urlParams.get('importing') !== 'true' &&
+            JSON.parse(urlParams.get('style'))?.allowScript === true
 
         // needed only when replacing in (X)HTML w/o parsing (see below)
         //.filter(({ mediaType }) => ![MIME.XHTML, MIME.HTML].includes(mediaType))
@@ -821,32 +822,11 @@ class Loader {
             .replace(/(\d*\.?\d+)vw/gi, (_, d) => parseFloat(d) * w / 100 + 'px')
             .replace(/(\d*\.?\d+)vh/gi, (_, d) => parseFloat(d) * h / 100 + 'px')
 
-            // This cause a bug on Safari, element with box-shadow inside a column
-            // get incorrectly clipped. So for now, we just remove it.
-            // // `page-break-*` unsupported in columns; replace with `column-break-*`
-            // .replace(/page-break-(after|before|inside)\s*:/gi, (_, x) =>
-            //   `-webkit-column-break-${x}:`)
-            // .replace(/break-(after|before|inside)\s*:\s*(avoid-)?page/gi, (_, x, y) =>
-            //   `break-${x}: ${y ?? ''}column`)
-            // Replace font-size keyword values with pixel values so they can be calculated
-            .replace(/font-size\s*:\s*(xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|smaller|larger)\s*([;!])/gi, (match, keyword, ending) => {
-                const keywordMap = {
-                    'xx-small': '9px',
-                    'x-small': '10px',
-                    'small': '13px',
-                    'medium': '16px',
-                    'large': '18px',
-                    'x-large': '24px',
-                    'xx-large': '32px',
-                    'xxx-large': '48px',
-                    'smaller': '13px',  // approximate relative value
-                    'larger': '18px'    // approximate relative value
-                }
-                return `font-size: ${keywordMap[keyword.toLowerCase()]}${ending}`
-            })
-            // If px is used as the unit of font-size, it should be converted to em and the 
-            // number should be divided by 16
-            .replace(/(\d*\.?\d+)px/gi, (_, d) => `${parseFloat(d) / 16}em`)
+            // Adapt absolute text sizes to the reader. Never scale the page
+            // geometry, media queries, CSS strings, or resource filenames.
+            .replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(^|[;{])(\s*font-size\s*:\s*)(\d*\.?\d+)px(?=\s*(?:!\s*important\s*)?(?:[;}]|$))/gi,
+                (match, sep, property, px) => px == null ? match
+                    : sep + property + Number(px) / 16 + 'em')
     }
     // find & replace all possible relative paths for all assets without parsing
     replaceString(str, href, parents = []) {
@@ -944,6 +924,7 @@ ${doc.querySelector('parsererror').innerText}`)
                 .then(this.#encryption.getDecoder(uri)),
             resources: this.resources,
         })
+        this.allowScript = this.#loader.allowScript
         this.transformTarget = this.#loader.eventTarget
         this.sections = this.resources.spine.map((spineItem, index) => {
             const { idref, linear, properties = [] } = spineItem

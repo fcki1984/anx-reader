@@ -96,6 +96,25 @@ Future<void> tap(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  testWidgets(
+      'a legacy script preference cannot authorize a new reader or import',
+      (tester) async {
+    await mount(tester, const SizedBox(), initial: {'enableJsForEpub': true});
+    bool enabled({bool allow = false, bool importing = false}) {
+      final params = Uri.parse(generateUrl('book.epub', '',
+              importing: importing, allowBookScripts: allow))
+          .queryParameters;
+      return jsonDecode(params['style']!)['allowScript'] as bool;
+    }
+
+    expect(enabled(), isFalse);
+    expect(enabled(allow: true), isTrue);
+    expect(enabled(allow: true, importing: true), isFalse);
+    expect(enabled(), isFalse);
+    expect((await Prefs().buildPrefsBackupMap()).containsKey('enableJsForEpub'),
+        isFalse);
+  });
+
   setUpAll(() async {
     await L10n.delegate.load(const Locale('en'));
     await L10n.delegate.load(const Locale('zh', 'CN'));

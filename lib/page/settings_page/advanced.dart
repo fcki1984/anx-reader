@@ -156,15 +156,10 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
         SettingsSection(
           title: Text(L10n.of(context).settingsAdvancedJavascript),
           tiles: [
-            SettingsTile.switchTile(
-              title: Text(
-                  L10n.of(context).settingsAdvancedEnableJavascriptForEpub),
+            SettingsTile(
+              title: Text(L10n.of(context).epubScriptsSession),
+              description: Text(L10n.of(context).epubScriptsHint),
               leading: const Icon(Icons.code),
-              initialValue: Prefs().enableJsForEpub,
-              onToggle: (value) {
-                Prefs().enableJsForEpub = value;
-                setState(() {});
-              },
             ),
           ],
         ),

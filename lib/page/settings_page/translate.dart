@@ -92,6 +92,7 @@ class TranslateSetting extends StatelessWidget {
             CustomSettingsTile(
                 child: SwitchListTile(
               title: Text(l.readingPageAutoTranslateSelection),
+              subtitle: Text(l.readingPageAutoTranslateSelectionTip),
               value: prefs.autoTranslateSelection,
               onChanged: (v) => prefs.autoTranslateSelection = v,
             )),
@@ -327,23 +328,49 @@ Future<bool?> _editService(BuildContext context, TranslateService service,
                           OutlinedButton(
                               onPressed: () async {
                                 if (!save()) return;
-                                await showDialog<void>(
-                                    context: ctx,
-                                    builder: (c) => AlertDialog(
-                                        scrollable: true,
-                                        title: Text(service.getLabel(c)),
-                                        content: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Text(
-                                                  '${prefs.translateFrom.getNative(c)} → ${prefs.translateTo.getNative(c)}'),
-                                              const Divider(),
-                                              const Text('Hello, world!'),
-                                              const SizedBox(height: 12),
-                                              translateText('Hello, world!',
-                                                  service: service),
-                                            ])));
-                                if (ctx.mounted) Navigator.pop(ctx, true);
+                                try {
+                                  final result = await translateTextOnly(
+                                      'Hello, world!',
+                                      service: service);
+                                  if (!ctx.mounted) return;
+                                  await showDialog<void>(
+                                      context: ctx,
+                                      builder: (c) => AlertDialog(
+                                              title: Text(service.getLabel(c)),
+                                              content:
+                                                  Column(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                    Text(
+                                                        '${prefs.translateFrom.getNative(c)} → ${prefs.translateTo.getNative(c)}'),
+                                                    const Divider(),
+                                                    Text(result),
+                                                  ]),
+                                              actions: [
+                                                TextButton(
+                                                    onPressed: () =>
+                                                        Navigator.pop(c),
+                                                    child: Text(
+                                                        L10n.of(c).commonOk))
+                                              ]));
+                                  if (ctx.mounted) Navigator.pop(ctx, true);
+                                } catch (_) {
+                                  if (!ctx.mounted) return;
+                                  await showDialog<void>(
+                                      context: ctx,
+                                      builder: (c) => AlertDialog(
+                                              title: Text(service.getLabel(c)),
+                                              content:
+                                                  Text(l.translationTestFailed),
+                                              actions: [
+                                                TextButton(
+                                                    onPressed: () =>
+                                                        Navigator.pop(c),
+                                                    child: Text(
+                                                        L10n.of(c).commonOk))
+                                              ]));
+                                }
                               },
                               child: Text(l.translationSaveTest)),
                         FilledButton(

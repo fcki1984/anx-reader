@@ -398,8 +398,10 @@ class _ReplacementEditorState extends State<ReplacementEditor> {
                               SwitchListTile(
                                   contentPadding: EdgeInsets.zero,
                                   title: Text(l.cleanupRegex),
-                                  subtitle:
-                                      regex ? Text(l.cleanupCapture) : null,
+                                  subtitle: regex
+                                      ? Text(
+                                          '${l.cleanupCapture}\n${l.replacementNodeBoundaryHint}')
+                                      : null,
                                   value: regex,
                                   onChanged: (v) {
                                     regex = v;

@@ -335,6 +335,10 @@ jobs:
             https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.12-4211d8b/Anx-Reader-android-2.0.12-x86_64.apk \
             --output stable2012.apk
           echo 'b8a3118386ab22e36d990eb328c55d5f29b8deb1d878112ee9fafa2afeaa0df3  stable2012.apk' | sha256sum --check
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.13-96d9891/Anx-Reader-android-2.0.13-x86_64.apk \
+            --output stable2013.apk
+          echo 'c0f7347e0aa7a19d1d2d7b47036241cc06f4b65a49caab42f3e28868e1886178  stable2013.apk' | sha256sum --check
 
       - name: Enable KVM group permissions
         run: |

@@ -1,7 +1,5 @@
 import 'dart:typed_data';
 
-typedef InlineCompanionTurn = ({String question, String answer});
-
 /// Active scope mode toggled by the user in the AI reading bar.
 enum AiContextScope {
   free,
@@ -22,8 +20,7 @@ class AiReadingQuoteContext {
     this.cfi,
     this.pageNumber,
     this.existingNoteId,
-    this.inlineTurns = const [],
-    this.inlineDraft = '',
+    this.quickResult,
   });
 
   final String? selectedText;
@@ -34,12 +31,13 @@ class AiReadingQuoteContext {
   final String? cfi;
   final int? pageNumber;
   final int? existingNoteId;
-  final List<InlineCompanionTurn> inlineTurns;
-  final String inlineDraft;
+  // Temporary reference supplied by the reader. Never restore this as a model turn.
+  final String? quickResult;
+  bool get hasResult => quickResult?.trim().isNotEmpty == true;
 
   bool get hasText => selectedText != null && selectedText!.trim().isNotEmpty;
   bool get hasImage => imageBytes != null && imageBytes!.isNotEmpty;
-  bool get isEmpty => !hasText && !hasImage;
+  bool get isEmpty => !hasText && !hasImage && !hasResult;
 
   String get locationLabel {
     final parts = <String>[];
@@ -65,6 +63,10 @@ class AiReadingQuoteContext {
       buffer.writeln('> ${selectedText!.trim().replaceAll('\n', '\n> ')}');
       buffer.writeln();
     }
+    if (hasResult) {
+      buffer.writeln('> ${quickResult!.trim().replaceAll('\n', '\n> ')}');
+      buffer.writeln();
+    }
     if (trimmedInstruction.isNotEmpty) {
       buffer.write(trimmedInstruction);
     }
@@ -80,12 +82,12 @@ class AiReadingQuoteContext {
     String? cfi,
     int? pageNumber,
     int? existingNoteId,
-    List<InlineCompanionTurn>? inlineTurns,
-    String? inlineDraft,
+    bool clearResult = false,
+    bool clearText = false,
     bool clearImage = false,
   }) {
     return AiReadingQuoteContext(
-      selectedText: selectedText ?? this.selectedText,
+      selectedText: clearText ? null : selectedText ?? this.selectedText,
       imageBytes: clearImage ? null : (imageBytes ?? this.imageBytes),
       bookId: bookId ?? this.bookId,
       bookTitle: bookTitle ?? this.bookTitle,
@@ -93,8 +95,7 @@ class AiReadingQuoteContext {
       cfi: cfi ?? this.cfi,
       pageNumber: pageNumber ?? this.pageNumber,
       existingNoteId: existingNoteId ?? this.existingNoteId,
-      inlineTurns: inlineTurns ?? this.inlineTurns,
-      inlineDraft: inlineDraft ?? this.inlineDraft,
+      quickResult: clearResult ? null : quickResult,
     );
   }
 }

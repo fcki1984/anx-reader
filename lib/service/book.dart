@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/page/book_player/comic/comic_reading_page.dart';
 import 'package:anx_reader/service/comic/comic_import.dart';
+import 'package:anx_reader/service/comic/comic_archive.dart';
 import 'package:anx_reader/service/comic/comic_session.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
@@ -601,13 +602,35 @@ Future<void> pushToReadingPage(
 }
 
 Future<void> resetBookCover(Book book) async {
-  if (book.isComic) return resetComicCover(book);
-  if (book.isPdf) {
-    await PdfImportService.resetPdfBookCover(book);
-    return;
+  final file = File(book.fileFullPath);
+  if (!await file.exists()) throw const FileSystemException('Book unavailable');
+  final base =
+      'cover/restore-${book.id}-${DateTime.now().microsecondsSinceEpoch}';
+  final previous = book.coverPath;
+  final saved = book.isComic || book.isPdf
+      ? await trySaveCoverBytesToLocal(
+          book.isComic
+              ? await ComicArchive.cover(file.path)
+              : await PdfImportService.renderCoverBytes(file.path),
+          base)
+      : await saveImageToLocal(await extractBookCover(file), base);
+  if (saved == null ||
+      saved == base ||
+      !await File(getBasePath(saved)).exists()) {
+    throw const FormatException('Could not restore book cover');
   }
-  File file = File(book.fileFullPath);
-  if (await file.exists()) await getBookMetadata(file, book: book);
+  try {
+    final changed = await bookDao.update(BookDao.table, {'cover_path': saved},
+        where:
+            "id = ? AND file_path = ? AND COALESCE(file_md5, '') = ? AND COALESCE(cover_path, '') = ? AND is_deleted = 0",
+        whereArgs: [book.id, book.filePath, book.md5 ?? '', previous]);
+    if (changed != 1) throw StateError('Book changed while restoring cover');
+    book.coverPath = saved;
+  } catch (_) {
+    final orphan = File(getBasePath(saved));
+    if (await orphan.exists()) await orphan.delete();
+    rethrow;
+  }
 }
 
 Future<void> saveBook(
@@ -764,6 +787,49 @@ Future<void> getBookMetadata(File file,
         data['description'] ?? '',
         md5,
         cover);
+  } finally {
+    Server().unregisterBookHandle(registered.handle);
+    await webview?.dispose();
+  }
+}
+
+Future<String> extractBookCover(File file) async {
+  if (webView2Missing) throw const MissingWebView2();
+  final registered = Server().registerBookFile(file.path);
+  AnxHeadlessWebView? webview;
+  try {
+    final metadata = Completer<Map<String, dynamic>>();
+    void fail() {
+      if (!metadata.isCompleted) {
+        metadata.completeError(const FormatException('Cannot read book cover'));
+      }
+    }
+
+    webview = AnxHeadlessWebView(
+      webViewEnvironment: webViewEnvironment,
+      initialUrl: generateUrl(registered.url, '',
+          importing: true, fontName: 'book', fontPath: 'book'),
+      onLoadStop: (controller, url) async {
+        controller.addJavaScriptHandler(
+            handlerName: 'onMetadata',
+            callback: (args) {
+              if (metadata.isCompleted) return;
+              if (args.isEmpty || args.first is! Map) {
+                fail();
+                return;
+              }
+              metadata.complete(Map<String, dynamic>.from(args.first));
+            });
+      },
+      onLoadError: (_, __, ___, ____) => fail(),
+      onConsoleMessage: (_, __, {required isError}) {
+        if (isError) fail();
+      },
+    );
+    final result = await Future.wait<dynamic>([metadata.future, webview.run()],
+            eagerError: true)
+        .timeout(const Duration(seconds: 30));
+    return (result.first as Map<String, dynamic>)['cover'] as String? ?? '';
   } finally {
     Server().unregisterBookHandle(registered.handle);
     await webview?.dispose();

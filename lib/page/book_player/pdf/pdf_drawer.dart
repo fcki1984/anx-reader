@@ -3,6 +3,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/search_result_model.dart';
 import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_locator.dart';
+import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
 import 'package:anx_reader/providers/book_toc.dart';
 import 'package:anx_reader/providers/bookmark.dart';
 import 'package:anx_reader/providers/toc_search.dart';
@@ -129,6 +130,14 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
 
   String _itemKey(TocItem item) => '${item.id}_${item.href}';
 
+  String _formatPages(Set<int> pages) {
+    final sorted = pages.toList()..sort();
+    final shown = sorted.take(12).join(', ');
+    return sorted.length > 12
+        ? '$shown, ${L10n.of(context).pdfSearchMorePageList}'
+        : shown;
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
@@ -211,13 +220,35 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    _statusSummaryLabel(context),
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: widget.searchStatus == PdfSearchUiStatus.error
-                              ? Theme.of(context).colorScheme.error
-                              : Theme.of(context).colorScheme.onSurfaceVariant,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _statusSummaryLabel(context),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color:
+                                  widget.searchStatus == PdfSearchUiStatus.error
+                                      ? Theme.of(context).colorScheme.error
+                                      : Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                            ),
+                      ),
+                      if (session is TrackingPdfTextSearchSession &&
+                          session.pagesWithoutText.isNotEmpty)
+                        Text(
+                          '${L10n.of(context).pdfSearchNoTextPages}: '
+                          '${_formatPages(session.pagesWithoutText)}',
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
+                      if (session is TrackingPdfTextSearchSession &&
+                          session.pagesWithText.isNotEmpty)
+                        Text(
+                          '${L10n.of(context).pdfSearchTextPages}: '
+                          '${_formatPages(session.pagesWithText)}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                    ],
                   ),
                 ),
                 if (widget.searchStatus == PdfSearchUiStatus.searching)

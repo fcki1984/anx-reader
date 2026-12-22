@@ -50,11 +50,16 @@ class BookFolder extends ConsumerWidget {
         }
         return;
       }
-      if (first.groupId == 0) {
-        shelf.updateBook(first.copyWith(groupId: first.id));
+      try {
+        await shelf.createBookGroup(
+          [details.data, if (first.groupId == 0) first],
+          target: first.groupId == 0 ? null : first.groupId,
+        );
+      } catch (_) {
+        if (context.mounted) {
+          AnxToast.show(L10n.of(context).commonFailed);
+        }
       }
-      shelf.moveBook(
-          details.data, first.groupId == 0 ? first.id : first.groupId);
     }
 
     final item = single

@@ -371,6 +371,7 @@ class PdfReflowSheet extends StatefulWidget {
     required this.onPageChanged,
     this.onClose,
     this.onRecognize,
+    this.onCompareOriginal,
     this.columnOrder = PdfColumnOrder.auto,
     this.onOrderChanged,
     this.onAskAi,
@@ -385,6 +386,7 @@ class PdfReflowSheet extends StatefulWidget {
   final Future<void> Function(int pageNumber) onPageChanged;
   final VoidCallback? onClose;
   final Future<void> Function(int)? onRecognize;
+  final Future<void> Function()? onCompareOriginal;
   final PdfColumnOrder columnOrder;
   final ValueChanged<PdfColumnOrder>? onOrderChanged;
   final ValueChanged<String>? onAskAi;
@@ -527,6 +529,13 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
                             widget.onFontSizeChanged(next);
                           },
                   ),
+                  if (widget.onCompareOriginal != null)
+                    IconButton(
+                      tooltip: l10n.pdfReflowCompareOriginal,
+                      icon: Icon(Icons.picture_as_pdf_outlined,
+                          color: fg, size: 20),
+                      onPressed: widget.onCompareOriginal,
+                    ),
                   Text(
                     '${_fontSize.round()}',
                     style: TextStyle(color: fg, fontSize: 13),
@@ -556,6 +565,15 @@ class _PdfReflowSheetState extends State<PdfReflowSheet> {
               ),
             ),
             const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+              child: Text(
+                l10n.pdfReflowLimitations,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: fg.withValues(alpha: .72),
+                ),
+              ),
+            ),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())

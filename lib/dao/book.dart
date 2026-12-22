@@ -23,8 +23,10 @@ class BookDao extends BaseDao {
   Future<void> updateBook(Book book) => _writeBook(book, reimport: false);
 
   Future<void> _writeBook(Book book, {required bool reimport}) async {
-    book.updateTime = DateTime.now();
     final values = book.toMap();
+    // Metadata edits and cover repair must not change the last-read sort key.
+    // Reader progress writes update_time through updateReadingProgress.
+    values.remove('update_time');
     if (reimport && !book.isDeleted) values['deleted_at_ms'] = null;
     final count = await update(
       table,
@@ -162,7 +164,6 @@ class BookDao extends BaseDao {
       table,
       {
         'file_md5': md5,
-        'update_time': DateTime.now().toIso8601String(),
       },
       where: "id = ? AND is_deleted = 0 AND file_path = ? "
           "AND COALESCE(file_md5, '') = ''",

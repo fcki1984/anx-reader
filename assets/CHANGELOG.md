@@ -1,3 +1,15 @@
+## 2.0.14
+- Pick the text and quick lookup result to bring to a named book conversation. Review or remove them before sending. See which books were searched and preview a source without moving your reading position.
+- EPUB scripts now require permission each time you open a book. Imports, indexing and reference windows keep them off. Use the translation settings page to manage automatic selection translation.
+- Listen to corrected PDF pages and cached full-page OCR. Preview adjacent pages when trimming margins, compare reflowed text to the original and choose text or LaTeX for an AI selection.
+- Temporarily view a whole comic spread, then return to the split view. Restore the original cover and see how many books a tag deletion affects.
+- Reading time counts from five seconds in the foreground. New entries split at local midnight. Switch between 7 and 30 days on a trend card. Existing Continue Reading cards stay in place.
+- 选文追问时可核对话题，单独带上原文或快查结果，发送前仍能移除。跨书查找显示覆盖范围，点出处先预览，主动接读才改变进度。
+- EPUB 书内脚本改为每次打开单独允许，旧版全局授权失效。导入、索引和参考窗保持关闭。「选中自动翻译」统一在设置 → 翻译中管理。
+- PDF 朗读优先采用整页校正文字，扫描页也能读已有整页 OCR。裁边可对照相邻两页，重排可查看原页，AI 框选识别可选文字或 LaTeX。
+- 漫画拆页可临时看完整原图。书架支持恢复原封面，删除公共标签前显示影响册数。
+- EPUB、PDF、漫画单次前台阅读满 5 秒计时，短暂停留仍保存位置。新时长按本地午夜拆分。趋势卡可切换 7 天或 30 天，已有的统计续读卡仍可使用。
+
 ## 2.0.13
 - Choose WebDAV sync groups for narration, search, translation, reading, bookshelf, notes, comics and PDF, AI preferences, and individual books. Preview the changes before following a device. Sharing narration and search credentials requires a separate opt-in.
 - Check which controls your voice supports. Skip to a sentence without preloading the next few until playback resumes. Open audio cache management from narration settings.

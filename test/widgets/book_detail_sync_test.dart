@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/book.dart' show resetBookCover;
+import 'package:archive/archive.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -101,6 +103,35 @@ void main() {
     testTempDirOverride = null;
     await root.delete(recursive: true);
   });
+  test(
+      'restoring a CBZ cover keeps newer progress, an outdated restore rolls back',
+      () async {
+    final comic = book.copyWith(filePath: 'file/sample.cbz', id: -1);
+    comic.id = await bookDao.insertBook(comic);
+    final archive = Archive()
+      ..addFile(ArchiveFile.bytes(
+          'page.png', img.encodePng(img.Image(width: 20, height: 30))));
+    File(comic.fileFullPath)
+        .writeAsBytesSync(ZipEncoder().encodeBytes(archive));
+    final stale = comic.copyWith();
+    await bookDao.updateReadingProgress(
+        bookId: comic.id,
+        expectedFilePath: comic.filePath,
+        expectedMd5: comic.md5,
+        lastReadPosition: 'p3',
+        readingPercentage: 0.33,
+        updateTime: DateTime.now());
+    await resetBookCover(comic);
+    expect(File(comic.coverFullPath).lengthSync(), greaterThan(0));
+    final folder = File(comic.coverFullPath).parent;
+    final before = folder.listSync().length;
+    await expectLater(resetBookCover(stale), throwsStateError);
+    expect(folder.listSync(), hasLength(before));
+    final entry = await bookDao.selectBookById(comic.id);
+    expect(entry.lastReadPosition, 'p3');
+    expect(entry.coverPath, comic.coverPath);
+  });
+
   for (final automatic in [false, true]) {
     testWidgets('Details and cover wait for the local refresh, auto=$automatic',
         (t) async {

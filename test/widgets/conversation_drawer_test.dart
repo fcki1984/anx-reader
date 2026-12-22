@@ -191,6 +191,18 @@ Future<void> _options(WidgetTester tester, AiChatHistoryEntry entry) async {
 }
 
 void main() {
+  test(
+      'topic preview and resume use the same edition and respect a blank topic',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    final list = [_other, _missing, _letters];
+    expect(_catalog.resumeTopic(1, list)?.id, _letters.id);
+    await Prefs().prefs.setString(_catalog.resumeKey(1)!, '');
+    expect(_catalog.resumeTopic(1, list), isNull);
+    expect(_catalog.resumeTopic(2, list)?.id, _other.id);
+  });
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();

@@ -83,10 +83,11 @@ class PdfContextMenuPlacement {
         spaceAbove >= preferredPanelHeight || spaceAbove >= spaceBelow;
 
     if (placeAbove && spaceAbove >= 64.0) {
-      final double bottom = (viewportSize.height - selTop + gapAbove)
-          .clamp(safeBottom, math.max(safeBottom, viewportSize.height - safeTop - 64.0));
-      final double maxHeight =
-          math.min(460.0, math.max(64.0, viewportSize.height - bottom - safeTop));
+      final double bottom = (viewportSize.height - selTop + gapAbove).clamp(
+          safeBottom,
+          math.max(safeBottom, viewportSize.height - safeTop - 64.0));
+      final double maxHeight = math.min(
+          460.0, math.max(64.0, viewportSize.height - bottom - safeTop));
       return PdfContextMenuPlacement(
         left: left,
         bottom: bottom,
@@ -178,16 +179,16 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
   bool _showSearch = false;
   bool _showNoteEditor = false;
 
-
   AiReadingQuoteContext get _quote => AiReadingQuoteContext(
-    selectedText: widget.selectedText,
-    bookId: widget.book.id,
-    bookTitle: widget.book.title,
-    chapterTitle: widget.chapterTitle,
-    cfi: widget.anchorCfi,
-    existingNoteId: _noteId,
-    pageNumber: PdfLocator.decodeSelectionAnchor(widget.anchorCfi)?.startPage,
-  );
+        selectedText: widget.selectedText,
+        bookId: widget.book.id,
+        bookTitle: widget.book.title,
+        chapterTitle: widget.chapterTitle,
+        cfi: widget.anchorCfi,
+        existingNoteId: _noteId,
+        pageNumber:
+            PdfLocator.decodeSelectionAnchor(widget.anchorCfi)?.startPage,
+      );
 
   void _expand(AiReadingQuoteContext quote) {
     widget.onDismiss();
@@ -213,7 +214,8 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
   Future<void> _initNote() async {
     if (widget.existingNoteId != null) {
       try {
-        final note = await bookNoteDao.selectBookNoteById(widget.existingNoteId!);
+        final note =
+            await bookNoteDao.selectBookNoteById(widget.existingNoteId!);
         if (!mounted) return;
         setState(() {
           _currentNote = note;
@@ -428,10 +430,17 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                               }
                             },
                           ),
-                          for (final mode in [SelectionMode.translate, if (EnvVar.enableAIFeature) SelectionMode.explain])
+                          for (final mode in [
+                            SelectionMode.translate,
+                            if (EnvVar.enableAIFeature) SelectionMode.explain
+                          ])
                             _actionItem(
-                              icon: mode == SelectionMode.translate ? Icons.translate : Icons.menu_book_outlined,
-                              label: mode == SelectionMode.translate ? l10n.selectionTranslate : l10n.selectionExplain,
+                              icon: mode == SelectionMode.translate
+                                  ? Icons.translate
+                                  : Icons.menu_book_outlined,
+                              label: mode == SelectionMode.translate
+                                  ? l10n.selectionTranslate
+                                  : l10n.selectionExplain,
                               active: _selectionMode == mode,
                               onTap: () => setState(() {
                                 _selectionMode = mode;
@@ -452,7 +461,7 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                           if (canAnnotate)
                             _actionItem(
                               icon: EvaIcons.edit_2_outline,
-                              label: l10n.contextMenuWriteIdea,
+                              label: l10n.pdfWriteAnnotation,
                               onTap: () async {
                                 final saved = await _persistNote();
                                 if (!mounted) return;
@@ -509,7 +518,8 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                                         color: Colors.red,
                                         size: 20,
                                       )
-                                    : const Icon(Icons.delete_outline, size: 20),
+                                    : const Icon(Icons.delete_outline,
+                                        size: 20),
                                 onPressed: _handleDelete,
                               ),
                             for (final type in notesType)
@@ -576,7 +586,8 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
                           content: widget.selectedText,
                           contextText: widget.contextText,
                           mode: mode,
-                          onCollapse: () => setState(() => _selectionMode = null),
+                          onCollapse: () =>
+                              setState(() => _selectionMode = null),
                         ),
                       ),
                     ),
@@ -629,10 +640,12 @@ class _PdfContextMenuOverlayState extends State<PdfContextMenuOverlay> {
       borderRadius: BorderRadius.circular(8),
       onTap: onTap,
       child: Container(
-        decoration: active ? BoxDecoration(
-          color: Theme.of(context).colorScheme.primaryContainer,
-          borderRadius: BorderRadius.circular(8),
-        ) : null,
+        decoration: active
+            ? BoxDecoration(
+                color: Theme.of(context).colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(8),
+              )
+            : null,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         child: Column(
           mainAxisSize: MainAxisSize.min,

@@ -85,6 +85,7 @@ class LibrarySearch {
   int done = 0;
   int count = 0;
   int semanticBooks = 0;
+  int semanticAvailableBooks = 0;
   bool running = false;
   bool stopped = false;
   bool failed = false;
@@ -136,7 +137,11 @@ class LibrarySearch {
               try {
                 final stats = await index.stats(key, model.key);
                 if (stopped) return;
+                // Only complete model vectors contribute to semantic coverage.
+                // A passage text index alone still supports keyword search, but
+                // does not mean this book can participate in semantic search.
                 if (stats.total > 0 && stats.done == stats.total) {
+                  semanticAvailableBooks++;
                   vector ??=
                       await LocalIndex.instance.encodeQuery(model, query);
                   if (stopped) return;

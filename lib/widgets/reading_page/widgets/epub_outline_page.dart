@@ -92,8 +92,9 @@ class _OutlineState extends State<_OutlinePage> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text(l.deleteCustomRule),
-        content: Text(
-            restore ? l.epubOutlineRestoreDelete : l.removeRule(_rule.name)),
+        content: Text(restore
+            ? l.epubOutlineRestoreDelete
+            : '${l.removeRule(_rule.name)}\n\n${l.chapterRuleDeleteImpact}'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context),
@@ -153,6 +154,7 @@ class _OutlineState extends State<_OutlinePage> {
 
   Widget _previewRow(BuildContext context, EpubOutline outline, TocItem item) {
     final l = L10n.of(context);
+    final ancestors = outline.parentPath(item);
     return ListTile(
       contentPadding: EdgeInsetsDirectional.only(
           start: 16.0 * (item.level - 1).clamp(0, 6), end: 8),
@@ -162,6 +164,9 @@ class _OutlineState extends State<_OutlinePage> {
           style: item.subitems.isEmpty
               ? null
               : Theme.of(context).textTheme.titleMedium),
+      subtitle: ancestors.isEmpty
+          ? null
+          : Text(ancestors, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: Tooltip(
           message: l.epubOutlinePreviewChapter,
           child: const Icon(Icons.preview_outlined)),
@@ -228,7 +233,8 @@ class _OutlineState extends State<_OutlinePage> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           itemBuilder: (_, index) {
             if (index > 0) {
-              return _previewRow(context, _preview!, entries[index - 1]);
+              return _previewRow(
+                  context, _preview ?? widget.outline, entries[index - 1]);
             }
             return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,

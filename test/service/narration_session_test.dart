@@ -20,6 +20,8 @@ import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/models/tts_sentence.dart';
 import 'package:anx_reader/service/tts/narration.dart';
 import 'package:anx_reader/service/tts/online_tts.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_types.dart';
 import 'package:anx_reader/service/tts/openai_tts_backend.dart';
 import 'package:anx_reader/service/tts/system_tts.dart';
 import 'package:anx_reader/service/tts/tts_factory.dart';
@@ -90,17 +92,23 @@ class _Pdf extends Fake implements PdfDocument {
   final pages = <PdfPage>[_Page()];
 }
 
+class _TwoPagePdf extends Fake implements PdfDocument {
+  @override
+  final pages = <PdfPage>[_Page(), _Page()];
+}
+
 class _Page extends Fake implements PdfPage {}
 
 class _Annotations extends PdfAnnotationManager {
   PdfSelectionAnchor? mark;
+  String fullText = '好的。好的。再见。';
   @override
   void setTtsHighlight(PdfSelectionAnchor? anchor) => mark = anchor;
   @override
   Future<PdfPageText> loadPageStructuredText(int pageNumber) async =>
       PdfPageText(
         pageNumber: 1,
-        fullText: '好的。好的。再见。',
+        fullText: fullText,
         charRects:
             List.generate(9, (i) => PdfRect(i.toDouble(), 90, i + 1.0, 80)),
         fragments: const [],
@@ -666,6 +674,270 @@ void main() {
             expect(marks.mark?.startOffset, 0);
             expect(book.highlight, isNull);
             expect(handler.isPlaying, isTrue);
+          }));
+
+  for (final sample in [
+    (
+      label: 'prefers corrected OCR and joins soft lines',
+      corrected: true,
+      rows: ['校正页软换行', '接续同一句。第二句。'],
+      want: ['校正页软换行 接续同一句。', '第二句。']
+    ),
+    (
+      label: 'reads whole cached OCR paragraphs on a scanned page',
+      corrected: false,
+      rows: ['段落一', '', '段落二'],
+      want: ['段落一', '段落二']
+    ),
+    (
+      label: 'keeps separate table rows with blank boundaries',
+      corrected: false,
+      rows: ['表头 A', '表头 B', '', '甲', '乙'],
+      want: ['表头 A 表头 B', '甲 乙']
+    ),
+  ]) {
+    test(
+        'PDF narration ${sample.label}',
+        () => offline(() async {
+              await handler.switchTtsType('openai');
+              final doc = _Pdf();
+              final marks = _Annotations()
+                ..fullText = sample.corrected
+                    ? 'Native text should lose. Native next.'
+                    : '';
+              addTearDown(marks.dispose);
+              final adapter = PdfTtsAdapter(
+                annotationManager: marks,
+                getDocument: () => doc,
+                getCurrentPage: () => 1,
+                onGoToPage: (_) async {},
+                onEnsureRectVisible: (_, __) async {},
+                loadOcrPage: (_) async => OcrPage(
+                  corrected: sample.corrected,
+                  lines: [
+                    for (final row in sample.rows)
+                      OcrLine(text: row, box: const Rect.fromLTWH(0, 0, 1, .1))
+                  ],
+                ),
+              );
+              final pdf = Narration(
+                owner: adapter,
+                book: Book.mock()..filePath = 'fixture.pdf',
+                chapter: () => 'PDF',
+                locate: adapter.init,
+                next: adapter.next,
+                previous: adapter.prev,
+                collect: (n) => adapter.collectDetails(
+                  count: n,
+                  includeCurrent: true,
+                ),
+                highlight: adapter.highlightByLocation,
+                clear: adapter.stop,
+              );
+              unawaited(handler.open(pdf));
+              await audio
+                  .wait(() => audio.requests.length >= sample.want.length);
+              expect(
+                  audio.requests.map((request) => request.text), sample.want);
+              expect(marks.mark, isNull,
+                  reason:
+                      'OCR line boxes do not support character-accurate highlight');
+              await handler.close(adapter);
+            }));
+  }
+  test(
+      'PDF narration uses native text before cached OCR and ignores partial OCR',
+      () async {
+    final doc = _Pdf();
+    final marks = _Annotations()..fullText = 'Native sentence.';
+    addTearDown(marks.dispose);
+    var ocrReads = 0;
+    final nativeFirst = PdfTtsAdapter(
+      annotationManager: marks,
+      getDocument: () => doc,
+      getCurrentPage: () => 1,
+      onGoToPage: (_) async {},
+      onEnsureRectVisible: (_, __) async {},
+      loadOcrPage: (_) async {
+        ocrReads++;
+        return OcrPage(
+          corrected: false,
+          lines: const [OcrLine(text: 'Cached OCR sentence.', box: Rect.zero)],
+        );
+      },
+    );
+    expect(await nativeFirst.init(), 'Native sentence.');
+    expect(ocrReads, 1);
+
+    final blankCorrection = PdfTtsAdapter(
+      annotationManager: marks,
+      getDocument: () => doc,
+      getCurrentPage: () => 1,
+      onGoToPage: (_) async {},
+      onEnsureRectVisible: (_, __) async {},
+      loadOcrPage: (_) async => OcrPage(
+        corrected: true,
+        lines: const [OcrLine(text: '   ', box: Rect.zero)],
+      ),
+    );
+    expect(await blankCorrection.init(), 'Native sentence.');
+
+    marks.fullText = '';
+    final scanned = PdfTtsAdapter(
+      annotationManager: marks,
+      getDocument: () => doc,
+      getCurrentPage: () => 1,
+      onGoToPage: (_) async {},
+      onEnsureRectVisible: (_, __) async {},
+      loadOcrPage: (_) async => OcrPage(
+        corrected: false,
+        partial: true,
+        lines: const [
+          OcrLine(text: 'Area OCR must not be read.', box: Rect.zero)
+        ],
+      ),
+    );
+    expect(await scanned.init(), '',
+        reason: 'partial OCR is a region result, not a complete page');
+  });
+
+  for (final skipFirst in [false, true]) {
+    test(
+        'PDF cached OCR follows actual playback after a blank page: $skipFirst',
+        () => offline(() async {
+              await handler.switchTtsType('openai');
+              final doc = _TwoPagePdf();
+              final marks = _Annotations()..fullText = '';
+              addTearDown(marks.dispose);
+              var visible = 1;
+              final turns = <int>[];
+              late PdfTtsAdapter adapter;
+              adapter = PdfTtsAdapter(
+                annotationManager: marks,
+                getDocument: () => doc,
+                getCurrentPage: () => visible,
+                onGoToPage: (page) async {
+                  visible = page;
+                  turns.add(page);
+                  expect(
+                      adapter.onReaderPageChanged(page,
+                          actualPageNumber: visible),
+                      isFalse);
+                },
+                onEnsureRectVisible: (_, __) async =>
+                    fail('no native OCR coordinates'),
+                loadOcrPage: (page) async => page == 1 && skipFirst
+                    ? null
+                    : OcrPage(
+                        corrected: page == 2,
+                        lines: [OcrLine(text: 'Page $page.', box: Rect.zero)],
+                      ),
+              );
+              unawaited(handler.open(Narration(
+                owner: adapter,
+                book: Book.mock()..filePath = 'fixture.pdf',
+                chapter: () => 'PDF',
+                locate: adapter.init,
+                next: adapter.next,
+                previous: adapter.prev,
+                collect: (n) =>
+                    adapter.collectDetails(count: n, includeCurrent: true),
+                highlight: adapter.highlightByLocation,
+                clear: adapter.stop,
+              )));
+              await audio.wait(() => audio.spoken.isNotEmpty);
+              if (!skipFirst) {
+                expect(visible, 1, reason: 'prefetch must not navigate');
+                expect(audio.spoken, ['openai:Page 1.']);
+                await audio.emit('onComplete');
+                await audio.wait(() => audio.spoken.length == 2);
+              }
+              expect(audio.spoken.last, 'openai:Page 2.');
+              expect(visible, 2);
+              expect(turns, [2]);
+              expect(marks.mark, isNull);
+              await handler.close(adapter);
+            }));
+  }
+
+  test(
+      'manual page turn stops cached audio, while TTS page advance does not',
+      () => offline(() async {
+            await handler.switchTtsType('openai');
+            final doc = _TwoPagePdf();
+            final marks = _Annotations();
+            addTearDown(marks.dispose);
+            var actualPage = 1;
+            int? pendingPageEvent;
+            late PdfTtsAdapter adapter;
+            adapter = PdfTtsAdapter(
+              annotationManager: marks,
+              getDocument: () => doc,
+              getCurrentPage: () => actualPage,
+              onGoToPage: (page) async {
+                actualPage = page;
+                pendingPageEvent = page;
+              },
+              onEnsureRectVisible: (_, __) async {},
+            );
+            expect(await adapter.init(), '好的。');
+            expect(await adapter.nextSection(), '好的。');
+            expect(pendingPageEvent, 2);
+            expect(
+              adapter.onReaderPageChanged(
+                pendingPageEvent!,
+                actualPageNumber: actualPage,
+              ),
+              isFalse,
+              reason: 'a delayed automatic page callback must keep playing',
+            );
+
+            expect(await adapter.prevSection(), '好的。');
+            expect(adapter.onReaderPageChanged(1, actualPageNumber: actualPage),
+                isFalse);
+            expect(await adapter.nextSection(), '好的。');
+            expect(adapter.onReaderPageChanged(2, actualPageNumber: actualPage),
+                isFalse);
+
+            final reader = Narration(
+              owner: adapter,
+              book: Book.mock()..filePath = 'fixture.pdf',
+              chapter: () => 'PDF',
+              locate: adapter.init,
+              next: adapter.next,
+              previous: adapter.prev,
+              collect: (n) => adapter.collectDetails(
+                count: n,
+                includeCurrent: true,
+              ),
+              highlight: adapter.highlightByLocation,
+              clear: adapter.stop,
+            );
+            unawaited(handler.open(reader));
+            await audio.wait(() => audio.spoken.isNotEmpty);
+            final requestsBeforeTurn = audio.requests.length;
+            actualPage = 1;
+            expect(adapter.onReaderPageChanged(1, actualPageNumber: actualPage),
+                isTrue,
+                reason: 'manual reader page changes invalidate narration');
+            await handler.close(Object());
+            expect(handler.isPlaying, isTrue,
+                reason: 'another reader cannot stop this session');
+            await handler.close(adapter);
+            await pumpEventQueue();
+            expect(handler.isPlaying, isFalse);
+            expect(audio.requests.length, requestsBeforeTurn,
+                reason: 'cancelled lookahead must not send more requests');
+            expect(marks.mark, isNull);
+            expect(adapter.onReaderPageChanged(2, actualPageNumber: actualPage),
+                isFalse,
+                reason: 'a late event for the prior automatic turn is stale');
+            actualPage = 2;
+            expect(
+              adapter.onReaderPageChanged(2, actualPageNumber: actualPage),
+              isTrue,
+              reason: 'returning to that page later is a new manual turn',
+            );
           }));
   test(
       'deadline during synthesis, stale timer callbacks and late focus acquisition',

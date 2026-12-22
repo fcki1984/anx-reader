@@ -134,7 +134,7 @@ class PdfPersistenceCoordinator {
 
   final Map<int, PendingPdfProgress> _pendingProgressByBookId = {};
   final Map<int, int> _progressRevisionByBookId = {};
-  final Map<int, PendingPdfReadingTime> _pendingReadingTimeByBookId = {};
+  final _pendingTime = <PendingPdfReadingTime>[];
 
   Object? _activeSessionToken;
   PdfSessionSnapshotCollector? _activeSessionCollector;
@@ -153,14 +153,13 @@ class PdfPersistenceCoordinator {
       _committedLocalRevision > _lastUploadedLocalRevision;
 
   bool get hasPendingWrites =>
-      _pendingProgressByBookId.isNotEmpty ||
-      _pendingReadingTimeByBookId.isNotEmpty;
+      _pendingProgressByBookId.isNotEmpty || _pendingTime.isNotEmpty;
 
   PendingPdfProgress? pendingProgressForBook(int bookId) =>
       _pendingProgressByBookId[bookId];
 
   PendingPdfReadingTime? pendingReadingTimeForBook(int bookId) =>
-      _pendingReadingTimeByBookId[bookId];
+      _pendingTime.where((entry) => entry.bookId == bookId).firstOrNull;
 
   /// Marks that a DB snapshot captured at [uploadedRevision] has been
   /// successfully uploaded to WebDAV.
@@ -184,7 +183,7 @@ class PdfPersistenceCoordinator {
   void resetForTesting() {
     _pendingProgressByBookId.clear();
     _progressRevisionByBookId.clear();
-    _pendingReadingTimeByBookId.clear();
+    _pendingTime.clear();
     _activeSessionToken = null;
     _activeSessionCollector = null;
     _serialChain = Future<void>.value();
@@ -216,19 +215,9 @@ class PdfPersistenceCoordinator {
         (_progressRevisionByBookId[bookId] ?? 0) + 1;
   }
 
-  /// Accumulates pending reading time keyed by `entry.bookId`.
+  // Keep the original timestamps on retry. Sessions may be days apart.
   void recordPendingReadingTime(PendingPdfReadingTime entry) {
-    if (entry.readingSeconds <= 0) return;
-    final existing = _pendingReadingTimeByBookId[entry.bookId];
-    if (existing == null) {
-      _pendingReadingTimeByBookId[entry.bookId] = entry;
-    } else {
-      _pendingReadingTimeByBookId[entry.bookId] = PendingPdfReadingTime(
-        bookId: entry.bookId,
-        readingSeconds: existing.readingSeconds + entry.readingSeconds,
-        startedAt: existing.startedAt ?? entry.startedAt,
-      );
-    }
+    if (entry.readingSeconds > 0) _pendingTime.add(entry);
   }
 
   /// Synchronously pulls the latest dirty snapshot (if any) from the currently
@@ -288,14 +277,8 @@ class PdfPersistenceCoordinator {
     bool wroteAnyData = false;
 
     // 1. Flush pending reading time entries.
-    final rtBookIds = _pendingReadingTimeByBookId.keys.toList();
-    for (final bookId in rtBookIds) {
-      final entry = _pendingReadingTimeByBookId[bookId];
-      if (entry == null || entry.readingSeconds <= 0) {
-        _pendingReadingTimeByBookId.remove(bookId);
-        continue;
-      }
-
+    for (final entry in _pendingTime.toList()) {
+      final bookId = entry.bookId;
       bool committed = false;
       for (int attempt = 1; attempt <= maxAttemptsPerItem; attempt++) {
         try {
@@ -320,19 +303,7 @@ class PdfPersistenceCoordinator {
       }
 
       if (committed) {
-        final latest = _pendingReadingTimeByBookId[bookId];
-        if (latest != null) {
-          final remaining = latest.readingSeconds - entry.readingSeconds;
-          if (remaining <= 0) {
-            _pendingReadingTimeByBookId.remove(bookId);
-          } else {
-            _pendingReadingTimeByBookId[bookId] = PendingPdfReadingTime(
-              bookId: bookId,
-              readingSeconds: remaining,
-              startedAt: latest.startedAt,
-            );
-          }
-        }
+        _pendingTime.remove(entry);
       } else {
         allSucceeded = false;
       }

@@ -49,7 +49,7 @@ class StatisticData extends _$StatisticData {
     bool isWeek = days == 7;
     final date = state.valueOrNull!.date;
     final newDate = isWeek
-        ? date.subtract(Duration(days: date.weekday - 1 - index))
+        ? DateTime(date.year, date.month, date.day - date.weekday + 1 + index)
         : DateTime(date.year, date.month, index + 1);
     const isSelectingDay = true;
     await _updateState(date: newDate, isSelectingDay: isSelectingDay);

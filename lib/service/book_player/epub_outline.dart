@@ -38,6 +38,30 @@ class EpubOutline {
   final String? _rows;
   bool get customNavigation => flat.isNotEmpty;
 
+  // Key by node identity. Different volumes can repeat both an id and a title.
+  late final Map<TocItem, String> _parents = _parentPaths();
+  String parentPath(TocItem item) => _parents[item] ?? '';
+  String previewLabel(TocItem item) => [
+        if (parentPath(item).isNotEmpty) parentPath(item),
+        item.label
+      ].join(' › ');
+
+  Map<TocItem, String> _parentPaths() {
+    final paths = <TocItem, String>{};
+    void visit(List<TocItem> entries, String parent) {
+      for (final item in entries) {
+        paths[item] = parent;
+        if (item.subitems.isNotEmpty) {
+          visit(item.subitems,
+              parent.isEmpty ? item.label : '$parent › ${item.label}');
+        }
+      }
+    }
+
+    visit(items, '');
+    return paths;
+  }
+
   static String _key(Book book) =>
       'localEpubOutline.${book.id}.${book.md5 ?? book.filePath}';
 

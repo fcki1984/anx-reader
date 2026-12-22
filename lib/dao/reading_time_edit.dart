@@ -47,8 +47,12 @@ class ReadingTimeEdit {
         final rows =
             await txn.query('tb_reading_time', where: where, whereArgs: args);
         final removed = <String, int>{};
+        final rawDates = <String>{};
         for (final row in rows) {
-          final date = row['date'] as String;
+          final rawDate = row['date'] as String?;
+          if (rawDate == null || rawDate.length < 10) continue;
+          rawDates.add(rawDate);
+          final date = rawDate.substring(0, 10);
           removed[date] = (removed[date] ?? 0) + (row['reading_time'] as int);
         }
         if (expectedSeconds <= 0 ||
@@ -59,7 +63,7 @@ class ReadingTimeEdit {
       book_id INTEGER NOT NULL, date TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
       PRIMARY KEY(book_id, date))''');
         final batch = txn.batch();
-        for (final date in removed.keys) {
+        for (final date in rawDates) {
           batch.insert('anx_pending_time_delete',
               {'book_id': bookId, 'date': date, 'token': const Uuid().v4()},
               conflictAlgorithm: ConflictAlgorithm.replace);

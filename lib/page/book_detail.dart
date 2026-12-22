@@ -4,6 +4,7 @@ import 'dart:ui';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/dao/tag.dart';
 import 'package:anx_reader/providers/total_reading_time.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
@@ -16,6 +17,7 @@ import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/tags.dart';
 import 'package:anx_reader/service/sync/book_files.dart'
     show isConvertedTxt, syncFilePath;
+import 'package:anx_reader/service/book.dart' show resetBookCover;
 import 'package:anx_reader/utils/date/convert_seconds.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -89,7 +91,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
 
   // Cover paths can be shared, including by a deleted row.
   Future<void> _discardUnusedCover(String candidate) async {
-    if (candidate.isEmpty) return;
+    if (candidate.isEmpty || candidate.endsWith('default_cover.png')) return;
     try {
       final relative = syncFilePath(candidate, 'cover');
       final inUse = await bookDao.querySingle(
@@ -130,7 +132,6 @@ class _BookDetailState extends ConsumerState<BookDetail> {
             'title': book.title,
             'author': book.author,
           },
-          'update_time': now.toIso8601String(),
         },
         where: [
           "id = ? AND is_deleted = 0 AND file_path = ?",
@@ -149,7 +150,6 @@ class _BookDetailState extends ConsumerState<BookDetail> {
         return;
       }
       committed = true;
-      book.updateTime = now;
       if (newRating != null) {
         book.rating = newRating;
         if (mounted && identical(book, widget.book)) rating = newRating;
@@ -174,8 +174,9 @@ class _BookDetailState extends ConsumerState<BookDetail> {
     if (!mounted) return;
     await ref.read(bookListProvider.notifier).refresh();
     if (!mounted || !Prefs().webdavStatus || !Prefs().autoSync) return;
-    await ref.read(syncProvider.notifier).syncData(SyncDirection.both, ref,
-        trigger: SyncTrigger.auto);
+    await ref
+        .read(syncProvider.notifier)
+        .syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto);
   }
 
   @override
@@ -297,7 +298,9 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                   }
 
                   final image = result?.files.single.path;
-                  if (!mounted || !identical(book, widget.book) || image == null) {
+                  if (!mounted ||
+                      !identical(book, widget.book) ||
+                      image == null) {
                     return;
                   }
                   await _save(book, cover: File(image));
@@ -407,16 +410,42 @@ class _BookDetailState extends ConsumerState<BookDetail> {
           ),
           // const Spacer(),
           isEditing
-              ? OutlinedButton(
-                  onPressed: _saving ? null : () => _save(widget.book),
-                  child: Row(
-                    children: [
+              ? Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                    tooltip: L10n.of(context).bookDetailRestoreOriginalCover,
+                    onPressed: _saving
+                        ? null
+                        : () async {
+                            setState(() => _saving = true);
+                            try {
+                              final oldCover = widget.book.coverPath;
+                              await resetBookCover(widget.book);
+                              if (oldCover != widget.book.coverPath) {
+                                await _discardUnusedCover(oldCover);
+                              }
+                              if (!mounted) return;
+                              await ref
+                                  .read(bookListProvider.notifier)
+                                  .refresh();
+                            } catch (_) {
+                              if (context.mounted) {
+                                AnxToast.show(L10n.of(context).commonError);
+                              }
+                            } finally {
+                              if (mounted) setState(() => _saving = false);
+                            }
+                          },
+                    icon: const Icon(Icons.restore),
+                  ),
+                  OutlinedButton(
+                    onPressed: _saving ? null : () => _save(widget.book),
+                    child: Row(children: [
                       const Icon(Icons.save),
                       const SizedBox(width: 5),
                       Text(L10n.of(context).bookDetailSave),
-                    ],
+                    ]),
                   ),
-                )
+                ])
               : OutlinedButton(
                   child: Row(
                     children: [
@@ -445,13 +474,23 @@ class _BookDetailState extends ConsumerState<BookDetail> {
           fontWeight: FontWeight.bold,
         );
 
+        final l = L10n.of(context);
         return Padding(
-          padding: const EdgeInsets.only(left: 20, right: 20),
-          child: highlightDigit(
-              context,
-              L10n.of(context).bookDetailNthBook(widget.book.id),
-              textStyle,
-              digitStyle),
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: ref.watch(bookDetailOrdinalProvider(widget.book.id)).when(
+                loading: () => const SizedBox.shrink(),
+                error: (_, __) => const Icon(Icons.error_outline),
+                data: (ordinal) => ordinal == null
+                    ? Text(l.bookshelfFilterNotStarted, style: textStyle)
+                    : Tooltip(
+                        message: l.bookDetailOrdinalHint,
+                        child: highlightDigit(
+                            context,
+                            l.bookDetailNthBook(ordinal),
+                            textStyle,
+                            digitStyle),
+                      ),
+              ),
         );
       }
 
@@ -494,34 +533,35 @@ class _BookDetailState extends ConsumerState<BookDetail> {
         );
         return times.when(
           data: (rows) {
-              final totalReadingTime = rows.fold<int>(0, (total, row) => total + row.readingTime);
-              int hours = totalReadingTime ~/ 3600;
-              int minutes = totalReadingTime % 3600 ~/ 60;
-              return Padding(
-                padding: const EdgeInsets.only(left: 20, right: 20),
-                child: Row(
-                  children: [
-                    highlightDigit(
-                      context,
-                      L10n.of(context).commonHours(hours),
-                      textStyle,
-                      digitStyle,
-                    ),
-                    highlightDigit(
-                      context,
-                      L10n.of(context).commonMinutes(minutes),
-                      textStyle,
-                      digitStyle,
-                    ),
-                  ],
-                ),
-              );
+            final totalReadingTime =
+                rows.fold<int>(0, (total, row) => total + row.readingTime);
+            int hours = totalReadingTime ~/ 3600;
+            int minutes = totalReadingTime % 3600 ~/ 60;
+            return Padding(
+              padding: const EdgeInsets.only(left: 20, right: 20),
+              child: Row(
+                children: [
+                  highlightDigit(
+                    context,
+                    L10n.of(context).commonHours(hours),
+                    textStyle,
+                    digitStyle,
+                  ),
+                  highlightDigit(
+                    context,
+                    L10n.of(context).commonMinutes(minutes),
+                    textStyle,
+                    digitStyle,
+                  ),
+                ],
+              ),
+            );
           },
           error: (_, __) => const Icon(Icons.error_outline),
           loading: () => const Padding(
-                padding: EdgeInsets.only(left: 20, right: 20),
-                child: CircularProgressIndicator(),
-              ),
+            padding: EdgeInsets.only(left: 20, right: 20),
+            child: CircularProgressIndicator(),
+          ),
         );
       }
 
@@ -585,6 +625,24 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                   ref.invalidate(bookTagEditorProvider(widget.book.id));
                 },
                 onDelete: () async {
+                  final bookIds = await bookTagDao.fetchBookIdsForTag(tag.id);
+                  if (!context.mounted) return;
+                  final removeEverywhere = await showDialog<bool>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      content: Text(
+                          L10n.of(context).tagDeleteImpact(bookIds.length)),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(context, false),
+                            child: Text(L10n.of(context).commonCancel)),
+                        TextButton(
+                            onPressed: () => Navigator.pop(context, true),
+                            child: Text(L10n.of(context).commonDelete)),
+                      ],
+                    ),
+                  );
+                  if (removeEverywhere != true || !context.mounted) return;
                   await ref.read(tagListProvider.notifier).deleteTag(tag.id);
                   await notifier.detach(tag);
                   ref.read(bookListProvider.notifier).refresh();
@@ -774,30 +832,30 @@ class _BookDetailState extends ConsumerState<BookDetail> {
       Widget buildReadingDetail() {
         return times.when(
           data: (readingTimes) {
-              return Column(
-                children: List.generate(readingTimes.length, (index) {
-                  int totalReadingTime = readingTimes[index].readingTime;
-                  return Row(
-                    children: [
-                      Text(
-                        readingTimes[index].dateOnly ??
-                            readingTimes[index].date ??
-                            '',
-                        style: const TextStyle(
-                          fontSize: 15,
-                        ),
+            return Column(
+              children: List.generate(readingTimes.length, (index) {
+                int totalReadingTime = readingTimes[index].readingTime;
+                return Row(
+                  children: [
+                    Text(
+                      readingTimes[index].dateOnly ??
+                          readingTimes[index].date ??
+                          '',
+                      style: const TextStyle(
+                        fontSize: 15,
                       ),
-                      const Spacer(),
-                      Text(
-                        convertSeconds(totalReadingTime),
-                        style: const TextStyle(
-                          fontSize: 15,
-                        ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      convertSeconds(totalReadingTime),
+                      style: const TextStyle(
+                        fontSize: 15,
                       ),
-                    ],
-                  );
-                }),
-              );
+                    ),
+                  ],
+                );
+              }),
+            );
           },
           error: (_, __) => const Icon(Icons.error_outline),
           loading: () => const CircularProgressIndicator(),
@@ -851,9 +909,11 @@ class _BookDetailState extends ConsumerState<BookDetail> {
       // backgroundColor: Colors.transparent,
       body: NotificationListener<ScrollNotification>(
         onNotification: (ScrollNotification notification) {
-          if (notification is ScrollUpdateNotification && notification.depth == 0) {
+          if (notification is ScrollUpdateNotification &&
+              notification.depth == 0) {
             final collapsed = notification.metrics.pixels > 0;
-            if (collapsed != _isCollapsed) setState(() => _isCollapsed = collapsed);
+            if (collapsed != _isCollapsed)
+              setState(() => _isCollapsed = collapsed);
           }
           return false;
         },

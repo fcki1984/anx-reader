@@ -3,6 +3,7 @@ import 'package:anx_reader/providers/statistic_data.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_heatmap_calendar/flutter_heatmap_calendar.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:anx_reader/utils/date/convert_seconds.dart';
 
 class HeatmapChart extends ConsumerWidget {
   const HeatmapChart({super.key});
@@ -30,6 +31,14 @@ class HeatmapChart extends ConsumerWidget {
       },
       onClick: (value) {
         ref.read(statisticDataProvider.notifier).setIsSelectingDay(true, value);
+        final seconds = statisticData
+                .valueOrNull?[DateTime(value.year, value.month, value.day)] ??
+            0;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(
+              '${value.year}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')} · ${convertSeconds(seconds)}'),
+          duration: const Duration(seconds: 2),
+        ));
       },
     );
   }

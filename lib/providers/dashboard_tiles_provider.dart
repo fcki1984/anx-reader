@@ -87,7 +87,9 @@ class DashboardTilesNotifier extends StateNotifier<DashboardTilesState> {
   List<StatisticsDashboardTileType> get availableTiles {
     final list = List<StatisticsDashboardTileType>.from(
       dashboardTileRegistry.keys.where(
-        (type) => !state.workingTiles.contains(type),
+        (type) =>
+            type != StatisticsDashboardTileType.continueReading &&
+            !state.workingTiles.contains(type),
       ),
     );
     list.sort((a, b) => a.index.compareTo(b.index));
@@ -115,7 +117,7 @@ class DashboardTilesNotifier extends StateNotifier<DashboardTilesState> {
   }
 
   void addTile(StatisticsDashboardTileType type) {
-    if (state.workingTiles.contains(type)) return;
+    if (!availableTiles.contains(type)) return;
     _ensureEditing();
     _updateWorking(List.of(state.workingTiles)..add(type));
   }

@@ -102,7 +102,8 @@ class _ChapterSplitRulesPageState extends State<ChapterSplitRulesPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text(L10n.of(context).deleteCustomRule),
-        content: Text(L10n.of(context).removeRule(rule.name)),
+        content: Text('${L10n.of(context).removeRule(rule.name)}\n\n'
+            '${L10n.of(context).chapterRuleDeleteImpact}'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -290,12 +291,30 @@ class _ChapterSplitRulesPageState extends State<ChapterSplitRulesPage> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
     return Scaffold(
       appBar: AppBar(
         title: Text(L10n.of(context).chapterSplitting),
       ),
       body: ListView(
         children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(l10n.chapterRuleChineseExamples,
+                        style: Theme.of(context).textTheme.titleSmall),
+                    const SizedBox(height: 8),
+                    Text(l10n.chapterRuleChineseExamplesBody),
+                  ],
+                ),
+              ),
+            ),
+          ),
           _buildRuleSection(
             title: L10n.of(context).builtInRules,
             rules: _builtinRules,
@@ -431,7 +450,7 @@ class _ChapterSplitRuleEditorPageState
       return false;
     }
     final evaluation = _evaluation;
-    return evaluation != null && evaluation.isValid;
+    return evaluation != null && evaluation.isValid && !_draft.matchesEmptyText;
   }
 
   void _onToggleCaseSensitive(bool? value) {
@@ -448,10 +467,10 @@ class _ChapterSplitRuleEditorPageState
     _evaluate();
   }
 
-  ChapterSplitRule get _draft => ChapterSplitRule(
+  ChapterSplitRule get _draft => ChapterSplitRule.draft(
         id: _ruleId,
-        name: _nameController.text.trim(),
-        pattern: _patternController.text.trim(),
+        name: _nameController.text,
+        pattern: _patternController.text,
         samples: _currentSamples,
         caseSensitive: _caseSensitive,
         multiLine: _multiLine,
@@ -495,7 +514,7 @@ class _ChapterSplitRuleEditorPageState
     final draft = jsonDecode(content.substring(
         content.indexOf('{'), content.lastIndexOf('}') + 1)) as Map;
     final pattern = (draft['pattern'] as String).trim();
-    if (pattern.isEmpty || RegExp(pattern).hasMatch('')) {
+    if (_draft.copyWith(pattern: pattern).matchesEmptyText) {
       throw const FormatException();
     }
     final name = draft['name'];
@@ -569,10 +588,14 @@ class _ChapterSplitRuleEditorPageState
                 controller: _patternController,
                 decoration: InputDecoration(
                   labelText: L10n.of(context).regularExpression,
-                  errorText: evaluation != null && !evaluation.isValid
-                      ? evaluation.errorMessage ??
-                          L10n.of(context).invalidPattern
-                      : null,
+                  errorText: evaluation == null || _draft.pattern.isEmpty
+                      ? null
+                      : !evaluation.isValid
+                          ? evaluation.errorMessage ??
+                              L10n.of(context).invalidPattern
+                          : _draft.matchesEmptyText
+                              ? L10n.of(context).chapterRuleEmptyMatch
+                              : null,
                   helperText: L10n.of(context).dartStyleRegularExpression,
                 ),
                 maxLines: 3,

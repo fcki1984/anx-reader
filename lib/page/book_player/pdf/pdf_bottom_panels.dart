@@ -4,6 +4,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/pdf_config.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reader_navigation.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
+import 'package:anx_reader/service/pdf/pdf_margin_cropper.dart';
 import 'package:anx_reader/service/tts/base_tts.dart';
 import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/widgets/reading_page/progress_widget.dart';
@@ -244,6 +245,9 @@ class PdfStylePanel extends StatelessWidget {
   const PdfStylePanel({
     super.key,
     required this.config,
+    this.document,
+    this.currentPage = 1,
+    this.cropCache,
     required this.currentZoom,
     required this.isDocumentReady,
     required this.hasCustomBookConfig,
@@ -257,6 +261,9 @@ class PdfStylePanel extends StatelessWidget {
   });
 
   final PdfConfig config;
+  final PdfDocument? document;
+  final int currentPage;
+  final PdfOddEvenCropCache? cropCache;
   final double currentZoom;
   final bool isDocumentReady;
   final bool hasCustomBookConfig;
@@ -448,6 +455,9 @@ class PdfStylePanel extends StatelessWidget {
           const Divider(height: 16),
           PdfPageLayoutControls(
             config: config,
+            document: isDocumentReady ? document : null,
+            currentPage: currentPage,
+            cropCache: cropCache,
             onConfigChanged: onConfigChanged,
             onOpenReflow: isDocumentReady ? onOpenReflow : null,
           ),
@@ -618,11 +628,17 @@ class PdfPageLayoutControls extends StatelessWidget {
   const PdfPageLayoutControls({
     super.key,
     required this.config,
+    this.document,
+    this.currentPage = 1,
+    this.cropCache,
     required this.onConfigChanged,
     required this.onOpenReflow,
   });
 
   final PdfConfig config;
+  final PdfDocument? document;
+  final int currentPage;
+  final PdfOddEvenCropCache? cropCache;
   final ValueChanged<PdfConfig> onConfigChanged;
   final VoidCallback? onOpenReflow;
 
@@ -668,6 +684,18 @@ class PdfPageLayoutControls extends StatelessWidget {
                     ? config.copyWith(manualCropPercent: v)
                     : config.copyWith(rightCropPercent: v))),
       ],
+      if (document != null &&
+          document!.pages.isNotEmpty &&
+          (spread || config.marginCropMode != PdfMarginCropMode.off))
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: PdfFacingSpreadCropPreview(
+            document: document!,
+            currentPage: currentPage,
+            config: config,
+            cropCache: cropCache,
+          ),
+        ),
       Text(spread ? l.pdfCropSpread : l.pdfCropHint, style: hint),
       const Divider(height: 24),
       Row(children: [
@@ -713,4 +741,145 @@ class PdfPageLayoutControls extends StatelessWidget {
             child:
                 Text('${(percent * 100).round()}%', textAlign: TextAlign.end)),
       ]);
+}
+
+/// Render actual pages. Looking ahead must not change the reader's crop
+/// cache or move its reading position.
+class PdfFacingSpreadCropPreview extends StatelessWidget {
+  const PdfFacingSpreadCropPreview({
+    super.key,
+    required this.document,
+    required this.currentPage,
+    required this.config,
+    this.cropCache,
+  });
+
+  final PdfDocument document;
+  final int currentPage;
+  final PdfConfig config;
+  final PdfOddEvenCropCache? cropCache;
+
+  static List<int> pages(int page, int count, {required bool cover}) {
+    if (count < 2) return count < 1 ? const [] : const [1];
+    final first = (page - (page.isOdd == cover ? 1 : 0)).clamp(1, count - 1);
+    return [first, first + 1];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final spread = config.viewMode == PdfViewMode.facingPages;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Directionality(
+        textDirection: config.readingDirection == PdfReadingDirection.rtl
+            ? TextDirection.rtl
+            : TextDirection.ltr,
+        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          for (final number in pages(currentPage, document.pages.length,
+              cover: config.coverPageSeparate))
+            Flexible(
+                child: Column(children: [
+              SizedBox(
+                  height: 126,
+                  child: _CropPage(
+                    key: ObjectKey(document.pages[number - 1]),
+                    document: document,
+                    number: number,
+                    cache: cropCache,
+                    mode:
+                        spread ? PdfMarginCropMode.off : config.marginCropMode,
+                    config: config,
+                  )),
+              Text('$number', style: Theme.of(context).textTheme.labelSmall),
+            ])),
+        ]),
+      ),
+      if (!spread)
+        Text(L10n.of(context).pdfCropSpreadPreview,
+            style: Theme.of(context).textTheme.bodySmall),
+    ]);
+  }
+}
+
+class _CropPage extends StatefulWidget {
+  const _CropPage(
+      {super.key,
+      required this.document,
+      required this.number,
+      required this.cache,
+      required this.mode,
+      required this.config});
+  final PdfDocument document;
+  final int number;
+  final PdfOddEvenCropCache? cache;
+  final PdfMarginCropMode mode;
+  final PdfConfig config;
+
+  @override
+  State<_CropPage> createState() => _CropPageState();
+}
+
+class _CropPageState extends State<_CropPage> {
+  late final Future<Rect> _bounds = _probe();
+
+  Future<Rect> _probe() async {
+    final known = widget.cache?.boundsForPage(widget.number, useOddEven: false);
+    if (known != null) return known;
+    final page = await widget.document.pages[widget.number - 1].ensureLoaded();
+    if (!mounted) return Rect.zero;
+    return PdfMarginCropper.probePageContentBounds(page);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final config = widget.config;
+    if (widget.mode == PdfMarginCropMode.off) return _preview(context, null);
+    if (widget.mode == PdfMarginCropMode.manual) {
+      return _preview(
+          context,
+          PdfMarginCropper.computeManualCropTransform(config.manualCropPercent,
+              rightMargin: config.rightCropPercent));
+    }
+    return FutureBuilder<Rect>(
+        future: _bounds,
+        builder: (context, state) {
+          final exact = state.data;
+          if (exact == null) return _preview(context, null);
+          final shared = config.useOddEvenCrop
+              ? widget.cache?.boundsForPage(widget.number, useOddEven: true)
+              : null;
+          return _preview(
+              context,
+              PdfMarginCropper.computeAutoCropTransform(shared == null
+                  ? exact
+                  : PdfMarginCropper.unionBounds(shared, exact)));
+        });
+  }
+
+  Widget _preview(BuildContext context, PdfCropTransform? crop) {
+    final color = Theme.of(context).colorScheme.error.withValues(alpha: .36);
+    return PdfPageView(
+        document: widget.document,
+        pageNumber: widget.number,
+        maximumDpi: 72,
+        decorationBuilder: (_, size, page, image) {
+          final half = crop == null ? .5 : .5 / crop.zoomFactor;
+          final center = crop?.centerXRatio ?? .5;
+          return Center(
+              child: AspectRatio(
+            aspectRatio: size.aspectRatio,
+            child: Stack(fit: StackFit.expand, children: [
+              if (image != null) image,
+              for (final edge in [
+                (Alignment.centerLeft, center - half),
+                (Alignment.centerRight, 1 - center - half)
+              ])
+                if (image != null && edge.$2 > .0001)
+                  FractionallySizedBox(
+                      alignment: edge.$1,
+                      widthFactor: edge.$2,
+                      child: ColoredBox(color: color)),
+            ]),
+          ));
+        });
+  }
 }

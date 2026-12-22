@@ -10,6 +10,7 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -171,6 +172,31 @@ void main() {
     File(book.fileFullPath).writeAsBytesSync(ZipEncoder().encodeBytes(archive));
   }
 
+  testWidgets('wide split can temporarily show the whole scan and keys turn',
+      (t) async {
+    writeSpread();
+    await Prefs().prefs.setString('comicDefaultLayout', 'split');
+    await open(t, page: 2);
+    await tap(t, const Offset(200, 320));
+    await waitFor(
+        t, () => find.byTooltip('Show whole image').evaluate().isNotEmpty);
+    expect(find.text('2 / 3\nFirst half · saved on this device only'),
+        findsOneWidget);
+    await t.tap(find.byTooltip('Show whole image'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Show split half'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await t.pump();
+    expect(events.last.$1, 2);
+    expect(find.text('2 / 3\nSecond half · saved on this device only'),
+        findsOneWidget);
+    await t.tap(find.byTooltip('Show split half'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Show whole image'), findsOneWidget);
+    expect(find.text('2 / 3\nSecond half · saved on this device only'),
+        findsOneWidget);
+  });
+
   Future<void> expectHalf(WidgetTester t, {required bool right}) async {
     await t.pumpAndSettle();
     final boundary = t.renderObject<RenderRepaintBoundary>(find
@@ -204,12 +230,14 @@ void main() {
     await tap(t, const Offset(200, 320));
     await changeMode(t, 'Split wide pages');
     await expectHalf(t, right: false);
-    expect(find.text('2 / 3\nFirst half'), findsOneWidget);
+    expect(find.text('2 / 3\nFirst half · saved on this device only'),
+        findsOneWidget);
     final frame = t.widget<RawImage>(find.byType(RawImage)).image;
     await tap(t, const Offset(380, 310));
     await expectHalf(t, right: true);
     expect(t.widget<RawImage>(find.byType(RawImage)).image, same(frame));
-    expect(find.text('2 / 3\nSecond half'), findsOneWidget);
+    expect(find.text('2 / 3\nSecond half · saved on this device only'),
+        findsOneWidget);
     t.view.physicalSize = const Size(720, 340);
     await expectHalf(t, right: true);
     expect(events, [(2, 3, .25)]);
@@ -605,7 +633,8 @@ void main() {
     File(book.fileFullPath).writeAsBytesSync(ZipEncoder().encodeBytes(archive));
   }
 
-  testWidgets('strip to pair, jump, trim and split restores page six second half',
+  testWidgets(
+      'strip to pair, jump, trim and split restores page six second half',
       (t) async {
     numberedVolume(widePage: 6);
     await Prefs().prefs.setString('comicDefaultMode', 'strip');
@@ -633,7 +662,7 @@ void main() {
     await t.pumpAndSettle();
     Navigator.of(t.element(find.byType(ComicSettings))).pop();
     await t.pumpAndSettle();
-    const half = '6 / 8\nSecond half';
+    const half = '6 / 8\nSecond half · saved on this device only';
     expect(find.text(half), findsOneWidget);
     await t.pumpWidget(const SizedBox());
     final last = events.last;

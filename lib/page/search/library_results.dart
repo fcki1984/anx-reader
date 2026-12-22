@@ -1,7 +1,9 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
 import 'package:anx_reader/service/book.dart';
+import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
+import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -44,8 +46,24 @@ class _LibraryResultsState extends ConsumerState<LibraryResults> {
         _message(l.topicChanged);
         return;
       }
-      widget.onStop();
-      await pushToReadingPage(ref, context, current, cfi: hit.passage.locator);
+      await BookEvidenceView.preview(
+        context,
+        BookCitation.match(1, hit.passage, hit.query,
+            source: (fingerprint: hit.key, title: hit.book.title)),
+        book: () async => await hit.currentBook(),
+        onOpen: (passage) async {
+          final verified = await hit.currentBook();
+          if (!mounted || verified == null) {
+            if (mounted) _message(l.topicChanged);
+            return;
+          }
+          widget.onStop();
+          await pushToReadingPage(ref, context, verified,
+              cfi: passage.locator,
+              resumeAtCfi: true,
+              targetText: passage.text);
+        },
+      );
     } finally {
       _opening = false;
     }
@@ -100,7 +118,7 @@ class _LibraryResultsState extends ConsumerState<LibraryResults> {
   }
 
   Widget _passage(LibraryExcerpt hit) => Semantics(
-      hint: l.libraryOpen,
+      hint: l.readerSourcePreview,
       button: true,
       child: InkWell(
           onTap: () => _open(hit),
@@ -185,8 +203,11 @@ class _LibraryResultsState extends ConsumerState<LibraryResults> {
                   child: Text(l.librarySkipped(job.skipped.length))),
           ]),
       if (job.semantic && !job.running)
-        if (job.semanticBooks > 0)
-          Text(l.libraryCoverage(job.semanticBooks), style: style)
+        if (job.semanticAvailableBooks > 0)
+          Text(
+              l.librarySemanticCoverage(
+                  job.semanticBooks, job.semanticAvailableBooks, job.total),
+              style: style)
         else if (!job.stopped) ...[
           Text(l.libraryFallback, style: style),
           Align(

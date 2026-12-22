@@ -15,12 +15,6 @@ bool needsLocalComic(Book? book) =>
     !book.isDeleted &&
     !File(book.fileFullPath).existsSync();
 
-Future<void> resetComicCover(Book book) async {
-  final bytes = await ComicArchive.cover(book.fileFullPath);
-  await _setCover(book, bytes);
-  await bookDao.updateBook(book);
-}
-
 Future<void> _setCover(Book book, Uint8List bytes) async {
   final name = p.basenameWithoutExtension(book.filePath);
   final path = await trySaveCoverBytesToLocal(bytes, 'cover/$name');

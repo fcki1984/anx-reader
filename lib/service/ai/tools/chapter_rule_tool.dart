@@ -146,24 +146,19 @@ class ChapterRuleTool extends RepositoryTool<JsonMap, JsonMap> {
                 .byName(input['source'] as String? ?? 'rule');
     ChapterSplitRule? rule = existing;
     if (saving || (action == 'preview' && input['pattern'] != null)) {
-      final pattern =
-          (input['pattern'] as String? ?? existing?.pattern ?? '').trim();
-      final name = (input['name'] as String? ?? existing?.name ?? '').trim();
-      if ((saving && name.isEmpty) ||
-          pattern.isEmpty ||
-          RegExp(pattern).hasMatch('')) {
-        throw const FormatException(
-            'Supply a rule name and a non-empty chapter pattern.');
-      }
-      rule = ChapterSplitRule(
+      rule = ChapterSplitRule.draft(
         id: existing?.id ?? 'custom_${DateTime.now().microsecondsSinceEpoch}',
-        name: name,
-        pattern: pattern,
+        name: input['name'] as String? ?? existing?.name ?? '',
+        pattern: input['pattern'] as String? ?? existing?.pattern ?? '',
         samples: existing?.samples ?? const ['Chapter 1: Beginning'],
         caseSensitive:
             input['caseSensitive'] as bool? ?? existing?.caseSensitive ?? false,
         multiLine: input['multiLine'] as bool? ?? existing?.multiLine ?? true,
       );
+      if ((saving && rule.name.isEmpty) || rule.matchesEmptyText) {
+        throw const FormatException(
+            'Supply a rule name and a non-empty chapter pattern.');
+      }
     }
     if (source != EpubOutlineSource.rule && !restore && rule != null) {
       throw const FormatException('Choose only one rule or outline source.');
@@ -184,7 +179,15 @@ class ChapterRuleTool extends RepositoryTool<JsonMap, JsonMap> {
             ? outline.original
             : const <TocItem>[];
     if (action == 'preview') {
-      return {'source': source.name, 'matches': entries.length};
+      const limit = 20;
+      return {
+        'source': source.name,
+        'matches': entries.length,
+        'entries': [
+          for (final entry in entries.take(limit)) preview!.previewLabel(entry),
+        ],
+        'truncated': entries.length > limit,
+      };
     }
     if (action == 'apply' &&
         source != EpubOutlineSource.original &&
@@ -217,7 +220,12 @@ class ChapterRuleTool extends RepositoryTool<JsonMap, JsonMap> {
           if (existing != null && saving) existing.name,
           if (deleting) ...[
             rule!.name,
-            restore ? l.epubOutlineRestoreDelete : l.removeRule(rule.name)
+            if (restore)
+              l.epubOutlineRestoreDelete
+            else ...[
+              l.removeRule(rule.name),
+              l.chapterRuleDeleteImpact,
+            ],
           ] else ...[
             target,
             if (source == EpubOutlineSource.rule) ...[
@@ -227,7 +235,7 @@ class ChapterRuleTool extends RepositoryTool<JsonMap, JsonMap> {
             ],
             if (saving) l.chapterRuleShared,
             '${l.txtOutlinePreview} · ${entries.length}',
-            for (final entry in entries.take(8)) entry.label,
+            for (final entry in entries.take(8)) preview!.previewLabel(entry),
           ],
         ].join('\n')),
         actions: [

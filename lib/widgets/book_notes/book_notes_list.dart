@@ -594,9 +594,6 @@ class BookNotesList extends ConsumerWidget {
     String currentContent = bookNote.content;
     bool isEditingContent = false;
 
-    final noteController = TextEditingController(text: currentNote);
-    final contentController = TextEditingController(text: currentContent);
-
     showDialog(
       context: context,
       builder: (context) {
@@ -611,8 +608,9 @@ class BookNotesList extends ConsumerWidget {
                     Padding(
                       padding: const EdgeInsets.only(top: 8, bottom: 16),
                       child: isEditingContent
-                          ? TextField(
-                              controller: contentController,
+                          ? TextFormField(
+                              initialValue: currentContent,
+                              onChanged: (value) => currentContent = value,
                               decoration: InputDecoration(
                                 border: const OutlineInputBorder(),
                                 hintText:
@@ -678,8 +676,9 @@ class BookNotesList extends ConsumerWidget {
                     ),
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
-                      child: TextField(
-                        controller: noteController,
+                      child: TextFormField(
+                        initialValue: currentNote,
+                        onChanged: (value) => currentNote = value,
                         decoration: InputDecoration(
                           border: const OutlineInputBorder(),
                           hintText: L10n.of(context).contextMenuAddNoteTips,
@@ -700,12 +699,12 @@ class BookNotesList extends ConsumerWidget {
                     final updatedNote = BookNote(
                       id: bookNote.id,
                       bookId: bookNote.bookId,
-                      content: contentController.text.trim(),
+                      content: currentContent.trim(),
                       cfi: bookNote.cfi,
                       chapter: bookNote.chapter,
                       type: currentType,
                       color: currentColor,
-                      readerNote: noteController.text.trim(),
+                      readerNote: (currentNote ?? '').trim(),
                       createTime: bookNote.createTime,
                       updateTime: DateTime.now(),
                     );

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -31,6 +32,26 @@ class PdfRegionThumbnailService {
     return 'b${bookId}_p${region.pageNumber}_${q(region.left)}_${q(region.top)}_${q(region.right)}_${q(region.bottom)}.jpg';
   }
 
+  static Uint8List? _encodeThumbnail(Uint8List imageBytes) {
+    final decoded = img.decodeImage(imageBytes);
+    if (decoded == null) return null;
+    img.Image resized = decoded;
+    if (decoded.width > _maxThumbWidth || decoded.height > _maxThumbHeight) {
+      final scale = math.min(
+        _maxThumbWidth / decoded.width,
+        _maxThumbHeight / decoded.height,
+      );
+      resized = img.copyResize(
+        decoded,
+        width: math.max(2, (decoded.width * scale).round()),
+        height: math.max(2, (decoded.height * scale).round()),
+      );
+    }
+    final jpg =
+        Uint8List.fromList(img.encodeJpg(resized, quality: _jpegQuality));
+    return jpg.isEmpty ? null : jpg;
+  }
+
   /// Pre-warms the thumbnail cache directly from already captured PNG bytes
   /// (e.g. right after saving a note in `PdfRegionCaptureOverlay`), avoiding
   /// any redundant PDFium re-render.
@@ -42,22 +63,8 @@ class PdfRegionThumbnailService {
     if (imageBytes.isEmpty) return null;
     try {
       final target = await _resolveCacheFile(bookId, region, createDir: true);
-      final decoded = img.decodeImage(imageBytes);
-      if (decoded == null) return null;
-      img.Image resized = decoded;
-      if (decoded.width > _maxThumbWidth || decoded.height > _maxThumbHeight) {
-        final scale = math.min(
-          _maxThumbWidth / decoded.width,
-          _maxThumbHeight / decoded.height,
-        );
-        resized = img.copyResize(
-          decoded,
-          width: math.max(2, (decoded.width * scale).round()),
-          height: math.max(2, (decoded.height * scale).round()),
-        );
-      }
-      final jpg = Uint8List.fromList(img.encodeJpg(resized, quality: _jpegQuality));
-      if (jpg.isEmpty) return null;
+      final jpg = await Isolate.run(() => _encodeThumbnail(imageBytes));
+      if (jpg == null) return null;
       await _writeAtomically(target, jpg);
       return target;
     } catch (e) {
@@ -72,8 +79,22 @@ class PdfRegionThumbnailService {
     required PdfRegionAnchor region,
   }) async {
     final target = await _resolveCacheFile(bookId, region, createDir: false);
-    if (await target.exists() && await target.length() > 0) {
-      return target;
+    if (await target.exists()) {
+      try {
+        final bytes = await target.readAsBytes();
+        if (bytes.length > 2 &&
+            bytes[0] == 0xFF &&
+            bytes[1] == 0xD8 &&
+            img.decodeJpg(bytes) != null) {
+          return target;
+        }
+      } catch (_) {
+        // A partial or unreadable cache entry is disposable and must be
+        // rendered again from the PDF instead of shown as a blank note.
+      }
+      try {
+        await target.delete();
+      } catch (_) {}
     }
     return null;
   }
@@ -185,10 +206,14 @@ class PdfRegionThumbnailService {
     final maxY = math.max(0, fullH.round() - 1);
     final cropX = (region.left * fullW).round().clamp(0, maxX).toInt();
     final cropY = (region.top * fullH).round().clamp(0, maxY).toInt();
-    final cropW =
-        (regionW * fullW).round().clamp(4, math.max(4, fullW.round() - cropX)).toInt();
-    final cropH =
-        (regionH * fullH).round().clamp(4, math.max(4, fullH.round() - cropY)).toInt();
+    final cropW = (regionW * fullW)
+        .round()
+        .clamp(4, math.max(4, fullW.round() - cropX))
+        .toInt();
+    final cropH = (regionH * fullH)
+        .round()
+        .clamp(4, math.max(4, fullH.round() - cropY))
+        .toInt();
 
     final rendered = await page.render(
       x: cropX,
@@ -209,7 +234,8 @@ class PdfRegionThumbnailService {
         numChannels: 4,
         order: img.ChannelOrder.bgra,
       );
-      final jpg = Uint8List.fromList(img.encodeJpg(image, quality: _jpegQuality));
+      final jpg =
+          Uint8List.fromList(img.encodeJpg(image, quality: _jpegQuality));
       if (jpg.isEmpty) return null;
       final target = await _resolveCacheFile(bookId, region, createDir: true);
       await _writeAtomically(target, jpg);
@@ -233,7 +259,8 @@ class PdfRegionThumbnailService {
   }
 
   static Future<void> _writeAtomically(File target, Uint8List bytes) async {
-    final tmp = File('${target.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
+    final tmp =
+        File('${target.path}.tmp.${DateTime.now().microsecondsSinceEpoch}');
     await tmp.writeAsBytes(bytes, flush: true);
     if (await target.exists()) {
       await target.delete();

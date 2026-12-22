@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/reading_cache.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -98,6 +99,27 @@ class ConversationBooks {
   final _byId = <int, Book>{};
 
   Book? byId(int id) => _byId[id];
+
+  String? resumeKey(int id) {
+    final book = byId(id);
+    return book == null
+        ? null
+        : 'localReadingCache.lastChat.${cacheBookHash(book)}';
+  }
+
+  AiChatHistoryEntry? resumeTopic(int id, List<AiChatHistoryEntry> history) {
+    final key = resumeKey(id);
+    if (key == null) return null;
+    final preferred = Prefs().prefs.getString(key);
+    if (preferred == '') return null;
+    AiChatHistoryEntry? latest;
+    for (final entry in history) {
+      if (entry.archived || resolve(entry)?.id != id) continue;
+      if (entry.id == preferred) return entry;
+      if (latest == null || entry.updatedAt > latest.updatedAt) latest = entry;
+    }
+    return latest;
+  }
 
   Book? resolve(AiChatHistoryEntry entry) {
     final key = entry.bookKey;

@@ -358,6 +358,29 @@ class _ReadingMoreSettingsState extends State<ReadingMoreSettings> {
                   title,
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
+                if (title == L10n.of(context).readingPageHeaderSettings) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    L10n.of(context).readingHeaderFooterPreview,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(top: 4, bottom: 8),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                          color: Theme.of(context).colorScheme.outlineVariant),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      L10n.of(context).readingHeaderFooterSampleTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Row(
                   children: [

@@ -711,6 +711,24 @@ trailer
         isEmpty,
       );
     });
+
+    test('joins soft lines while keeping paragraphs and table rows aligned',
+        () {
+      const text = '校正后的扫描页第一行\n接续第二行。\n\n表头 A\n表头 B\n\n甲\n乙';
+      final spans = PdfTtsAdapter.splitStructuredTextIntoSentences(4, text);
+      expect(spans.map((span) => span.text), [
+        '校正后的扫描页第一行 接续第二行。',
+        '表头 A 表头 B',
+        '甲 乙',
+      ]);
+      for (final span in spans) {
+        expect(
+            text
+                .substring(span.start, span.end)
+                .replaceAll(RegExp(r'\s+'), ' '),
+            span.text);
+      }
+    });
   });
 
   group('PdfConfig persistence', () {

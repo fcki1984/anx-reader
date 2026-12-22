@@ -41,6 +41,27 @@ class ChapterSplitRule {
   final bool multiLine;
   final bool isBuiltin;
 
+  /// Build a new proposal without mutating a saved or currently applied rule.
+  /// Preview is also available for proposals that have not been named yet.
+  factory ChapterSplitRule.draft({
+    required String id,
+    required String name,
+    required String pattern,
+    required List<String> samples,
+    required bool caseSensitive,
+    required bool multiLine,
+  }) =>
+      ChapterSplitRule(
+        id: id,
+        name: name.trim(),
+        pattern: pattern.trim(),
+        samples: samples,
+        caseSensitive: caseSensitive,
+        multiLine: multiLine,
+      );
+
+  bool get matchesEmptyText => buildRegExp().hasMatch('');
+
   factory ChapterSplitRule.fromJson(String json) {
     final Map<String, dynamic> data = jsonDecode(json) as Map<String, dynamic>;
     return ChapterSplitRule.fromMap(data);

@@ -117,10 +117,18 @@ class _SearchEnginesSettingState extends State<SearchEnginesSetting> {
     final nameController = TextEditingController();
     final urlController = TextEditingController();
     final formKey = GlobalKey<FormState>();
+    const sampleQuery = 'Anx Reader';
 
     showDialog(
       context: context,
-      builder: (dialogContext) {
+      builder: (dialogContext) =>
+          StatefulBuilder(builder: (dialogContext, update) {
+        final template = urlController.text.trim();
+        final preview = SearchEngine.isValidUrlTemplate(template)
+            ? Uri.tryParse(
+                SearchEngine(id: 'preview', name: '', urlTemplate: template)
+                    .buildUrl(sampleQuery))
+            : null;
         return AlertDialog(
           title: Text(L10n.of(context).searchAddEngine),
           content: Form(
@@ -143,6 +151,7 @@ class _SearchEnginesSettingState extends State<SearchEnginesSetting> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: urlController,
+                  onChanged: (_) => update(() {}),
                   decoration: InputDecoration(
                     labelText: L10n.of(context).searchEngineUrlTemplate,
                     hintText: 'https://example.com/search?q={query}',
@@ -157,6 +166,18 @@ class _SearchEnginesSettingState extends State<SearchEnginesSetting> {
                     return null;
                   },
                 ),
+                if (preview != null) ...[
+                  const SizedBox(height: 12),
+                  Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(L10n.of(context)
+                          .searchEnginePreview(preview.toString()))),
+                  Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                          L10n.of(context).searchEnginePrivacy(preview.host),
+                          style: Theme.of(context).textTheme.bodySmall)),
+                ],
               ],
             ),
           ),
@@ -184,7 +205,7 @@ class _SearchEnginesSettingState extends State<SearchEnginesSetting> {
             ),
           ],
         );
-      },
+      }),
     );
   }
 }

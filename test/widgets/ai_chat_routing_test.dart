@@ -1,3 +1,4 @@
+import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:flutter/services.dart';
 import 'dart:convert';
 import 'package:anx_reader/service/ai/chat_image_target.dart';
@@ -104,6 +105,34 @@ void main() {
       _second,
       _first.copyWith(id: 'inactive', title: 'Inactive', enabled: false),
     ]);
+  });
+
+  testWidgets(
+      'a quick result stays an optional attachment, without injecting previous turns',
+      (t) async {
+    final chat = _RecordingChat();
+    await _showChat(t, chat: chat);
+    const quote = AiReadingQuoteContext(
+        selectedText: 'the original', quickResult: 'Translation · the result');
+    t
+        .state<AiChatStreamState>(find.byType(AiChatStream))
+        .setQuoteContext(quote);
+    await t.pumpAndSettle();
+    expect(chat.messages, isEmpty);
+    expect(find.text('the original'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('remove-selected-text')));
+    await t.pumpAndSettle();
+    expect(find.text('the original'), findsNothing);
+    expect(find.text('Translation · the result'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'How?');
+    await t.pump();
+    await t.tap(find.byIcon(Icons.send));
+    await t.pump();
+    chat.finish.complete();
+    await t.pumpAndSettle();
+    expect(chat.messages, ['> Translation · the result\n\nHow?']);
+    expect(quote.copyWith(clearResult: true).buildPromptEnvelope('Why?'),
+        '> the original\n\nWhy?');
   });
 
   testWidgets('a temporary model never changes service defaults',

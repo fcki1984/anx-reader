@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<body>LOADING</body>
+<script type="module">
+import { sourceQuote, selectionText } from '../assets/foliate-js/src/sentence.js'
+const check = (v, m) => { if (!v) throw new Error(m) }
+try {
+const host = document.createElement('div')
+host.innerHTML = `<p>first <em>line</em> end<sup epub:type="noteref"><a href="#n">[7]</a></sup></p>
+<p><span data-anx-bilingual><span>second source.</span><span class="translated-text" data-translation-mark>第二段译文。</span></span></p>
+<p>third <b>mixed</b> source.</p>`
+document.body.append(host)
+const paragraphs = host.querySelectorAll('p')
+const sourceNode = paragraphs[1].querySelector('.translated-text').previousElementSibling.firstChild
+const range = document.createRange()
+range.setStart(paragraphs[0].firstChild, 0)
+range.setEnd(paragraphs[0].querySelector('em').firstChild, 4)
+check(sourceQuote(range) === 'first line', 'selection across inline line excludes trailing footnote')
+const mixed = document.createRange()
+mixed.setStart(sourceNode, 0)
+mixed.setEnd(sourceNode, sourceNode.length)
+check(selectionText(mixed) === 'second source.', 'bilingual source selection excludes attached translation')
+const cross = document.createRange()
+cross.setStart(sourceNode, 0)
+cross.setEnd(paragraphs[2].querySelector('b').firstChild, 5)
+check(!selectionText(cross).includes('第二段译文'), 'cross paragraph selection does not absorb bilingual translation')
+document.body.innerText = 'PASS selection inline, footnote, bilingual and boundary checks'
+} catch (error) { document.body.innerText = 'FAIL ' + error.message }
+</script>

@@ -10,12 +10,14 @@ class ReaderProgressBar extends StatefulWidget {
     required this.onNext,
     required this.onSeek,
     this.pages,
+    this.fixedLayout = false,
   });
 
   final String chapter;
   final double progress;
-  final VoidCallback onPrevious;
-  final VoidCallback onNext;
+  final VoidCallback? onPrevious;
+  final VoidCallback? onNext;
+  final bool fixedLayout;
   final ValueChanged<double> onSeek;
   final (int, int)? pages;
 
@@ -47,7 +49,8 @@ class _ReaderProgressBarState extends State<ReaderProgressBar> {
                   ?.copyWith(color: Theme.of(context).colorScheme.primary)),
         ]),
         Row(children: [
-          IconButton(
+          if (widget.onPrevious != null)
+            IconButton(
               tooltip: l.readerPreviousChapter,
               icon: const Icon(Icons.skip_previous_outlined),
               onPressed: widget.onPrevious),
@@ -59,18 +62,23 @@ class _ReaderProgressBarState extends State<ReaderProgressBar> {
                     setState(() => _drag = null);
                     widget.onSeek(v);
                   })),
-          IconButton(
+          if (widget.onNext != null)
+            IconButton(
               tooltip: l.readerNextChapter,
               icon: const Icon(Icons.skip_next_outlined),
               onPressed: widget.onNext),
         ]),
-        if (widget.pages case (int page, int count))
+        if (widget.fixedLayout)
+          Text(l.readerFixedZoom, style: Theme.of(context).textTheme.bodySmall)
+        else if (widget.pages case (int page, int count) when count > 0 && page > 0) ...[
+          Text(l.readerLayoutPages, style: Theme.of(context).textTheme.bodySmall),
           Row(children: [
             ProgressDisplay(
                 mainText: '$page', subText: l.readingPageCurrentPage),
             ProgressDisplay(
                 mainText: '$count', subText: l.readingPageChapterPages),
-          ])
+          ]),
+        ],
       ]),
     );
   }

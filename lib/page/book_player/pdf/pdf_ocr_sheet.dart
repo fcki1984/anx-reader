@@ -9,17 +9,24 @@ import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_types.dart';
 import 'package:anx_reader/service/pdf_ocr/vision_ocr.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import 'pdf_region_recognition.dart';
 import 'pdf_ocr_area.dart';
 import 'pdf_ocr_session.dart';
 
 enum _Scope { current, range, all, area }
 
 class PdfOcrSheet extends StatefulWidget {
-  const PdfOcrSheet({super.key, required this.session, required this.page});
+  const PdfOcrSheet(
+      {super.key,
+      required this.session,
+      required this.page,
+      this.allowCopy = true});
 
   final PdfOcrSession session;
   final int page;
+  final bool allowCopy;
 
   @override
   State<PdfOcrSheet> createState() => _PdfOcrSheetState();
@@ -133,6 +140,13 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
                 builder: (_) => PdfOcrArea(
                     image: bytes, aspectRatio: source.width / source.height)));
         if (area == null || !mounted) return;
+        if (vision) {
+          final png = await session.render(widget.page, area: area);
+          if (mounted) {
+            await recognizePdfRegion(context, png, allowCopy: widget.allowCopy);
+          }
+          return;
+        }
       }
       if (remote || provider != null) {
         final target = provider != null ? VisionOcr.destination(provider) : url;
@@ -143,13 +157,16 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
                 : pages.length == batch.totalPages
                     ? l.pdfOcrUploadAll
                     : l.pdfOcrUpload;
-        final scope = area == null
-            ? _preview(pages)
-            : '${l.pdfOcrAreaResult} · ${_preview(pages)}';
-        if (!await _confirm(l.pdfOcrAgree, '$target\n\n$scope\n\n$info') ||
+        final scope = await _startPreview(pages, area);
+        if (!mounted ||
+            !await _confirm(l.pdfOcrAgree, '$target\n\n$scope\n\n$info') ||
             !mounted) {
           return;
         }
+      } else {
+        final summary = await _startPreview(pages, area);
+        if (!mounted || !await _confirm(l.pdfOcrStart, summary) || !mounted)
+          return;
       }
       await session.start(pages,
           remote: remote, url: url, token: token, vision: provider, area: area);
@@ -219,6 +236,21 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
   String _preview(List<int> pages) {
     final l = L10n.of(context);
     return '${l.pdfOcrPages}  ${formatOcrPages(pages)}  ·  ${l.pdfOcrTotal}  ${pages.length}';
+  }
+
+  Future<String> _startPreview(List<int> pages, Rect? area) async {
+    final l = L10n.of(context);
+    final range = _preview(pages);
+    final replace = (batch.pending ? batch.total : pages.length) == 1;
+    var skipped = 0;
+    for (final page in pages) {
+      final cached = await session.store.read(page);
+      if (!mounted) return '';
+      if (skipOcrPage(cached, replace: replace)) skipped++;
+    }
+    final toProcess = pages.length - skipped;
+    return '$range\n${l.pdfOcrBatchCounts(toProcess, skipped)}'
+        '${area == null ? '' : '\n${l.pdfOcrAreaResult}'}';
   }
 
   @override
@@ -300,8 +332,26 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
                         if (result.lines.any((line) => line.box.isEmpty))
                           Text(l.pdfOcrNoBox, style: theme.textTheme.bodySmall),
                         if (result.lines.any((line) => !line.box.isEmpty))
-                          Text(l.pdfOcrHint, style: theme.textTheme.bodySmall),
+                          Text(
+                              result.lines.any((line) =>
+                                      !line.box.isEmpty &&
+                                      line.charBoxes.length !=
+                                          line.text.runes.length)
+                                  ? l.pdfOcrCoordinateEstimate
+                                  : l.pdfOcrCoordinateExact,
+                              style: theme.textTheme.bodySmall),
                         Wrap(spacing: 8, children: [
+                          if (widget.allowCopy)
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                await Clipboard.setData(ClipboardData(
+                                    text: result.lines
+                                        .map((line) => line.text)
+                                        .join('\n')));
+                              },
+                              icon: const Icon(Icons.copy),
+                              label: Text(l.pdfOcrCopyResult),
+                            ),
                           if (result.lines.any((line) => !line.box.isEmpty))
                             FilledButton.tonal(
                                 onPressed: () => Navigator.pop(context),
@@ -387,21 +437,26 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
                     if (pages != null)
                       Text(_preview(pages), style: theme.textTheme.titleSmall),
                     if (isArea) Text(l.pdfOcrAreaResult),
-                    Text(_vision
-                        ? l.pdfOcrAiConsent
-                        : _remote
-                            ? isArea
-                                ? l.pdfOcrAreaConsent
-                                : pages?.length == batch.totalPages
-                                    ? l.pdfOcrUploadAll
-                                    : l.pdfOcrUpload
-                            : l.pdfOcrLocalInfo),
-                    Text(l.pdfOcrSkip, style: theme.textTheme.bodySmall),
+                    if (!_remote && !_vision)
+                      Text(l.pdfOcrLocalInfo, style: theme.textTheme.bodySmall),
+                    if (_vision || _remote)
+                      Text(_vision && isArea
+                          ? l.ocrRegionConfirm
+                          : _vision
+                              ? l.pdfOcrAiConsent
+                              : isArea
+                                  ? l.pdfOcrAreaConsent
+                                  : pages?.length == batch.totalPages
+                                      ? l.pdfOcrUploadAll
+                                      : l.pdfOcrUpload),
+                    if (!isArea)
+                      Text(l.pdfOcrSkip, style: theme.textTheme.bodySmall),
                     const SizedBox(height: 12),
                     FilledButton(
                       onPressed: _starting ||
                               pages == null ||
                               (single &&
+                                  !(isArea && _vision) &&
                                   result?.corrected == true &&
                                   !batch.pending)
                           ? null
@@ -480,6 +535,50 @@ class _CorrectionPageState extends State<_CorrectionPage> {
     );
   }
 
+  Widget _proofreadDiff(
+      BuildContext context, String label, String before, String after) {
+    final oldRunes = before.runes.toList();
+    final newRunes = after.runes.toList();
+    var prefix = 0;
+    while (prefix < oldRunes.length &&
+        prefix < newRunes.length &&
+        oldRunes[prefix] == newRunes[prefix]) {
+      prefix++;
+    }
+    var suffix = 0;
+    while (suffix < oldRunes.length - prefix &&
+        suffix < newRunes.length - prefix &&
+        oldRunes[oldRunes.length - suffix - 1] ==
+            newRunes[newRunes.length - suffix - 1]) {
+      suffix++;
+    }
+    String changed(List<int> runes) => String.fromCharCodes(runes.sublist(
+        prefix, suffix == 0 ? runes.length : runes.length - suffix));
+    String commonStart(List<int> runes) =>
+        String.fromCharCodes(runes.sublist(0, prefix));
+    String commonEnd(List<int> runes) => suffix == 0
+        ? ''
+        : String.fromCharCodes(runes.sublist(runes.length - suffix));
+    final style = Theme.of(context).textTheme.bodyMedium;
+    final mark = style?.copyWith(
+        backgroundColor: Theme.of(context).colorScheme.errorContainer);
+    final added = style?.copyWith(
+        backgroundColor: Theme.of(context).colorScheme.primaryContainer);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(label, style: Theme.of(context).textTheme.labelLarge),
+      SelectableText.rich(TextSpan(style: style, children: [
+        TextSpan(text: commonStart(oldRunes)),
+        TextSpan(text: changed(oldRunes), style: mark),
+        if (suffix > 0) TextSpan(text: commonEnd(oldRunes)),
+      ])),
+      SelectableText.rich(TextSpan(style: style, children: [
+        TextSpan(text: commonStart(newRunes)),
+        TextSpan(text: changed(newRunes), style: added),
+        if (suffix > 0) TextSpan(text: commonEnd(newRunes)),
+      ])),
+    ]);
+  }
+
   Future<void> _proof(int index, Rect box) async {
     final l = L10n.of(context);
     final provider = VisionOcr.configured();
@@ -532,9 +631,8 @@ class _CorrectionPageState extends State<_CorrectionPage> {
                     children: [
                       Text(current),
                       const Divider(),
-                      SelectableText(suggestion,
-                          style: TextStyle(
-                              color: Theme.of(ctx).colorScheme.primary)),
+                      _proofreadDiff(
+                          ctx, l.pdfOcrProofChanges, current, suggestion),
                     ]),
                 actions: [
                   TextButton(

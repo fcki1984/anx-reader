@@ -1,4 +1,4 @@
-import 'package:anx_reader/providers/statictics_summary_value.dart';
+import 'package:anx_reader/providers/notes_statistics.dart';
 import 'package:anx_reader/widgets/common/async_skeleton_wrapper.dart';
 import 'package:anx_reader/widgets/statistic/dashboard_tiles/dashboard_tile_base.dart';
 import 'package:anx_reader/widgets/statistic/dashboard_tiles/dashboard_tile_metadata.dart';
@@ -25,16 +25,25 @@ class NotesTotalTile extends StatisticsDashboardTileBase {
 
   @override
   Widget buildContent(BuildContext context, WidgetRef ref) {
-    final asyncValue =
-        ref.watch(StaticticsSummaryValueProvider(StatisticType.totalNotes));
+    final asyncValue = ref.watch(notesStatisticsProvider);
 
-    return AsyncSkeletonWrapper<int>(
+    return AsyncSkeletonWrapper<Map<String, int>>(
       asyncValue: asyncValue,
-      mock: 120,
-      builder: (count, _) => DashboardMiniMetric(
-        value: count,
-        label: l10nLocal.tileNotesTotalUnit,
-        icon: metadata.icon,
+      mock: const {'thoughts': 30, 'annotations': 90},
+      builder: (counts, _) => Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          DashboardMiniMetric(
+            value: counts['thoughts'] ?? 0,
+            label: l10nLocal.tileThoughtsTotalUnit,
+            icon: metadata.icon,
+          ),
+          DashboardMiniMetric(
+            value: counts['annotations'] ?? 0,
+            label: l10nLocal.tileAnnotationsTotalUnit,
+            icon: metadata.icon,
+          ),
+        ],
       ),
     );
   }

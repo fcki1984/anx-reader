@@ -153,7 +153,6 @@ Future<int> replaceBookFile(Book book, File source, String extension,
       final changes = {
         'file_path': path,
         'file_md5': digest,
-        'update_time': now,
         if (resetsReadingPosition(book, extension)) ...{
           'last_read_position': '',
           'reading_percentage': 0.0,

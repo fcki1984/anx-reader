@@ -138,19 +138,79 @@ class _SelectionPopupState extends State<SelectionPopup> {
     });
   }
 
-  void _openCompanion({String? answer}) {
+  Future<void> _openCompanion({String? answer}) async {
     final l = L10n.of(context);
-    final quote = _quote.copyWith(existingNoteId: widget.annoId, inlineTurns: [
-      if (answer != null)
-        (
-          question: _mode == SelectionMode.explain
-              ? l.selectionExplain
-              : l.selectionTranslate,
-          answer: answer
-        ),
-    ]);
     final reader = readingPageKey.currentState;
-    if (reader == null) return;
+    final source = _quote;
+    final label = _mode == SelectionMode.explain
+        ? l.selectionExplain
+        : l.selectionTranslate;
+    String? title;
+    try {
+      title = await reader?.selectionTopic();
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text(l.failedToLoadHistoryTip)));
+      return;
+    }
+    if (!mounted || _quote.cfi != source.cfi) return;
+    var includeQuote = true;
+    var includeAnswer = answer != null;
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          scrollable: true,
+          title: Text(l.selectionAskDialogTitle),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(title?.isNotEmpty == true ? title! : l.aiHistoryNewTopic,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleMedium),
+            Text(l.selectionAskDialogTarget),
+            CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(l.selectionAskIncludeQuote),
+                value: includeQuote,
+                onChanged: (value) =>
+                    update(() => includeQuote = value == true)),
+            if (answer != null)
+              CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l.selectionAskIncludeResult),
+                  value: includeAnswer,
+                  onChanged: (value) =>
+                      update(() => includeAnswer = value == true)),
+          ]),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: Text(l.commonCancel)),
+            FilledButton(
+                onPressed: includeQuote || includeAnswer
+                    ? () => Navigator.pop(dialogContext, true)
+                    : null,
+                child: Text(l.commonConfirm)),
+          ],
+        ),
+      ),
+    );
+    if (approved != true ||
+        !mounted ||
+        reader == null ||
+        !reader.mounted ||
+        _quote.cfi != source.cfi) return;
+    final quote = AiReadingQuoteContext(
+      selectedText: includeQuote ? source.selectedText : null,
+      bookId: source.bookId,
+      bookTitle: source.bookTitle,
+      chapterTitle: source.chapterTitle,
+      cfi: source.cfi,
+      pageNumber: source.pageNumber,
+      existingNoteId: widget.annoId,
+      quickResult: includeAnswer && answer != null ? '$label · $answer' : null,
+    );
     reader.releaseReaderFocusForChrome();
     widget.onClose();
     reader.showAiChat(quoteContext: quote);
@@ -221,9 +281,7 @@ class _SelectionPopupState extends State<SelectionPopup> {
                   openCompanion: _openCompanion,
                   followUp: () {
                     final answer = _result.currentState?.completedResult;
-                    return answer == null
-                        ? null
-                        : () => _openCompanion(answer: answer);
+                    return () => _openCompanion(answer: answer);
                   },
                   toggleSearchMenu: ({show, query}) =>
                       _switch(null, search: show == true ? query : null),
@@ -258,6 +316,12 @@ class _SelectionPopupState extends State<SelectionPopup> {
                               maxHeight: constraints.maxHeight *
                                   (content == null ? 1 : .50)),
                           child: SingleChildScrollView(child: tools)),
+                      if (widget.autoTranslate && Prefs().autoMarkSelection)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                          child: Text(L10n.of(context).selectionAutoBothEffects,
+                              style: Theme.of(context).textTheme.bodySmall),
+                        ),
                       if (content != null) Flexible(child: content),
                     ]);
               }),

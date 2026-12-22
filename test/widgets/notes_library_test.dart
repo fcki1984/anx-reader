@@ -115,6 +115,52 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  testWidgets(
+      'reopening the annotation editor discards cancelled text and focus',
+      (t) async {
+    await t.runAsync(() => bookNoteDao.save(BookNote(
+        bookId: b.id,
+        content: 'Editable passage',
+        chapter: 'II',
+        cfi: 'epubcfi(/6/4!/4/2:5)',
+        type: 'highlight',
+        color: 'FFD700',
+        updateTime: DateTime.now())));
+    await t.pumpWidget(ProviderScope(
+        child: MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      locale: const Locale('zh', 'CN'),
+      home: Scaffold(body: BookNotesList(book: b, reading: false)),
+    )));
+    for (var i = 0;
+        i < 12 && find.text('Editable passage').evaluate().isEmpty;
+        i++) {
+      await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    for (var i = 0; i < 3; i++) {
+      await t.drag(find.text('Editable passage'), const Offset(-460, 0));
+      await t.pumpAndSettle();
+      await t.tap(find.byIcon(Icons.edit).hitTestable().first);
+      await t.pumpAndSettle();
+      await t.tap(find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Editable passage')));
+      await t.pumpAndSettle();
+      final fields = find.descendant(
+          of: find.byType(AlertDialog), matching: find.byType(TextField));
+      await t.enterText(fields.first, 'unsaved');
+      await t.enterText(fields.last, 'note');
+      Navigator.pop(t.element(find.byType(AlertDialog)));
+      await t.pumpAndSettle();
+      expect(find.text('unsaved'), findsNothing);
+      expect(t.takeException(), isNull);
+    }
+    await t.pumpWidget(const SizedBox());
+  });
+
   test('one row per book and range, literal reply matches and stable paging',
       () async {
     final rows = await library.page();

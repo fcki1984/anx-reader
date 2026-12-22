@@ -235,10 +235,18 @@ class ReferenceToolbar extends StatelessWidget {
     final l = L10n.of(context);
     return Row(children: [
       const SizedBox(width: 8),
+      Tooltip(
+        message: l.readerReferenceHint,
+        child: Text(l.readerReferenceBadge,
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: Theme.of(context).colorScheme.primary)),
+      ),
       Expanded(
           child: TextButton(
         style:
-            TextButton.styleFrom(alignment: AlignmentDirectional.centerStart),
+            TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              alignment: AlignmentDirectional.centerStart),
         onPressed: onChange,
         child: Row(children: [
           Flexible(

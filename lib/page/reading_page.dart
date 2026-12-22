@@ -1,3 +1,7 @@
+import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
+import 'package:anx_reader/providers/ai_history.dart';
+import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/ai/conversation_title.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:anx_reader/widgets/reading_page/semantic_index.dart';
 import 'package:anx_reader/utils/anx_ui.dart';
@@ -20,6 +24,7 @@ import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
+import 'package:anx_reader/utils/reading_session.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/read_theme.dart';
@@ -254,8 +259,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   late final Book _book;
   late final bool _deletedAtOpen;
   late Widget _currentPage = empty;
-  final Stopwatch _readTimeWatch = Stopwatch();
-  DateTime? _sessionStart;
+  final _readingTime = ForegroundReadingTime();
   Timer? _awakeTimer;
   bool bottomBarOffstage = true;
   Widget? _aiChat;
@@ -310,8 +314,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     }
 
     WidgetsBinding.instance.addObserver(this);
-    _readTimeWatch.start();
-    _sessionStart = DateTime.now();
+    _readingTime.start();
     setAwakeTimer(Prefs().awakeTime);
 
     // _volumeKeyBoard = VolumeKeyBoard.instance;
@@ -339,11 +342,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
       super.dispose();
       return;
     }
-    _readTimeWatch.stop();
-    final elapsedSeconds = _readTimeWatch.elapsed.inSeconds;
-    final startedAt = _sessionStart;
+    final session = _readingTime.take(finish: true);
     final bookId = _book.id;
-    _sessionStart = null;
     _awakeTimer?.cancel();
     WakelockPlus.disable();
     showStatusBar();
@@ -355,18 +355,21 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     // Persist reading time BEFORE triggering WebDAV sync so the newly recorded
     // duration is included in the sync snapshot instead of dirtying the DB right
     // after upload.
-    readingTimeDao
-        .insertReadingTime(
-          ReadingTime(
-            bookId: bookId,
-            readingTime: elapsedSeconds,
-          ),
-          startedAt: startedAt,
-        )
-        .catchError((_) {})
-        .whenComplete(() {
-      Sync().syncData(SyncDirection.upload, null, trigger: SyncTrigger.auto);
-    });
+    epubPlayerKey.currentState?.saveReadingProgress();
+    if (session != null) {
+      readingTimeDao
+          .insertReadingTime(
+            ReadingTime(
+              bookId: bookId,
+              readingTime: session.seconds,
+            ),
+            startedAt: session.start,
+          )
+          .catchError((_) {})
+          .whenComplete(() {
+        Sync().syncData(SyncDirection.upload, null, trigger: SyncTrigger.auto);
+      });
+    }
     super.dispose();
   }
 
@@ -492,38 +495,19 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    switch (state) {
-      case AppLifecycleState.resumed:
-        if (!_readTimeWatch.isRunning) {
-          _readTimeWatch.start();
-        }
-        _sessionStart ??= DateTime.now();
-        break;
-      case AppLifecycleState.inactive:
-      case AppLifecycleState.paused:
-      case AppLifecycleState.hidden:
-      case AppLifecycleState.detached:
-        if (_readTimeWatch.isRunning) {
-          _readTimeWatch.stop();
-        }
-        if (state == AppLifecycleState.paused ||
-            state == AppLifecycleState.hidden ||
-            state == AppLifecycleState.detached) {
-          final elapsedSeconds = _readTimeWatch.elapsed.inSeconds;
-          if (elapsedSeconds > 5) {
-            epubPlayerKey.currentState?.saveReadingProgress();
-            readingTimeDao.insertReadingTime(
-              ReadingTime(
-                bookId: _book.id,
-                readingTime: elapsedSeconds,
-              ),
-              startedAt: _sessionStart,
-            );
-          }
-          _readTimeWatch.reset();
-          _sessionStart = null;
-        }
-        break;
+    if (state == AppLifecycleState.resumed) {
+      _readingTime.start();
+      return;
+    }
+    final session = _readingTime.take(finish: true);
+    if (state != AppLifecycleState.inactive) {
+      epubPlayerKey.currentState?.saveReadingProgress();
+    }
+    if (session != null) {
+      unawaited(readingTimeDao.insertReadingTime(
+        ReadingTime(bookId: _book.id, readingTime: session.seconds),
+        startedAt: session.start,
+      ));
     }
   }
 
@@ -618,9 +602,12 @@ class ReadingPageState extends ConsumerState<ReadingPage>
       previous: player.ttsPrev,
       nextSection: player.ttsNextSection,
       previousSection: player.ttsPrevSection,
-      collect: (count) => player.ttsCollectDetails(count: count, includeCurrent: true),
+      collect: (count) =>
+          player.ttsCollectDetails(count: count, includeCurrent: true),
       highlight: player.ttsHighlightByCfi,
-      clear: () { if (player.mounted) player.ttsStop(); },
+      clear: () {
+        if (player.mounted) player.ttsStop();
+      },
     ));
   }
 
@@ -751,6 +738,17 @@ class ReadingPageState extends ConsumerState<ReadingPage>
         ),
       ],
     );
+  }
+
+  Future<String> selectionTopic() async {
+    final visible = aiChatKey.currentState;
+    if (visible != null) return visible.currentTopic;
+    final entries = ref.read(aiHistoryProvider).valueOrNull ??
+        await AiHistoryStore.readHistory();
+    if (!mounted) return '';
+    final books = await ref.read(conversationBooksProvider.future);
+    final entry = books.resumeTopic(_book.id, entries);
+    return entry == null ? '' : ConversationTitle.display(entry);
   }
 
   Future<void> showAiChat({
@@ -1055,15 +1053,16 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                           if (_book.filePath
                               .toLowerCase()
                               .endsWith('.epub')) ...[
-                            PopupMenuItem(
-                                value: 'focus',
-                                child: ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: const Icon(
-                                        Icons.center_focus_strong_outlined),
-                                    title: Text(player?.focusedReading == true
-                                        ? l.readerStopFocus
-                                        : l.readerFocus))),
+                            if (player?.fixedLayout != true)
+                              PopupMenuItem(
+                                  value: 'focus',
+                                  child: ListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      leading: const Icon(
+                                          Icons.center_focus_strong_outlined),
+                                      title: Text(player?.focusedReading == true
+                                          ? l.readerStopFocus
+                                          : l.readerFocus))),
                             PopupMenuItem(
                                 value: 'compare',
                                 child: ListTile(
@@ -1111,6 +1110,10 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                     enableDrag: false,
                     builder: (context) => SafeArea(
                       top: false,
+                      minimum: EdgeInsets.only(
+                        bottom:
+                            MediaQuery.systemGestureInsetsOf(context).bottom,
+                      ),
                       child: Container(
                         constraints: const BoxConstraints(maxWidth: 600),
                         child: StatefulBuilder(
@@ -1127,7 +1130,9 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                                     ),
                                   if (!hasContent && player != null)
                                     ReaderProgressBar(
-                                      pages: _progressDetails
+                                      pages: _progressDetails &&
+                                              Prefs().pageTurnStyle !=
+                                                  PageTurn.scroll
                                           ? (
                                               player.chapterCurrentPage,
                                               player.chapterTotalPages
@@ -1135,8 +1140,13 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                                           : null,
                                       chapter: player.chapterTitle,
                                       progress: player.percentage,
-                                      onPrevious: player.prevChapter,
-                                      onNext: player.nextChapter,
+                                      fixedLayout: player.fixedLayout,
+                                      onPrevious: player.chapterNavigation
+                                          ? player.prevChapter
+                                          : null,
+                                      onNext: player.chapterNavigation
+                                          ? player.nextChapter
+                                          : null,
                                       onSeek: player.goToPercentage,
                                     ),
                                   if (bottomTranslation &&

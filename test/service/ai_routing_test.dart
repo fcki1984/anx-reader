@@ -301,6 +301,14 @@ void main() {
         await AiOcrService.recognizeImageStream(Uint8List.fromList([1, 2, 3]))
             .last,
         'ok');
+    expect(
+        await AiOcrService.recognizeImageStream(Uint8List.fromList([1, 2, 3]),
+                formula: true)
+            .last,
+        'ok');
+    expect(jsonEncode(requests.last), contains('LaTeX source'));
+    expect(jsonEncode(requests.last), isNot(contains('reader-preference')));
+    expect(jsonEncode(requests.first), isNot(contains('LaTeX source')));
     await aiGenerateStream(input, scenario: AiScenario.inline).drain<void>();
     expect(requests.first['model'], 'image');
     expect(requests.first['store'], isFalse);

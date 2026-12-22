@@ -1716,7 +1716,12 @@ const open = async (file, cfi, expectedText) => {
   
   if (!importing) {
     if (cfi) callFlutter('onInitialTargetResult', targetResolved)
-    callFlutter('onLoadEnd')
+    const renderer = reader.view.renderer
+    callFlutter('onLoadEnd', {
+      fixedLayout: reader.view.isFixedLayout,
+      chapterNavigation: typeof renderer.prevSection === 'function'
+        && typeof renderer.nextSection === 'function',
+    })
     onSetToc()
     callFlutter('renderAnnotations')
   }
@@ -1822,30 +1827,12 @@ const setStyle = (oldStyle) => {
     fixHeadingColor(style.fontColor)
   }
 
-  if (!oldStyle) {
-    return
-  }
-
-  if (oldStyle?.writingMode !== style.writingMode ||
-    oldStyle?.pageTurnStyle !== style.pageTurnStyle && [oldStyle?.pageTurnStyle, style.pageTurnStyle].includes('scroll')
-  ) {
-    refreshLayout()
+  // Flow changes are already handled by the paginator. Retain the current
+  // document and anchor even in the last chapter, where nextSection is a no-op.
+  if (oldStyle && oldStyle.writingMode !== style.writingMode) {
+    reader.view.renderer.refreshDirection?.()
   }
 }
-
-const refreshLayout = () => {
-  const cfi = reader.view.lastLocation?.cfi
-  // only the reflowable paginator has `nextSection`
-  if (!reader.view.renderer.nextSection) return
-  window.nextSection().then(() => {
-    if (cfi) {
-      setTimeout(() => {
-        window.goToCfi(cfi)
-      }, 0)
-    }
-  })
-}
-
 
 const onRelocated = (currentInfo) => {
   const chapterTitle = currentInfo.tocItem?.label
@@ -1904,13 +1891,13 @@ window.scanEpubOutline = async rule => JSON.stringify(await scanEpubOutline(read
 window.resolveTocLocation = href => resolveTocLocation(reader.view, href)
 
 window.changeStyle = (newStyle) => {
+  if (Object.entries(newStyle).every(([key, value]) => style[key] === value)) return
   const oldStyle = style
   style = { ...style, ...newStyle }
-  console.log('changeStyle', JSON.stringify(style))
   setStyle(oldStyle)
   
   // Update code highlighting theme if changed
-  if (newStyle.codeHighlightTheme !== undefined) {
+  if (oldStyle.codeHighlightTheme !== style.codeHighlightTheme) {
     changeCodeHighlightTheme(newStyle.codeHighlightTheme)
   }
 }
