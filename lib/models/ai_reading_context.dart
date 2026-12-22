@@ -56,15 +56,18 @@ class AiReadingQuoteContext {
   String buildPromptEnvelope(String instruction) {
     final trimmedInstruction = instruction.trim();
     final buffer = StringBuffer();
+    // Keep every line inside its quote, including old Mac line endings.
+    // Automatic memory skips quoted lines and the single metadata header.
     if (locationLabel.isNotEmpty) {
-      buffer.writeln('[$locationLabel]');
+      final label = locationLabel.replaceAll(RegExp(r'[\r\n]+'), ' ');
+      buffer.writeln('[$label]');
     }
-    if (hasText) {
-      buffer.writeln('> ${selectedText!.trim().replaceAll('\n', '\n> ')}');
-      buffer.writeln();
-    }
-    if (hasResult) {
-      buffer.writeln('> ${quickResult!.trim().replaceAll('\n', '\n> ')}');
+    for (final reference in [
+      if (hasText) selectedText!,
+      if (hasResult) quickResult!
+    ]) {
+      final quoted = reference.trim().replaceAll(RegExp(r'\r\n?|\n'), '\n> ');
+      buffer.writeln('> $quoted');
       buffer.writeln();
     }
     if (trimmedInstruction.isNotEmpty) {

@@ -1,5 +1,9 @@
 import 'package:anx_reader/service/ai/chat_measurement.dart';
-import 'package:anx_reader/service/ai/search/search_settings.dart';
+import 'package:anx_reader/widgets/ai/chat_web_permission_hint.dart';
+import 'package:anx_reader/widgets/ai/session_tool_dialog.dart';
+import 'package:anx_reader/page/settings_page/ai.dart'
+    show showAiScenarioIssue, showAiSessionModelPicker;
+import 'package:anx_reader/service/ai/ai_failure.dart';
 import 'package:anx_reader/service/ai/tools/visualization_tool.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/visualization_step_tile.dart';
 import 'package:anx_reader/widgets/markdown/message_input.dart';
@@ -21,7 +25,6 @@ import 'package:anx_reader/page/settings_page/tavily_search.dart';
 import 'package:anx_reader/widgets/ai/personal_memory_page.dart';
 import 'package:anx_reader/widgets/ai/tool_call_group.dart';
 import 'package:anx_reader/widgets/ai/reading_memory_dialog.dart';
-import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -443,16 +446,18 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   Future<void> _sendMessage({
     List<ChatMessage>? regenerateHistory,
+    Uint8List? regenerateImage,
     String? overrideMessage,
     bool applyQuoteEnvelope = true,
   }) async {
     if (_isStreaming || _opening) return;
     final isRegenerate = regenerateHistory != null;
     final rawInput = (overrideMessage ?? inputController.text).trim();
-    final activeQuote = _quoteContext;
+    final activeQuote = isRegenerate ? null : _quoteContext;
     final references = isRegenerate ? _emptyReferences : _references;
-    final pendingImage =
-        _pendingImageBytes ?? (isRegenerate ? null : activeQuote?.imageBytes);
+    final pendingImage = isRegenerate
+        ? regenerateImage
+        : _pendingImageBytes ?? activeQuote?.imageBytes;
 
     if (rawInput.isEmpty &&
         references.items.isEmpty &&
@@ -463,28 +468,23 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
     final chat = ref.read(aiChatProvider.notifier);
     const effectiveScenario = AiScenario.chat;
-    if (!isAiScenarioEnabled(effectiveScenario)) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(L10n.of(context).aiSceneOff)));
-      return;
-    }
-    final provider = resolveAiProvider(
-      ref.read(aiProvidersProvider),
-      effectiveScenario,
-      override: chat.sessionRoute,
-    );
+    final providers = ref.read(aiProvidersProvider);
+    final provider = resolveAiProvider(providers, effectiveScenario,
+        override: chat.sessionRoute);
     if (provider == null ||
-        !provider.hasValidKey ||
-        provider.url.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(L10n.of(context).aiSessionChooseModel)),
-      );
+        aiScenarioIssue(L10n.of(context), providers, effectiveScenario,
+                route: chat.sessionRoute) !=
+            null) {
+      await showAiScenarioIssue(context, effectiveScenario,
+          route: chat.sessionRoute);
+      if (mounted) setState(() {});
       return;
     }
     // Keep the displayed model, history and request in sync even if settings
     // change while the initial history entry is being saved.
     final route = AiRoute(providerId: provider.id, model: provider.model);
     final draft = inputController.sourceValue;
+    final selectedMemories = _memories;
     if (pendingImage != null && pendingImage.isNotEmpty) {
       final target = ChatImageTarget(provider);
       final l = L10n.of(context);
@@ -519,9 +519,10 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             _opening ||
             chat.revision != revision ||
             inputController.text != draft.text ||
-            _quoteContext != activeQuote ||
-            !identical(
-                pendingImage, _pendingImageBytes ?? _quoteContext?.imageBytes))
+            (!isRegenerate &&
+                (_quoteContext != activeQuote ||
+                    !identical(pendingImage,
+                        _pendingImageBytes ?? _quoteContext?.imageBytes))))
           return;
         final current = resolveAiProvider(
             ref.read(aiProvidersProvider), effectiveScenario,
@@ -575,6 +576,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     // The agent may still need tools after this modal has gone away.
     final appRef =
         context.findAncestorStateOfType<ConsumerState<MyApp>>()?.ref ?? ref;
+    final questionIndex = ref.read(aiChatProvider).valueOrNull?.length ?? 0;
     final stream = chat.sendMessageStream(
       message,
       appRef,
@@ -593,12 +595,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       if (!isRegenerate) {
         _memories = {};
         _references = _emptyReferences;
-      }
-      _pendingImageBytes = null;
-      // Preserve bookId/cfi/existingNoteId metadata on quoteContext only until
-      // user clears or replaces it, but clear text/image preview once sent so
-      // follow-up turns don't re-quote the same passage repeatedly.
-      if (_quoteContext != null && !isRegenerate) {
+        _pendingImageBytes = null;
         _quoteContext = null;
       }
     });
@@ -606,10 +603,15 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
     final done = chat.startReply(stream, route);
     final id = chat.currentSessionId;
+    if (id != null && applyQuoteEnvelope && activeQuote != null) {
+      _sentQuotes[(id, questionIndex)] =
+          (message, activeQuote.copyWith(clearImage: true));
+    }
     if (id != null) _rememberTopic(id);
     unawaited(done.catchError((Object error, StackTrace stack) {
       if (!mounted || chat.currentSessionId != id) return;
-      if (pendingImage != null &&
+      if (!isRegenerate &&
+          (pendingImage != null || error is AiContextTooLong) &&
           inputController.text.isEmpty &&
           _pendingImageBytes == null &&
           _quoteContext == null &&
@@ -619,18 +621,21 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           inputController.sourceValue = draft;
           _pendingImageBytes = pendingImage;
           _quoteContext = activeQuote;
+          _memories = selectedMemories;
           _references = references;
         });
       }
       final l = L10n.of(context);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(error is AiContextTooLong
-            ? l.aiContextTooLong
-            : pendingImage != null
-                ? l.aiChatImageFailed
-                : error is StateError
-                    ? l.aiSessionChooseModel
-                    : l.commonFailed),
+            ? error.message(l)
+            : error is AiFailure
+                ? error.label(l)
+                : pendingImage != null
+                    ? l.aiChatImageFailed
+                    : error is StateError
+                        ? l.aiSessionChooseModel
+                        : l.commonFailed),
       ));
     }));
   }
@@ -727,11 +732,12 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         final history = messages.take(i).toList(growable: false);
         final images = extractChatMessageImageBytes(message);
         if (_missingImage(message, images)) return;
-        setState(() {
-          inputController.text = chatMessageDisplayContent(message);
-          _pendingImageBytes = images.isNotEmpty ? images.first : null;
-        });
-        _sendMessage(regenerateHistory: history, applyQuoteEnvelope: false);
+        await _sendMessage(
+          regenerateHistory: history,
+          regenerateImage: images.firstOrNull,
+          overrideMessage: chatMessageDisplayContent(message),
+          applyQuoteEnvelope: false,
+        );
         break;
       }
     }
@@ -744,14 +750,38 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     AnxToast.show(L10n.of(context).notesPageCopied);
   }
 
-  Future<void> _saveAssistantReplyToNote(String content) async {
+  // Only offer to append to the highlight actually quoted by this turn.
+  // Never reuse a new draft or the selection from a different conversation.
+  final _sentQuotes = <(String, int), (String, AiReadingQuoteContext)>{};
+  Future<void> _saveAssistantReplyToNote(String content, int index) async {
+    final entry = _activeHistory;
+    final id = entry?.id;
+    final linked = entry == null
+        ? null
+        : (await ref.read(conversationBooksProvider.future)).resolve(entry);
+    if (!mounted || _activeHistory?.id != id) return;
+    final book = entry == null ? widget.readerBook : linked;
+    final sent = id == null ? null : _sentQuotes[(id, index - 1)];
+    final quote = sent != null &&
+            index > 0 &&
+            entry != null &&
+            index <= entry.messages.length &&
+            entry.messages[index - 1].contentAsString == sent.$1 &&
+            sent.$2.bookId == book?.id
+        ? sent.$2
+        : null;
+    if (book == null) {
+      AnxToast.show(L10n.of(context).aiNoActiveBookForNote);
+      return;
+    }
     final parsed = parseReasoningContent(content);
     final cleanNoteText = _buildCopyableText(parsed, content);
     await showSaveAiReplyToNoteSheet(
       context: context,
       ref: ref,
       aiReplyText: cleanNoteText,
-      quoteContext: widget.initialQuoteContext ?? _quoteContext,
+      quoteContext: quote ??
+          AiReadingQuoteContext(bookId: book.id, bookTitle: book.title),
     );
   }
 
@@ -776,6 +806,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             ? null
             : ref.read(conversationBooksProvider).valueOrNull?.resolve(entry));
 
+    final hasBookMemories =
+        book != null && await ReadingMemory.hasEntriesFor(book);
+    if (!mounted ||
+        !context.mounted ||
+        chat.currentSessionId != entry?.id && entry != null) return;
     final renderBox = context.findRenderObject() as RenderBox?;
     final offset = renderBox?.localToGlobal(Offset.zero) ?? Offset.zero;
     final size = renderBox?.size ?? Size.zero;
@@ -794,7 +829,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             enabled: !_isStreaming,
             child: Text(l.settingsAiTools)),
         PopupMenuItem(value: 'globalMemory', child: Text(l.aiPersonalMemory)),
-        if (book != null && ReadingMemory.hasLegacyEntries)
+        if (hasBookMemories)
           PopupMenuItem(
               value: 'memory',
               enabled: !_isStreaming,
@@ -887,6 +922,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
             for (final role in roles.entries)
               ListTile(
                 title: Text(role.value),
+                subtitle: AiReadingPersona.hintFor(role.key, l),
                 trailing:
                     role.key == (roles.containsKey(current) ? current : '')
                         ? const Icon(Icons.check)
@@ -907,50 +943,15 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   Future<void> _showTools() async {
     final chat = ref.read(aiChatProvider.notifier);
-    final settings = SessionTools(chat.ensureSessionId());
-    final l = L10n.of(context);
-    final allowed = Prefs().enabledAiToolIds.toSet();
-    await showDialog<void>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-            builder: (ctx, refresh) => SimpleDialog(
-                  title: Text(l.chatTurnTools),
-                  children: [
-                    Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 24),
-                        child: Text(l.chatLocalToolsHint,
-                            style: Theme.of(ctx).textTheme.bodyMedium)),
-                    if (!settings.followsGlobal)
-                      TextButton.icon(
-                          icon: const Icon(Icons.restore),
-                          label: Text(l.chatFollowGlobalTools),
-                          onPressed: () async {
-                            await settings.followGlobal();
-                            if (ctx.mounted) refresh(() {});
-                          }),
-                    SwitchListTile(
-                        key: const ValueKey('chat-all-tools'),
-                        title: Text(l.chatUseTools),
-                        value: !settings.allOff,
-                        onChanged: (v) async {
-                          await settings.setAllOff(!v);
-                          if (ctx.mounted) refresh(() {});
-                        }),
-                    const Divider(),
-                    for (final def in AiToolRegistry.definitions)
-                      if (allowed.contains(def.id))
-                        SwitchListTile(
-                            value: settings.enabled.contains(def.id),
-                            title: Text(def.displayName(l)),
-                            subtitle: Text(def.description(l)),
-                            onChanged: settings.allOff
-                                ? null
-                                : (v) async {
-                                    await settings.setEnabled(def.id, v);
-                                    if (ctx.mounted) refresh(() {});
-                                  }),
-                  ],
-                )));
+    final entry = _activeHistory;
+    final linkedBook = entry == null
+        ? null
+        : ref.read(conversationBooksProvider).valueOrNull?.resolve(entry);
+    await showSessionToolDialog(context, ref,
+        sessionId: chat.ensureSessionId(),
+        bookId: _quoteContext?.bookId ?? _scopeBookId ?? linkedBook?.id,
+        query: inputController.text,
+        memoryBook: widget.readerBook ?? linkedBook);
     if (mounted) setState(() {});
   }
 
@@ -962,10 +963,6 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       final settings =
           SessionTools(ref.read(aiChatProvider.notifier).ensureSessionId());
       await settings.setWeb(!settings.web);
-      if (mounted && settings.web && SearchAgent.web.provider == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(L10n.of(context).webAgentUnavailable)));
-      }
     }
     if (mounted) setState(() {});
   }
@@ -1084,69 +1081,46 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         ? resolveAiProvider(allProviders, scenario, override: sessionRoute)
         : _providerById(allProviders, sending.providerId);
     final label = provider == null && sending == null
-        ? l10n.aiSessionModelUnavailable
+        ? (sessionRoute == null
+            ? l10n.aiSessionModelUnavailable
+            : '${sessionRoute.model} · ${l10n.aiSessionModelUnavailable}')
         : '${provider?.title ?? sending!.providerId} · ${sending?.model ?? provider!.model}';
 
-    final aiService = PopupMenuButton<({AiRoute? route})>(
-      enabled: !_isStreaming,
-      tooltip: l10n.aiSessionModel,
-      onSelected: (selection) => chat.selectSessionRoute(selection.route),
-      itemBuilder: (context) => [
-        PopupMenuItem(
-          value: (route: null),
+    final aiService = Tooltip(
+        message: l10n.aiSessionModel,
+        child: InkWell(
+          onTap: _isStreaming
+              ? null
+              : () async {
+                  final revision = chat.revision;
+                  final selection =
+                      await showAiSessionModelPicker(context, sessionRoute);
+                  if (!mounted || revision != chat.revision || _isStreaming)
+                    return;
+                  if (selection != null)
+                    chat.selectSessionRoute(selection.route);
+                  setState(() {});
+                },
           child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Expanded(child: Text(l10n.aiSessionFollowScenario)),
-              if (sessionRoute == null) const Icon(Icons.check, size: 16),
-            ],
-          ),
-        ),
-        const PopupMenuDivider(),
-        for (final service in allProviders)
-          if (service.enabled)
-            for (final model in service.availableModels)
-              PopupMenuItem(
-                value: (route: AiRoute(providerId: service.id, model: model)),
-                child: Row(
-                  children: [
-                    if (_providerLogo(service) case final logo?) ...[
-                      logo,
-                      const SizedBox(width: 8),
-                    ],
-                    Expanded(
-                      child: Text(
-                        '${service.title} · $model',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (sessionRoute?.providerId == service.id &&
-                        sessionRoute?.model == model)
-                      const Icon(Icons.check, size: 16),
-                  ],
+              if (_providerLogo(provider) case final logo?) ...[
+                logo,
+                const SizedBox(width: 6),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  style: Theme.of(context).textTheme.bodySmall,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-      ],
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (_providerLogo(provider) case final logo?) ...[
-            logo,
-            const SizedBox(width: 6),
-          ],
-          Flexible(
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.bodySmall,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
+              const SizedBox(width: 4),
+              const Icon(Icons.expand_more, size: 16),
+            ],
           ),
-          const SizedBox(width: 4),
-          const Icon(Icons.expand_more, size: 16),
-        ],
-      ),
-    );
+        ));
 
     Widget inputBox = FilledContainer(
       padding: const EdgeInsets.all(4),
@@ -1252,6 +1226,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                 ),
               ],
             ),
+            ChatWebPermissionHint(
+                tools: turnTools,
+                onChanged: () => setState(() {}),
+                onEditTools: _showTools,
+                enabled: !_isStreaming),
           ],
         ),
       ),
@@ -1332,7 +1311,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
           : Column(
               children: [
                 if (active?.completed == false && !_isStreaming)
-                  Text(l10n.aiReplyInterrupted,
+                  Text(
+                      active?.interruption?.label(l10n) ??
+                          l10n.aiReplyInterrupted,
                       style: Theme.of(context).textTheme.labelSmall),
                 Expanded(
                   child: Stack(
@@ -1528,6 +1509,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
 
   // Cached only for the lifetime of the immutable message. New stream chunks
   // replace the last message, while earlier replies retain their parsed tools.
+  final _decodedImages = Expando<List<Uint8List>>();
   final _parsedReplies = Expando<ParsedReasoning>();
 
   Widget _buildMessageItem(
@@ -1546,7 +1528,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
     if (message is HumanChatMessage) {
       final time = saved?.sentAt[index];
       final colors = Theme.of(context).colorScheme;
-      final images = extractChatMessageImageBytes(message);
+      final images =
+          _decodedImages[message] ??= extractChatMessageImageBytes(message);
       return Padding(
           padding: const EdgeInsets.only(right: 12),
           child: LayoutBuilder(builder: (context, bounds) {
@@ -1722,7 +1705,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                               tooltip: l10n.aiSaveToNote,
                               visualDensity: VisualDensity.compact,
                               onPressed: () =>
-                                  _saveAssistantReplyToNote(content),
+                                  _saveAssistantReplyToNote(content, index),
                               icon: const Icon(Icons.bookmark_add_outlined,
                                   size: 19),
                             ),
@@ -1838,6 +1821,8 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       return reasoningContentToPlainText(fallback);
     }
     if (copyText.isEmpty) {
+      if (parsed.reasoningTimeline.isNotEmpty || parsed.toolSteps.isNotEmpty)
+        return '';
       return extractFollowUpSuggestions(fallback).cleanedContent;
     }
     return copyText;
@@ -1881,6 +1866,11 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       parsed.answerTimeline,
       fontSize: _fontSize,
       visualization: (step) => VisualizationStepTile(
+        answerText: parsed.answerTimeline
+            .where((entry) => entry.type == ParsedReasoningEntryType.reply)
+            .map((entry) => entry.text?.trim() ?? '')
+            .where((text) => text.isNotEmpty)
+            .join('\n\n'),
         step: step,
         sessionId: id,
         citationNumbers: sources.keys.toSet(),
@@ -2052,7 +2042,9 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       }
     }
     if (step.name == 'bookshelf_organize') {
-      return OrganizeBookshelfStepTile(step: step);
+      return OrganizeBookshelfStepTile(
+          step: step,
+          sessionId: ref.read(aiChatProvider.notifier).currentSessionId);
     }
     if (step.name == 'mindmap_draw') {
       return MindmapStepTile(step: step);
@@ -2061,10 +2053,14 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
       return StudyCardsStepTile(step: step);
     }
     if (step.name == 'create_book_note') {
-      return CreateBookNoteStepTile(step: step);
+      return CreateBookNoteStepTile(
+          step: step,
+          sessionId: ref.read(aiChatProvider.notifier).currentSessionId);
     }
     if (step.name == 'apply_book_tags') {
-      return ApplyBookTagsStepTile(step: step);
+      return ApplyBookTagsStepTile(
+          step: step,
+          sessionId: ref.read(aiChatProvider.notifier).currentSessionId);
     }
     return ToolStepTile(step: step);
   }

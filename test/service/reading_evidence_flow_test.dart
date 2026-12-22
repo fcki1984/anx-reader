@@ -23,6 +23,7 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
+import 'package:anx_reader/widgets/ai/interactive_reply.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
@@ -138,6 +139,7 @@ class _ReadingModel {
       if (results.isEmpty) {
         return call(VisualizationTool.id, {
           'title': '库房里有两个同音的名字',
+          'text': '林舟还笔，林洲写下日期。',
           'html': '<details><summary>林舟</summary>把笔还给了管理员</details>'
               '<details><summary>林洲</summary>写下日期</details>',
         });
@@ -183,7 +185,8 @@ class _ReadingModel {
     }
     final opinion = (note['readerNote'] as String).split('，').first;
     return answer('你写的是“$opinion” [${note['citation']}]。'
-        '原文是“${excerpt(subject)}” [${subject['source']}]。$statement [${adjacent['source']}][99]');
+        '原文是“${excerpt(subject)}” [${subject['source']}]。$statement [${adjacent['source']}][99]\n'
+        '```compare\n- 回执 [${adjacent['source']}]\n- 我的想法 [${note['citation']}]\n- 推测\n```');
   }
 }
 
@@ -352,12 +355,14 @@ void main() {
     expect(saved.bookId, book.id);
     expect(saved.toJson().toString(), isNot(contains(thought)));
     final answer = ChatCitation.answer(saved.messages.last as AIChatMessage);
-    expect(answer, '你写的是“林舟已签收” [4]。原文是“$subject” [2]。$denial [3][99]');
+    const prose = '你写的是“林舟已签收” [4]。原文是“$subject” [2]。$denial [3][99]';
+    expect(answer, '$prose\n```compare\n- 回执 [3]\n- 我的想法 [4]\n- 推测\n```');
     expect(find.text('[99] 来源已失效'), findsOneWidget);
     expect(answer, isNot(contains('[1]')));
     Finder rendered(String text) => find
         .byWidgetPredicate((w) => w is StyledMarkdown && w.data.trim() == text);
-    expect(rendered(answer), findsOneWidget);
+    expect(rendered(prose), findsOneWidget);
+    expect(find.text('未注明来源'), findsOneWidget);
     final evidence = saved.evidence[1]!;
     expect(evidence.citations.map((c) => c.number), [1, 2, 3, 4]);
     expect(evidence.citations.last.isNote, isTrue);
@@ -378,10 +383,21 @@ void main() {
           () => BookIndex.instance.resolve(book, c.locator, c.digest));
       expect(c.quote(p!), text);
     }
-    for (final number in [2, 3, 4]) {
-      final target = find.descendant(
-          of: find.byType(BookEvidenceView),
-          matching: find.textContaining('[$number] '));
+    // The comparison and the source list open the same native preview.
+    for (final (number, inComparison) in [
+      (2, false),
+      (3, false),
+      (4, false),
+      (3, true),
+      (4, true)
+    ]) {
+      final target = inComparison
+          ? find.descendant(
+              of: find.byType(InteractiveReply),
+              matching: find.text('[$number]'))
+          : find.descendant(
+              of: find.byType(BookEvidenceView),
+              matching: find.textContaining('[$number] '));
       await tester.ensureVisible(target);
       await tester.pumpAndSettle();
       await tester.tap(target);
@@ -432,6 +448,9 @@ void main() {
         finalInput.lastWhere((item) => item['type'] == 'function_call_output');
     final emptySearch = jsonDecode(lastOutput['output'] as String)['data'];
     expect(emptySearch['keyword'], '岑照');
+    expect(emptySearch['modes'], ['lexical']);
+    expect(emptySearch['outcome'], 'empty');
+    expect(emptySearch['reusedClues'], isTrue);
     expect(emptySearch['results'], isEmpty);
     expect(
         jsonEncode(model.requests.skip(4).toList()), isNot(contains(thought)));
@@ -450,10 +469,22 @@ void main() {
     expect(find.byType(VisualizationStepTile), findsOneWidget);
     expect(find.text('打开演示'), findsOneWidget);
     expect(find.byType(VisualizationPage), findsNothing);
-    expect(rendered('林洲写下了日期，林舟把笔还给了管理员。'), findsOneWidget);
+    const explanation = '林洲写下了日期，林舟把笔还给了管理员。';
+    expect(rendered(explanation), findsOneWidget);
+    final textButton = find.text('查看文字');
+    await tester.ensureVisible(textButton);
+    await tester.pumpAndSettle();
+    await tester.tap(textButton);
+    await tester.pumpAndSettle();
+    expect(find.byType(VisualizationPage), findsOneWidget);
+    expect(find.text('林舟还笔，林洲写下日期。'), findsOneWidget);
+    expect(find.textContaining('<details>'), findsNothing);
+    navigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
     final calls = (model.requests[7]['tools'] as List).map((t) => t['name']);
     expect(calls, contains(VisualizationTool.id));
     expect(jsonEncode(model.requests[8]), isNot(contains('<details>')));
+    expect(jsonEncode(model.requests[8]), isNot(contains('林舟还笔，林洲写下日期。')));
     final views = (await tester.runAsync(AiHistoryStore.readHistory))!;
     final entry =
         views.singleWhere((e) => e.id != saved.id && e.id != missing.id);

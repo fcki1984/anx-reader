@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/ai_failure.dart';
 import 'package:anx_reader/service/ai/chat_measurement.dart';
 import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/service/ai/chat_citation.dart';
@@ -21,6 +22,7 @@ import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/providers/ai_history.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/providers/current_reading.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
@@ -100,7 +102,9 @@ class AiChat extends _$AiChat {
   }
 
   Future<bool> generateTitle(AiChatHistoryEntry entry,
-      {String? expectedTarget}) async {
+      {String? expectedTarget,
+      AiProvider? expectedProvider,
+      bool automatic = false}) async {
     if (!_naming.add(entry.id)) return false;
     try {
       final current = ref.read(aiHistoryProvider.notifier);
@@ -110,10 +114,13 @@ class AiChat extends _$AiChat {
           _deletedSessionIds.contains(entry.id)) return false;
       final target = ConversationTitle.target(entry);
       if (target == null ||
+          (expectedProvider != null &&
+              !sameAiDestination(target, expectedProvider)) ||
           (expectedTarget != null &&
               expectedTarget != '${target.title} · ${target.model}'))
         return false;
-      final result = await ConversationTitle.generate(entry, target);
+      final result =
+          await ConversationTitle.generate(entry, target, automatic: automatic);
       if (_deletedSessionIds.contains(entry.id)) return false;
       return await current.setGeneratedTitle(entry.id, result.title,
           expectedTitle: entry.generatedTitle,
@@ -145,6 +152,7 @@ class AiChat extends _$AiChat {
   }
 
   void markSessionDeleted(String sessionId) {
+    ConversationCompaction.forgetRecall(sessionId);
     unawaited(ChatPins(sessionId).update({}));
     _suggestions.clear(sessionId);
     unawaited(SessionTools(sessionId).clear());
@@ -240,6 +248,7 @@ class AiChat extends _$AiChat {
   }) {
     _revision++;
     final sessionId = _ensureSessionId();
+    ConversationCompaction.forgetRecall(sessionId);
     _suggestions.clear(sessionId);
     final followRoute = isAiScenarioEnabled(AiScenario.followUp)
         ? getAiRoute(AiScenario.followUp)
@@ -274,6 +283,23 @@ class AiChat extends _$AiChat {
       ...state.whenOrNull(data: (data) => data) ?? [],
       humanMessage,
     ];
+
+    // Check the minimum required input before saving a draft or queuing any
+    // service call. The final fit also includes the selected tools and system
+    // prompt, which are only known once this request reaches the queue head.
+    final provider =
+        resolveAiProvider(loadAiProviders(), scenario, override: route);
+    if (provider != null) {
+      final window = AiContextWindow.forProvider(provider);
+      try {
+        final required =
+            ChatPins(sessionId).protect(messages, [humanMessage], window, 0);
+        window.fit(required);
+      } on AiContextTooLong catch (error, stack) {
+        if (isRegenerate && entry != null) loadHistoryEntry(entry);
+        return Stream.error(error, stack);
+      }
+    }
 
     state = AsyncData(messages);
 
@@ -449,18 +475,14 @@ class AiChat extends _$AiChat {
               for (final m in input.whereType<SystemChatMessage>()) {
                 overhead += AiContextWindow.messageCost(m);
               }
-              // Do not pay for a summary if this question cannot fit alone.
-              if (overhead + AiContextWindow.messageCost(humanMessage) >
-                  AiContextWindow.forProvider(provider).inputTokens) {
-                throw const AiContextTooLong();
-              }
               replyOverhead = overhead;
-              final prepared = [
+              final prepared = withPins([
                 ...input.take(start),
                 ...compact.contextFor(message, overhead: overhead),
                 ...input.skip(end)
-              ];
-              return withPins(prepared);
+              ]);
+              compact.trackRecall(prepared, overhead: fixedOverhead);
+              return prepared;
             },
             scenario: scenario,
             route: route,
@@ -511,6 +533,11 @@ class AiChat extends _$AiChat {
             messages: List<ChatMessage>.from(updatedMessages),
             updatedAt: DateTime.now().millisecondsSinceEpoch,
             completed: !job.stopped && assistantResponse.trim().isNotEmpty,
+            interruption: job.stopped
+                ? AiFailure.stopped
+                : assistantResponse.trim().isEmpty
+                    ? AiFailure.interrupted
+                    : null,
           );
           ChatMeasurement.record?.call('final');
           await historyNotifier.upsert(completedEntry);
@@ -547,16 +574,18 @@ class AiChat extends _$AiChat {
               (entry?.customTitle == null || entry?.customTags == null) &&
               (entry == null || !entry.completed) &&
               assistantResponse.trim().isNotEmpty) {
-            unawaited(generateTitle(completedEntry));
+            unawaited(generateTitle(completedEntry, automatic: true));
           }
         }
-      } catch (_) {
+      } catch (error) {
         if (!_deletedSessionIds.contains(sessionId)) {
           final failedEntry = draftEntry.copyWith(
             evidence: evidence(),
             messages: List<ChatMessage>.from(updatedMessages),
             updatedAt: DateTime.now().millisecondsSinceEpoch,
             completed: false,
+            interruption:
+                job.stopped ? AiFailure.stopped : AiFailure.classify(error),
           );
           await historyNotifier.upsert(failedEntry);
         }
@@ -575,7 +604,18 @@ class AiChat extends _$AiChat {
   }
 
   void loadHistoryEntry(AiChatHistoryEntry entry) {
-    if (_currentSessionId != entry.id) _switchSession(entry.id);
+    if (_currentSessionId != entry.id) {
+      _switchSession(entry.id);
+      if (entry.messages.isNotEmpty &&
+          entry.serviceId.isNotEmpty &&
+          entry.model.isNotEmpty) {
+        final saved = AiRoute(providerId: entry.serviceId, model: entry.model);
+        if (saved !=
+            aiDestination(ref.read(aiProvidersProvider), AiScenario.chat)) {
+          _sessionRoute = saved;
+        }
+      }
+    }
     state = AsyncData(
         List<ChatMessage>.from(_jobs[entry.id]?.latest ?? entry.messages));
   }

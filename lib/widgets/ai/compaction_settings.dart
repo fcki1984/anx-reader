@@ -1,12 +1,16 @@
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/compaction_options.dart';
+import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:flutter/material.dart';
 
 class CompactionSettingsPage extends StatefulWidget {
-  const CompactionSettingsPage({super.key});
+  const CompactionSettingsPage({super.key, this.chat});
+
+  final AiProvider? chat;
 
   @override
   State<CompactionSettingsPage> createState() => _CompactionSettingsPageState();
@@ -16,7 +20,8 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
   final _form = GlobalKey<FormState>();
   final _initial = CompactionOptions.read();
   final _providers = loadAiProviders();
-  late final _chat = resolveAiProvider(_providers, AiScenario.chat);
+  late final _chat =
+      widget.chat ?? resolveAiProvider(_providers, AiScenario.chat);
   late bool? _enabled = _initial.enabled;
   late bool _recall = _initial.recall;
   late AiReasoningEffort _effort = _initial.effort;
@@ -59,10 +64,9 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
   double _percent(int i) =>
       double.tryParse(_numbers[i].text.replaceAll(',', '.')) ?? 0;
 
-  Future<void> _save() async {
-    if (!_form.currentState!.validate()) return;
-    int number(int index) => int.parse(_numbers[index].text);
-    final config = CompactionOptions(
+  CompactionOptions get _config {
+    int number(int index) => int.tryParse(_numbers[index].text) ?? 0;
+    return CompactionOptions(
       enabled: _enabled,
       route: _route,
       effort: _effort,
@@ -80,7 +84,11 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
           ? ''
           : _template.text.trim(),
     );
-    final ok = await config.save();
+  }
+
+  Future<void> _save() async {
+    if (!_form.currentState!.validate()) return;
+    final ok = await _config.save();
     if (!mounted) return;
     if (ok) {
       Navigator.pop(context);
@@ -96,6 +104,7 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: TextFormField(
         controller: _numbers[index],
+        onChanged: (_) => setState(() {}),
         keyboardType: TextInputType.numberWithOptions(decimal: decimal),
         decoration: InputDecoration(labelText: label, errorMaxLines: 3),
         validator: (text) {
@@ -121,6 +130,12 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
+    final config = _config;
+    final chat = _chat;
+    final window = chat == null ? null : AiContextWindow.forProvider(chat);
+    final model = config.model(chat);
+    final budget = model == null ? null : config.budgetFor(model);
+    final hint = Theme.of(context).textTheme.bodySmall;
     const followChat = AiRoute(providerId: '', model: '');
     final models = {
       followChat: l.aiTitleDefault,
@@ -204,14 +219,39 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
               Text(l.aiEffortHint,
                   style: Theme.of(context).textTheme.bodySmall),
               for (var i = 0; i < 3; i++) _number(i, labels[i]),
-              Text(l.chatCompactWhen,
-                  style: Theme.of(context).textTheme.bodySmall),
+              if (chat != null && window != null) ...[
+                if (config.valid) ...[
+                  Text(l.compactChatEstimate(
+                      window.limit,
+                      chat.model,
+                      config.targetAt(window.limit),
+                      config.triggerAt(window.limit))),
+                  if (config.triggerAt(window.limit) > window.inputTokens)
+                    Text(l.compactTriggerRisk,
+                        style: TextStyle(
+                            color: Theme.of(context).colorScheme.error)),
+                ],
+                Text(l.compactRecentRisk(window.inputTokens), style: hint),
+              ] else
+                Text(l.aiServiceNotConfigured),
+              Text(l.chatCompactWhen, style: hint),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(l.compactRecall),
                 value: _recall,
                 onChanged: (v) => setState(() => _recall = v),
               ),
+              if (model == null || !model.hasValidKey)
+                Text(l.aiSceneUnavailable)
+              else if (budget != null && config.valid)
+                Text(l.compactBudgetEstimate(
+                    budget.limit, budget.material, model.model, budget.output)),
+              if (config.valid) ...[
+                Text(l.compactBatchHint(config.batch, config.retries),
+                    style: hint),
+                Text(l.compactLimitsHint(config.concurrency, config.timeout),
+                    style: hint),
+              ],
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
                 title: Text(l.compactAdvanced),
@@ -223,6 +263,7 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
               const SizedBox(height: 16),
               TextFormField(
                 controller: _template,
+                onChanged: (_) => setState(() {}),
                 minLines: 4,
                 maxLines: 12,
                 decoration: InputDecoration(
@@ -234,7 +275,8 @@ class _CompactionSettingsPageState extends State<CompactionSettingsPage> {
                 ),
               ),
               TextButton(
-                  onPressed: () => _template.text = l.compactDefaultTemplate,
+                  onPressed: () =>
+                      setState(() => _template.text = l.compactDefaultTemplate),
                   child: Text(l.cssRestoreDefault)),
             ]),
           ),

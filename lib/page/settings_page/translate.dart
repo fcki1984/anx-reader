@@ -16,11 +16,16 @@ import 'package:flutter/material.dart';
 
 String _translationModel(L10n l) {
   if (!isAiScenarioEnabled(AiScenario.translate)) return l.aiSceneOff;
-  final provider = resolveAiProvider(loadAiProviders(), AiScenario.translate);
-  if (provider == null ||
-      !provider.hasValidKey ||
-      provider.url.trim().isEmpty) {
-    return l.aiSceneConfigureModel;
+  final providers = loadAiProviders();
+  final provider = resolveAiProvider(providers, AiScenario.translate);
+  final issue = aiScenarioIssue(l, providers, AiScenario.translate);
+  if (provider == null || issue != null) {
+    if (getAiRoute(AiScenario.translate) == null &&
+        providers.isEmpty &&
+        !Prefs().prefs.containsKey('selectedAiService')) {
+      return l.aiSceneConfigureModel;
+    }
+    return issue ?? l.aiSceneConfigureModel;
   }
   return '${provider.title} · ${provider.model}';
 }

@@ -2,6 +2,9 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/page/settings_page/ai.dart' show showAiScenarioIssue;
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/service/ai/reading_skill.dart';
 import 'package:anx_reader/service/ai/tools/companion_catalog_tool.dart';
@@ -96,6 +99,7 @@ class _CompanionCatalogPageState extends State<CompanionCatalogPage> {
                 selected:
                     selected == null && preset == Prefs().aiReadingPersona,
                 title: Text(preset.label(l)),
+                subtitle: AiReadingPersona.hintFor(preset.code, l),
                 trailing: selected == null && preset == Prefs().aiReadingPersona
                     ? const Icon(Icons.check_circle)
                     : null,
@@ -177,6 +181,10 @@ class _CatalogEditorState extends State<_CatalogEditor> {
 
   Future<void> _trySkill() async {
     final l = L10n.of(context);
+    if (aiScenarioIssue(l, loadAiProviders(), AiScenario.chat) != null) {
+      await showAiScenarioIssue(context, AiScenario.chat);
+      return;
+    }
     final title = l.catalogTrial;
     final locale = Localizations.localeOf(context).toLanguageTag();
     final consent = EnvVar.isAppStore &&
@@ -281,6 +289,11 @@ class _CatalogEditorState extends State<_CatalogEditor> {
                   label: Text(l.catalogRestore)),
           ]),
           if (_busy) const LinearProgressIndicator(),
+          if (widget.skill)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(l.catalogSkillExample),
+            ),
           TextField(
               controller: _name,
               enabled: !_busy,

@@ -10,7 +10,7 @@ class ReadingHistoryTool extends RepositoryTool<ReadingHistoryInput, JsonMap> {
       : super(
           name: 'reading_history',
           description:
-              'Reading time by book and calendar day. Defaults to attached book. Clarify missing or ambiguous books. Totals cover all matching days, records are paginated.',
+              'Recorded reading time by book and calendar day. Duration is not evidence of comprehension. Defaults to attached book. Clarify missing or ambiguous books. Totals cover all matching days, records are paginated.',
           inputJsonSchema: const {
             'type': 'object',
             'additionalProperties': false,

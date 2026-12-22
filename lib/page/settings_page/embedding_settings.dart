@@ -1,10 +1,10 @@
-import 'package:anx_reader/service/book_index/local_model_settings.dart';
 import 'dart:async';
 import 'dart:io';
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/book_indexes.dart';
 import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
+import 'package:anx_reader/service/book_index/local_model_settings.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
@@ -38,7 +38,7 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
   Map<LocalModel, int> _partial = {};
   LocalModel? _busy;
   CancelToken? _download;
-  final _errors = <LocalModel, String>{};
+  ({LocalModel model, String text, bool error})? _notice;
   bool _receiving = false;
   bool _loadFailed = false;
 
@@ -86,7 +86,8 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
 
   Future<void> _run(
     LocalModel model,
-    Future<void> Function() task, {
+    Future<bool> Function() task, {
+    bool removing = false,
     CancelToken? cancel,
   }) async {
     final l10n = L10n.of(context);
@@ -94,11 +95,12 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
       _busy = model;
       _download = cancel;
       _receiving = false;
-      _errors.remove(model);
+      _notice = null;
     });
     String? message;
+    bool completed = false;
     try {
-      await task();
+      completed = await task();
     } on FormatException {
       message = l10n.embeddingInvalidFiles;
     } catch (error) {
@@ -108,19 +110,25 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
         }
       } else {
         message = switch (error) {
-          FileSystemException() => l10n.embeddingStorageError,
+          FileSystemException() ||
+          DioException(error: FileSystemException()) =>
+            l10n.embeddingStorageError,
           TimeoutException() => l10n.embeddingTimeout,
           DioException(
             type: DioExceptionType.connectionTimeout ||
                 DioExceptionType.receiveTimeout
           ) =>
             l10n.embeddingTimeout,
+          TlsException() ||
           DioException(type: DioExceptionType.badCertificate) ||
-          DioException(error: HandshakeException()) =>
+          DioException(error: TlsException()) =>
             l10n.embeddingCertificate,
           DioException(response: Response(statusCode: final int code)) =>
             l10n.embeddingServerError(code),
-          DioException() || SocketException() => l10n.embeddingNetwork,
+          DioException() ||
+          SocketException() ||
+          HttpException() =>
+            l10n.embeddingNetwork,
           _ => cancel == null
               ? l10n.embeddingStorageError
               : l10n.embeddingDownloadFailed,
@@ -132,13 +140,15 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
         setState(() {
           _busy = null;
           _download = null;
-          if (cancel != null && message != null) _errors[model] = message;
+          if (message != null || completed) {
+            _notice = (
+              model: model,
+              text: message ??
+                  (removing ? l10n.embeddingRemoved : l10n.embeddingInstalled),
+              error: message != null,
+            );
+          }
         });
-        if (message != null && cancel == null) {
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(SnackBar(content: Text(message)));
-        }
       }
     }
   }
@@ -163,6 +173,7 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
         },
       );
       if (_installed.isEmpty) await _prefs!.setString(localModelKey, m.key);
+      return true;
     }, cancel: token);
   }
 
@@ -208,11 +219,12 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
     await _run(m, () async {
       // Android document providers may not recognize the ONNX MIME type.
       final result = await FilePicker.platform.pickFiles(allowMultiple: true);
-      if (result == null || !mounted) return;
+      if (result == null || !mounted) return false;
       final files = result.paths.whereType<String>().map(File.new).toList();
       if (files.length != 2 || result.count != 2) throw const FormatException();
       await _installer.importFiles(m, files);
       if (_installed.isEmpty) await _prefs!.setString(localModelKey, m.key);
+      return true;
     });
   }
 
@@ -246,7 +258,8 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
             await _prefs!.setString(localModelKey, next.key);
           }
         }
-      });
+        return true;
+      }, removing: true);
     }
   }
 
@@ -266,7 +279,7 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
       body = const Center(child: CircularProgressIndicator());
     } else {
       final theme = Theme.of(context);
-      body = ListView(
+      final list = ListView(
         padding: const EdgeInsets.all(16),
         children: [
           Text(l10n.embeddingMode, style: theme.textTheme.titleMedium),
@@ -290,6 +303,8 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
           if (_installed.isEmpty && _prefs!.getBool(localSemanticKey) != false)
             Text(l10n.embeddingFirstInstall),
           Text(l10n.embeddingPrivacy, style: theme.textTheme.bodyMedium),
+          if (_hybrid)
+            Text(l10n.lookupHybridHint, style: theme.textTheme.bodyMedium),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.library_books_outlined),
@@ -344,6 +359,28 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
           ],
         ],
       );
+      // Keep feedback in this pane even if a model row has scrolled away.
+      body = Column(children: [
+        Expanded(child: list),
+        if (_notice case final notice?)
+          Semantics(
+            liveRegion: true,
+            child: Material(
+              color: notice.error
+                  ? theme.colorScheme.errorContainer
+                  : theme.colorScheme.secondaryContainer,
+              child: ListTile(
+                title: Text(notice.model.title),
+                subtitle: Text(notice.text),
+                trailing: IconButton(
+                  tooltip: MaterialLocalizations.of(context).closeButtonLabel,
+                  onPressed: () => setState(() => _notice = null),
+                  icon: const Icon(Icons.close),
+                ),
+              ),
+            ),
+          ),
+      ]);
     }
     if (widget.embedded) {
       return Material(type: MaterialType.transparency, child: body);
@@ -389,9 +426,6 @@ class _EmbeddingSettingsPageState extends State<EmbeddingSettingsPage> {
           else if (progress > 0)
             Text('${size(progress)} · ${percent == 0 ? '<1' : percent}%'),
         ],
-        if (_errors[m] case final error?)
-          Text(error,
-              style: TextStyle(color: Theme.of(context).colorScheme.error)),
         Wrap(
           spacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,

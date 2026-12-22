@@ -1,3 +1,5 @@
+import 'package:anx_reader/utils/toast/common.dart';
+import 'package:flutter/services.dart';
 import 'dart:convert';
 import 'dart:async';
 
@@ -7,6 +9,7 @@ import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/providers/ai_chat.dart';
 import 'package:anx_reader/providers/ai_history.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
@@ -134,11 +137,13 @@ class _History extends StateNotifier<AsyncValue<List<AiChatHistoryEntry>>>
 class _Chat extends AiChat {
   int calls = 0;
   @override
-  String? titleTarget(AiChatHistoryEntry entry) => 'Provider · Model';
-  @override
   Future<bool> generateTitle(AiChatHistoryEntry entry,
-      {String? expectedTarget}) async {
-    expect(expectedTarget, 'Provider · Model');
+      {String? expectedTarget,
+      AiProvider? expectedProvider,
+      bool automatic = false}) async {
+    expect(expectedProvider?.id, 'offline');
+    expect(expectedProvider?.model, 'model');
+    expect(automatic, isFalse);
     calls++;
     return true;
   }
@@ -260,6 +265,69 @@ void main() {
     });
   }
 
+  testWidgets(
+      'large Markdown replies keep reasoning folded, copy only the answer',
+      (tester) async {
+    testDocumentsPathOverride = '/unused';
+    addTearDown(() => testDocumentsPathOverride = null);
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    tester.view.physicalSize = const Size(335, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Prefs().aiChatFontSize = 24;
+    final entry = _entry('sample',
+        key: 'md5:abc',
+        bookId: 1,
+        bookTitle: 'Letters',
+        answer:
+            '<think>internal reasoning</think>\n# Answer\n\n> a quote\n\n```dart\n${'a' * 64}\n```');
+    await tester.pumpWidget(ProviderScope(
+        overrides: [
+          aiHistoryProvider.overrideWith((ref) => _History([entry])),
+          conversationBooksProvider.overrideWith((ref) async => _catalog),
+        ],
+        child: MaterialApp(
+            navigatorKey: navigatorKey,
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: Locale('en'),
+            home: AiChatPage())));
+    await tester.pumpAndSettle();
+    await _tap(tester, entry.id);
+    final l = L10n.of(tester.element(find.byType(AiChatStream)));
+    final heading = find.text(l.aiThinkingHint);
+    await tester.ensureVisible(heading);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('internal reasoning', findRichText: true),
+        findsNothing);
+    expect(find.textContaining('a quote', findRichText: true), findsWidgets);
+    await tester.tap(heading);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('internal reasoning', findRichText: true),
+        findsWidgets);
+    await tester.tap(heading);
+    await tester.pumpAndSettle();
+    String? copied;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final copy = find.byTooltip(l.commonCopy).last;
+    await tester.ensureVisible(copy);
+    await tester.pumpAndSettle();
+    AnxToast.fToast.init(tester.element(find.byType(AiChatStream)));
+    await tester.tap(copy);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(copied, contains('# Answer'));
+    expect(copied, contains('> a quote'));
+    expect(copied, isNot(contains('internal reasoning')));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('settings opens any book transcript and starts a clean free chat',
       (tester) async {
     testDocumentsPathOverride = '/unused';
@@ -288,7 +356,8 @@ void main() {
     expect(scope.read(aiChatProvider).requireValue, hasLength(2));
     expect(find.text('Edit'), findsNothing);
     expect(find.text('Remember'), findsNothing);
-    final edit = find.byTooltip('Edit');
+    final edit = find.byTooltip(
+        L10n.of(tester.element(find.byType(AiChatStream))).aiEditAndResend);
     await tester.ensureVisible(edit);
     final question = tester.getRect(find.text('Question'));
     final pencil =
@@ -533,7 +602,8 @@ void main() {
     expect(find.textContaining('Image missing on this device'), findsOneWidget);
     expect(find.textContaining(chatImagePlaceholder), findsNothing);
     await t.enterText(find.byType(TextField), 'Unsent question');
-    for (final action in ['Edit', 'Regenerate']) {
+    final l = L10n.of(t.element(find.byType(AiChatStream)));
+    for (final action in [l.aiEditAndResend, l.aiRegenerate]) {
       await t.tap(find.byTooltip(action));
       await t.pumpAndSettle();
       expect(find.text('Unsent question'), findsOneWidget);
@@ -670,16 +740,45 @@ void main() {
 
   testWidgets('title requests require confirmation with the actual destination',
       (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    Prefs().saveAiProviders(const [
+      AiProvider(
+          id: 'offline',
+          title: 'Provider',
+          model: 'model',
+          url: 'https://site.test/v1',
+          protocol: AiProtocol.openai,
+          apiKeys: [AiApiKey(id: 'key', key: 'dummy')]),
+    ]);
     final chat = _Chat();
     await _show(tester, items: [_general], chat: chat);
     for (final action in ['Cancel', 'Confirm']) {
       await _options(tester, _general);
       await _tap(tester, 'Generate title and tags');
-      expect(find.textContaining('Provider · Model'), findsOneWidget);
+      expect(
+          find.textContaining('Provider · model · site.test'), findsOneWidget);
+      final l = L10n.of(tester.element(find.byType(AlertDialog)));
+      expect(find.textContaining(l.aiTitleExcerpt), findsOneWidget);
       expect(chat.calls, 0);
       await _tap(tester, action);
     }
     expect(chat.calls, 1);
+  });
+
+  testWidgets('a disabled title request leads directly to title settings',
+      (tester) async {
+    await setAiScenarioEnabled(AiScenario.title, false);
+    final chat = _Chat();
+    await _show(tester, items: [_general], chat: chat);
+    await _options(tester, _general);
+    await _tap(tester, 'Generate title and tags');
+    final l = L10n.of(tester.element(find.byType(AlertDialog)));
+    expect(find.textContaining(l.aiSceneOff), findsOneWidget);
+    await _tap(tester, l.aiSceneRoutingTitle);
+    expect(find.byKey(const ValueKey(AiScenario.title)), findsOneWidget);
+    expect(find.byKey(const ValueKey(AiScenario.chat)), findsNothing);
+    expect(chat.calls, 0);
   });
 
   testWidgets('tag groups respect the book and old untagged chats',

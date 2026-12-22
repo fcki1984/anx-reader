@@ -22,10 +22,12 @@ class VisualizationStepTile extends StatelessWidget {
     required this.onDraft,
     required this.citationNumbers,
     required this.onCite,
+    this.answerText = '',
   });
 
   final ParsedToolStep step;
   final String? sessionId;
+  final String answerText;
   final ValueChanged<String> onDraft;
   final Set<int> citationNumbers;
   final ValueChanged<int> onCite;
@@ -33,37 +35,55 @@ class VisualizationStepTile extends StatelessWidget {
   bool get _enabled =>
       SessionTools(sessionId).enabled.contains(VisualizationTool.id);
 
-  Map<String, dynamic>? _document() {
-    if (step.name != VisualizationTool.id || step.status != 'success') {
-      return null;
+  ({Map<String, dynamic>? doc, String text, bool oversize}) _read() {
+    // A reply may be the only available text for older saved calls. Never
+    // derive a displayable answer from tool output, errors or script content.
+    final fallback = (doc: null, text: answerText.trim(), oversize: false);
+    if (step.name != VisualizationTool.id || step.status == 'pending') {
+      return fallback;
     }
     try {
-      final receipt = jsonDecode(step.output ?? '');
-      if (receipt
+      final input = jsonDecode(step.input ?? '');
+      if (input is! Map<String, dynamic>) return fallback;
+      final text = VisualizationTool.textFromInput(input) ?? fallback.text;
+      if (step.status == 'failed') {
+        return (doc: null, text: text, oversize: input['oversize'] == true);
+      }
+      if (step.status != 'success') return fallback;
+      if (jsonDecode(step.output ?? '')
           case {
             'name': VisualizationTool.id,
             'status': 'ok',
             'data': {'accepted': true}
           }) {
-        final input = jsonDecode(step.input ?? '');
-        if (input is Map<String, dynamic>) {
+        try {
           VisualizationTool.validate(input);
-          return input;
+          return (doc: input, text: text, oversize: false);
+        } on FormatException {
+          final source = input['html'];
+          return (
+            doc: null,
+            text: text,
+            oversize: source is String && !visualizationFits(source)
+          );
         }
       }
     } on FormatException {
-      return null;
+      return fallback;
     }
-    return null;
+    return fallback;
   }
 
-  Future<void> _open(BuildContext context, String title, String html) async {
-    if (!_enabled) return;
+  Future<void> _open(BuildContext context, String title, String text,
+      {String? html}) async {
+    if (html != null && !_enabled) return;
     final draft = await Navigator.of(context).push<String>(MaterialPageRoute(
         fullscreenDialog: true,
-        builder: (_) =>
-            VisualizationPage(title: title, html: html, sessionId: sessionId)));
-    if (context.mounted && draft != null && _enabled) onDraft(draft);
+        builder: (_) => VisualizationPage(
+            title: title, html: html, text: text, sessionId: sessionId)));
+    if (context.mounted && html != null && draft != null && _enabled) {
+      onDraft(draft);
+    }
   }
 
   @override
@@ -71,9 +91,13 @@ class VisualizationStepTile extends StatelessWidget {
     final l = L10n.of(context);
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final doc = _document();
+    final (:doc, :text, :oversize) = _read();
+    final canOpen = doc != null && _enabled;
     final pending = step.status == 'pending';
     final title = doc?['title'] as String?;
+    String readText() => text.isNotEmpty || doc == null
+        ? text
+        : VisualizationTool.legacyText(doc['html'] as String);
     final numbers = (doc?['sources'] as List? ?? const [])
         .cast<int>()
         .where(citationNumbers.contains)
@@ -101,20 +125,38 @@ class VisualizationStepTile extends StatelessWidget {
                         ?.copyWith(fontWeight: FontWeight.w600)),
               if (pending)
                 const LinearProgressIndicator()
-              else if (doc == null || !_enabled)
-                Text(doc == null
-                    ? l.aiVisualizationFallback
-                    : l.aiVisualizationDisabled)
               else ...[
                 const SizedBox(height: 4),
-                Text(l.aiVisualizationLocal,
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: colors.onSurfaceVariant)),
-                const SizedBox(height: 10),
-                FilledButton.tonalIcon(
-                    onPressed: () => _open(context, title!, doc['html']),
-                    icon: const Icon(Icons.open_in_full, size: 17),
-                    label: Text(l.aiVisualizationOpen)),
+                if (canOpen)
+                  Text(l.aiVisualizationLocal,
+                      style: theme.textTheme.bodySmall
+                          ?.copyWith(color: colors.onSurfaceVariant))
+                else
+                  Text(oversize
+                      ? l.aiVisualizationOversize
+                      : doc == null
+                          ? l.aiVisualizationFallback
+                          : l.aiVisualizationDisabled),
+                if (doc == null && answerText.trim().isEmpty)
+                  SelectableText(text.isEmpty ? l.aiVisualizationNoText : text),
+                if (doc != null || answerText.trim().isNotEmpty)
+                  Wrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (canOpen)
+                          FilledButton.tonalIcon(
+                              onPressed: () => _open(
+                                  context, title!, readText(),
+                                  html: doc['html']),
+                              icon: const Icon(Icons.open_in_full, size: 17),
+                              label: Text(l.aiVisualizationOpen)),
+                        TextButton.icon(
+                            onPressed: () => _open(context,
+                                title ?? l.aiVisualizationName, readText()),
+                            icon: const Icon(Icons.subject, size: 17),
+                            label: Text(l.aiVisualizationReadText)),
+                      ]),
               ],
               if (numbers.isNotEmpty)
                 Wrap(spacing: 6, children: [
@@ -135,10 +177,16 @@ class VisualizationPage extends StatefulWidget {
       {super.key,
       required this.title,
       required this.html,
+      this.text = '',
       required this.sessionId});
   final String title;
-  final String html;
+  final String? html;
+  final String text;
   final String? sessionId;
+
+  bool get supported =>
+      AnxPlatform.isAndroid ||
+      (AnxPlatform.isWindows && webViewEnvironment != null);
 
   @override
   State<VisualizationPage> createState() => _VisualizationPageState();
@@ -149,12 +197,22 @@ class _VisualizationPageState extends State<VisualizationPage> {
   bool _busy = false;
   bool _ready = false;
   bool _failed = false;
+  bool _textOnly = false;
   int _polls = 0;
   late final String _html = visualizationDocument(
-      html: widget.html,
+      html: widget.html!,
       dark: Theme.of(context).brightness == Brightness.dark,
       language: Localizations.localeOf(context).toLanguageTag(),
       errorText: L10n.of(context).aiVisualizationFallback);
+
+  @override
+  void initState() {
+    super.initState();
+    // The usual polling timeout only starts after the platform view exists.
+    if (widget.html != null && widget.supported) {
+      _timer = Timer(const Duration(seconds: 10), _fail);
+    }
+  }
 
   @override
   void dispose() {
@@ -164,12 +222,14 @@ class _VisualizationPageState extends State<VisualizationPage> {
 
   void _fail() {
     _timer?.cancel();
-    if (mounted && !_failed) setState(() => _failed = true);
+    if (mounted && !_failed && !_textOnly) setState(() => _failed = true);
   }
 
   Future<void> _poll(InAppWebViewController controller) async {
     if (!mounted ||
         _busy ||
+        _failed ||
+        _textOnly ||
         ModalRoute.of(context)?.isCurrent != true ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return;
@@ -187,11 +247,12 @@ class _VisualizationPageState extends State<VisualizationPage> {
               source:
                   "window.anxFailed?.() ? false : window.anxReady?.() ? window.anxTakeDraft() : null")
           .timeout(const Duration(seconds: 3));
-      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (!mounted ||
+          _failed ||
+          _textOnly ||
+          ModalRoute.of(context)?.isCurrent != true) return;
       if (value == false) {
-        // The renderer shows its localized error and keeps static markup.
-        _timer?.cancel();
-        setState(() => _ready = true);
+        _fail();
         return;
       }
       if (value is! String) {
@@ -215,7 +276,11 @@ class _VisualizationPageState extends State<VisualizationPage> {
                       child: Text(l.aiVisualizationAdd)),
                 ],
               ));
-      if (mounted && yes == true && ModalRoute.of(context)?.isCurrent == true) {
+      if (mounted &&
+          !_failed &&
+          !_textOnly &&
+          yes == true &&
+          ModalRoute.of(context)?.isCurrent == true) {
         Navigator.of(context).pop(value);
       }
     } catch (_) {
@@ -228,19 +293,40 @@ class _VisualizationPageState extends State<VisualizationPage> {
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
-    final supported = AnxPlatform.isAndroid ||
-        (AnxPlatform.isWindows && webViewEnvironment != null);
+    final showView =
+        widget.html != null && widget.supported && !_failed && !_textOnly;
     return Scaffold(
       appBar: AppBar(
           title:
               Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-          leading: const CloseButton()),
+          leading: const CloseButton(),
+          actions: [
+            if (showView)
+              TextButton(
+                onPressed: () {
+                  _timer?.cancel();
+                  setState(() => _textOnly = true);
+                },
+                child: Text(l.aiVisualizationReadText),
+              ),
+          ]),
       body: SafeArea(
-          child: !supported || _failed
-              ? Center(
-                  child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(l.aiVisualizationFallback)))
+          child: !showView
+              ? SingleChildScrollView(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (widget.html != null && !_textOnly)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Text(l.aiVisualizationFallback),
+                        ),
+                      SelectableText(widget.text.isEmpty
+                          ? l.aiVisualizationNoText
+                          : widget.text),
+                    ],
+                  ))
               : Column(children: [
                   if (!_ready) const LinearProgressIndicator(),
                   Expanded(
@@ -270,7 +356,13 @@ class _VisualizationPageState extends State<VisualizationPage> {
                           useShouldInterceptRequest: true,
                           useOnDownloadStart: true,
                         ),
+                        onRenderProcessGone: (_, __) => _fail(),
+                        onProcessFailed: (_, __) => _fail(),
+                        onReceivedError: (_, request, __) {
+                          if (request.isForMainFrame == true) _fail();
+                        },
                         onWebViewCreated: (controller) {
+                          if (!mounted || _failed || _textOnly) return;
                           _timer?.cancel();
                           _timer = Timer.periodic(
                               const Duration(milliseconds: 350),

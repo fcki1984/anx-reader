@@ -78,6 +78,7 @@ void main() {
       ParsedToolStep(name: original.name, status: 'success', output: saved)
     ]);
     expect(find.textContaining('已返回 77 / 127 条'), findsOneWidget);
+    expect(find.textContaining('尚未返回的匹配条数 · 50'), findsOneWidget);
     expect(find.textContaining('首条未读是第 51 条'), findsOneWidget);
     expect(find.textContaining('其中 2 条内容截短'), findsOneWidget);
     expect(find.textContaining('本页有 1 条无可核验的出处编号'), findsOneWidget);

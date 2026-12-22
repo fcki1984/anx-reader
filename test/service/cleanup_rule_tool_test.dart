@@ -24,7 +24,8 @@ void main() {
   testWidgets('only granted in the matching EPUB on explicit reader intent',
       (t) async {
     late WidgetRef ref;
-    await t.pumpWidget(ProviderScope(child: Consumer(builder: (context, r, child) {
+    await t
+        .pumpWidget(ProviderScope(child: Consumer(builder: (context, r, child) {
       ref = r;
       return const SizedBox();
     })));
@@ -48,6 +49,7 @@ void main() {
   });
 
   var key = 'local';
+  var sampleRows = ['【广告】岸边的小船。'];
   var samples = 0;
   var refreshes = 0;
   Future<CleanupRuleTool> open(WidgetTester t) async {
@@ -68,7 +70,7 @@ void main() {
           context: context,
           chapter: () async {
             samples++;
-            return ['【广告】岸边的小船。'];
+            return sampleRows;
           },
           refresh: () {
             refreshes++;
@@ -125,6 +127,26 @@ void main() {
     expect(jsonEncode(rules.take(2).toList()), jsonEncode(others));
     expect(rules.last.replacement, '序章 ');
     expect(rules.last.book, 'local');
+  });
+
+  testWidgets('a later unintended removal can be reviewed before saving',
+      (t) async {
+    final tool = await open(t);
+    sampleRows = ['【广告】甲', '【广告】乙', '【广告】丙', '标题【广告】原意'];
+    addTearDown(() => sampleRows = ['【广告】岸边的小船。']);
+    final draft = tool.run(create);
+    await t.pumpAndSettle();
+    expect(find.text('标题原意'), findsNothing);
+    final more = find.textContaining(' · 1');
+    await t.ensureVisible(more);
+    await t.tap(more);
+    await t.pumpAndSettle();
+    expect(find.text('标题【广告】原意'), findsOneWidget);
+    expect(find.text('标题原意'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect((await draft)['cancelled'], true);
+    expect(TextReplacement.load(), isEmpty);
   });
 
   testWidgets(

@@ -7,6 +7,8 @@ import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/dao/book_note.dart';
+import 'package:anx_reader/service/ai/reading_memory.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/models/book.dart';
@@ -212,9 +214,19 @@ void main() {
     const method = 'Quote character actions first';
     await Prefs().prefs.setString('localReadingSkill.library',
         jsonEncode({'current': method, 'enabled': true, 'previous': null}));
+    const privateText = 'My one-turn reading of the story';
+    final thought = await bookNoteDao.addThought(
+        bookId: book.id,
+        cfi: 'epubcfi(/6/2!/4/2:5)',
+        content: 'a private excerpt',
+        chapter: 'Winter',
+        text: privateText);
+    await ReadingMemory.save(book, thought, 'private_label');
+    final legacy = (await ReadingMemory.list(book)).single;
     final waiting = chat.startReply(
         chat.sendMessageStream('Describe the ferry', first, false,
             memoryBook: book,
+            selectedMemories: {legacy.token},
             scenario: AiScenario.chat,
             route: route,
             bookId: book.id,
@@ -226,6 +238,9 @@ void main() {
     chat.clear();
     expect(chat.isReplying, isFalse);
     expect(requests.last['input'].toString(), contains('Describe the ferry'));
+    expect(requests.last.toString(), contains(privateText));
+    expect(requests.last.toString(), isNot(contains('private_label')));
+    expect(requests.last.toString(), isNot(contains('a private excerpt')));
     expect(requests.last.toString(), isNot(contains(method)));
     expect(requests.last['input'].toString(), isNot(contains('Does Lin die?')));
     await chat.startReply(
@@ -243,6 +258,7 @@ void main() {
     final background = records.singleWhere((e) => e.id == backgroundId);
     expect(background.completed, isTrue);
     expect(background.toJson().toString(), isNot(contains(method)));
+    expect(background.toJson().toString(), isNot(contains(privateText)));
     expect(background.messages, hasLength(2));
     expect(background.messages.first.contentAsString, 'Describe the ferry');
     final free = records.singleWhere((e) => e.id == freeId);
@@ -260,6 +276,8 @@ void main() {
         first.read(aiHistoryProvider.notifier).findById(background.id)!;
     expect(latest.bookId, book.id);
     expect(latest.messages, hasLength(4));
+    expect(requests.last.toString(), isNot(contains(privateText)));
+    expect(PersonalMemory.all(), isEmpty);
     expect((await AiHistoryStore.readHistory()).length, 3);
     chat.clear();
     final pending = chat.startReply(

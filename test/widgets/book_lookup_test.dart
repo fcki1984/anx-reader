@@ -1,5 +1,10 @@
 import 'dart:async';
 import 'package:anx_reader/widgets/reading_page/semantic_index.dart';
+import 'package:anx_reader/service/book_index/local_index.dart';
+import 'package:anx_reader/service/book_index/local_encoder.dart';
+import 'package:anx_reader/service/book_index/local_model_settings.dart';
+import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/page/settings_page/book_indexes.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:anx_reader/service/book_index/reader_search.dart';
 import 'dart:io';
@@ -15,6 +20,17 @@ import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+import '../fixtures/embedding_bench/sample_book.dart';
+
+class _LocalFiles extends PathProviderPlatform {
+  _LocalFiles(this.dir);
+  final Directory dir;
+  @override
+  Future<String?> getApplicationSupportPath() async => dir.path;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -24,6 +40,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
     root = await Directory.systemTemp.createTemp('reader-lookup-');
+    final original = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _LocalFiles(root);
+    addTearDown(() => PathProviderPlatform.instance = original);
     testDocumentsPathOverride = root.path;
     testCacheDirOverride = root;
     await Directory('${root.path}/databases').create();
@@ -58,8 +77,14 @@ void main() {
       await t.pump(const Duration(milliseconds: 100));
       await t.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)));
-      if (i >= 3 && find.byType(LinearProgressIndicator).evaluate().isEmpty)
+      if (i >= 3 &&
+          find.byType(CircularProgressIndicator).evaluate().isEmpty &&
+          t
+              .widgetList<LinearProgressIndicator>(
+                  find.byType(LinearProgressIndicator))
+              .every((indicator) => indicator.value != null)) {
         break;
+      }
     }
     await t.pumpAndSettle();
   }
@@ -166,6 +191,170 @@ void main() {
     expect(find.text('Resume indexing'), findsNothing);
     expect(t.takeException(), isNull);
   });
+
+  testWidgets(
+      'index dialog offers settings for a missing model and reports stale or missing books',
+      (t) async {
+    final index = BookIndex.instance;
+    const model = LocalModel.bge;
+    Future<void> show(LocalModel? selected) async {
+      await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+            body: Builder(
+                builder: (context) => TextButton(
+                    onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (_) => ReaderIndex(
+                            book: book,
+                            dialog: true,
+                            model: () async => selected)),
+                    child: const Text('Index menu')))),
+      ));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Index menu'));
+      await wait(t);
+    }
+
+    await show(null);
+    expect(find.textContaining('Install a local model'), findsOneWidget);
+    await t.tap(find.text('Book indexes & search'));
+    await t.pump();
+    await wait(t);
+    expect(find.text('Keyword'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('Index menu').hitTestable(), findsOneWidget);
+    await t.runAsync(() async {
+      final key = await index.ensure(book);
+      final batch = await index.pending(key, model.key);
+      await index.cacheVectors(key, model.key, batch, [
+        for (final _ in batch) [1, 0]
+      ]);
+    });
+    await show(LocalModel.e5);
+    expect(find.textContaining('different model'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    writeEpub(book.fileFullPath, '<p>New edition</p>');
+    await show(model);
+    expect(find.textContaining('book has changed'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await t.runAsync(() => File(book.fileFullPath).delete());
+    await show(model);
+    expect(find.textContaining('Download the book'), findsOneWidget);
+    expect(find.text('Build index'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('disabled semantic mode keeps the precise reason while typing',
+      (t) async {
+    Future<void> check(String message) async {
+      await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+            body: BookLookup(
+                key: UniqueKey(), book: book, onOpen: (_) => fail('jump'))),
+      ));
+      await wait(t);
+      expect(find.textContaining(message), findsOneWidget);
+      await t.enterText(find.byType(TextField), 'a query');
+      await wait(t);
+      expect(find.textContaining(message), findsOneWidget);
+      expect(
+          t
+              .widget<SegmentedButton<ReaderSearchMode>>(
+                  find.byType(SegmentedButton<ReaderSearchMode>))
+              .segments
+              .last
+              .enabled,
+          isFalse);
+    }
+
+    await check('Install a local model');
+    await (await SharedPreferences.getInstance())
+        .setBool(localSemanticKey, false);
+    await check('Keyword only is on');
+    await t.runAsync(() => File(book.fileFullPath).delete());
+    await check('Download the book');
+  });
+
+  final modelRoot = Platform.environment['ANX_TEST_MODELS'];
+  for (final model in LocalModel.values) {
+    testWidgets(
+        '${model.name} closing the index page detaches its view and releases the real worker after the requested build',
+        (t) async {
+      final job = LocalIndex.instance;
+      final index = BookIndex.instance;
+      final before = ProcessInfo.currentRss;
+      await t.runAsync(() async {
+        final modelDir = await ModelInstall.instance.directory(model);
+        await modelDir.create(recursive: true);
+        for (final name in ['model.onnx', 'tokenizer.json']) {
+          await File('$modelRoot/${model.name}/$name')
+              .copy('${modelDir.path}/$name');
+        }
+        writeEpub(book.fileFullPath, '<p>${"雨夜河边的人们回想起旧事。" * 600}</p>');
+        book.id = await bookDao.save(book.copyWith(id: -1));
+      });
+      await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+            body: Builder(
+                builder: (context) => TextButton(
+                    onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                            builder: (_) => BookIndexesPage(model: model))),
+                    child: const Text('Shelf')))),
+      ));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Shelf'));
+      Future<void> until(bool Function() finished) async {
+        for (int i = 0; i < 2000 && !finished(); i++) {
+          await t.pump(const Duration(milliseconds: 20));
+          await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)));
+        }
+        expect(finished(), isTrue);
+      }
+
+      await until(() => find.text('Build index').evaluate().isNotEmpty);
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text('Build index'));
+      await t.tap(find.text('Build index'));
+      await until(() => LocalEncoder.liveWorkers == 1);
+      expect(job.busy, isTrue);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.byType(BookIndexesPage), findsNothing);
+      expect(find.text('Shelf').hitTestable(), findsOneWidget);
+      final exit = ProcessInfo.currentRss;
+      final live = LocalEncoder.liveWorkers;
+      await until(() => !job.busy);
+      expect(LocalEncoder.liveWorkers, 0);
+      expect(job.failed, isFalse);
+      final ready = await t.runAsync(() => ReaderMatches.semanticReady(book));
+      expect(ready, isTrue);
+      expect(job.done, job.total);
+      expect(job.total, greaterThan(0));
+      expect(
+          (await t.runAsync(() => index.inventory(bookId: book.id)))![book.id]!
+              .models[model.key],
+          job.total);
+      String mib(int n) => (n / 1048576).toStringAsFixed(1);
+      stdout.writeln(
+          '${model.name} page RSS (MiB) before=${mib(before)} closed=${mib(exit)} active=$live released=${mib(ProcessInfo.currentRss)} active=${LocalEncoder.liveWorkers}');
+      expect(t.takeException(), isNull);
+    }, timeout: const Timeout(Duration(minutes: 2)), skip: modelRoot == null);
+  }
 
   for (final allowQuote in [true, false]) {
     testWidgets(

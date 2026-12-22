@@ -4,6 +4,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/config/service_endpoint.dart';
 
 import '../ai_routing.dart';
 import 'search_delegate.dart';
@@ -37,7 +38,7 @@ enum SearchAgent {
     if (choice == null || choice.model.isEmpty) return null;
     final p =
         resolveAiProvider(loadAiProviders(), AiScenario.chat, override: choice);
-    if (p == null || p.url.trim().isEmpty || !p.hasValidKey) return null;
+    if (p == null || !validServiceAddress(p.url) || !p.hasValidKey) return null;
     return p.copyWith(reasoningEffort: AiReasoningEffort.auto);
   }
 

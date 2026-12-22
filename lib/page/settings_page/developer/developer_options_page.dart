@@ -1,6 +1,8 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/page/settings_page/developer/vibration_test_page.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/widgets/settings/settings_route.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 class DeveloperOptionsPage extends StatelessWidget {
@@ -8,9 +10,10 @@ class DeveloperOptionsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l = L10n.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Developer Options'),
+        title: Text(l.forkDeveloperOptions),
       ),
       body: AnimatedBuilder(
         animation: Prefs(),
@@ -20,9 +23,8 @@ class DeveloperOptionsPage extends StatelessWidget {
             padding: const EdgeInsets.symmetric(vertical: 8),
             children: [
               SwitchListTile(
-                title: const Text('Enable Developer Options'),
-                subtitle: const Text(
-                    'Toggle off to hide developer entries in settings'),
+                title: Text(l.forkDeveloperOptions),
+                subtitle: Text(l.forkDeveloperHint),
                 value: enabled,
                 onChanged: (value) {
                   Prefs().developerOptionsEnabled = value;
@@ -31,21 +33,20 @@ class DeveloperOptionsPage extends StatelessWidget {
                   }
                 },
               ),
-              const Divider(),
-              ListTile(
-                leading: const Icon(Icons.vibration_outlined),
-                title: const Text('Vibration Test'),
-                subtitle:
-                    const Text('Inspect device support and trigger presets'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () {
-                  Navigator.of(context).push(
-                    CupertinoPageRoute(
-                      builder: (context) => const VibrationTestPage(),
-                    ),
-                  );
-                },
-              ),
+              if (kDebugMode) ...[
+                const Divider(),
+                ListTile(
+                  leading: const Icon(Icons.vibration_outlined),
+                  title: Text(l.forkVibrationTest),
+                  subtitle: Text(l.forkVibrationHint),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      settingsRoute(const VibrationTestPage()),
+                    );
+                  },
+                ),
+              ],
             ],
           );
         },

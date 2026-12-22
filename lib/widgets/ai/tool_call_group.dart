@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 
 /// Interactive results and proposals stay visible in the conversation.
 bool collapsibleTool(ParsedToolStep step) => !const {
+      'book_content_search',
+      'web_search',
       'create_book_note',
       'bookshelf_organize',
       'apply_book_tags',

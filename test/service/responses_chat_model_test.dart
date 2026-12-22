@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/ai_failure.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -74,6 +75,101 @@ void main() {
       await request.response.close();
     });
   }
+
+  for (final (raw, required, valid) in [
+    ('', false, true),
+    ('  ', false, true),
+    ('', true, false),
+    ('{', false, false)
+  ]) {
+    test('only an optional object may omit arguments ($raw, $required)',
+        () async {
+      final tool = Tool.fromFunction<String, String>(
+        name: 'lookup',
+        description: 'Read',
+        inputJsonSchema: {
+          'type': 'object',
+          'properties': {
+            'book': {'type': 'string'}
+          },
+          if (required) 'required': ['book'],
+        },
+        func: (value) => value,
+      );
+      serve((request) => _send(request.response, [
+            _complete([_call(1, raw)])
+          ]));
+      final result = model
+          .stream(prompt, options: model.defaultOptions.copyWith(tools: [tool]))
+          .last;
+      if (valid) {
+        final call = (await result).output.toolCalls.single;
+        expect(call.arguments, isEmpty);
+        expect(call.argumentsRaw, '{}');
+      } else {
+        await expectLater(result, throwsA(anything));
+      }
+      expect(requests, hasLength(1));
+    });
+  }
+
+  for (final pair in {
+    401: AiFailure.authentication,
+    403: AiFailure.rejected,
+    429: AiFailure.rateLimit,
+    200: AiFailure.interrupted
+  }.entries) {
+    test('safe error for HTTP ${pair.key} without a complete answer', () async {
+      serve((request) {
+        request.response.statusCode = pair.key;
+        if (pair.key != 200) request.response.write('secret text');
+      });
+      await expectLater(
+          CancelableLangchainRunner()
+              .stream(model: model, prompt: prompt)
+              .toList(),
+          throwsA(predicate<Object>((e) =>
+              AiFailure.classify(e) == pair.value &&
+              !e.toString().contains('secret text'))));
+      expect(requests, hasLength(1));
+    });
+  }
+
+  test('idle response timeout closes a stalled request', () async {
+    server.listen((request) async {
+      await request.drain<void>();
+      request.response.headers.contentType =
+          ContentType('text', 'event-stream');
+      await request.response.flush();
+    });
+    final runner = CancelableLangchainRunner(
+        responseIdleTimeout: const Duration(milliseconds: 350));
+    await expectLater(runner.stream(model: model, prompt: prompt).toList(),
+        throwsA(isA<TimeoutException>()));
+  });
+
+  test('ongoing reply may take longer than one idle interval', () async {
+    server.listen((request) async {
+      await request.drain<void>();
+      final response = request.response;
+      response.headers.contentType = ContentType('text', 'event-stream');
+      response.bufferOutput = false;
+      for (var i = 0; i < 8; i++) {
+        response.write('data: ${jsonEncode({
+              'type': 'response.output_text.delta',
+              'delta': 'a'
+            })}\n\n');
+        await response.flush();
+        await Future<void>.delayed(const Duration(milliseconds: 125));
+      }
+      response
+          .write('data: ${jsonEncode(_complete([_message("aaaaaaaa")]))}\n\n');
+      await response.close();
+    });
+    final runner = CancelableLangchainRunner(
+        responseIdleTimeout: const Duration(milliseconds: 700));
+    expect(await runner.stream(model: model, prompt: prompt).last, 'aaaaaaaa');
+  });
 
   test(
       'a stable session sends the role once and keeps newer memories at the end',

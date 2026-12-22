@@ -20,15 +20,16 @@ class BooksTagsListTool
   BooksTagsListTool(this._tagRepository)
       : super(
           name: _booksTagsListToolId,
-          description:
-              'List books with their tags. Optional bookIds array filters the result.',
+          description: 'List tags for the specified books only.',
           inputJsonSchema: const {
             'type': 'object',
+            'additionalProperties': false,
+            'required': ['bookIds'],
             'properties': {
               'bookIds': {
                 'type': 'array',
                 'items': {'type': 'integer'},
-                'description': 'Optional list of book IDs to filter.',
+                'description': 'Non-empty list of book IDs.',
               }
             }
           },
@@ -43,24 +44,22 @@ class BooksTagsListTool
   @override
   Future<List<Map<String, dynamic>>> run(Map<String, dynamic> input) async {
     final raw = input['bookIds'];
-    if (input.isNotEmpty &&
-        (input.length != 1 ||
-            raw is! List ||
-            raw.isEmpty ||
-            raw.any((id) => id is! int || id <= 0))) {
+    if (input.length != 1 ||
+        raw is! List ||
+        raw.isEmpty ||
+        raw.any((id) => id is! int || id <= 0)) {
       throw const FormatException(
           'Expected a non-empty list of positive bookIds.');
     }
-    final ids = raw == null ? const <int>[] : List<int>.from(raw);
+    final ids = raw.cast<int>().toSet();
     final tagMap = await _tagRepository.fetchTagsForBooks(ids);
-    final books = ids.isEmpty
-        ? await bookDao.selectNotDeleteBooks()
-        : await bookDao.selectBooksByIds(ids);
+    final books = await bookDao.selectBooksByIds(ids.toList());
     final byId = {for (final b in books) b.id: b};
     return tagMap.entries
         .map((entry) {
           final book = byId[entry.key];
-          if (book == null) return null;
+          if (book == null || book.isDeleted || !ids.contains(book.id))
+            return null;
           return {
             'bookId': book.id,
             'bookTitle': book.title,

@@ -1,4 +1,7 @@
+import 'package:anx_reader/providers/book_toc.dart';
+import 'package:anx_reader/providers/chapter_content_bridge.dart';
 import '../search/search_settings.dart';
+import 'scoped_query.dart';
 import '../session_tools.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -70,7 +73,34 @@ class AiToolContext {
     return reading.isReading && sources!.bookId == reading.book?.id;
   }
 
-  void checkBook() {
+  bool get hasCurrentChapter {
+    if (!isReading || ref.read(chapterContentBridgeProvider) == null)
+      return false;
+    final reading = ref.read(currentReadingProvider);
+    return reading.book!.isPdf
+        ? (reading.chapterCurrentPage ?? 0) > 0
+        : reading.chapterHref?.trim().isNotEmpty == true;
+  }
+
+  bool get isEpub =>
+      isReading &&
+      ref
+          .read(currentReadingProvider)
+          .book!
+          .filePath
+          .toLowerCase()
+          .endsWith('.epub');
+
+  bool permits(String scope) =>
+      isCurrent?.call() != false &&
+      SessionTools(sessionId).enabled.contains(scope);
+
+  void checkPermission(String scope) {
+    if (!permits(scope)) throw StateError('Permission revoked: $scope');
+  }
+
+  void checkBook([String? scope]) {
+    if (scope != null) checkPermission(scope);
     if (!isReading) throw StateError('The original book is no longer open.');
   }
 }
@@ -191,37 +221,39 @@ class AiToolRegistry {
 
   static List<Tool> buildTools(AiToolContext context, List<String> enabledIds,
       {bool allowWeb = false}) {
-    final enabled = enabledIds.toSet();
-    // Network access is separate from the synced list of ordinary tools.
-    final selected = _definitions
-        .where((def) => enabled.contains(def.id))
-        .where((def) => switch (def.id) {
-              'book_content_search' => context.discussion ||
-                  (context.sessionId != null &&
+    final enabled = enabledIds
+        .toSet()
+        .intersection(SessionTools(context.sessionId).enabled.toSet());
+    final scopes = enabled
+        .where((id) => switch (id) {
+              'book_content_search' => context.discussion
+                  ? context.sources?.bookId != null
+                  : context.sessionId != null &&
                       context.sources != null &&
-                      SearchAgent.book.provider != null),
+                      SearchAgent.book.provider != null,
               VisualizationTool.id => !context.discussion,
               'manage_chats' =>
                 !context.discussion && context.sessionId != null,
-              'cleanup_rule' => context.isReading &&
-                  context.ref
-                      .read(currentReadingProvider)
-                      .book!
-                      .filePath
-                      .toLowerCase()
-                      .endsWith('.epub'),
-              'chapter_rule' ||
+              'cleanup_rule' || 'chapter_rule' => context.isEpub,
+              'current_chapter_content' => context.hasCurrentChapter,
+              'chapter_content_by_href' => context.isReading &&
+                  context.ref.read(chapterContentBridgeProvider) != null &&
+                  context.ref.read(bookTocProvider).isNotEmpty,
               'create_book_note' ||
               'current_reading_metadata' ||
-              'current_book_toc' ||
-              'current_chapter_content' ||
-              'chapter_content_by_href' =>
+              'current_book_toc' =>
                 context.isReading,
               _ => true,
             })
-        .map((def) => def.build(context));
+        .toSet();
     return [
-      ...selected,
+      for (final def in _definitions)
+        if (scopes.contains(def.id) &&
+            !ScopedQuery.values.any((q) => q.owns(def.id)))
+          def.build(context),
+      for (final query in ScopedQuery.values)
+        if (scopes.any(query.owns))
+          ScopedQueryTool(query, context, scopes).tool,
       if (allowWeb &&
           !context.discussion &&
           context.sessionId != null &&
@@ -232,8 +264,11 @@ class AiToolRegistry {
     ];
   }
 
-  static String displayNameForId(String id, {L10n? l10n}) =>
-      _definitionMap[id]?.displayNameOrDefault(l10n) ?? id;
+  static String displayNameForId(String id, {L10n? l10n}) => switch (id) {
+        'read_chapter' => l10n?.aiToolReadChapter ?? id,
+        'query_tags' => l10n?.aiToolQueryTags ?? id,
+        _ => _definitionMap[id]?.displayNameOrDefault(l10n) ?? id,
+      };
 
   static String descriptionForId(String id, {L10n? l10n}) =>
       _definitionMap[id]?.descriptionOrDefault(l10n) ?? '';

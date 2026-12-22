@@ -1,11 +1,32 @@
+import 'dart:io';
+
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/book_index/local_model_settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'book_index.dart';
 import 'local_index.dart';
 import 'model_install.dart';
 
 enum ReaderSearchMode { keyword, semantic }
+
+enum SemanticStatus {
+  ready,
+  disabled,
+  missingModel,
+  missingFile,
+  incomplete,
+  editionChanged,
+  modelChanged,
+  unavailable,
+}
+
+typedef SemanticIndexInfo = ({
+  SemanticStatus status,
+  LocalModel? model,
+  int done,
+  int total,
+});
 
 class SemanticUnavailable implements Exception {
   const SemanticUnavailable();
@@ -30,17 +51,48 @@ class ReaderMatches {
       BookIndex.instance.adjacent(key, passages, _joined);
 
   // Checking the switch must not extract text, build an index or run a model.
-  static Future<bool> semanticReady(Book book,
+  static Future<SemanticIndexInfo> semanticIndex(Book book,
       {Future<LocalModel?> Function() model = selectedLocalModel}) async {
+    LocalModel? local;
+    int total = 0, done = 0;
+    SemanticIndexInfo snapshot(SemanticStatus status) =>
+        (status: status, model: local, done: done, total: total);
     try {
-      final local = await model();
-      if (local == null) return false;
-      final key = await BookIndex.instance.fileKey(book);
-      return await _complete(key, local);
+      if (book.isDeleted || !await File(book.fileFullPath).exists()) {
+        return snapshot(SemanticStatus.missingFile);
+      }
+      local = await model();
+      if (local == null) {
+        final prefs = await SharedPreferences.getInstance();
+        return snapshot(prefs.getBool(localSemanticKey) == false
+            ? SemanticStatus.disabled
+            : SemanticStatus.missingModel);
+      }
+      final index = BookIndex.instance;
+      final key = await index.fileKey(book);
+      final info = (await index.inventory(bookId: book.id))[book.id];
+      if (info == null) return snapshot(SemanticStatus.incomplete);
+      if (key != '${book.id}:${info.fingerprint}') {
+        return snapshot(SemanticStatus.editionChanged);
+      }
+      total = info.total;
+      final count = info.models[local.key];
+      if (count == null && info.models.isNotEmpty) {
+        return snapshot(SemanticStatus.modelChanged);
+      }
+      done = count ?? 0;
+      return snapshot(total > 0 && done == total
+          ? SemanticStatus.ready
+          : SemanticStatus.incomplete);
     } catch (_) {
-      return false;
+      local = null;
+      return snapshot(SemanticStatus.unavailable);
     }
   }
+
+  static Future<bool> semanticReady(Book book,
+          {Future<LocalModel?> Function() model = selectedLocalModel}) async =>
+      (await semanticIndex(book, model: model)).status == SemanticStatus.ready;
 
   static Future<bool> _complete(String key, LocalModel model) async {
     final stats = await BookIndex.instance.stats(key, model.key);
@@ -252,9 +304,11 @@ class ReaderMatches {
     try {
       final local = await model();
       if (local != null && await _complete(exact.key, local)) {
-        final vector = await (encode ?? LocalIndex.instance.encodeQuery)(
-                local, input.trim())
-            .timeout(const Duration(seconds: 6));
+        const timeout = Duration(seconds: 6);
+        final vector = encode == null
+            ? await LocalIndex.instance
+                .encodeQuery(local, input.trim(), timeout: timeout)
+            : await encode(local, input.trim()).timeout(timeout);
         final ranked = await index.searchLocal(
             exact.key, input.trim(), local.key, vector,
             limit: limit < 8 ? 8 : limit + 1,

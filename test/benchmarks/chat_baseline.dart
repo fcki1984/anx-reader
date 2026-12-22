@@ -407,10 +407,15 @@ void registerChatBenchmark(LiveTestWidgetsFlutterBinding binding,
         }
 
         Future<void> switchChat(String title) async {
+          final start = Timeline.now;
           await t.tap(find.byIcon(Icons.forum_outlined).first);
           await settle();
+          final ready = Timeline.now;
+          ChatMeasurement.record?.call('drawer', micros: ready - start);
           await t.tap(find.text(title));
           await settle();
+          ChatMeasurement.record
+              ?.call('switchContent', micros: Timeline.now - ready);
           expect(chat().currentSessionId, title);
         }
 
@@ -499,7 +504,10 @@ void registerChatBenchmark(LiveTestWidgetsFlutterBinding binding,
                 reason: marker);
           }
           expect(events.where((e) => e == 'write'), hasLength(6));
-          expect(events.where((e) => e == 'prune'), hasLength(6));
+          expect(
+              events.where((e) => e == 'prune').length, inInclusiveRange(1, 2));
+          expect(events.where((e) => e == 'reuse').length,
+              greaterThanOrEqualTo(4));
           expect(
               events,
               containsAllInOrder([
@@ -512,8 +520,12 @@ void registerChatBenchmark(LiveTestWidgetsFlutterBinding binding,
                 'final',
               ]));
           if (story == _Story.pictures) {
-            expect(
-                events, containsAll(['bubbleBase64', 'imageReady', 'diskHit']));
+            expect(events, contains('diskHit'));
+            for (final event in ['compress', 'bubbleBase64', 'imageReady']) {
+              expect(
+                  events.where((e) => e == event).length, lessThanOrEqualTo(2),
+                  reason: event);
+            }
           }
           await exit();
           await measure('reopen', trial, open);

@@ -84,6 +84,13 @@ void main() {
       row('B', [repeated]),
     ]);
     expect(original.previewLabel(repeated), 'B › Same title');
+    expect(OutlineComparison(original).duplicates, isEmpty);
+    final duplicate = OutlineComparison(EpubOutline.original([
+      row('A', [row('Chapter'), row('Chapter')]),
+      row('B', [row('Chapter')]),
+    ]));
+    expect(duplicate.duplicates, ['A › Chapter']);
+    expect(duplicate.missing, isEmpty);
     final items = [
       row('v1', [row('a'), row('b'), row('b')]),
       row('v2', [row('c'), row('d')]),
@@ -280,6 +287,23 @@ void main() {
       'name': 'Example',
     });
     expect(draftPreview['matches'], 6);
+    expect(draftPreview['bookId'], book.id);
+    expect(draftPreview['unmatchedExamples'], ['Original']);
+    expect(draftPreview['repeatedSiblingTitles'], 0);
+    web.empty = true;
+    final empty = tool.run(draft);
+    await tester.pumpAndSettle();
+    expect(find.textContaining(l.toolChapterEmpty), findsOneWidget);
+    expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, l.commonSave))
+            .onPressed,
+        isNull);
+    await tester.tap(find.widgetWithText(TextButton, l.commonCancel));
+    await tester.pumpAndSettle();
+    expect((await empty)['cancelled'], true);
+    expect(Prefs().chapterSplitCustomRules, isEmpty);
+    web.empty = false;
     expect(draftPreview['entries'], contains('第一卷 › 第一章 › 第一节'));
     expect(draftPreview['truncated'], false);
     expect((await run(draft, l.commonCancel))['cancelled'], true);

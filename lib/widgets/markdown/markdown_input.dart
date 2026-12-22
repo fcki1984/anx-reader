@@ -171,7 +171,15 @@ class MarkdownSourceButton extends StatelessWidget {
               tooltip: controller.source
                   ? l.markdownShowFormatting
                   : l.markdownShowSource,
-              onPressed: controller.toggleSource,
+              onPressed: () {
+                controller.toggleSource();
+                if (!controller.source) {
+                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+                    content: Text(l.aiInputPreviewHint),
+                    duration: const Duration(seconds: 3),
+                  ));
+                }
+              },
               icon: Icon(controller.source ? Icons.text_format : Icons.code,
                   size: 20),
             ),

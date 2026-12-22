@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/widgets/ai/companion_catalog_page.dart';
@@ -15,6 +17,7 @@ import 'package:anx_reader/page/settings_page/ai_provider_list_page.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
+import 'package:anx_reader/widgets/ai/session_tool_dialog.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
@@ -62,9 +65,10 @@ class _AISettingsState extends ConsumerState<AISettings> {
           Align(
             alignment: Alignment.centerRight,
             child: TextButton(
-              onPressed: () {
-                Prefs().resetEnabledAiTools();
-                setState(() {});
+              onPressed: () async {
+                if (await confirmToolReset(context) && mounted) {
+                  setState(() {});
+                }
               },
               child: Text(l10n.commonReset),
             ),
@@ -126,17 +130,21 @@ class _AISettingsState extends ConsumerState<AISettings> {
             onToggle: (value) =>
                 setState(() => Prefs().enterSendsMessage = value),
           ),
-          SettingsTile.switchTile(
-            title: Text(l10n.aiTitleAuto),
-            description: Text(l10n.aiTitleAutoHint),
-            initialValue: Prefs().autoChatTitles,
-            onToggle: (value) => setState(() => Prefs().autoChatTitles = value),
+          SettingsTile.navigation(
+            title: Text(l10n.aiTitleScene),
+            description: Text(l10n.aiTitleExcerpt),
+            onPressed: (context) =>
+                showAiScenarioSettings(context, AiScenario.title),
           ),
           SettingsTile.navigation(
             title: Text(l10n.aiFollowUpSuggestionsToggle),
-            description: Text(l10n.aiFollowUpSuggestionsDesc),
-            onPressed: (context) =>
-                showAiScenarioSettings(context, AiScenario.followUp),
+            description: Text(getAiRoute(AiScenario.followUp) == null
+                ? l10n.aiFollowTogether
+                : l10n.aiFollowExtra),
+            onPressed: (context) async {
+              await showAiScenarioSettings(context, AiScenario.followUp);
+              if (mounted) setState(() {});
+            },
           ),
         ],
       ),
@@ -159,22 +167,25 @@ class _AISettingsState extends ConsumerState<AISettings> {
                   context,
                   MaterialPageRoute<void>(
                       builder: (_) => const CompactionSettingsPage()))),
-          if ((Prefs().prefs.getString('userPrompts') ?? '')
-                  .trim()
-                  .isNotEmpty &&
-              Prefs().prefs.getString('userPrompts') != '[]' &&
-              Prefs().prefs.getBool('legacyTemplatesCopied') != true)
+          if (legacyTemplatesToCopy() case final templates?)
             SettingsTile.navigation(
                 leading: const Icon(Icons.copy_all_outlined),
                 title: Text(l10n.chatLegacyCopy),
                 description: Text(l10n.chatLegacyHint),
                 onPressed: (context) async {
-                  await Clipboard.setData(ClipboardData(
-                      text: Prefs().prefs.getString('userPrompts')!));
-                  await Prefs().prefs.setBool('legacyTemplatesCopied', true);
-                  if (mounted) {
-                    setState(() {});
-                    AnxToast.show(l10n.notesPageCopied);
+                  try {
+                    await Clipboard.setData(ClipboardData(text: templates));
+                    if (Prefs().prefs.get('userPrompts') == templates) {
+                      await Prefs()
+                          .prefs
+                          .setBool('legacyTemplatesCopied', true);
+                    }
+                    if (mounted) {
+                      setState(() {});
+                      AnxToast.show(l10n.notesPageCopied);
+                    }
+                  } on PlatformException {
+                    if (mounted) AnxToast.show(l10n.commonFailed);
                   }
                 }),
           SettingsTile.navigation(
@@ -234,7 +245,7 @@ class _AISettingsState extends ConsumerState<AISettings> {
     final label = current == null
         ? l10n.searchAgentOff
         : provider == null
-            ? l10n.aiSceneUnavailable
+            ? '${current.providerId} · ${current.model} · ${l10n.aiSceneUnavailable}'
             : '${provider.title} · ${provider.model}';
     return SettingsTile.navigation(
       key: ValueKey('search-agent-${agent.name}'),
@@ -243,10 +254,7 @@ class _AISettingsState extends ConsumerState<AISettings> {
       description:
           Text('$label\n${web ? l10n.webAgentHint : l10n.bookAgentHint}'),
       onPressed: (context) async {
-        final selection = await _chooseModel(context, l10n,
-            ref.read(aiProvidersProvider), current, title, l10n.searchAgentOff);
-        if (selection == null) return;
-        await agent.select(selection.route);
+        await showSearchAgentSettings(context, agent);
         if (mounted) setState(() {});
       },
     );
@@ -436,15 +444,6 @@ class AiScenarioSettingsPage extends ConsumerStatefulWidget {
 
 class _AiScenarioSettingsPageState
     extends ConsumerState<AiScenarioSettingsPage> {
-  String _title(L10n l10n, AiScenario scenario) => switch (scenario) {
-        AiScenario.chat => l10n.aiChat,
-        AiScenario.title => l10n.aiTitleScene,
-        AiScenario.inline => l10n.aiSceneThought,
-        AiScenario.followUp => l10n.aiFollowUpSuggestionsToggle,
-        AiScenario.translate => l10n.aiSceneTranslation,
-        AiScenario.ocr => l10n.aiSceneOcr,
-      };
-
   String _default(L10n l10n, AiScenario scenario) => switch (scenario) {
         AiScenario.title => l10n.aiTitleDefault,
         AiScenario.followUp => l10n.aiFollowInline,
@@ -516,15 +515,12 @@ class _AiScenarioSettingsPageState
     final remoteDefault =
         (scenario == AiScenario.title || scenario == AiScenario.followUp) &&
             route == null;
-    final providerId = route?.providerId ?? Prefs().selectedAiService;
-    final provider = resolveAiProvider(providers, scenario) ??
-        providers.where((p) => p.id == providerId).firstOrNull;
-    final model = route != null && route.model.isNotEmpty
-        ? route.model
-        : provider == null
-            ? ''
-            : defaultAiModel(provider);
-    final issue = remoteDefault ? null : _modelIssue(l10n, provider, model);
+    final destination =
+        aiDestination(providers, remoteDefault ? AiScenario.chat : scenario);
+    final provider =
+        providers.where((p) => p.id == destination.providerId).firstOrNull;
+    final model = destination.model;
+    final issue = aiModelIssue(l10n, provider, model);
     final canSetEffort = remoteDefault
         ? scenario == AiScenario.title &&
             providers.any((p) =>
@@ -537,22 +533,31 @@ class _AiScenarioSettingsPageState
             supportsScenarioEffort(scenario, provider, model);
     final details = [
       if (route == null) _default(l10n, scenario),
-      if (!remoteDefault && provider != null) provider.title,
-      if (!remoteDefault && model.isNotEmpty) model,
+      if (remoteDefault) l10n.aiNewChatDefault,
+      if (provider != null)
+        provider.title
+      else if (route != null || Prefs().prefs.containsKey('selectedAiService'))
+        destination.providerId,
+      if (model.isNotEmpty) model,
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       ListTile(
         key: ValueKey(scenario),
-        title: Text(_title(l10n, scenario)),
+        title: Text(scenario == AiScenario.title
+            ? l10n.aiAllowTitles
+            : aiScenarioLabel(l10n, scenario)),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (details.isNotEmpty) Text(details.join(' · ')),
+            if (scenario == AiScenario.title)
+              Text(l10n.aiTitleExcerpt,
+                  style: Theme.of(context).textTheme.bodySmall),
             if (scenario == AiScenario.followUp)
-              Text(l10n.aiFollowSeparateHint,
+              Text(route == null ? l10n.aiFollowTogether : l10n.aiFollowExtra,
                   style: Theme.of(context).textTheme.bodySmall),
             if (issue != null && enabled)
-              Text(issue,
+              Text(remoteDefault ? '${l10n.aiNewChatDefault} · $issue' : issue,
                   style: TextStyle(color: Theme.of(context).colorScheme.error)),
           ],
         ),
@@ -564,23 +569,27 @@ class _AiScenarioSettingsPageState
             if (mounted) setState(() {});
           },
         ),
-        onTap: () => _choose(l10n, providers, scenario, route),
+        onTap: () => _choose(l10n, scenario, route),
       ),
+      if (scenario == AiScenario.title)
+        SwitchListTile.adaptive(
+          key: const ValueKey('scene-title-auto'),
+          title: Text(l10n.aiTitleFirstReply),
+          subtitle: Text(enabled ? l10n.aiTitleManual : l10n.aiSceneOff),
+          value: enabled && Prefs().autoChatTitles,
+          onChanged: enabled
+              ? (value) => setState(() => Prefs().autoChatTitles = value)
+              : null,
+        ),
       if (enabled && canSetEffort)
         Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _effortButton(
-                l10n,
-                scenario,
-                remoteDefault
-                    ? AiReasoningEffort.auto
-                    : provider?.reasoningEffort)),
+            child: _effortButton(l10n, scenario)),
     ]);
   }
 
-  Widget _effortButton(
-      L10n l10n, AiScenario scenario, AiReasoningEffort? effective) {
-    final current = getScenarioEffort(scenario) ?? effective;
+  Widget _effortButton(L10n l10n, AiScenario scenario) {
+    final current = getScenarioEffort(scenario) ?? AiReasoningEffort.auto;
     String label(AiReasoningEffort effort) => switch (effort) {
           AiReasoningEffort.auto => l10n.settingsAiProviderReasoningEffortAuto,
           AiReasoningEffort.low => l10n.settingsAiProviderReasoningEffortLow,
@@ -588,7 +597,7 @@ class _AiScenarioSettingsPageState
             l10n.settingsAiProviderReasoningEffortMedium,
           AiReasoningEffort.high => l10n.settingsAiProviderReasoningEffortHigh,
         };
-    final display = current == null ? l10n.aiTitleDefault : label(current);
+    final display = label(current);
     return TextButton.icon(
       key: ValueKey('effort-${scenario.name}'),
       style: TextButton.styleFrom(
@@ -600,7 +609,7 @@ class _AiScenarioSettingsPageState
           context: context,
           builder: (context) => SimpleDialog(
             title: Text(
-                '${_title(l10n, scenario)} · ${l10n.settingsAiProviderReasoningEffort}'),
+                '${aiScenarioLabel(l10n, scenario)} · ${l10n.settingsAiProviderReasoningEffort}'),
             children: [
               for (final option in AiReasoningEffort.values)
                 ListTile(
@@ -625,10 +634,10 @@ class _AiScenarioSettingsPageState
     );
   }
 
-  Future<void> _choose(L10n l10n, List<AiProvider> providers,
-      AiScenario scenario, AiRoute? current) async {
-    final selection = await _chooseModel(context, l10n, providers, current,
-        _title(l10n, scenario), _default(l10n, scenario));
+  Future<void> _choose(L10n l10n, AiScenario scenario, AiRoute? current) async {
+    final selection = await _chooseModel(context, l10n, current,
+        aiScenarioLabel(l10n, scenario), _default(l10n, scenario),
+        scenario: scenario);
     if (selection == null) return;
     await setAiRoute(scenario, selection.route);
     if (mounted) setState(() {});
@@ -666,7 +675,7 @@ class _AiRpmTileState extends State<_AiRpmTile> {
     return ListTile(
       title: Text(l10n.settingsAiRpm),
       subtitle: Text(
-        l10n.settingsAiRpmTip,
+        '${l10n.settingsAiRpmTip}\n${l10n.aiRpmCoverage}',
         style: TextStyle(fontSize: 12, color: Colors.grey[600]),
       ),
       trailing: SizedBox(
@@ -692,90 +701,228 @@ class _AiRpmTileState extends State<_AiRpmTile> {
   }
 }
 
-String? _modelIssue(L10n l10n, AiProvider? provider, String model) {
-  if (provider == null) return l10n.aiSceneUnavailable;
-  if (!provider.enabled) return l10n.aiSceneDisabled;
-  if (!provider.availableModels.contains(model)) {
-    return l10n.aiSceneUnavailable;
+/// Keep the original payload intact, including older template fields the
+/// current schema no longer understands. Only a successful copy dismisses it.
+String? legacyTemplatesToCopy() {
+  final prefs = Prefs().prefs;
+  final raw = prefs.get('userPrompts');
+  if (prefs.get('legacyTemplatesCopied') == true || raw is! String) return null;
+  try {
+    final rows = jsonDecode(raw);
+    if (rows is List &&
+        rows.any((row) =>
+            row is Map &&
+            row['content'] is String &&
+            (row['content'] as String).trim().isNotEmpty)) {
+      return raw;
+    }
+  } on FormatException {
+    // An unreadable preference is left alone.
   }
-  if (!provider.hasValidKey) return l10n.settingsAiProviderNoValidKeys;
-  if (provider.url.trim().isEmpty) return l10n.aiCatalogMissing;
   return null;
 }
 
-Future<({AiRoute? route})?> _chooseModel(
-    BuildContext context,
-    L10n l10n,
-    List<AiProvider> providers,
-    AiRoute? current,
-    String title,
-    String fallback) {
-  final options = <AiRoute, String>{
-    for (final provider in providers)
-      for (final model in provider.availableModels)
-        if (_modelIssue(l10n, provider, model) == null)
-          AiRoute(providerId: provider.id, model: model):
-              '${provider.title} · $model',
-  };
+Future<void> showAiScenarioIssue(BuildContext context, AiScenario scenario,
+    {AiRoute? route}) async {
+  final l = L10n.of(context);
+  final issue = aiScenarioIssue(l, loadAiProviders(), scenario, route: route);
+  if (issue == null) return;
+  final open = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      scrollable: true,
+      title: Text(l.settingsAi),
+      content: Text(issue),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(ctx), child: Text(l.commonCancel)),
+        FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(l.aiSceneRoutingTitle)),
+      ],
+    ),
+  );
+  if (open == true && context.mounted) {
+    await showAiScenarioSettings(context, scenario);
+  }
+}
+
+Future<({AiRoute? route})?> showAiSessionModelPicker(
+    BuildContext context, AiRoute? current) {
+  final l = L10n.of(context);
+  return _chooseModel(
+      context, l, current, l.aiSessionModel, l.aiSessionFollowScenario,
+      scenario: AiScenario.chat);
+}
+
+Future<void> showSearchAgentSettings(
+    BuildContext context, SearchAgent agent) async {
+  final l = L10n.of(context);
+  final selection = await _chooseModel(
+      context,
+      l,
+      agent.route,
+      agent == SearchAgent.web ? l.webAgentTitle : l.bookAgentTitle,
+      l.searchAgentOff);
+  if (selection != null) await agent.select(selection.route);
+}
+
+Future<({AiRoute? route})?> _chooseModel(BuildContext context, L10n l10n,
+    AiRoute? current, String title, String fallback,
+    {AiScenario? scenario}) {
   var filter = '';
   // Dismissing the picker and choosing the default have different effects.
   return showDialog<({AiRoute? route})>(
     context: context,
-    builder: (context) => StatefulBuilder(builder: (context, update) {
-      final matches = options.entries
-          .where((entry) => entry.value.toLowerCase().contains(filter))
-          .toList();
-      Widget choice(AiRoute? route, String label) => ListTile(
-            title: Text(label),
-            selected: route == current,
-            trailing: route == current ? const Icon(Icons.check) : null,
-            onTap: () => Navigator.pop(context, (route: route)),
-          );
-      return AlertDialog(
-        title: Text(title),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        content: SizedBox(
-          width: 440,
-          height: 420,
-          child: Column(
-            children: [
-              if (options.isNotEmpty)
-                TextField(
-                  decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search),
-                    hintText: l10n.aiCatalogFilter,
+    builder: (context) => Consumer(builder: (context, ref, _) {
+      final providers = ref.watch(aiProvidersProvider);
+      final titles = <String, int>{};
+      for (final p in providers) {
+        titles[p.title] = (titles[p.title] ?? 0) + 1;
+      }
+      String service(AiProvider p) {
+        final host = Uri.tryParse(p.url)?.host;
+        return titles[p.title]! > 1 && host != null && host.isNotEmpty
+            ? '${p.title} · $host'
+            : p.title;
+      }
+
+      final options = <AiRoute, String>{};
+      final problems = <String, String>{};
+      for (final provider in providers) {
+        final models = provider.availableModels;
+        final issue = aiModelIssue(l10n, provider, models.firstOrNull ?? '');
+        if (issue != null) {
+          problems[provider.id] = issue;
+          continue;
+        }
+        final name = service(provider);
+        for (final model in models) {
+          options[AiRoute(providerId: provider.id, model: model)] =
+              '$name · $model';
+        }
+      }
+      final selected = current ??
+          (scenario == null
+              ? null
+              : aiDestination(
+                  providers,
+                  switch (scenario) {
+                    AiScenario.title || AiScenario.followUp => AiScenario.chat,
+                    _ => scenario,
+                  }));
+      final selectedProvider =
+          providers.where((p) => p.id == selected?.providerId).firstOrNull;
+      final invalid = selected != null &&
+          !options.containsKey(selected) &&
+          (current != null ||
+              selectedProvider != null ||
+              Prefs().prefs.containsKey('selectedAiService'));
+      if (invalid) problems.remove(selected.providerId);
+      return StatefulBuilder(builder: (context, update) {
+        final matches = options.entries
+            .where((entry) => entry.value.toLowerCase().contains(filter))
+            .toList();
+        Widget choice(AiRoute? route, String label) => ListTile(
+              title: Text(label),
+              selected: route == current,
+              trailing: route == current ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(context, (route: route)),
+            );
+        Widget repair(String label, String issue) => ListTile(
+              title: Text(label),
+              subtitle: Text(issue,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              trailing: const Icon(Icons.build_outlined),
+              onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                      builder: (_) => const AiProviderListPage())),
+            );
+        final header = <Widget>[
+          choice(null, fallback),
+          if (invalid)
+            repair(
+                [
+                  selectedProvider == null
+                      ? selected.providerId
+                      : service(selectedProvider),
+                  if (selected.model.isNotEmpty) selected.model,
+                ].join(' · '),
+                aiModelIssue(l10n, selectedProvider, selected.model)!),
+          if (matches.isEmpty)
+            ListTile(
+                title: Text(options.isEmpty
+                    ? l10n.aiSceneNoModels
+                    : l10n.aiCatalogNoResults)),
+        ];
+        final unavailable = <Widget>[
+          for (final p in providers)
+            if (problems[p.id] case final issue?)
+              if (filter.isEmpty ||
+                  p.title.toLowerCase().contains(filter) ||
+                  p.availableModels
+                      .any((model) => model.toLowerCase().contains(filter)))
+                repair(
+                    [
+                      p.title,
+                      if (Uri.tryParse(p.url)?.host case final host?
+                          when host.isNotEmpty)
+                        host
+                    ].join(' · '),
+                    issue),
+        ];
+        return AlertDialog(
+          title: Text(title),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          content: SizedBox(
+            width: 440,
+            height: 420,
+            child: Column(
+              children: [
+                if (options.isNotEmpty)
+                  TextField(
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search),
+                      hintText: l10n.aiCatalogFilter,
+                    ),
+                    onChanged: (value) =>
+                        update(() => filter = value.trim().toLowerCase()),
                   ),
-                  onChanged: (value) =>
-                      update(() => filter = value.trim().toLowerCase()),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount:
+                        header.length + matches.length + unavailable.length,
+                    itemBuilder: (_, index) {
+                      if (index < header.length) return header[index];
+                      final i = index - header.length;
+                      if (i >= matches.length) {
+                        return unavailable[i - matches.length];
+                      }
+                      final entry = matches[i];
+                      return choice(entry.key, entry.value);
+                    },
+                  ),
                 ),
-              Expanded(
-                child: ListView.builder(
-                  itemCount: matches.isEmpty ? 2 : matches.length + 1,
-                  itemBuilder: (context, index) {
-                    if (index == 0) {
-                      return choice(null, fallback);
-                    }
-                    if (matches.isEmpty) {
-                      return ListTile(
-                          title: Text(options.isEmpty
-                              ? l10n.aiSceneNoModels
-                              : l10n.aiCatalogNoResults));
-                    }
-                    final entry = matches[index - 1];
-                    return choice(entry.key, entry.value);
-                  },
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(l10n.commonCancel),
-          ),
-        ],
-      );
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                      builder: (_) => const AiProviderListPage())),
+              child: Text(l10n.aiRepairSelection),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(l10n.commonCancel),
+            ),
+          ],
+        );
+      });
     }),
   );
 }

@@ -1,9 +1,8 @@
 import 'package:anx_reader/dao/book.dart';
-import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/models/tb_group.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/service/ai/tools/models/bookshelf_organize_plan.dart';
+import 'package:anx_reader/service/ai/tools/tool_proposal.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class BookshelfOrganizeService {
@@ -11,74 +10,63 @@ class BookshelfOrganizeService {
 
   final Ref _ref;
 
-  Future<void> applyPlan(BookshelfOrganizePlan plan) async {
-    final bookIds = plan.affectedBookIds.toSet().toList();
-    if (bookIds.isEmpty && plan.cleanupGroupIds.isEmpty) {
-      return;
-    }
+  Future<void> applyPlan(ToolProposal proposal) async {
+    await applyBookshelfProposal(proposal);
+    _ref.invalidate(bookListProvider);
+    _ref.invalidate(groupDaoProvider);
+  }
+}
 
-    final books = await bookDao.selectBooksByIds(bookIds);
-    final bookMap = {for (final book in books) book.id: book};
-    final groupNotifier = _ref.read(groupDaoProvider.notifier);
-
-    Book requireBook(int id) {
-      final book = bookMap[id];
-      if (book == null) {
-        throw StateError('Book $id not found while applying organize plan.');
-      }
-      return book;
+/// Validate the entire preview and move only the group pointers. Reading
+/// progress, metadata and concurrent changes are never written back here.
+Future<void> applyBookshelfProposal(ToolProposal proposal) async {
+  if (proposal.name != 'bookshelf_organize' || !proposal.pending) {
+    throw StateError('Stale proposal.');
+  }
+  final plan = BookshelfOrganizePlan.fromJson(proposal.plan);
+  await bookDao.writeTransaction((txn) async {
+    await proposal.check(txn);
+    final now = DateTime.now().toIso8601String();
+    Future<void> move(int book, int group) async {
+      final count = await txn.update(BookDao.table, {'group_id': group},
+          where: 'id = ? AND is_deleted = 0 AND deleted_at_ms IS NULL',
+          whereArgs: [book]);
+      if (count != 1) throw StateError('Missing book.');
     }
 
     for (final group in plan.groups) {
+      final name =
+          (group.proposedName ?? group.currentName ?? 'New group').trim();
       if (group.createNew) {
-        await groupNotifier.insertGroup(group.groupId);
+        await txn.insert('tb_groups', {
+          'id': group.groupId,
+          'name': name,
+          'parent_id': 0,
+          'is_deleted': 0,
+          'create_time': now,
+          'update_time': now
+        });
+      } else if (group.willRename && name.isNotEmpty) {
+        await txn.update('tb_groups', {'name': name, 'update_time': now},
+            where: 'id = ?', whereArgs: [group.groupId]);
       }
-
-      final existingGroup = await groupNotifier.getGroup(group.groupId);
-      final targetName = group.proposedName ?? group.currentName ?? 'New group';
-
-      if (targetName.trim().isNotEmpty) {
-        final payload = (existingGroup ??
-                TbGroup(
-                  id: group.groupId,
-                  name: targetName,
-                  parentId: 0,
-                  isDeleted: 0,
-                  createTime: null,
-                  updateTime: null,
-                ))
-            .copyWith(name: targetName.trim());
-        await groupNotifier.updateGroup(payload);
-      }
-
-      for (final bookInfo in group.books) {
-        final current = requireBook(bookInfo.bookId);
-        if (current.groupId == group.groupId) {
-          continue;
-        }
-        final updated = current.copyWith(groupId: group.groupId);
-        await bookDao.updateBook(updated);
-        bookMap[current.id] = updated;
+      for (final book in group.books) {
+        await move(book.bookId, group.groupId);
       }
     }
-
-    for (final bookInfo in plan.ungroupedBooks) {
-      final current = requireBook(bookInfo.bookId);
-      if (current.groupId == 0) {
-        continue;
-      }
-      final updated = current.copyWith(groupId: 0);
-      await bookDao.updateBook(updated);
-      bookMap[current.id] = updated;
+    for (final book in plan.ungroupedBooks) {
+      await move(book.bookId, 0);
     }
-
-    for (final groupId in plan.cleanupGroupIds.where((id) => id > 0)) {
-      await groupNotifier.hardDeleteGroup(groupId);
+    for (final id in plan.cleanupGroupIds) {
+      final count = await txn.rawDelete(
+          'DELETE FROM tb_groups WHERE id = ? AND is_deleted = 0 '
+          'AND NOT EXISTS (SELECT 1 FROM tb_books WHERE group_id = ?) '
+          'AND NOT EXISTS (SELECT 1 FROM tb_groups WHERE parent_id = ?)',
+          [id, id, id]);
+      if (count != 1) throw StateError('Group missing or still in use.');
     }
-
-    await _ref.read(bookListProvider.notifier).refresh();
-    await groupNotifier.refresh();
-  }
+  });
+  await proposal.markApplied();
 }
 
 final bookshelfOrganizeServiceProvider =

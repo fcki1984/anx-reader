@@ -51,6 +51,37 @@ void main() {
         '<h1>第八章　初雪</h1><p>入冬后的第三天，林舟病逝在北岸。阿澄把那封没能送出的信，搁在了他的旧船上。</p>');
   });
   test(
+      'semantic status distinguishes missing inputs, model and edition changes without building',
+      () async {
+    const model = LocalModel.bge;
+    final index = BookIndex.instance;
+    Future<SemanticStatus> status([LocalModel? selected = model]) async =>
+        (await ReaderMatches.semanticIndex(book, model: () async => selected))
+            .status;
+    expect(await status(), SemanticStatus.incomplete);
+    expect(await index.inventory(bookId: book.id), isEmpty);
+    final key = await index.ensure(book);
+    final batch = await index.pending(key, model.key);
+    await index.cacheVectors(key, model.key, [
+      batch.first
+    ], [
+      [1, 0]
+    ]);
+    expect(await status(), SemanticStatus.incomplete);
+    expect(await status(LocalModel.e5), SemanticStatus.modelChanged);
+    final remaining = await index.pending(key, model.key, limit: 100);
+    await index.cacheVectors(key, model.key, remaining, [
+      for (final _ in remaining) [1, 0]
+    ]);
+    expect(await status(), SemanticStatus.ready);
+    writeEpub(book.fileFullPath, '<p>New edition</p>');
+    expect(await status(), SemanticStatus.editionChanged);
+    expect((await index.stats(key, model.key)).done, 1 + remaining.length);
+    File(book.fileFullPath).deleteSync();
+    expect(await status(), SemanticStatus.missingFile);
+  });
+
+  test(
       'EPUB keywords can bridge a split in one text node and restore its source',
       () async {
     final body = '${'水' * 598}长江大桥旁边是学校。';
@@ -531,6 +562,74 @@ void main() {
   });
 
   final root = Platform.environment['ANX_TEST_MODELS'];
+  test(
+      'same first and follow-up queries compare text ranking with real hybrid search',
+      () async {
+    final rows =
+        writeAdjacentBook(book.fileFullPath, fixture: 'adjacent_followup');
+    final original = (book.lastReadPosition, book.readingPercentage);
+    final installer = ModelInstall(supportDirectory: () async => dir);
+    for (final model in LocalModel.values) {
+      final path = '$root/${model.name}';
+      await installer.importFiles(
+          model, [File('$path/model.onnx'), File('$path/tokenizer.json')]);
+      final job = LocalIndex(installer: installer);
+      addTearDown(job.dispose);
+      expect(await job.start(book, model), isTrue);
+      final worker = LocalEncoder(model, await installer.directory(model));
+      try {
+        for (final hybrid in [false, true]) {
+          final paired = [0, 0], includingContext = [0, 0], wrongFirst = [0, 0];
+          for (final row in rows) {
+            for (final turn in [0, 1]) {
+              // The second query names the same person but asks about the event.
+              final result = await ReaderMatches.forChat(book, row[turn],
+                  limit: 5,
+                  model: () async => hybrid ? model : null,
+                  encode: (m, q) async =>
+                      (await worker.encode([q], query: true)).single);
+              expect(
+                  result.mode,
+                  hybrid
+                      ? 'hybrid'
+                      : turn == 0
+                          ? 'keyword'
+                          : 'lexical');
+              final matches = result.matches;
+              expect(matches.key, await BookIndex.instance.fileKey(book));
+              final snippets = matches.passages.map((p) => p.text).toList();
+              bool foundBoth() =>
+                  snippets.any((s) => s.contains(row[2])) &&
+                  snippets.any((s) => s.contains(row[3]));
+              if (turn == 0) expect(snippets.first, contains(row[0]));
+              if (snippets.isNotEmpty && snippets.first.contains(row[4]))
+                wrongFirst[turn]++;
+              if (foundBoth()) paired[turn]++;
+              snippets
+                  .addAll((await matches.context()).map((c) => c.passage.text));
+              if (foundBoth()) includingContext[turn]++;
+              for (final p in matches.passages) {
+                final resolved = await BookIndex.instance
+                    .resolve(book, p.locator, BookCitation.hash(p));
+                expect(resolved?.text, p.text);
+              }
+            }
+          }
+          expect(includingContext.first, rows.length);
+          if (hybrid) expect(paired.last, greaterThanOrEqualTo(9));
+          stdout.writeln(
+              '${model.name} hybrid=$hybrid n=${rows.length} first/followup top5=$paired withContext=$includingContext distractorFirst=$wrongFirst');
+        }
+      } finally {
+        worker.close();
+        await worker.stopped;
+      }
+    }
+    expect((book.lastReadPosition, book.readingPercentage), original);
+  },
+      timeout: const Timeout(Duration(minutes: 3)),
+      skip: root == null ? 'Set ANX_TEST_MODELS' : false);
+
   for (final (fixture, minimum, maxWrong, topFive) in [
     ('adjacent', 11, 0, 11),
     ('adjacent_unseen', 12, 0, 12),

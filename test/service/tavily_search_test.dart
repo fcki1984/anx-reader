@@ -164,6 +164,12 @@ void main() {
       } else if (body['query'] == 'fail') {
         response.statusCode = HttpStatus.forbidden;
         response.write('local-key');
+      } else if (body['query'] == 'unsafe') {
+        response.write(jsonEncode({
+          'results': [
+            {'title': 'unsafe', 'url': 'file:///tmp/other'}
+          ]
+        }));
       } else {
         response.add(utf8.encode(jsonEncode({
           'answer': 'unrequested',
@@ -213,7 +219,9 @@ void main() {
       expect(failed, isNot(contains('local-key')));
       expect(failed, isNot(contains(service)));
     }
-    expect(requests.length, 3);
+    expect(await tool.run({'query': 'unsafe'}),
+        {'source': 'web', 'results': [], 'filtered': true});
+    expect(requests.length, 4);
   });
 
   test('Responses chat uses the registered tool and preserves link metadata',
@@ -340,7 +348,12 @@ void main() {
     final step = parseReasoningContent(result).toolSteps.single;
     expect(step.name, 'web_search');
     expect(step.status, 'success');
-    expect(jsonDecode(step.output!)['data']['source'], 'web');
+    final data = jsonDecode(step.output!)['data'];
+    expect(data['source'], 'web');
+    expect(data['rounds'], 1);
+    expect(data['results'], hasLength(1));
+    expect(data['modes'], isNull);
+    expect(data['reusedClues'], isNull);
   });
 
   test(
@@ -568,6 +581,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Fox'), findsOneWidget);
     expect(find.text('www.example.net'), findsOneWidget);
+    final l = L10n.of(tester.element(find.byType(ToolStepTile)));
+    expect(find.text(l.searchWebEvidence), findsOneWidget);
+    expect(find.textContaining(l.searchBookEvidence), findsNothing);
     expect(find.byIcon(Icons.open_in_new), findsOneWidget);
     expect(find.text('Unsafe'), findsNothing);
     expect(tester.widget<ListTile>(find.byType(ListTile)).onTap, isNotNull);

@@ -1,6 +1,10 @@
 import 'dart:io';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/page/settings_page/settings_page.dart';
+import 'package:anx_reader/utils/color_scheme.dart';
+import 'package:anx_reader/widgets/settings/settings_route.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:dio/dio.dart';
@@ -18,6 +22,7 @@ class _Installer extends ModelInstall {
   bool stall = false;
   void Function(int)? receive;
   bool fail = false;
+  Object? failure;
   List<File>? imported;
 
   @override
@@ -34,6 +39,7 @@ class _Installer extends ModelInstall {
     required bool wifiOnly,
   }) async {
     wifiValues.add(wifiOnly);
+    if (failure case final error?) throw error;
     if (fail) {
       throw DioException.receiveTimeout(
           timeout: const Duration(seconds: 20),
@@ -56,12 +62,14 @@ class _Installer extends ModelInstall {
 
   @override
   Future<void> importFiles(LocalModel model, List<File> files) async {
+    if (failure case final error?) throw error;
     imported = files;
     ready.add(model);
   }
 
   @override
   Future<void> remove(LocalModel model) async {
+    if (failure case final error?) throw error;
     ready.remove(model);
     partial.remove(model);
   }
@@ -113,6 +121,13 @@ void main() {
   }
 
   Future<void> tap(WidgetTester tester, Finder finder) async {
+    if (finder.evaluate().isEmpty) {
+      await tester.scrollUntilVisible(finder, 180,
+          scrollable: find
+              .descendant(
+                  of: find.byType(ListView), matching: find.byType(Scrollable))
+              .first);
+    }
     await tester.ensureVisible(finder);
     await tester.pumpAndSettle();
     await tester.tap(finder);
@@ -128,11 +143,21 @@ void main() {
     Set<int> selection() => tester
         .widget<SegmentedButton<int>>(find.byType(SegmentedButton<int>))
         .selected;
+    await tester.drag(find.byType(ListView), const Offset(0, -400));
+    await tester.pumpAndSettle();
     expect(selection(), {4});
+    expect(find.text('Chunks read and saved per batch'), findsOneWidget);
+    expect(find.textContaining('encoded one at a time'), findsOneWidget);
+    expect(
+        find.textContaining('a keyword alone may work better'), findsOneWidget);
     await tap(tester, find.text('16'));
     await tester.pumpWidget(const SizedBox());
     await open(tester);
+    await tester.drag(find.byType(ListView), const Offset(0, -400));
+    await tester.pumpAndSettle();
     expect(selection(), {16});
+    await tester.drag(find.byType(ListView), const Offset(0, 500));
+    await tester.pumpAndSettle();
     await tap(tester, find.text('Keyword'));
     expect(find.byType(SegmentedButton<int>), findsNothing);
   });
@@ -249,4 +274,117 @@ void main() {
     expect(find.text('Copy model link'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'status, TLS, disk and interrupted streams have distinct feedback',
+      (tester) async {
+    await open(tester);
+    final request = RequestOptions();
+    for (final (error, message) in <(Object, String)>[
+      (
+        DioException.badResponse(
+            statusCode: 503,
+            requestOptions: request,
+            response: Response(requestOptions: request, statusCode: 503)),
+        'HTTP 503'
+      ),
+      (
+        DioException(requestOptions: request, error: HandshakeException()),
+        'certificate'
+      ),
+      (HandshakeException(), 'certificate'),
+      (const FileSystemException('full'), 'storage'),
+      (
+        DioException(
+            requestOptions: request, error: const FileSystemException()),
+        'storage'
+      ),
+      (const HttpException('incomplete'), 'download server'),
+    ]) {
+      installer.failure = error;
+      await tap(tester, find.text('Download').first);
+      expect(find.textContaining(message).hitTestable(), findsOneWidget);
+      expect(await selected(), isNull);
+    }
+    installer.failure = null;
+    await tap(tester, find.text('Download').first);
+    expect(find.text('Model installed').hitTestable(), findsOneWidget);
+    expect(await selected(), LocalModel.bge);
+  });
+
+  for (final embedded in [false, true]) {
+    for (final (kind, width) in [
+      ('phone', 360.0),
+      ('desktop', 1080.0),
+      ('e-ink', 360.0)
+    ]) {
+      testWidgets(
+          '$kind embedded=$embedded shows import and delete feedback in the current route',
+          (tester) async {
+        SharedPreferences.setMockInitialValues({'eInkMode': kind == 'e-ink'});
+        await Prefs().initPrefs();
+        FilePicker.platform = _Picker();
+        await tester.binding.setSurfaceSize(Size(width, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final page =
+            EmbeddingSettingsPage(installer: installer, embedded: embedded);
+        await tester.pumpWidget(Builder(
+            builder: (context) => MaterialApp(
+                  locale: const Locale('en'),
+                  supportedLocales: L10n.supportedLocales,
+                  localizationsDelegates: L10n.localizationsDelegates,
+                  theme: colorSchema(Prefs(), context, Brightness.light),
+                  home: Scaffold(
+                      body: Builder(
+                          builder: (context) => TextButton(
+                                onPressed: () => Navigator.push(
+                                    context,
+                                    embedded
+                                        ? settingsRoute(SettingsPageBody(
+                                            title: 'Search',
+                                            isMobile: kind != 'desktop',
+                                            sections: page))
+                                        : MaterialPageRoute<void>(
+                                            builder: (_) => page)),
+                                child: const Text('Enter'),
+                              ))),
+                )));
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('Enter'));
+        Future<void> importPair() async {
+          await tap(tester, find.text('Import files').first);
+          await tap(tester, find.text('Select both files'));
+        }
+
+        installer.failure = const FormatException();
+        await importPair();
+        expect(find.textContaining('Verification failed').hitTestable(),
+            findsOneWidget);
+        installer.failure = null;
+        await importPair();
+        expect(find.text('Model installed').hitTestable(), findsOneWidget);
+        Future<void> remove() async {
+          await tap(tester, find.byTooltip('Delete'));
+          await tap(tester, find.text('Delete'));
+        }
+
+        installer.failure = const FileSystemException();
+        await remove();
+        expect(find.textContaining('storage').hitTestable(), findsOneWidget);
+        expect(await selected(), LocalModel.bge);
+        installer.failure = null;
+        await remove();
+        expect(find.text('Model files removed').hitTestable(), findsOneWidget);
+        await tap(tester, find.text('Import files').first);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byType(EmbeddingSettingsPage), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Enter').hitTestable(), findsOneWidget);
+        expect(find.text('Model files removed'), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
 }

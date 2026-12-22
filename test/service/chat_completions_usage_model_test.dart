@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/ai/ai_failure.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -11,10 +12,12 @@ import 'package:langchain_openai/langchain_openai.dart';
 void main() {
   late HttpServer server;
   late ChatCompletionsUsageModel model;
+  var endEarly = false;
   var requestCount = 0;
 
   setUp(() async {
     requestCount = 0;
+    endEarly = false;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     model = ChatCompletionsUsageModel(
       serviceId: 'ai-provider:usage-test',
@@ -56,6 +59,10 @@ void main() {
         },
       ]) {
         request.response.add(utf8.encode('data: ${jsonEncode(event)}\r\n\r\n'));
+        if (endEarly) {
+          await request.response.close();
+          return;
+        }
       }
       request.response.write('data: [DONE]\r\n\r\n');
       await request.response.close();
@@ -65,6 +72,18 @@ void main() {
   tearDown(() async {
     model.close();
     await server.close(force: true);
+  });
+
+  test('an unfinished chat completion preserves text and reports interruption',
+      () async {
+    endEarly = true;
+    final result = CancelableLangchainRunner().stream(
+        model: model,
+        prompt: PromptValue.chat([ChatMessage.humanText('test')]));
+    await expectLater(
+        result,
+        emitsInOrder(
+            ['answer-1', emitsError(AiFailure.interrupted), emitsDone]));
   });
 
   test('runner collects usage even when sent after the final text', () async {

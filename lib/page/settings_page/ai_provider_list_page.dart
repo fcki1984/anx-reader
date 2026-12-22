@@ -4,6 +4,9 @@ import 'package:anx_reader/page/settings_page/ai_provider_detail_page.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/ai_services.dart';
+import 'package:anx_reader/service/ai/compaction_options.dart';
+import 'package:anx_reader/service/ai/memory_background.dart';
+import 'package:anx_reader/service/ai/search/search_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -92,16 +95,20 @@ class AiProviderListPage extends ConsumerWidget {
                       Switch(
                         value: provider.enabled,
                         onChanged: (value) {
-                          ref
-                              .read(aiProvidersProvider.notifier)
-                              .toggleProvider(provider.id, value);
+                          if (!value) {
+                            _confirmStop(context, ref, provider, delete: false);
+                          } else {
+                            ref
+                                .read(aiProvidersProvider.notifier)
+                                .toggleProvider(provider.id, true);
+                          }
                         },
                       ),
                       PopupMenuButton<_ProviderAction>(
                         key: ValueKey('provider-actions:${provider.id}'),
                         onSelected: (action) {
                           if (action == _ProviderAction.delete) {
-                            _deleteProvider(context, ref, provider);
+                            _confirmStop(context, ref, provider);
                           } else {
                             ref
                                 .read(aiProvidersProvider.notifier)
@@ -134,7 +141,7 @@ class AiProviderListPage extends ConsumerWidget {
                       ),
                     );
                   },
-                  onLongPress: () => _deleteProvider(context, ref, provider),
+                  onLongPress: () => _confirmStop(context, ref, provider),
                 );
               },
             ),
@@ -203,17 +210,63 @@ class AiProviderListPage extends ConsumerWidget {
     );
   }
 
-  Future<void> _deleteProvider(
+  Future<void> _confirmStop(
     BuildContext context,
     WidgetRef ref,
-    AiProvider provider,
-  ) async {
+    AiProvider provider, {
+    bool delete = true,
+  }) async {
     final l10n = L10n.of(context);
+    final providers = ref.read(aiProvidersProvider);
+    final chat = aiDestination(providers, AiScenario.chat);
+    final compact = CompactionOptions.read();
+    final dependencies = <String>[
+      if (ref.read(aiProvidersProvider.notifier).getSelectedProvider()?.id ==
+          provider.id)
+        l10n.settingsAiProviderDefault,
+      for (final scenario in AiScenario.values)
+        if ((getAiRoute(scenario) ??
+                    switch (scenario) {
+                      AiScenario.title || AiScenario.followUp => chat,
+                      _ => aiDestination(providers, scenario),
+                    })
+                .providerId ==
+            provider.id)
+          [
+            aiScenarioLabel(l10n, scenario),
+            if (!isAiScenarioEnabled(scenario)) l10n.settingsAiProviderDisabled,
+          ].join(' · '),
+      if ((compact.route ?? chat).providerId == provider.id)
+        l10n.compactSettings,
+      if (MemoryBackground.route?.providerId == provider.id)
+        l10n.aiMemoryAutomatic,
+      if (SearchAgent.book.route?.providerId == provider.id)
+        l10n.bookAgentTitle,
+      if (SearchAgent.web.route?.providerId == provider.id) l10n.webAgentTitle,
+    ];
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(l10n.settingsAiProviderDeleteConfirm),
-        content: Text(provider.title),
+        scrollable: true,
+        title: Text(delete
+            ? l10n.settingsAiProviderDeleteConfirm
+            : l10n.aiProviderStop),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(provider.title,
+                style: Theme.of(context).textTheme.titleMedium),
+            Text(provider.url),
+            if (dependencies.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(l10n.aiProviderAffected),
+              for (final name in dependencies) Text('• $name'),
+            ],
+            const SizedBox(height: 12),
+            Text(l10n.aiProviderKeepRoutes),
+          ],
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
@@ -221,13 +274,18 @@ class AiProviderListPage extends ConsumerWidget {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(l10n.commonDelete),
+            child: Text(delete ? l10n.commonDelete : l10n.aiProviderStop),
           ),
         ],
       ),
     );
     if (confirmed == true && context.mounted) {
-      ref.read(aiProvidersProvider.notifier).deleteProvider(provider.id);
+      final editor = ref.read(aiProvidersProvider.notifier);
+      if (delete) {
+        editor.deleteProvider(provider.id);
+      } else {
+        editor.toggleProvider(provider.id, false);
+      }
     }
   }
 }

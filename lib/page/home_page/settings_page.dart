@@ -20,7 +20,7 @@ import 'package:anx_reader/service/iap/iap_service.dart';
 import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/widgets/settings/about.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:anx_reader/widgets/settings/settings_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -198,15 +198,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ListTile(
                     leading: Icon(Icons.developer_mode,
                         color: Theme.of(context).colorScheme.primary),
-                    title: const Text('Developer Options'),
+                    title: Text(L10n.of(context).forkDeveloperOptions),
                     trailing: const Icon(Icons.chevron_right,
                         size: AnxUi.auxiliaryIcon),
                     onTap: () {
                       Navigator.push(
                         context,
-                        CupertinoPageRoute(
-                          builder: (context) => const DeveloperOptionsPage(),
-                        ),
+                        settingsRoute(const DeveloperOptionsPage()),
                       );
                     },
                   ),
@@ -231,12 +229,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   const VerticalDivider(thickness: 1, width: 1),
                   Expanded(
                     flex: 2,
-                    child: SettingsPageBody(
-                      key: ValueKey(selectedIndex),
-                      isMobile: false,
-                      title: settings[selectedIndex]["title"],
-                      sections: settings[selectedIndex]["sections"],
-                    ),
+                    child: ScaffoldMessenger(
+                        key: ValueKey(selectedIndex),
+                        child: SettingsPageBody(
+                          isMobile: false,
+                          title: settings[selectedIndex]["title"],
+                          sections: settings[selectedIndex]["sections"],
+                        )),
                   ),
                 ],
               );

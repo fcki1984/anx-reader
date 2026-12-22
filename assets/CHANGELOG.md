@@ -1,3 +1,15 @@
+## 2.0.15
+- Check which model will receive a request and see affected tasks before disabling a service. Missing selections stay visible until you fix them.
+- See why a reply stopped. Revise a message as a new question, review the destination before saving a reply to notes, and resume long conversations with fewer repeated image conversions.
+- See the scope of book and web searches. Local semantic search reuses the loaded model while indexing, with keyword search available separately.
+- Check proposed changes before applying them. Review memory sources, context limits and compression failures. Old templates remain available until copied.
+- Check update sources, data transfers and log redaction in Settings. Copy the version directly. The vibration test is debug-only.
+- 发送前可核对实际模型，停用服务前能查看受影响的任务。已失效的选择保留修复入口。
+- 会话区分主动停止、断线和服务拒绝。改写后另起一轮，存入笔记前核对书名、章节与已有笔记。长会话减少重复处理旧图片。
+- 书内检索和联网搜索显示可用范围。本地语义检索与建索引共用模型，仍可单独使用关键词搜索。
+- 应用工具建议前可核对改动，查看记忆来源、上下文占用和压缩失败原因。有旧模板且未复制时可取回原文。
+- 设置中可查看更新来源、数据传输说明及日志脱敏提示，直接复制版本信息。振动测试仅保留在调试版。
+
 ## 2.0.14
 - Pick the text and quick lookup result to bring to a named book conversation. Review or remove them before sending. See which books were searched and preview a source without moving your reading position.
 - EPUB scripts now require permission each time you open a book. Imports, indexing and reference windows keep them off. Use the translation settings page to manage automatic selection translation.

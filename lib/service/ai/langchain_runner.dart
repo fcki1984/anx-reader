@@ -8,9 +8,17 @@ import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:langchain/langchain.dart';
 
+import 'search/search_report.dart';
 import 'tools/visualization_tool.dart';
 
 class CancelableLangchainRunner {
+  CancelableLangchainRunner(
+      {this.responseIdleTimeout = const Duration(minutes: 3)});
+
+  // Each provider call starts its own idle timer. Tool execution, reader
+  // confirmation and the duration of a steadily streaming answer do not count.
+  final Duration responseIdleTimeout;
+
   static const String thinkTag = '<think/>';
   void Function()? _cancelStream;
   void Function()? _cancelAgent;
@@ -28,7 +36,11 @@ class CancelableLangchainRunner {
     return snapshot;
   }
 
+  int _cancelRevision = 0;
+  int get cancelRevision => _cancelRevision;
+
   void cancel() {
+    _cancelRevision++;
     _cancelAgent?.call();
     _cancelStream?.call();
   }
@@ -57,7 +69,7 @@ class CancelableLangchainRunner {
     controller = StreamController<String>(
       onListen: () {
         _cancelStream = stop;
-        final source = model.stream(prompt);
+        final source = model.stream(prompt).timeout(responseIdleTimeout);
         subscription = source.listen(
           (event) {
             final candidate = _usageFrom(event);
@@ -108,6 +120,7 @@ class CancelableLangchainRunner {
           onError: (Object error, StackTrace stackTrace) {
             if (!controller.isClosed) {
               controller.addError(error, stackTrace);
+              stop();
             }
           },
           onDone: () {
@@ -118,7 +131,7 @@ class CancelableLangchainRunner {
             subscription = null;
             stop();
           },
-          cancelOnError: false,
+          cancelOnError: true,
         );
       },
       onCancel: () {
@@ -238,7 +251,10 @@ class CancelableLangchainRunner {
           ChatResult? aggregated;
           var callUsage = const AiMessageUsage();
           final completer = Completer<void>();
-          subscription = model.stream(prompt, options: options).listen(
+          subscription = model
+              .stream(prompt, options: options)
+              .timeout(responseIdleTimeout)
+              .listen(
             (chunk) {
               final candidate = AiMessageUsage(
                 inputTokens: chunk.usage.promptTokens,
@@ -339,7 +355,7 @@ class CancelableLangchainRunner {
               ]);
               if (cancelled.isCompleted) return;
               final observationText = observation.toString();
-              _checkToolResult(observationText);
+              _checkToolResult(observationText, agentAction.tool);
               consecutiveToolErrors = 0;
               toolStep.status = ToolStepStatus.success;
               // The model receives the observation for this run. Only the
@@ -360,14 +376,14 @@ class CancelableLangchainRunner {
               final message = error.toString();
               consecutiveToolErrors += 1;
               toolStep.status = ToolStepStatus.failed;
-              toolStep.error = message;
-              final recoveryObservation = switch (agentAction.tool) {
-                'web_search' ||
-                'book_content_search' =>
-                  'Search failed. Answer from available evidence and state the gap. Do not retry or switch tools.',
-                _ => 'Tool ${agentAction.tool} failed with error: $message. '
-                    'Either correct the input, use another available tool, or answer with the context already available.'
-              };
+              final search = _isSearch(agentAction.tool)
+                  ? SearchIssue.fromError(error)
+                  : null;
+              toolStep.error = search?.name ?? message;
+              final recoveryObservation = search != null
+                  ? '${search.description} Answer from available evidence and state the gap. Do not retry or switch tools.'
+                  : 'Tool ${agentAction.tool} failed with error: $message. '
+                      'Either correct the input, use another available tool, or answer with the context already available.';
               toolStep.observation = recoveryObservation;
               emit();
               steps.add(
@@ -419,13 +435,19 @@ class CancelableLangchainRunner {
     return controller.stream;
   }
 
+  bool _isSearch(String name) =>
+      name == 'web_search' || name == 'book_content_search';
+
   // RepositoryTool reports failures in an envelope. Plain text tools can
   // still return arbitrary strings, including non-JSON data.
-  void _checkToolResult(String result) {
+  void _checkToolResult(String result, String tool) {
     if (!result.trimLeft().startsWith('{')) return;
     try {
       final decoded = jsonDecode(result);
       if (decoded is Map && decoded['status'] == 'error') {
+        if (_isSearch(tool)) {
+          throw SearchFailure(SearchIssue.fromCode(decoded['reason']));
+        }
         throw StateError(decoded['message']?.toString() ?? 'Tool failed');
       }
     } on FormatException {
@@ -552,6 +574,7 @@ ChatMessage _withoutViewCode(ChatMessage message) {
     final args = <String, dynamic>{
       'title': title is String && title.length <= 160 ? title : '',
       'html': '[local visualization omitted]',
+      'text': '[local alternative omitted]',
     };
     return AIChatMessageToolCall(
         id: call.id,
@@ -638,11 +661,14 @@ class _ToolStep {
       '<tool-step name=\'${_escapeAttr(action.tool)}\' '
       "status='${status.name}'",
     );
-    final inputEncoded = action.tool == 'notes_search' ||
-            (action.tool == VisualizationTool.id &&
-                status != ToolStepStatus.success)
-        ? null
-        : encode(jsonEncode(action.toolInput));
+    final inputEncoded = switch ((action.tool, status)) {
+      ('notes_search', _) ||
+      (VisualizationTool.id, ToolStepStatus.pending) =>
+        null,
+      (VisualizationTool.id, ToolStepStatus.failed) =>
+        encode(VisualizationTool.fallbackInput(action.toolInput)),
+      _ => encode(jsonEncode(action.toolInput)),
+    };
     if (inputEncoded != null) {
       buffer.write(" input_b64='$inputEncoded'");
     }

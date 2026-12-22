@@ -5,6 +5,7 @@ import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_services.dart';
+import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:uuid/uuid.dart';
@@ -217,7 +218,7 @@ class AiProviders extends _$AiProviders {
   }
 
   /// Add a new custom provider
-  void addProvider(AiProvider provider) {
+  String addProvider(AiProvider provider) {
     final now = DateTime.now();
     final newProvider = provider.copyWith(
       id: const Uuid().v4(),
@@ -225,12 +226,8 @@ class AiProviders extends _$AiProviders {
       updatedAt: now,
     );
 
-    final first = state.isEmpty;
     _save([...state, newProvider]);
-    if (first && Prefs().prefs.containsKey('selectedAiService')) {
-      // A stale default from an empty installation cannot select the new UUID.
-      setSelectedProvider(newProvider.id);
-    }
+    return newProvider.id;
   }
 
   /// Update an existing provider
@@ -249,25 +246,30 @@ class AiProviders extends _$AiProviders {
 
   /// Explicit deletion also applies to configured legacy connections.
   void deleteProvider(String providerId) {
-    if (!state.any((p) => p.id == providerId)) return;
+    final previous = getProviderById(providerId);
+    if (previous == null) return;
+    _pinImplicitDefault(providerId);
     _save(state.where((p) => p.id != providerId).toList());
+    for (final model in previous.availableModels) {
+      AiContextWindow.saveLocalLimit(providerId, model, null);
+    }
     if (Prefs().prefs.containsKey('aiConfig_$providerId')) {
       Prefs().deleteAiConfig(providerId);
     }
+  }
 
-    // If deleted provider was selected, select another
-    if (Prefs().selectedAiService == providerId) {
-      final enabled = state.where((p) => p.enabled).toList();
-      if (enabled.isNotEmpty) {
-        setSelectedProvider(enabled.first.id);
-      } else {
-        Prefs().prefs.remove('selectedAiService');
-      }
+  // A previously inferred default must not move to a different site after
+  // a disable, deletion or a later addition. Only an explicit choice moves it.
+  void _pinImplicitDefault(String id) {
+    if (!Prefs().prefs.containsKey('selectedAiService') &&
+        getSelectedProvider()?.id == id) {
+      Prefs().selectedAiService = id;
     }
   }
 
   /// Toggle provider enabled state
   void toggleProvider(String providerId, bool enabled) {
+    if (!enabled) _pinImplicitDefault(providerId);
     _save([
       for (final p in state)
         if (p.id == providerId) p.copyWith(enabled: enabled) else p

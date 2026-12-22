@@ -64,7 +64,8 @@ class FollowUpSuggestions {
   Future<void> generate(String id, String question, String answer,
       {required AiRoute route, required VoidCallback onReady}) async {
     clear(id);
-    final runner = _pending[id] = CancelableLangchainRunner();
+    final runner = _pending[id] = CancelableLangchainRunner(
+        responseIdleTimeout: const Duration(seconds: 45));
     bool current() =>
         _pending[id] == runner &&
         isAiScenarioEnabled(AiScenario.followUp) &&
@@ -76,15 +77,20 @@ class FollowUpSuggestions {
       final provider = resolveAiProvider(loadAiProviders(), AiScenario.followUp,
           override: route);
       if (provider == null || !provider.hasValidKey) return;
+      bool stillSelected() =>
+          current() &&
+          sameAiDestination(
+              resolveAiProvider(loadAiProviders(), AiScenario.followUp,
+                  override: route),
+              provider);
       final response = await aiGenerateStream(input,
               scenario: AiScenario.followUp,
               explicitProvider: provider,
               runner: runner,
               maxOutputTokens: 512,
-              isCurrent: current)
-          .last
-          .timeout(const Duration(seconds: 45));
-      if (!current()) return;
+              isCurrent: stillSelected)
+          .last;
+      if (!stillSelected()) return;
       final result = splitReasoningEnvelope(response)
           .answerContent
           .trim()

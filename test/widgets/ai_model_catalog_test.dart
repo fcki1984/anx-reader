@@ -5,6 +5,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/page/settings_page/ai_provider_detail_page.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
+import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/widgets/ai/model_picker_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -111,6 +112,7 @@ void main() {
     await _tap(tester, find.byKey(const ValueKey('model:alpha')));
     final field = find.descendant(
         of: find.byType(AlertDialog), matching: find.byType(TextField));
+    expect(find.textContaining('still reject long requests'), findsOneWidget);
     await tester.enterText(field, '12');
     await _tap(tester, find.text('Save').last);
     expect(find.textContaining('Enter a whole number'), findsOneWidget);
@@ -121,6 +123,14 @@ void main() {
     await _tap(tester, find.text('Save'));
     expect(
         _readProvider().modelContextLimits, {'alpha': 128000, 'beta': 64000});
+    final updated = _readProvider()
+        .copyWith(modelContextLimits: {'alpha': 8000, 'beta': 32000});
+    expect(AiContextWindow.forProvider(updated).limit, 128000);
+    expect(AiContextWindow.forProvider(updated.copyWith(model: 'beta')).limit,
+        32000);
+    final backup = await Prefs().buildPrefsBackupMap();
+    expect(backup.keys.where((key) => key.startsWith(localChatBudgetPrefix)),
+        isEmpty);
   });
 
   testWidgets(
@@ -197,6 +207,7 @@ void main() {
           of: find.text('OpenAI Chat Completions').last,
           matching: find.byWidgetPredicate((w) => w is CheckedPopupMenuItem),
         ));
+    expect(find.textContaining('Model override'), findsOneWidget);
     expect(_readProvider().model, 'alpha');
     await _tap(tester, find.text('Save'));
     final saved = _readProvider();
@@ -288,5 +299,79 @@ void main() {
             matching: find.textContaining('new-key')),
         findsNothing);
     expect(_readProvider().currentApiKey, 'fake');
+  });
+
+  testWidgets('key secrets start hidden and removal counts only usable keys',
+      (tester) async {
+    await _edit(
+        tester,
+        _provider.copyWith(apiKeys: const [
+          AiApiKey(id: 'primary', label: 'Main', key: 'secret'),
+          AiApiKey(id: 'disabled', key: 'other', enabled: false),
+          AiApiKey(id: 'empty', key: '  '),
+          AiApiKey(id: 'backup', key: 'second'),
+        ]));
+    final l = L10n.of(tester.element(find.byType(AiProviderDetailPage)));
+    expect(
+        tester
+            .widgetList<TextField>(find.descendant(
+                of: find.byType(TextFormField),
+                matching: find.byType(TextField)))
+            .every((field) => field.obscureText),
+        isTrue);
+    await _tap(tester, find.byIcon(Icons.delete_outline).first);
+    expect(find.textContaining('${l.aiRemainingKeys} · 1'), findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.textContaining('secret')),
+        findsNothing);
+    await _tap(tester, find.text(l.commonCancel));
+    expect(find.byKey(const ValueKey('key:primary')), findsOneWidget);
+    await _tap(tester, find.byIcon(Icons.delete_outline).first);
+    await _tap(tester, find.byType(FilledButton));
+    await _tap(tester, find.byIcon(Icons.delete_outline).last);
+    expect(find.textContaining('${l.aiRemainingKeys} · 0'), findsOneWidget);
+    await _tap(tester, find.text(l.commonCancel));
+    await _tap(tester, find.text(l.commonSave));
+    expect(_readProvider().currentApiKey, 'second');
+  });
+
+  testWidgets('short text success makes no claim about vision or tools',
+      (tester) async {
+    await _edit(tester, _provider.copyWith(protocol: AiProtocol.openai));
+    final requests = <http.Request>[];
+    final test = find.byTooltip('Test text generation');
+    await tester.ensureVisible(test);
+    await tester.pumpAndSettle();
+    await http.runWithClient(
+      () async {
+        await tester.tap(test);
+        for (var i = 0; i < 80; i++) {
+          await tester.pump(const Duration(milliseconds: 40));
+          if (find.text('OK').evaluate().isNotEmpty) break;
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)));
+        }
+        await tester.pumpAndSettle();
+      },
+      () => MockClient((request) async {
+        requests.add(request);
+        return http.Response(
+            'data: {"id":"test","created":1,"model":"alpha","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}\n\n'
+            'data: [DONE]\n\n',
+            200,
+            headers: {'Content-Type': 'text/event-stream'});
+      }),
+    );
+    expect(requests, hasLength(1));
+    expect(find.text('Success'), findsOneWidget,
+        reason: tester
+            .widgetList<Text>(find.descendant(
+                of: find.byType(AlertDialog), matching: find.byType(Text)))
+            .map((text) => text.data)
+            .join(' / '));
+    expect(find.textContaining('Vision and tool use are untested'),
+        findsOneWidget);
   });
 }

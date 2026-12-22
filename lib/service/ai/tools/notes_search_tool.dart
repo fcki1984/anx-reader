@@ -193,6 +193,7 @@ class NotesSearchTool extends RepositoryTool<NotesSearchInput, JsonMap> {
     final complete = !denied && resume == page.total && shortened == 0;
     return {
       'covered': pages.length,
+      'remaining': page.total - pages.length,
       'complete': complete,
       if (resume < page.total) 'resumeOffset': resume,
       if (shortened > 0) 'shortened': shortened,

@@ -2,8 +2,12 @@ import 'dart:convert';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/ai/ai_key_rotator.dart';
+import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 
 enum AiScenario { chat, inline, translate, ocr, title, followUp }
 
@@ -139,25 +143,93 @@ void migrateScenarioEfforts(List<AiProvider> providers) {
   }
 }
 
+String aiScenarioLabel(L10n l, AiScenario scenario) => switch (scenario) {
+      AiScenario.chat => l.aiChat,
+      AiScenario.inline => l.aiSceneThought,
+      AiScenario.translate => l.aiSceneTranslation,
+      AiScenario.ocr => l.aiSceneOcr,
+      AiScenario.title => l.aiTitleScene,
+      AiScenario.followUp => l.aiFollowUpSuggestionsToggle,
+    };
+
+/// Keep even a missing choice so diagnostics and settings describe the exact
+/// destination the request would have used. Only a fresh install may infer it.
+AiRoute aiDestination(List<AiProvider> providers, AiScenario scenario,
+    {AiRoute? route}) {
+  final choice = route ?? getAiRoute(scenario);
+  final prefs = Prefs();
+  final id = choice?.providerId ?? prefs.selectedAiService;
+  var provider = providers.where((p) => p.id == id).firstOrNull;
+  if (provider == null &&
+      choice == null &&
+      !prefs.prefs.containsKey('selectedAiService')) {
+    provider = providers.where((p) => p.enabled).firstOrNull;
+  }
+  return AiRoute(
+      providerId: provider?.id ?? id,
+      model: choice != null && choice.model.isNotEmpty
+          ? choice.model.trim()
+          : provider == null
+              ? ''
+              : defaultAiModel(provider));
+}
+
+/// Older keys may be assigned a fresh ID each time preferences are read.
+/// Compare the destination and usable credentials, not incidental metadata.
+bool sameAiDestination(AiProvider? current, AiProvider expected) =>
+    current != null &&
+    current.id == expected.id &&
+    current.url == expected.url &&
+    current.enabled == expected.enabled &&
+    current.protocol == expected.protocol &&
+    current.model == expected.model &&
+    current.reasoningEffort == expected.reasoningEffort &&
+    current.keyIndex == expected.keyIndex &&
+    listEquals(AiKeyRotator.getEnabledKeys(current),
+        AiKeyRotator.getEnabledKeys(expected));
+
+String? aiModelIssue(L10n l, AiProvider? provider, String model) {
+  if (provider == null) return l.aiSceneUnavailable;
+  if (!provider.enabled) return l.aiSceneDisabled;
+  if (!provider.availableModels.contains(model)) return l.aiSceneUnavailable;
+  if (!provider.hasValidKey) return l.settingsAiProviderNoValidKeys;
+  if (provider.url.trim().isEmpty) return l.aiCatalogMissing;
+  if (!validServiceAddress(provider.url)) return l.serviceEndpointInvalid;
+  return null;
+}
+
+String? aiScenarioIssue(L10n l, List<AiProvider> providers, AiScenario scenario,
+    {AiRoute? route}) {
+  final label = aiScenarioLabel(l, scenario);
+  if (!isAiScenarioEnabled(scenario)) return '$label · ${l.aiSceneOff}';
+  final selected = aiDestination(providers, scenario, route: route);
+  final provider =
+      providers.where((p) => p.id == selected.providerId).firstOrNull;
+  final issue = aiModelIssue(l, provider, selected.model);
+  if (issue == null) return null;
+  final noSelection = route == null &&
+      getAiRoute(scenario) == null &&
+      !Prefs().prefs.containsKey('selectedAiService') &&
+      provider == null;
+  return [
+    label,
+    if (!noSelection && selected.providerId.isNotEmpty)
+      provider?.title ?? selected.providerId,
+    if (selected.model.isNotEmpty) selected.model,
+    if (noSelection) l.aiSceneNoModels else issue,
+  ].join(' · ');
+}
+
 AiProvider? resolveAiProvider(
   List<AiProvider> providers,
   AiScenario scenario, {
   AiRoute? override,
 }) {
-  final route = override ?? getAiRoute(scenario);
-  final prefs = Prefs();
-  final id = route?.providerId ?? prefs.selectedAiService;
-  if (id.isEmpty) return null;
-  var provider = providers.where((p) => p.id == id).firstOrNull;
-  if (provider == null &&
-      route == null &&
-      !prefs.prefs.containsKey('selectedAiService')) {
-    provider = providers.where((p) => p.enabled).firstOrNull;
-  }
-  if (provider == null || !provider.enabled) return null;
-  final model = route == null || route.model.isEmpty
-      ? defaultAiModel(provider)
-      : route.model.trim();
+  final target = aiDestination(providers, scenario, route: override);
+  final provider =
+      providers.where((p) => p.id == target.providerId).firstOrNull;
+  if (provider == null || !provider.enabled || provider.id.isEmpty) return null;
+  final model = target.model;
   if (!provider.availableModels.contains(model)) return null;
   final protocol = provider.protocolFor(model);
   final supportsEffort = supportsScenarioEffort(scenario, provider, model);

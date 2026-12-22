@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/service/book_player/text_replacement.dart';
 import 'package:anx_reader/service/reading_cache.dart';
@@ -65,7 +64,10 @@ class CleanupRuleTool extends RepositoryTool<JsonMap, JsonMap> {
   @override
   Future<JsonMap> run(JsonMap input) async {
     final current = session();
-    final rules = TextReplacement.load();
+    final rules = TextReplacement.load(strict: true);
+    String version(List<TextReplacement> items) => jsonEncode([
+          for (final item in items) [item.id, item]
+        ]);
     // Bind the tool handle to this revision and order, not the stable sync ID.
     String ruleId(int i) => readingDigest([i, rules[i]]).substring(0, 16);
     final local = {
@@ -120,7 +122,7 @@ class CleanupRuleTool extends RepositoryTool<JsonMap, JsonMap> {
     if (!identical(latest.context, current.context) ||
         latest.bookKey != current.bookKey ||
         accepted.book != current.bookKey ||
-        jsonEncode(TextReplacement.load()) != jsonEncode(rules)) {
+        version(TextReplacement.load(strict: true)) != version(rules)) {
       throw StateError('Book or rules changed. Review the current rules.');
     }
     if (index == null) {
@@ -151,7 +153,7 @@ final cleanupRuleToolDefinition = AiToolDefinition(
         !player.ready ||
         player.book.id != context.sources?.bookId ||
         !player.book.filePath.toLowerCase().endsWith('.epub') ||
-        !Prefs().isAiToolEnabled(CleanupRuleTool.id)) {
+        !context.permits(CleanupRuleTool.id)) {
       throw StateError(
           'Open the original EPUB and enable text replacement rules.');
     }

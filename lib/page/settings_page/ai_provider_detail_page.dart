@@ -4,6 +4,7 @@ import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/service/ai/ai_failure.dart';
 import 'package:anx_reader/service/config/service_endpoint.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
@@ -14,7 +15,6 @@ import 'package:anx_reader/widgets/ai/model_picker_dialog.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:uuid/uuid.dart';
 
@@ -33,7 +33,7 @@ Stream<String> testAiProviderModel(
         reasoningEffort: AiReasoningEffort.auto,
       ),
       runner: runner,
-    ).timeout(const Duration(seconds: 30));
+    );
 
 class AiProviderDetailPage extends ConsumerStatefulWidget {
   final String? providerId; // null for new provider
@@ -57,6 +57,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
   late final List<String> _models;
   late final Map<String, String> _modelProtocols;
   late final Map<String, int> _contextLimits;
+  final _changedLimits = <String>{};
   late String _defaultModel;
   bool _defaultChanged = false;
 
@@ -250,12 +251,13 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
     final override = _isOpenAi ? _modelProtocols[model] : null;
     final protocol =
         override == null ? _selectedProtocol : AiProtocol.fromCode(override);
-    final limit = _contextLimits[model] ??
-        AiContextWindow.forProvider(_original.copyWith(
-          model: model,
-          protocol: protocol,
-          url: _urlController.text.trim(),
-        )).limit;
+    final limit = _changedLimits.contains(model)
+        ? _contextLimits[model] ?? AiContextWindow.defaultLimit
+        : AiContextWindow.forProvider(_original.copyWith(
+            model: model,
+            protocol: protocol,
+            url: _urlController.text.trim(),
+          )).limit;
     return ListTile(
       key: ValueKey('model:$model'),
       onTap: () => _editContextLimit(model, limit),
@@ -273,7 +275,11 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
         }),
       ),
       title: Text(model),
-      subtitle: Text('${_protocolLabel(protocol)}\n$limit tokens'),
+      subtitle: Text([
+        if (override != null) l10n.aiProtocolOverride,
+        _protocolLabel(protocol),
+        '$limit tokens',
+      ].join('\n')),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -370,6 +376,8 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
             const SizedBox(height: 12),
             Text(l.aiContextHint,
                 style: Theme.of(context).textTheme.bodyMedium),
+            const SizedBox(height: 8),
+            Text(l.aiContextEstimate),
           ],
         ),
         actions: [
@@ -394,8 +402,9 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
         ],
       ),
     );
-    if (!mounted || value == null || value == current) return;
+    if (!mounted || value == null) return;
     setState(() {
+      _changedLimits.add(model);
       _contextLimits[model] = value;
       _isModified = true;
     });
@@ -445,6 +454,7 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
       _models.remove(model);
       _modelProtocols.remove(model);
       _contextLimits.remove(model);
+      _changedLimits.add(model);
       if (_defaultModel == model) {
         _defaultModel = next ?? '';
         _defaultChanged = true;
@@ -588,32 +598,36 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
 
   Future<void> _deleteApiKey(int index) async {
     final l10n = L10n.of(context);
-    bool confirmed = false;
-
-    await SmartDialog.show(
-      builder: (dialogContext) => AlertDialog(
-        title: Text(l10n.commonConfirm),
-        content: Text(l10n.commonDelete),
+    final remaining = _apiKeys.indexed
+        .where((entry) =>
+            entry.$1 != index &&
+            entry.$2.enabled &&
+            entry.$2.key.trim().isNotEmpty)
+        .length;
+    final label = _apiKeys[index].label;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(l10n.commonDelete),
+        content: Text([
+          label?.isNotEmpty == true ? label! : 'API Key ${index + 1}',
+          '${l10n.aiRemainingKeys} · $remaining',
+          if (remaining == 0) l10n.settingsAiProviderNoValidKeys,
+        ].join('\n')),
         actions: [
           TextButton(
-            onPressed: () {
-              confirmed = false;
-              SmartDialog.dismiss();
-            },
+            onPressed: () => Navigator.pop(ctx),
             child: Text(l10n.commonCancel),
           ),
-          TextButton(
-            onPressed: () {
-              confirmed = true;
-              SmartDialog.dismiss();
-            },
-            child: Text(l10n.commonConfirm),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(l10n.commonDelete),
           ),
         ],
       ),
     );
-
-    if (confirmed && mounted) {
+    if (confirmed == true && mounted) {
       setState(() {
         _visibleKeyIds.remove(_apiKeys.removeAt(index).id);
         _isModified = true;
@@ -653,10 +667,15 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
 
     final notifier = ref.read(aiProvidersProvider.notifier);
     try {
+      final String id;
       if (widget.providerId == null) {
-        notifier.addProvider(provider);
+        id = notifier.addProvider(provider);
       } else {
+        id = provider.id;
         notifier.updateProvider(provider, defaultModelChanged: _defaultChanged);
+      }
+      for (final model in _changedLimits) {
+        AiContextWindow.saveLocalLimit(id, model, _contextLimits[model]);
       }
     } on FormatException {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -678,7 +697,8 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
     }
 
     // Test only this draft. Don't save it or interrupt another active stream.
-    final runner = CancelableLangchainRunner();
+    final runner = CancelableLangchainRunner(
+        responseIdleTimeout: const Duration(seconds: 30));
     final stream = testAiProviderModel(draft, model, runner);
     try {
       await showDialog<void>(
@@ -695,13 +715,27 @@ class _AiProviderDetailPageState extends ConsumerState<AiProviderDetailPage> {
             return AlertDialog(
               scrollable: true,
               title: Text(model),
-              content: !done
-                  ? const LinearProgressIndicator()
-                  : Text(success
-                      ? l10n.commonSuccess
-                      : snapshot.error is TimeoutException
-                          ? l10n.aiCatalogTestTimeout
-                          : l10n.aiCatalogTestFailed),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!done)
+                    const LinearProgressIndicator()
+                  else
+                    Text(success
+                        ? l10n.commonSuccess
+                        : switch (snapshot.error) {
+                            TimeoutException() ||
+                            AiFailure.timeout =>
+                              l10n.aiCatalogTestTimeout,
+                            final AiFailure failure =>
+                              '${l10n.aiCatalogTestFailed}\n${failure.label(l10n)}',
+                            _ => l10n.aiCatalogTestFailed,
+                          }),
+                  const SizedBox(height: 8),
+                  Text(l10n.aiTestScope),
+                ],
+              ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(context),

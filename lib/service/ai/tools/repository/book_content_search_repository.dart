@@ -28,6 +28,7 @@ class BookContentSearchRepository {
     required this.ref,
     this.sources,
     this.readerQuery,
+    this.requireIndexed = false,
     BooksRepository? booksRepository,
     Duration? searchTimeout,
     Duration? sessionIdleTimeout,
@@ -38,6 +39,9 @@ class BookContentSearchRepository {
   final WidgetRef ref;
   final ChatBookSources? sources;
   final String? readerQuery;
+  // A delegate can only return numbered, independently verifiable evidence.
+  // Reader fallback produces raw, unnumbered excerpts and can change UI state.
+  final bool requireIndexed;
   final BooksRepository _booksRepository;
   final Duration _searchTimeout;
   final Duration _sessionIdleTimeout;
@@ -206,7 +210,7 @@ class BookContentSearchRepository {
           if (input.includeContext && !groupContext) 'context': adjacent,
         };
       } catch (e) {
-        if (cancelToken?.isCancelled == true) rethrow;
+        if (requireIndexed || cancelToken?.isCancelled == true) rethrow;
         if (semantic) {
           return {
             'bookId': book.id,
@@ -222,6 +226,7 @@ class BookContentSearchRepository {
       }
     }
 
+    if (requireIndexed) throw StateError('Indexed evidence unavailable');
     final fallback = await _readerSearch(book, keyword, input, cancelToken);
     return {
       ...fallback,
@@ -292,9 +297,9 @@ class BookContentSearchRepository {
         'searchDurationMs': response.duration.inMilliseconds,
         'completed': response.completed,
       };
-    } on Object catch (error, stackTrace) {
+    } on Object catch (error) {
       AnxLog.severe(
-          'BookContentSearchRepository: Search failed for book=${book.id}, keyword="$keyword": $error\n$stackTrace');
+          'BookContentSearchRepository: Search failed (${error.runtimeType})');
       rethrow;
     } finally {
       if (session.isActive) {

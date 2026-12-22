@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:anx_reader/service/book_index/local_model_settings.dart';
@@ -16,6 +17,23 @@ double dot(List<double> a, List<double> b) =>
 
 void main() {
   final root = Platform.environment['ANX_TEST_MODELS'];
+  test('expired and invalid requests drain without leaving a worker', () async {
+    final dir = Directory.systemTemp.createTempSync('anx-invalid-encoder-');
+    addTearDown(() => dir.delete(recursive: true));
+    final worker = LocalEncoder(LocalModel.bge, dir);
+    await expectLater(
+        worker.encode(['expired'],
+            query: true, deadline: DateTime.fromMillisecondsSinceEpoch(0)),
+        throwsA(isA<TimeoutException>()));
+    expect(LocalEncoder.liveWorkers, 0);
+    final first = expectLater(worker.encode(['invalid']), throwsStateError);
+    final next = expectLater(worker.encode(['queued']), throwsStateError);
+    worker.close();
+    worker.close();
+    await Future.wait([first, next, worker.stopped]);
+    expect(LocalEncoder.liveWorkers, 0);
+    await expectLater(worker.encode(['closed']), throwsStateError);
+  });
   test('EPUB hybrid indexing resumes and reuses local vectors', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -82,7 +100,12 @@ void main() {
       try {
         final texts = await worker
             .encode(['气温下降时，液态水会凝固成冰。', '植物通过光合作用吸收二氧化碳。', '运动有助于保持身体健康。']);
-        final q = (await worker.encode(['为什么冬天河面会冻住？'], query: true)).single;
+        final queries = await Future.wait([
+          worker.encode(['为什么冬天河面会冻住？'], query: true),
+          worker.encode(['运动有助于保持身体健康。']),
+        ]);
+        final q = queries.first.single;
+        expect(dot(queries.last.single, texts.last), closeTo(1, 1e-5));
         expect(dot(q, q), closeTo(1, 1e-5));
         expect(dot(q, texts.first), greaterThan(dot(q, texts[1])));
         expect(dot(q, texts.first), greaterThan(dot(q, texts[2])));
@@ -95,6 +118,7 @@ void main() {
         expect(dot(long, long), closeTo(1, 1e-5));
       } finally {
         worker.close();
+        await worker.stopped;
       }
     },
         skip: root == null

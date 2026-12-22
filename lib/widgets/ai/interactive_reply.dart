@@ -72,9 +72,15 @@ class _ListBlockState extends State<_ListBlock> {
   List<ReplyItem> get items => widget.block.items;
   InteractiveReply get reply => widget.reply;
 
-  Widget _sources(String text) {
-    final numbers = replyCitationNumbers(text);
-    if (numbers.isEmpty) return const SizedBox.shrink();
+  Widget _sources(String text) => _sourceLinks(replyCitationNumbers(text));
+
+  Widget _sourceLinks(Set<int> numbers) {
+    if (numbers.isEmpty) {
+      return widget.block.kind == ReplyBlockKind.compare
+          ? Text(L10n.of(context).aiReplyUncited,
+              style: Theme.of(context).textTheme.bodySmall)
+          : const SizedBox.shrink();
+    }
     return Wrap(
       spacing: 6,
       children: [
@@ -92,11 +98,11 @@ class _ListBlockState extends State<_ListBlock> {
     );
   }
 
-  Widget _label(String text) => Column(
+  Widget _label(String text, {Set<int>? citations}) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(text, style: TextStyle(fontSize: reply.fontSize)),
-          _sources(text),
+          _sourceLinks(citations ?? replyCitationNumbers(text)),
         ],
       );
 
@@ -109,7 +115,7 @@ class _ListBlockState extends State<_ListBlock> {
               reply.onCite != null
           ? () => reply.onCite!(number)
           : null,
-      child: _label(text),
+      child: _label(text, citations: numbers),
     );
   }
 

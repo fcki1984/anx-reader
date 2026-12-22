@@ -52,6 +52,46 @@ void main() {
     Prefs().useReadingSkills = false;
     expect(() => tool.run({'skill': 'structure'}), throwsStateError);
   });
+  test('on-demand methods specify coverage, evidence and this analysis only',
+      () {
+    final tool = LoadReadingSkill();
+    String method(String id) => tool.run({'skill': id})['method'] as String;
+    expect(method('inspection'), contains('materials actually inspected'));
+    expect(method('inspection'), contains('one specific place to start now'));
+    expect(method('inspection'), contains('explain why'));
+    expect(method('syntopical'),
+        contains('listing only works for which you actually have passages'));
+    expect(method('syntopical'), contains('never claim to have read them'));
+    expect(method('critique'), contains('current analysis only'));
+    expect(method('critique'), contains('objection or counterexample'));
+    expect(AiReadingPersona.critical.systemInstruction,
+        contains('one focused follow-up question'));
+    expect(AiReadingPersona.critical.systemInstruction,
+        isNot(contains('counterexample')));
+    expect(AiReadingPersona.scholar.systemInstruction,
+        contains('unverified historical context'));
+    expect(AiReadingPersona.fromCode('critical'), AiReadingPersona.critical);
+  });
+
+  testWidgets('role picker describes the limits of each discussion style',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(410, 1050));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(const MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      home: CompanionCatalogPage(skills: false),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Ask me one more question'), findsOneWidget);
+    expect(find.textContaining('automatically verify historical context'),
+        findsOneWidget);
+    expect(find.textContaining('translation template'), findsOneWidget);
+    expect(find.textContaining('use Critical reading'), findsOneWidget);
+    await tester.tap(find.text('Ask me one more question'));
+    await tester.pumpAndSettle();
+    expect(Prefs().aiReadingPersona, AiReadingPersona.critical);
+  });
+
   test('Custom methods are local and pinned for each request', () async {
     const first = (name: 'Find examples', body: 'Private method one');
     const second = (name: 'Trace examples', body: 'Private method two');
@@ -216,12 +256,14 @@ void main() {
     await tester.pumpAndSettle();
     await tap(find.byIcon(Icons.add));
     expect(find.text('Draft with AI'), findsNothing);
+    expect(find.textContaining('A skill needs only a method'), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, 'My method');
     await tester.enterText(find.byType(TextField).last, 'Check examples');
     await tester.pumpAndSettle();
     expect(CompanionCatalog.items(skill: true), isEmpty);
     await tap(find.text('Save'));
     await tap(find.text('My method'));
+    expect(find.textContaining('A skill needs only a method'), findsOneWidget);
     await tester.enterText(find.byType(TextField).last, 'Check claims');
     await tester.pumpAndSettle();
     await tap(find.text('Save'));
@@ -239,6 +281,29 @@ void main() {
     await tap(find.byIcon(Icons.delete_outline));
     await tap(find.text('Delete'));
     expect(CompanionCatalog.items(skill: true), isEmpty);
+  });
+
+  testWidgets('a disabled chat scenario blocks the trial and offers settings',
+      (tester) async {
+    await setAiScenarioEnabled(AiScenario.chat, false);
+    await tester.pumpWidget(const MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      home: CompanionCatalogPage(skills: true),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Check claims');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Try with AI'));
+    await tester.tap(find.text('Try with AI'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('This AI task is off'), findsOneWidget);
+    expect(find.text('Per-Scenario Model Routing'), findsOneWidget);
+    expect(find.textContaining('Send this method'), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Check claims'), findsOneWidget);
   });
 
   test(
@@ -386,6 +451,37 @@ void main() {
     expect(requests.last.toString(),
         contains(AiReadingPersona.critical.systemInstruction));
     expect(CompanionCatalog.roleInstruction, customRole.body);
+    for (final preset in [
+      AiReadingPersona.scholar,
+      AiReadingPersona.critical,
+      AiReadingPersona.languageTutor
+    ]) {
+      await SessionRole('quiet').select(preset.code);
+      await aiGenerateStream([
+        ChatMessage.humanText(
+            'Every choice is free. How can I test this claim?')
+      ],
+              explicitProvider: provider,
+              ref: ref,
+              useAgent: true,
+              sources: sources,
+              sessionId: 'quiet')
+          .drain<void>();
+      final sent = requests.last;
+      expect(sent.toString(), contains(preset.systemInstruction));
+      expect(sent['input'].toString(),
+          contains('Every choice is free. How can I test this claim?'));
+      expect(sent['input'].toString(),
+          isNot(contains(ReadingSkill.critique.steps)));
+      expect(sent['tools'], isNull);
+    }
+    await aiGenerateStream([ChatMessage.humanText('Translate this passage.')],
+            explicitProvider: provider,
+            scenario: AiScenario.translate,
+            sessionId: 'quiet')
+        .drain<void>();
+    expect(requests.last.toString(),
+        isNot(contains(AiReadingPersona.languageTutor.systemInstruction)));
     await const TavilySettings(enabled: true, url: 'https://example.org')
         .save();
     await SessionTools('network').setWeb(true);

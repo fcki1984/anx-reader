@@ -411,14 +411,20 @@ class BookNoteDao extends BaseDao {
     );
   }
 
-  Future<void> updateBookNoteById(BookNote bookNote) async {
+  Future<void> updateBookNoteById(BookNote bookNote,
+      {BookNote? expected}) async {
     await writeTransaction((txn) async {
       await ThoughtConflicts.checkEditable(txn, bookNote.id!);
       const where = 'id = ? AND book_id = ?';
       final args = [bookNote.id, bookNote.bookId];
       final previous =
           (await txn.query(table, where: where, whereArgs: args)).firstOrNull;
-      if (previous == null) throw StateError('Note changed');
+      if (previous == null ||
+          (expected != null &&
+              !mapEquals(
+                  BookNote.fromDb(previous).toMap(), expected.toMap()))) {
+        throw StateError('Note changed');
+      }
       bookNote.excerptSourcesJson = NoteExcerpts.reanchor(
           previous['reader_note'] as String?,
           previous['excerpt_sources_json'] as String?,

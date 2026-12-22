@@ -36,16 +36,23 @@ enum AiReadingPersona {
         AiReadingPersona.languageTutor => l10n.aiPersonaLanguageTutor,
       };
 
+  static Widget? hintFor(String code, L10n l) => switch (code) {
+        'scholar' => Text(l.aiPersonaScholarHint),
+        'critical' => Text(l.aiPersonaCriticalHint),
+        'language_tutor' => Text(l.aiPersonaLanguageTutorHint),
+        _ => null,
+      };
+
   /// Additional persona prompt injected into the agent/chat system message.
   String get systemInstruction => switch (this) {
         AiReadingPersona.companion =>
           'Maintain a warm, balanced, and concise reading-companion voice that highlights key ideas clearly.',
         AiReadingPersona.scholar =>
-          'Adopt a rigorous scholarly reading style: unpack historical/intellectual background, trace textual evidence precisely, define domain terminology, and distinguish claims from assumptions.',
+          'Read closely, define technical terms and distinguish textual evidence from assumptions. Mark unverified historical context as such. Never imply that you checked sources you have not consulted.',
         AiReadingPersona.feynman =>
           'Adopt the Feynman Technique: explain difficult passages in plain, intuitive language using vivid everyday analogies first, then map back to the author\'s exact concepts.',
         AiReadingPersona.critical =>
-          'Adopt a Socratic and critical-thinking perspective: expose implicit premises, evaluate logical soundness, surface counter-arguments or alternative viewpoints, and ask thought-provoking questions.',
+          'Be a curious conversation partner. When it helps the reader think further, ask one focused follow-up question. Respect requests for a direct answer.',
         AiReadingPersona.languageTutor =>
           'Act as an attentive foreign-language reading tutor: break down nuanced vocabulary, idioms, syntax, register, and cultural connotations in context, and offer natural parallel examples.',
       };

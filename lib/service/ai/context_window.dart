@@ -2,14 +2,28 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:crypto/crypto.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:langchain_core/tools.dart';
 
+enum AiContextPart { images, pins, input, tools }
+
 class AiContextTooLong implements Exception {
-  const AiContextTooLong();
+  const AiContextTooLong([this.largest, this.tokens = 0]);
+
+  final AiContextPart? largest;
+  final int tokens;
+
+  String message(L10n l) => switch (largest) {
+        AiContextPart.images => l.aiWindowImage(tokens),
+        AiContextPart.pins => l.aiWindowPins(tokens),
+        AiContextPart.input => l.aiWindowInput(tokens),
+        AiContextPart.tools => l.aiWindowTools(tokens),
+        null => l.aiContextTooLong,
+      };
 }
 
 /// The estimate is shared by the compaction preview and every outgoing call.
@@ -18,10 +32,28 @@ class AiContextWindow {
   const AiContextWindow([this.limit = defaultLimit]);
 
   factory AiContextWindow.forProvider(AiProvider provider) {
-    final value = provider.modelContextLimits[provider.model] ??
+    final value = localLimit(provider.id, provider.model) ??
+        provider.modelContextLimits[provider.model] ??
         Prefs().prefs.getInt('$localChatBudgetPrefix${target(provider)}');
     return AiContextWindow(
         value != null && isValidContextLimit(value) ? value : defaultLimit);
+  }
+
+  // A local edit has priority over a later provider catalog import.
+  // Protocol changes do not change the identity of the model in a catalog.
+  static String _limitKey(String id, String model) =>
+      '${localChatBudgetPrefix}model.${jsonEncode([id, model])}';
+
+  static int? localLimit(String id, String model) =>
+      Prefs().prefs.getInt(_limitKey(id, model));
+
+  static void saveLocalLimit(String id, String model, int? limit) {
+    final key = _limitKey(id, model);
+    if (limit == null) {
+      Prefs().prefs.remove(key);
+    } else {
+      Prefs().prefs.setInt(key, limit);
+    }
   }
 
   // Keep the original key for local summaries and legacy compaction budgets.
@@ -45,17 +77,14 @@ class AiContextWindow {
     return (units + 2) ~/ 3;
   }
 
+  static int imageCost(ChatMessage message) =>
+      1024 * chatImageParts(message).length;
+
   static int messageCost(ChatMessage message) {
     var cost = 8; // Message framing and role.
     if (message is HumanChatMessage) {
       // Count images as image inputs, never as the bytes of a base64 string.
-      cost += 1024 *
-          switch (message.content) {
-            ChatMessageContentImage() => 1,
-            ChatMessageContentMultiModal(:final parts) =>
-              parts.whereType<ChatMessageContentImage>().length,
-            _ => 0,
-          };
+      cost += imageCost(message);
     } else if (message is AIChatMessage) {
       for (final call in message.toolCalls) {
         final args = call.argumentsRaw.isNotEmpty
@@ -86,7 +115,8 @@ class AiContextWindow {
   /// Remove oldest complete turns before shortening any current tool result.
   /// System instructions, current question (including quotes) and call IDs
   /// stay intact. If those alone don't fit, fail before sending the request.
-  List<ChatMessage> fit(List<ChatMessage> messages, {int tools = 0}) {
+  List<ChatMessage> fit(List<ChatMessage> messages,
+      {int tools = 0, int pinnedTokens = 0}) {
     final costs = messages.map(messageCost).toList(growable: false);
     var excess =
         tools + costs.fold<int>(0, (sum, cost) => sum + cost) - inputTokens;
@@ -124,7 +154,21 @@ class AiContextWindow {
           ChatMessage.tool(toolCallId: original.toolCallId, content: clipped);
       excess -= saved;
     }
-    if (excess > 0) throw const AiContextTooLong();
+    if (excess > 0) {
+      if (current < 0) throw const AiContextTooLong();
+      final images = imageCost(messages[current]);
+      final text = costs[current] - images - 8;
+      final pins = math.min(text, pinnedTokens);
+      final parts = {
+        AiContextPart.images: images,
+        AiContextPart.pins: pins,
+        AiContextPart.input: text - pins,
+        AiContextPart.tools: inputTokens + excess - costs[current],
+      };
+      final largest =
+          parts.entries.reduce((a, b) => a.value >= b.value ? a : b);
+      throw AiContextTooLong(largest.key, largest.value);
+    }
     return result;
   }
 }

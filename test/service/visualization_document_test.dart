@@ -61,6 +61,8 @@ void main() {
       final output = script.stdout.transform(utf8.decoder).join();
       final errors = script.stderr.transform(utf8.decoder).join();
       script.stdin.write(jsonEncode({
+        'oversize': visualizationDocument(
+            html: '超' * 90000, dark: false, language: 'zh-CN'),
         'bond': visualizationDocument(
             html: File('test/fixtures/visualization_bond.html')
                 .readAsStringSync(),
@@ -132,6 +134,13 @@ document.getElementById('safe').addEventListener('click',()=>{
 });
 </script>''',
   'static': '<p>阅读</p><details><summary>More</summary>Hello</details>',
+  'exit': '''<p>Static text</p><button id="leave">Leave</button>
+<script>
+document.getElementById('leave').addEventListener('click', () => {
+  openwebui.sendMessage('pending draft');
+  close();
+});
+</script>''',
   'error': '<p>Static text</p><script>throw new Error("broken")</script>',
   'quota':
       '<p>Static text</p><script>for(let i=0;i<5;i++)document.createElement("canvas");</script>',

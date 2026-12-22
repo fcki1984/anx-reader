@@ -10,6 +10,8 @@ import 'package:anx_reader/service/translate/epub_translation.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/page/settings_page/ai.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/utils/env_var.dart';
@@ -307,6 +309,11 @@ class TranslationMenuState extends State<TranslationMenu> {
     final colors = Theme.of(context).colorScheme;
     final l = L10n.of(context);
     final answer = _complete;
+    final issue = _failed &&
+            widget.request == null &&
+            (!_translate || Prefs().translateService == TranslateService.ai)
+        ? aiScenarioIssue(l, loadAiProviders(), AiScenario.translate)
+        : null;
     final heading = _translate
         ? l.parallelTranslation
         : (_word ? l.selectionMeaning : l.selectionExplain);
@@ -417,10 +424,20 @@ class TranslationMenuState extends State<TranslationMenu> {
                           _web!
                         else if (_failed) ...[
                           Text(
-                              _translate
-                                  ? l.selectionTranslateFailed
-                                  : l.selectionExplainFailed,
+                              issue ??
+                                  (_translate
+                                      ? l.selectionTranslateFailed
+                                      : l.selectionExplainFailed),
                               style: TextStyle(color: colors.error)),
+                          if (issue != null)
+                            TextButton(
+                              onPressed: () async {
+                                await showAiScenarioSettings(
+                                    context, AiScenario.translate);
+                                if (mounted) setState(() {});
+                              },
+                              child: Text(l.aiSceneRoutingTitle),
+                            ),
                           Align(
                               alignment: AlignmentDirectional.centerStart,
                               child: TextButton.icon(

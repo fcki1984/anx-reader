@@ -1,5 +1,6 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/ai/conversation_compaction.dart';
+import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/widgets/ai/compaction_settings.dart';
 import 'package:flutter/material.dart';
 
@@ -55,6 +56,15 @@ class _ChatCompactionDialogState extends State<ChatCompactionDialog> {
         CompactKind.decision => l.compactDecision,
       };
 
+  String _reason(L10n l, CompactFailure reason) => switch (reason) {
+        CompactFailure.unavailable => l.aiSceneUnavailable,
+        CompactFailure.invalid => l.compactInvalidResult,
+        CompactFailure.overBudget => l.compactOverBudget,
+        CompactFailure.output => l.compactOutputExceeded,
+        CompactFailure.notShorter => l.chatCompactFailed,
+        _ => reason.cause?.label(l) ?? l.compactServiceError,
+      };
+
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
@@ -64,6 +74,10 @@ class _ChatCompactionDialogState extends State<ChatCompactionDialog> {
     final model = config.model(chat.provider);
     final available = model != null && model.hasValidKey;
     final busy = _busy || chat.running;
+    final failure = chat.lastFailure;
+    final recalled = chat.recalled;
+    final colors = Theme.of(context).colorScheme;
+    final hint = Theme.of(context).textTheme.bodySmall;
     return AlertDialog(
       scrollable: true,
       title: Text(l.chatCompact),
@@ -78,29 +92,34 @@ class _ChatCompactionDialogState extends State<ChatCompactionDialog> {
           Text('${l.chatCompactBudget} · ${chat.budget} tokens'),
           Text(l.chatCompactSize(chat.size)),
           Text('${l.compactRecent} · ${config.recent}'),
+          Text(
+              l.compactRecentRisk(
+                  AiContextWindow.forProvider(chat.provider).inputTokens),
+              style: hint),
           const SizedBox(height: 6),
-          Text(l.chatCompactHint),
-          if (snapshot != null) ...[
-            const Divider(),
-            Text(l.chatCompactCount(snapshot.count ~/ 2),
-                style: Theme.of(context).textTheme.titleSmall),
-            for (final note in snapshot.notes)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: SelectableText(
-                    '${_kind(l, note.kind)} · ${l.compactTurn} ${note.turn}\n${note.text}'),
-              ),
-          ] else if (chat.hasSnapshot)
-            Text(l.compactStale),
-          if (chat.hasSnapshot)
-            TextButton(
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        await chat.clear();
-                        if (mounted) setState(() => _failed = false);
-                      },
-                child: Text(l.chatCompactRemove)),
+          Text(chat.paused
+              ? l.compactAutoPaused
+              : chat.running
+                  ? l.compactAutoRunning
+                  : chat.automatic
+                      ? l.compactAutoOn
+                      : l.compactAutoOff),
+          if (busy) ...[
+            const SizedBox(height: 8),
+            const LinearProgressIndicator(),
+            Text(l.chatCompactProgress),
+          ],
+          ValueListenableBuilder<CompactProgress>(
+              valueListenable: chat.progress,
+              builder: (_, progress, child) => progress.requests == 0
+                  ? const SizedBox.shrink()
+                  : Text(l.compactProgressCount(
+                      progress.requests, progress.retries))),
+          if (failure != null && !busy)
+            Text(l.compactLastFailure(_reason(l, failure)),
+                style: TextStyle(color: colors.error))
+          else if (_failed && !busy)
+            Text(l.chatCompactFailed, style: TextStyle(color: colors.error)),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(l.compactPaused),
@@ -121,18 +140,60 @@ class _ChatCompactionDialogState extends State<ChatCompactionDialog> {
                     await Navigator.push(
                         context,
                         MaterialPageRoute<void>(
-                            builder: (_) => const CompactionSettingsPage()));
+                            builder: (_) =>
+                                CompactionSettingsPage(chat: chat.provider)));
                     if (mounted) setState(() {});
                   },
           ),
+          Text(l.chatCompactHint),
           if (!chat.canCompact) Text(l.chatCompactShort),
-          if (_failed)
-            Text(l.chatCompactFailed,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          if (busy) ...[
-            const SizedBox(height: 8),
-            const LinearProgressIndicator(),
-            Text(l.chatCompactProgress),
+          if (recalled.isNotEmpty) ...[
+            const Divider(),
+            Text(l.compactRecalled(chat.messages.length ~/ 2),
+                style: Theme.of(context).textTheme.titleSmall),
+            Text(l.compactRecalledHint, style: hint),
+            for (final item in recalled)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text('${l.compactTurn} ${item.turn}'),
+                children: [
+                  SelectableText(
+                      '${l.readerSelf}\n${item.reader}\n\n${l.compactAssistant}\n${item.assistant}'),
+                ],
+              ),
+          ],
+          if (snapshot != null) ...[
+            const Divider(),
+            Text(l.chatCompactCount(snapshot.count ~/ 2),
+                style: Theme.of(context).textTheme.titleSmall),
+            for (final note in [
+              ...snapshot.notes.reversed
+                  .where((note) => note.kind == CompactKind.correction),
+              ...snapshot.notes
+                  .where((note) => note.kind != CompactKind.correction),
+            ])
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: SelectableText(
+                    '${_kind(l, note.kind)} · ${l.compactTurn} ${note.turn}\n${note.text}',
+                    style: note.kind == CompactKind.correction
+                        ? TextStyle(
+                            color: colors.primary, fontWeight: FontWeight.bold)
+                        : null),
+              ),
+          ] else if (chat.hasSnapshot)
+            Text(l.compactStale),
+          if (chat.hasSnapshot) ...[
+            const Divider(),
+            Text(l.compactClearHint),
+            TextButton(
+                onPressed: _busy
+                    ? null
+                    : () async {
+                        await chat.clear();
+                        if (mounted) setState(() => _failed = false);
+                      },
+                child: Text(l.chatCompactRemove)),
           ],
         ],
       ),

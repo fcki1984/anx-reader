@@ -5,6 +5,10 @@ import 'dart:typed_data';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/database.dart';
+import 'package:anx_reader/dao/reading_time.dart';
+import 'package:anx_reader/main.dart' show flushReadingBeforeWindowClose;
+import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
+import 'package:anx_reader/utils/window_geometry.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/settings_page/subpage/log_page.dart';
 import 'package:anx_reader/providers/storage_info.dart';
@@ -142,6 +146,50 @@ void main() {
         await logExportBytes(File(p.join(destination, 'anx_reader.log'))));
     expect(log, contains('diagnostic'));
     expect(log, isNot(contains('hidden')));
+  });
+
+  test(
+      'window close drains the active PDF and a previous save before reopening SQLite',
+      () async {
+    final pdf = PdfPersistenceCoordinator.instance;
+    pdf.resetForTesting();
+    addTearDown(pdf.resetForTesting);
+    final book =
+        Book.mock().copyWith(id: -1, title: 'Book', filePath: 'file/book.pdf');
+    book.id = await bookDao.save(book);
+    pdf.recordPendingReadingTime(
+        PendingPdfReadingTime(bookId: book.id, readingSeconds: 31));
+    final prior = pdf.flushAll();
+    // The reader reports the elapsed interval once, then reports only new time.
+    var captured = false;
+    pdf.registerActiveSession(Object(), () {
+      if (captured) return const PdfActiveSessionSnapshot();
+      captured = true;
+      return PdfActiveSessionSnapshot(
+        progress: PendingPdfProgress(
+          book: book,
+          pageNumber: 8,
+          lastReadPosition: 'pdf-page-8',
+          readingPercentage: 0.8,
+          updateTime: DateTime.now(),
+        ),
+        readingTime: PendingPdfReadingTime(bookId: book.id, readingSeconds: 9),
+      );
+    });
+    const wait = Duration(seconds: 3);
+    expect(
+        await runWindowCloseStep(
+            'save reading progress', flushReadingBeforeWindowClose, wait),
+        isTrue);
+    expect(await runWindowCloseStep('close database', DBHelper.close, wait),
+        isTrue);
+    expect((await prior).allSucceeded, isTrue);
+    expect(pdf.hasPendingWrites, isFalse);
+    await DBHelper().initDB();
+    final restored = await bookDao.selectBookById(book.id);
+    expect(restored.lastReadPosition, 'pdf-page-8');
+    expect(restored.readingPercentage, 0.8);
+    expect(await readingTimeDao.selectTotalReadingTimeByBookId(book.id), 40);
   });
 
   test('sorting, totals and path display share one length lookup per file',

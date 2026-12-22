@@ -1,21 +1,23 @@
 import 'dart:convert';
 
-import 'package:anx_reader/dao/book.dart';
-import 'package:anx_reader/dao/tag.dart';
-import 'package:anx_reader/service/ai/tools/repository/tag_repository.dart';
+import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/service/ai/tools/tool_proposal.dart';
+import 'package:anx_reader/service/ai/tools/repository/tag_proposal.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/color/hash_color.dart';
 import 'package:anx_reader/utils/color/rgb.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/tool_tile_base.dart';
+import 'proposal_review.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:anx_reader/widgets/common/tag_chip.dart';
 import 'package:flutter/material.dart';
 
 class ApplyBookTagsStepTile extends StatefulWidget {
-  const ApplyBookTagsStepTile({super.key, required this.step});
+  const ApplyBookTagsStepTile({super.key, required this.step, this.sessionId});
 
   final ParsedToolStep step;
+  final String? sessionId;
 
   @override
   State<ApplyBookTagsStepTile> createState() => _ApplyBookTagsStepTileState();
@@ -29,6 +31,7 @@ class _ApplyBookTagsStepTileState extends State<ApplyBookTagsStepTile> {
   String? _parseError;
   bool _isApplying = false;
   bool _applied = false;
+  ToolProposal? _proposal;
 
   @override
   void initState() {
@@ -89,7 +92,8 @@ class _ApplyBookTagsStepTileState extends State<ApplyBookTagsStepTile> {
       _conflicts = conflicts;
       _requiresConfirmation = requires;
       _parseError = parseError;
-      _applied = false;
+      _proposal = plan == null ? null : ToolProposal('apply_book_tags', plan);
+      _applied = _proposal?.applied == true;
       _isApplying = false;
     });
   }
@@ -99,7 +103,10 @@ class _ApplyBookTagsStepTileState extends State<ApplyBookTagsStepTile> {
     final statusColor =
         ToolTileBase.statusColorFor(context, widget.step.status);
     return ToolTileBase(
-      title: widget.step.name,
+      title: L10n.of(context).aiToolApplyBookTagsName,
+      subtitle: _conflicts.isNotEmpty
+          ? L10n.of(context).toolTagConflicts
+          : proposalStatus(L10n.of(context), _proposal, widget.sessionId),
       leadingIcon: Icons.label_important,
       statusColor: statusColor,
       initiallyExpanded: true,
@@ -120,12 +127,33 @@ class _ApplyBookTagsStepTileState extends State<ApplyBookTagsStepTile> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (_conflicts.isNotEmpty) _buildConflicts(theme),
+        if (['createTags', 'updateTags', 'mergeTags']
+            .any((k) => (_plan![k] as List?)?.isNotEmpty == true))
+          Text(L10n.of(context).toolTagChanges,
+              style: theme.textTheme.titleSmall),
+        for (final merge in _plan!['mergeTags'] ?? [])
+          Text(
+              '${L10n.of(context).toolTagMerge} · ${merge['source'] ?? merge['sourceId']} → ${merge['target'] ?? merge['targetId']}'),
+        for (final tag in _plan!['updateTags'] ?? [])
+          Text(
+              '${tag['previousName'] ?? tag['id']} → ${tag['name'] ?? tag['previousName'] ?? ''} ${tag['rgb'] ?? ''}'),
+        for (final tag in _plan!['createTags'] ?? [])
+          Text('+ ${tag['name']} ${tag['rgb'] ?? ''}'),
         if (_books.isNotEmpty) _buildBooks(theme),
+        if (_conflicts.isEmpty && _requiresConfirmation)
+          ProposalReviewButton(
+              proposal: _proposal!,
+              sessionId: widget.sessionId,
+              onReviewed: () => setState(() {})),
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
             FilledButton(
-              onPressed: (_requiresConfirmation && !_isApplying && !_applied)
+              onPressed: (_requiresConfirmation &&
+                      _conflicts.isEmpty &&
+                      !_isApplying &&
+                      !_applied &&
+                      _proposal!.pendingHere(widget.sessionId))
                   ? _applyPlan
                   : null,
               child: _isApplying
@@ -134,7 +162,9 @@ class _ApplyBookTagsStepTileState extends State<ApplyBookTagsStepTile> {
                       width: 16,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : Text(_applied ? 'Applied' : 'Apply'),
+                  : Text(_applied
+                      ? L10n.of(context).toolApplied
+                      : L10n.of(context).commonApply),
             ),
           ],
         ),
@@ -161,6 +191,9 @@ class _ApplyBookTagsStepTileState extends State<ApplyBookTagsStepTile> {
                       book['bookTitle']?.toString() ?? '',
                       style: theme.textTheme.titleMedium,
                     ),
+                    if ((book['removed'] as List?)?.isNotEmpty == true)
+                      Text(
+                          '${L10n.of(context).toolTagRemoved} · ${book['removed'].join(', ')}'),
                     const SizedBox(height: 6),
                     Wrap(
                       spacing: 6,
@@ -168,7 +201,7 @@ class _ApplyBookTagsStepTileState extends State<ApplyBookTagsStepTile> {
                       children: (book['finalTags'] as List? ?? [])
                           .map((tag) {
                             final name = tag['name']?.toString() ?? '';
-                            final rgb = _parseRgb(tag['rgb']) ??
+                            final rgb = parseRgb(tag['rgb']) ??
                                 rgbFromColor(hashColor(name));
                             return TagChip(
                               label: name,
@@ -195,7 +228,8 @@ class _ApplyBookTagsStepTileState extends State<ApplyBookTagsStepTile> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Conflicts', style: theme.textTheme.titleSmall),
+          Text(L10n.of(context).toolTagConflicts,
+              style: theme.textTheme.titleSmall),
           const SizedBox(height: 4),
           ..._conflicts.map(
             (c) => Text(
@@ -216,98 +250,23 @@ class _ApplyBookTagsStepTileState extends State<ApplyBookTagsStepTile> {
     });
 
     try {
-      final tagRepo = TagRepository();
-
-      // merges
-      for (final merge in (_plan!['mergeTags'] as List? ?? [])) {
-        final sourceId = (merge['sourceId'] as num?)?.toInt();
-        final targetId = (merge['targetId'] as num?)?.toInt();
-        if (sourceId == null || targetId == null) continue;
-        final source = await tagRepo.fetchTagById(sourceId);
-        final target = await tagRepo.fetchTagById(targetId);
-        if (source != null && target != null && source.id != target.id) {
-          await tagRepo.mergeTags(source: source, target: target);
-        }
-      }
-
-      // updates
-      for (final update in (_plan!['updateTags'] as List? ?? [])) {
-        final id = (update['id'] as num?)?.toInt();
-        if (id == null || id <= 0) continue;
-        await tagRepo.updateTag(
-          id: id,
-          newName: update['name'] as String?,
-          color: _colorFromPlan(update['rgb']),
-        );
-      }
-
-      // creates
-      for (final create in (_plan!['createTags'] as List? ?? [])) {
-        final name = (create['name'] ?? '').toString();
-        if (name.isEmpty) continue;
-        final rgb = _colorFromPlan(create['rgb']);
-        await tagRepo.ensureTag(name, color: rgb);
-      }
-
-      // book changes
-      for (final change in (_plan!['bookChanges'] as List? ?? [])) {
-        final bookId = (change['bookId'] as num?)?.toInt();
-        if (bookId == null || bookId <= 0) continue;
-        final book = await bookDao.selectBookById(bookId);
-        final addNames = (change['add'] as List? ?? [])
-            .map((e) => e.toString())
-            .where((e) => e.isNotEmpty);
-        final removeNames = (change['remove'] as List? ?? [])
-            .map((e) => e.toString())
-            .where((e) => e.isNotEmpty);
-
-        for (final name in addNames) {
-          final tag = await tagRepo.ensureTag(name);
-          await bookTagDao.addRelation(bookId: book.id, tagId: tag.id);
-        }
-        for (final name in removeNames) {
-          final tag = await tagRepo.fetchTagByName(name);
-          if (tag != null) {
-            await bookTagDao.removeRelation(bookId: book.id, tagId: tag.id);
-          }
-        }
-      }
-
+      final proposal = _proposal!;
+      await applyTagProposal(proposal);
+      if (_proposal != proposal) return;
       if (!mounted) return;
       setState(() {
         _isApplying = false;
         _applied = true;
       });
-      AnxToast.show('Tags updated');
+      AnxToast.show(L10n.of(context).toolApplied);
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _isApplying = false;
       });
-      AnxToast.show('Failed to apply tag changes: $e');
+      AnxToast.show(e is StateError
+          ? L10n.of(context).toolStale
+          : L10n.of(context).commonFailed);
     }
   }
-}
-
-Color? _colorFromPlan(dynamic value) {
-  final rgb = _parseRgb(value);
-  if (rgb == null) return null;
-  return colorFromRgb(rgb);
-}
-
-int? _parseRgb(dynamic value) {
-  if (value == null) return null;
-  if (value is Color) return rgbFromColor(value);
-  if (value is num) return (value.toInt()) & 0x00FFFFFF;
-  if (value is String) {
-    var v = value.trim();
-    if (v.startsWith('0x')) v = v.substring(2);
-    if (v.startsWith('#')) v = v.substring(1);
-    try {
-      return int.parse(v, radix: 16) & 0x00FFFFFF;
-    } catch (_) {
-      return null;
-    }
-  }
-  return null;
 }

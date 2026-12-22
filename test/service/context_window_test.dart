@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/service/ai/chat_citation.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/service/ai/compaction_options.dart';
 import 'package:anx_reader/service/ai/conversation_compaction.dart';
@@ -176,5 +177,53 @@ void main() {
             .last,
         throwsA(isA<AiContextTooLong>()));
     expect(requests, hasLength(2));
+  });
+
+  test(
+      'hard limit identifies the largest mandatory part after evicting old turns',
+      () async {
+    const window = AiContextWindow(1024);
+    final hugeHistory = [
+      ChatMessage.humanText('字' * 6000),
+      ChatMessage.ai('old')
+    ];
+    final image = ChatMessage.human(ChatMessageContent.multiModal([
+      ChatMessageContent.text('看图'),
+      ChatMessageContent.image(data: 'YQ==', mimeType: 'image/png'),
+    ]));
+    Matcher largest(AiContextPart part, int tokens) =>
+        throwsA(isA<AiContextTooLong>()
+            .having((e) => e.largest, 'source', part)
+            .having((e) => e.tokens, 'cost', tokens));
+    expect(() => window.fit([...hugeHistory, image]),
+        largest(AiContextPart.images, 1024));
+    expect(() => window.fit([...hugeHistory, ChatMessage.humanText('問' * 776)]),
+        largest(AiContextPart.input, 776));
+    expect(
+        () => window
+            .fit([...hugeHistory, ChatMessage.humanText('問')], tools: 800),
+        largest(AiContextPart.tools, 800));
+    final quote = ChatCitation('甲', '段' * 780);
+    const pins = ChatPins('one');
+    await pins.update({quote.id});
+    final original = [
+      ChatMessage.humanText(ChatCitation.attach('问', [quote])),
+      ChatMessage.ai('答'),
+      ChatMessage.humanText('再问'),
+    ];
+    expect(() => pins.protect(original, [original.last], window, 0),
+        largest(AiContextPart.pins, AiContextWindow.estimate(quote.block)));
+    expect(() => pins.protect(original, [original.first], window, 0),
+        largest(AiContextPart.pins, AiContextWindow.estimate(quote.block)));
+    final bigger = ChatCitation('两', '字' * 1100);
+    final old = ChatMessage.humanText(ChatCitation.attach('old', [bigger]));
+    await pins.update({bigger.id});
+    expect(() => pins.protect([old, image], [image], window, 0),
+        largest(AiContextPart.pins, AiContextWindow.estimate(bigger.block)));
+    await pins.update({});
+    expect(
+        () => window.fit([original.first]),
+        largest(AiContextPart.input,
+            AiContextWindow.estimate(original.first.contentAsString)));
   });
 }

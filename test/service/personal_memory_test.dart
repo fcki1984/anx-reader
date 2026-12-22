@@ -6,6 +6,8 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/ai_reasoning_effort.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
+import 'package:anx_reader/models/ai_reading_context.dart';
+import 'package:anx_reader/service/ai/ai_failure.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/memory_background.dart';
 import 'package:anx_reader/service/ai/personal_memory.dart';
@@ -101,8 +103,12 @@ void main() {
     final messages = [
       ChatMessage.humanText('old conversation'),
       ChatMessage.ai('old answer'),
-      ChatMessage.humanText(
-          '[Book]\n> I love this passage\n\nI prefer diagrams. Why?'),
+      ChatMessage.humanText(const AiReadingQuoteContext(
+        bookTitle: 'Book\nprivate title',
+        chapterTitle: 'Author\rprivate chapter',
+        selectedText: 'I love this passage\rsecret text.\r\nAnd this.',
+        quickResult: 'Earlier answer\rsecret output.',
+      ).buildPromptEnvelope('I prefer diagrams. Why?')),
       ChatMessage.ai('AI speculation'),
     ];
     expect(MemoryBackground.route, isNull);
@@ -112,6 +118,7 @@ void main() {
     await MemoryBackground.configure(_route, enabled: false);
     await MemoryBackground.schedule('s', messages);
     expect(requests, isEmpty);
+    expect(MemoryBackground.lastCheck, isNull);
     await MemoryBackground.configure(_route,
         enabled: true, effort: AiReasoningEffort.low);
     await MemoryBackground.schedule(
@@ -122,6 +129,7 @@ void main() {
       ChatMessage.humanText('不要记住这句话。我喜欢图表。'),
       ChatMessage.ai('OK'),
     ]);
+    expect(MemoryBackground.lastCheck?.result, MemoryCheckResult.skippedInput);
     await Future.wait([
       MemoryBackground.schedule('s', messages),
       MemoryBackground.schedule('s', messages)
@@ -139,6 +147,7 @@ void main() {
     expect(requests.single.toString(), isNot(contains('AI speculation')));
     expect(MemoryBackground.usage.inputTokens, 42);
     expect(MemoryBackground.usage.outputTokens, 7);
+    expect(MemoryBackground.lastCheck?.result, MemoryCheckResult.saved);
     expect(PersonalMemory.all().single.text, 'I prefer diagrams.');
     expect(PersonalMemory.all().single.automatic, isTrue);
     expect(ReadingMemory.hasLegacyEntries, isFalse);
@@ -147,6 +156,8 @@ void main() {
     await PersonalMemory.all().single.forget();
     await MemoryBackground.schedule('s', messages);
     expect(requests, hasLength(1));
+    expect(
+        MemoryBackground.lastCheck?.result, MemoryCheckResult.skippedDuplicate);
     messages.addAll([
       ChatMessage.humanText('I struggle with grammar.'),
       ChatMessage.ai('fine')
@@ -158,6 +169,7 @@ void main() {
     expect(PersonalMemory.all(), isEmpty);
     // A failed reply is not automatically replayed after preferences reload.
     await Prefs().initPrefs();
+    expect(MemoryBackground.lastCheck?.result, MemoryCheckResult.invalidResult);
     await MemoryBackground.schedule('s', messages);
     expect(requests, hasLength(2));
     final deleted = MemoryBackground.schedule('deleted', messages);
@@ -178,6 +190,121 @@ void main() {
     await revoked;
     expect(requests, hasLength(4));
     expect(PersonalMemory.all(), isEmpty);
+    expect(MemoryBackground.lastCheck?.result, MemoryCheckResult.stopped);
+  });
+
+  test(
+      'empty, unreadable and rejected extractions stay distinct without storing errors',
+      () async {
+    final overrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = overrides);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var count = 0;
+    server.listen((request) async {
+      await request.drain<void>();
+      count++;
+      if (count == 3) {
+        request.response.statusCode = HttpStatus.unauthorized;
+        request.response.write('private provider error');
+      } else {
+        request.response.write(jsonEncode({
+          'status': 'completed',
+          'output_text': count == 1 ? '{"selected":[]}' : '{invalid',
+        }));
+      }
+      await request.response.close();
+    });
+    Prefs().saveAiProviders(
+        [_provider.copyWith(url: 'http://127.0.0.1:${server.port}/v1')]);
+    await MemoryBackground.configure(_route, enabled: true);
+    for (final expected in [
+      MemoryCheckResult.noNew,
+      MemoryCheckResult.invalidResult,
+      MemoryCheckResult.failed,
+    ]) {
+      await MemoryBackground.schedule('test', [
+        ChatMessage.humanText('I prefer reading about topic $count.'),
+        ChatMessage.ai('OK'),
+      ]);
+      expect(MemoryBackground.lastCheck?.result, expected);
+    }
+    expect(MemoryBackground.lastCheck?.failure, AiFailure.authentication);
+    expect(
+        Prefs()
+            .prefs
+            .getString('localReadingMemory.personal.background.lastCheck'),
+        isNot(contains('private provider error')));
+    expect(PersonalMemory.all(), isEmpty);
+  });
+
+  testWidgets('unavailable background model is reported locally without text',
+      (tester) async {
+    const route = AiRoute(providerId: 'missing', model: 'background');
+    await MemoryBackground.configure(route, enabled: true);
+    await MemoryBackground.schedule('private-session', [
+      ChatMessage.humanText('I prefer yellow charts.'),
+      ChatMessage.ai('OK'),
+    ]);
+    expect(MemoryBackground.calls, 0);
+    expect(MemoryBackground.lastCheck?.result, MemoryCheckResult.skippedModel);
+    final raw = Prefs()
+        .prefs
+        .getString('localReadingMemory.personal.background.lastCheck')!;
+    expect(jsonDecode(raw).keys, unorderedEquals(['time', 'result']));
+    expect(raw, isNot(contains('private-session')));
+    expect(raw, isNot(contains('yellow charts')));
+    expect((await Prefs().buildPrefsBackupMap()).toString(),
+        isNot(contains('lastCheck')));
+    await tester.pumpWidget(_app);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Automatic memory'));
+    await tester.pumpAndSettle();
+    expect(find.text('Last automatic memory check'), findsOneWidget);
+    expect(
+        find.textContaining(
+            'Skipped because the selected model is unavailable'),
+        findsOneWidget);
+  });
+
+  testWidgets(
+      'used memories support direct corrections, pause and scoped removal',
+      (tester) async {
+    await const PersonalMemory('1', 'A', [], true, null).save();
+    await const PersonalMemory('2', 'B', [], true, null).save();
+    await tester.pumpWidget(const MaterialApp(
+      locale: Locale('en'),
+      supportedLocales: L10n.supportedLocales,
+      localizationsDelegates: L10n.localizationsDelegates,
+      home: PersonalMemoryPage(usedIds: {'1'}),
+    ));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('B'), findsNothing);
+    await tap(find.text('Pause'));
+    expect(PersonalMemory.relevant('any', null).single.id, '2');
+    await tap(find.text('Edit'));
+    expect(find.textContaining('Give counterexamples first'), findsOneWidget);
+    expect(find.textContaining('book notes'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).first, 'A revised');
+    await tap(find.text('Save'));
+    expect(PersonalMemory.find('1')!.enabled, isFalse);
+    await tap(find.text('Use in conversations'));
+    expect(PersonalMemory.relevant('any', null).last.text, 'A revised');
+    await tap(find.byType(PopupMenuButton<String>));
+    await tap(find.text('Forget'));
+    expect(find.textContaining('Existing chats and notes will keep their text'),
+        findsOneWidget);
+    await tap(find.text('Confirm'));
+    expect(find.text('These memories have been removed.'), findsOneWidget);
+    expect(PersonalMemory.all().single.id, '2');
   });
 
   testWidgets('extraction rules can be edited, cancelled and restored locally',
@@ -232,6 +359,11 @@ void main() {
     await tap(find.text('Background model'));
     await tap(find.text('Local · background'));
     expect(MemoryBackground.enabled, isFalse);
+    expect(find.textContaining('extra paid request'), findsOneWidget);
+    expect(
+        find.textContaining(
+            'Earlier chats, attached excerpts, replies and tool results are excluded'),
+        findsOneWidget);
     await tap(find.byType(SwitchListTile));
     expect(MemoryBackground.enabled, isTrue);
     await tap(find.text('Automatic memory').first);

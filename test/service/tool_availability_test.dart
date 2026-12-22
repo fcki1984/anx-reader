@@ -144,7 +144,31 @@ void main() {
     expect(task['prompt_cache_key'], previous['prompt_cache_key']);
     expect((await ask('查看本书的替换规则', status: false))['tools'].single['name'],
         'cleanup_rule');
+    Prefs().enabledAiToolIds = ['tags_list', 'books_tags_list'];
+    expect((await ask('你有哪些工具？'))['queryScopes']['query_tags'],
+        unorderedEquals(['tags_list', 'books_tags_list']));
+    final tags = (await ask('所有标签', status: false))['tools'].single;
+    expect(tags['name'], 'query_tags');
+    expect(tags['parameters']['properties'].keys, ['bookIds']);
+    await old.setEnabled('books_tags_list', false);
+    final dictionary = (await ask('所有标签', status: false))['tools'].single;
+    expect(dictionary['name'], 'query_tags');
+    expect(dictionary['parameters']['properties'], isEmpty);
+    await old.followGlobal();
+    Prefs().enabledAiToolIds = ['books_tags_list'];
+    final assigned = (await ask('书籍标签', status: false))['tools'].single;
+    expect(assigned['parameters']['required'], ['bookIds']);
+    Prefs().enabledAiToolIds = ['reading_history', 'current_time'];
+    final dated = await ask('这周读了多久？', status: false);
+    expect(dated['tools'].single['name'], 'reading_history');
+    expect(dated['tools'].single['description'], contains('comprehension'));
+    expect(dated['instructions'], contains('Local date for record filters'));
+    await old.setEnabled('current_time', false);
+    final undated = await ask('这周读了多久？', status: false);
+    expect(undated['instructions'],
+        isNot(contains('Local date for record filters')));
     await old.setAllOff(true);
     expect((await ask(query))['toolsAndSkillsOff'], isTrue);
+    expect((await ask('这周读了多久？', status: false)).containsKey('tools'), isFalse);
   });
 }

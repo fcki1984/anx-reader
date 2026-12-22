@@ -1,8 +1,13 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/ai/topic_record.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class TopicRecordsSheet extends StatefulWidget {
   const TopicRecordsSheet({super.key, required this.history});
@@ -19,8 +24,67 @@ class _TopicRecordsSheetState extends State<TopicRecordsSheet> {
     final theme = Theme.of(context);
     final answers = widget.history.where(record.includesChat);
     final reply = answers.firstOrNull?.messages[1];
+    final answer = reply == null
+        ? ''
+        : chatAnswerForContext(chatMessageDisplayContent(reply));
     final selections = [record.a, record.b];
-    final passages = selections.map((s) => s.restore()).toList();
+    final passages =
+        selections.map((s) => s.restore().catchError((_) => null)).toList();
+
+    String? feedback;
+    var busy = false;
+    Future<void> export(BuildContext ctx, StateSetter update,
+        {required bool copy}) async {
+      update(() {
+        busy = true;
+        feedback = null;
+      });
+      try {
+        // Reuse the exact passages displayed, including any missing sources.
+        final sources = await Future.wait(passages);
+        if (!ctx.mounted) return;
+        final markdown = [
+          '# ${record.question}',
+          record.savedAt.toIso8601String(),
+          if (record.thoughts.isNotEmpty) ...[
+            '## ${l.topicNotes}',
+            record.thoughts,
+          ],
+          for (final (i, side) in selections.indexed) ...[
+            '## ${side.book.title}',
+            if (side.term.isNotEmpty) side.term,
+            if (sources[i]?.length != side.anchors.length)
+              l.bookEvidenceMissing,
+            for (final item in sources[i] ?? const []) ...[
+              if (item.chapter.isNotEmpty) '### ${item.chapter}',
+              '> ${item.text.replaceAll('\n', '\n> ')}',
+            ],
+          ],
+          if (answer.isNotEmpty) ...[
+            '## ${l.topicPastAnswer}',
+            answer,
+          ],
+        ].join('\n\n');
+        if (copy) {
+          await Clipboard.setData(ClipboardData(text: markdown));
+        } else {
+          final bytes = utf8.encode(markdown);
+          final mobile = Platform.isAndroid || Platform.isIOS;
+          final path = await FilePicker.platform.saveFile(
+            fileName: 'topic-${record.id}.md',
+            bytes: mobile ? bytes : null,
+          );
+          if (path == null) return;
+          if (!mobile) await File(path).writeAsBytes(bytes);
+        }
+        feedback = copy ? l.notesPageCopied : l.commonSaved;
+      } catch (_) {
+        feedback = l.commonFailed;
+      } finally {
+        if (ctx.mounted) update(() => busy = false);
+      }
+    }
+
     return showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -62,15 +126,42 @@ class _TopicRecordsSheetState extends State<TopicRecordsSheet> {
                         ]);
                   }),
             ],
-            if (reply != null) ...[
+            if (answer.isNotEmpty) ...[
               const Divider(height: 28),
               Text(l.topicPastAnswer, style: theme.textTheme.titleSmall),
-              SelectableText(reasoningContentToPlainText(
-                  chatMessageDisplayContent(reply))),
+              SelectableText(answer),
             ]
           ],
         ),
-        actions: [const CloseButton()],
+        actions: [
+          StatefulBuilder(
+            builder: (ctx, update) => Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (busy)
+                  const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else if (feedback != null)
+                  Semantics(liveRegion: true, child: Text(feedback!)),
+                IconButton(
+                  tooltip: l.aiHistoryExportMarkdown,
+                  onPressed:
+                      busy ? null : () => export(ctx, update, copy: true),
+                  icon: const Icon(Icons.copy_outlined),
+                ),
+                IconButton(
+                  tooltip: l.aiHistoryFile,
+                  onPressed:
+                      busy ? null : () => export(ctx, update, copy: false),
+                  icon: const Icon(Icons.save_alt_outlined),
+                ),
+                const CloseButton(),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

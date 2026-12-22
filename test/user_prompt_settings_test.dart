@@ -85,4 +85,27 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
   });
+
+  test('only recoverable templates offer a copy and empty data stays intact',
+      () async {
+    expect(legacyTemplatesToCopy(), isNull);
+    for (final raw in [
+      ' [ ] ',
+      'null',
+      '[]',
+      '{}',
+      'broken',
+      '[{"content":" "}]'
+    ]) {
+      await Prefs().prefs.setString('userPrompts', raw);
+      expect(legacyTemplatesToCopy(), isNull);
+      expect(Prefs().prefs.getString('userPrompts'), raw);
+    }
+    const raw = '[{"content":"draft","legacy":true}]';
+    await Prefs().prefs.setString('userPrompts', raw);
+    expect(legacyTemplatesToCopy(), raw);
+    await Prefs().prefs.setBool('legacyTemplatesCopied', true);
+    expect(legacyTemplatesToCopy(), isNull);
+    expect(Prefs().prefs.getString('userPrompts'), raw);
+  });
 }

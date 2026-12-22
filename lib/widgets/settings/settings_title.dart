@@ -1,6 +1,6 @@
 import 'package:anx_reader/utils/anx_ui.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:anx_reader/widgets/settings/settings_route.dart';
 import 'package:flutter/material.dart';
 
 Widget settingsTitle({
@@ -27,7 +27,7 @@ Widget settingsTitle({
       }
       Navigator.push(
         context,
-        CupertinoPageRoute(builder: (context) => subPage),
+        settingsRoute(subPage),
       );
     },
   );

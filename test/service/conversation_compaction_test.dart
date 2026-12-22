@@ -15,6 +15,7 @@ import 'package:langchain_core/chat_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   const provider = AiProvider(
       id: 'a',
       title: 'Reading',
@@ -40,6 +41,11 @@ void main() {
   List<dynamic> batch(List<ChatMessage> prompt) =>
       jsonDecode(prompt.last.contentAsString)['turns'];
   setUp(() async {
+    // The rate-limit notice needs a binding. Only use the loopback servers
+    // below for real HTTP, without the widget test binding's 400 stub.
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previous);
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
   });
@@ -250,6 +256,7 @@ void main() {
             }),
         isTrue);
     expect(sizes, [32, 16, 8, 4, 30]);
+    expect(chat.progress.value, (requests: 5, retries: 3));
     expect(chat.saved?.notes.map((n) => n.turn), [1, 5]);
     sizes.clear();
     expect(
@@ -262,6 +269,7 @@ void main() {
             }),
         isFalse);
     expect(sizes, [32, 16, 8, 4, 2, 1]);
+    expect(chat.progress.value, (requests: 6, retries: 5));
     var calls = 0;
     await expectLater(
         chat.compact(
@@ -404,5 +412,269 @@ void main() {
         isTrue);
     expect(chat.saved!.notes, hasLength(2));
     expect(chat.saved!.notes.last.text, 'note');
+  });
+
+  test('only a single bare or fenced JSON result may replace a snapshot',
+      () async {
+    final original = turns(7);
+    final chat = ConversationCompaction('blocks', provider, original);
+    String block(String json, [String tag = 'json']) =>
+        '```$tag\r\n$json\r\n```';
+    final ok = answer(1, text: 'keep');
+    for (final accepted in [ok, block(ok), block(ok, 'JSON'), block(ok, '')]) {
+      expect(
+          await chat.compact(
+              current: () => true,
+              rebuild: true,
+              request: (_) async => accepted),
+          isTrue);
+      expect(chat.saved!.notes.single.text, 'keep');
+    }
+    for (final invalid in [
+      'Here is a note: ${block(ok)}',
+      '${block(ok)}\n${block(ok)}',
+      '${block(ok)} trailing text',
+      block(ok, 'dart'),
+      block(answer(2)),
+      block(answer(1, kind: 'fiction')),
+      block('{"notes":[{"turn":1,"text":"oops"}]}'),
+      block(
+          '{"notes":[{"turn":1,"text":"oops","kind":"source"}],"supersedes":null}'),
+      block(answer(1, kind: 'correction', supersedes: [0])),
+    ]) {
+      expect(
+          await chat.compact(
+              current: () => true,
+              rebuild: true,
+              request: (_) async => invalid),
+          isFalse,
+          reason: invalid);
+      expect(chat.lastFailure, CompactFailure.invalid);
+      expect(chat.saved!.notes.single.text, 'keep');
+      expect(chat.messages, same(original));
+    }
+  });
+
+  test(
+      'failed automatic requests preserve only a reason and allow a fresh attempt',
+      () async {
+    await const CompactionOptions(enabled: true).save();
+    final original = turns(7);
+    final chat = ConversationCompaction('error', provider, original);
+    for (final sample in [
+      (StateError('401 private-token'), CompactFailure.authentication),
+      (StateError('429 private-token'), CompactFailure.rateLimit),
+      (const SocketException('private-token'), CompactFailure.network),
+      (TimeoutException('private-token'), CompactFailure.timeout),
+    ]) {
+      expect(
+          await chat.schedule(
+              current: () => true,
+              inputTokens: 250000,
+              request: (_) async => throw sample.$1),
+          isFalse);
+      final reopened = ConversationCompaction('error', provider, original);
+      expect(reopened.lastFailure, sample.$2);
+      expect(reopened.automatic, isTrue);
+      expect(reopened.running, isFalse);
+      expect(reopened.hasSnapshot, isFalse);
+      expect(reopened.context, same(original));
+      expect(Prefs().prefs.getString('${localChatSummaryPrefix}error'),
+          isNot(contains('private-token')));
+    }
+    expect(
+        await chat.schedule(
+            current: () => true,
+            inputTokens: 250000,
+            request: (_) async => answer(1)),
+        isTrue);
+    expect(chat.lastFailure, isNull);
+  });
+
+  test('the tighter material or model budget limits each request and output',
+      () async {
+    final small = provider.copyWith(modelContextLimits: {'text': 1024});
+    for (final target in [provider, small]) {
+      const config = CompactionOptions(material: 1024, batch: 32, recent: 1);
+      await config.save();
+      final window = AiContextWindow.forProvider(target);
+      final budget = config.budgetFor(target);
+      final chat = ConversationCompaction(
+          target.model + budget.limit.toString(),
+          target,
+          turns(9, length: 270));
+      expect(budget.material, lessThanOrEqualTo(1024));
+      expect(budget.output, target == small ? 256 : 8192);
+      final requests = <int>[];
+      expect(
+          await chat.compact(
+              current: () => true,
+              request: (prompt) async {
+                final cost = prompt
+                    .map(AiContextWindow.messageCost)
+                    .reduce((a, b) => a + b);
+                expect(cost, lessThanOrEqualTo(window.inputTokens));
+                expect(AiContextWindow.estimate(prompt.last.contentAsString),
+                    lessThanOrEqualTo(budget.material + 12));
+                requests.add(batch(prompt).length);
+                return answer(batch(prompt).first['turn']);
+              }),
+          isTrue);
+      expect(requests.length, greaterThan(1));
+      expect(requests.reduce((a, b) => a + b), 8);
+      expect(chat.progress.value, (requests: requests.length, retries: 0));
+    }
+    final huge =
+        ConversationCompaction('too_big', small, turns(2, length: 800));
+    expect(
+        await huge.compact(
+            current: () => true, request: (_) async => fail('over budget')),
+        isFalse);
+    expect(huge.lastFailure, CompactFailure.overBudget);
+    expect(huge.hasSnapshot, isFalse);
+    final longReply =
+        ConversationCompaction('output', small, turns(2, length: 330));
+    expect(
+        await longReply.compact(
+            current: () => true,
+            request: (_) async => answer(1, text: '文' * 257)),
+        isFalse);
+    expect(longReply.lastFailure, CompactFailure.output);
+  });
+
+  test('recall reflects only the current request after the final hard limit',
+      () async {
+    await const CompactionOptions(recall: true, recent: 1).save();
+    final source = turns(5)..[0] = ChatMessage.humanText('The greenhouse');
+    final chat = ConversationCompaction('r', provider, source);
+    expect(
+        await chat.compact(
+            current: () => true, request: (_) async => answer(1)),
+        isTrue);
+    final follow = ChatMessage.humanText('greenhouse');
+    final next = [...source, follow, ChatMessage.ai('done')];
+    final current = ConversationCompaction('r', provider, next);
+    final prepared = [...chat.contextFor('greenhouse'), follow];
+    chat.trackRecall(prepared, overhead: 0);
+    expect(current.recalled.single.reader, 'The greenhouse');
+    expect(current.recalled.single.turn, 1);
+    expect(current.recalled.single.assistant, isNot(contains('private')));
+    expect(ConversationCompaction('other', provider, next).recalled, isEmpty);
+    final edited = [...next]..[0] = ChatMessage.humanText('new text');
+    expect(ConversationCompaction('r', provider, edited).recalled, isEmpty);
+    final differentQuestion = [...next]..[source.length] =
+        ChatMessage.humanText('wrong question');
+    expect(ConversationCompaction('r', provider, differentQuestion).recalled,
+        isEmpty);
+    chat.trackRecall(prepared,
+        overhead: AiContextWindow.forProvider(provider).inputTokens - 300);
+    expect(current.recalled, isEmpty);
+    expect(current.saved!.notes.single.text, 'note');
+    chat.trackRecall(prepared, overhead: 0);
+    await current.clear();
+    expect(current.recalled, isEmpty);
+  });
+
+  test('an empty draft stays in history but is never summarized or replayed',
+      () async {
+    await const CompactionOptions(recent: 2, recall: true).save();
+    final source = turns(6)
+      ..[2] = ChatMessage.humanText('unsent private question')
+      ..[3] = ChatMessage.ai('')
+      ..[8] = ChatMessage.humanText('second unsent')
+      ..[9] = ChatMessage.ai('');
+    final chat = ConversationCompaction('draft', provider, source);
+    expect(chat.canCompact, isTrue);
+    expect(chat.end, 6);
+    expect(chat.context, hasLength(8));
+    final turnsSent = <int>[];
+    expect(
+        await chat.compact(
+            current: () => true,
+            request: (prompt) async {
+              final rows = batch(prompt);
+              expect(rows, hasLength(1));
+              expect(prompt.last.contentAsString, isNot(contains('unsent')));
+              turnsSent.add(rows.single['turn']);
+              return answer(rows.single['turn']);
+            }),
+        isTrue);
+    expect(turnsSent, [1, 3]);
+    expect(chat.saved!.notes.map((n) => n.turn), [1, 3]);
+    final prepared = chat.contextFor('unsent');
+    expect(prepared.skip(2), [source[6], source[7], source[10], source[11]]);
+    expect(prepared[1].contentAsString, isNot(contains('unsent')));
+    expect(source, hasLength(12));
+    expect(source[2].contentAsString, 'unsent private question');
+    expect(
+        ConversationCompaction(
+                'partial',
+                provider,
+                [...source]..[3] =
+                    const AIChatMessage(content: '', reasoningContent: 'work'))
+            .supported,
+        isFalse);
+  });
+
+  test('a per-request timeout releases both configured background slots',
+      () async {
+    await const CompactionOptions(enabled: true, concurrency: 2, timeout: 1)
+        .save();
+    final pending = Completer<String>();
+    final chats = [
+      for (final id in ['a', 'b', 'c'])
+        ConversationCompaction(id, provider, turns(7)),
+    ];
+    Future<bool> start(ConversationCompaction chat) => chat.schedule(
+        current: () => true,
+        inputTokens: 250000,
+        request: (_) => pending.future);
+    final one = start(chats[0]);
+    final two = start(chats[1]);
+    expect(chats[0].running && chats[1].running, isTrue);
+    expect(await start(chats[2]), isFalse);
+    expect(await one, isFalse);
+    expect(await two, isFalse);
+    expect(chats[0].lastFailure, CompactFailure.timeout);
+    expect(chats[1].lastFailure, CompactFailure.timeout);
+    final retry = start(chats[2]);
+    pending.complete(answer(1));
+    expect(await retry, isTrue);
+    expect(chats[0].saved, isNull);
+    expect(chats[1].saved, isNull);
+  });
+
+  test('queued compaction checks the original destination again before sending',
+      () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var requests = 0;
+    server.listen((request) async {
+      await request.drain<void>();
+      requests++;
+      request.response.write(jsonEncode({
+        'status': 'completed',
+        'output_text': answer(1),
+      }));
+      await request.response.close();
+    });
+    final target = provider.copyWith(
+      url: 'http://127.0.0.1:${server.port}/v1',
+      apiKeys: [const AiApiKey(id: 'k', key: 'local')],
+    );
+    Prefs().saveAiProviders([target]);
+    Prefs().aiRpm = 1;
+    final first = ConversationCompaction('one', target, turns(7));
+    expect(await first.compact(current: () => true), isTrue);
+    final next = ConversationCompaction('two', target, turns(7));
+    final queued = next.compact(current: () => true);
+    await Future<void>.delayed(Duration.zero);
+    expect(next.progress.value.requests, 1);
+    Prefs().saveAiProviders([target.copyWith(enabled: false)]);
+    Prefs().aiRpm = 0;
+    expect(await queued.timeout(const Duration(seconds: 4)), isFalse);
+    expect(next.lastFailure, CompactFailure.unavailable);
+    expect(next.saved, isNull);
+    expect(requests, 1);
   });
 }

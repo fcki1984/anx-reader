@@ -26,6 +26,7 @@ class StorageSettings extends ConsumerStatefulWidget {
 class _StorageSettingsState extends ConsumerState<StorageSettings> {
   bool _clearing = false;
   String? _feedback;
+  final _feedbackKey = GlobalKey();
 
   Future<void> _clear() async {
     final t = L10n.of(context);
@@ -40,6 +41,13 @@ class _StorageSettingsState extends ConsumerState<StorageSettings> {
       _feedback = freed == null
           ? t.storageTemporaryFailed
           : t.storageTemporaryReleased(StorageInfoModel.formatSize(freed));
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final result = _feedbackKey.currentContext;
+      if (result != null && ModalRoute.of(result)?.isCurrent == true) {
+        Scrollable.ensureVisible(result,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+      }
     });
   }
 
@@ -88,7 +96,11 @@ class _StorageSettingsState extends ConsumerState<StorageSettings> {
                           : t.storageTemporaryClear(
                               info.clearableCacheSizeStr)),
                     ),
-                    if (_feedback != null) Text(_feedback!),
+                    if (_feedback != null)
+                      Semantics(
+                          key: _feedbackKey,
+                          liveRegion: true,
+                          child: Text(_feedback!)),
                   ],
                 ),
               ),
@@ -170,29 +182,40 @@ class _DataFiles extends ConsumerWidget {
         return ListTile(
           title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
           subtitle: Text(StorageInfoModel.formatSize(item.bytes)),
-          onTap: () => showDialog<void>(
-            context: context,
-            animationStyle:
-                Prefs().eInkMode ? AnimationStyle.noAnimation : null,
-            builder: (context) => AlertDialog(
-              scrollable: true,
-              title: Text(name),
-              content: SelectableText(file.path),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: Text(t.commonCancel),
-                ),
-                FilledButton(
-                  onPressed: () async {
-                    await Clipboard.setData(ClipboardData(text: file.path));
-                    if (context.mounted) Navigator.pop(context);
-                  },
-                  child: Text(t.commonCopy),
-                ),
-              ],
-            ),
-          ),
+          onTap: () async {
+            final copy = await showDialog<bool>(
+              context: context,
+              animationStyle:
+                  Prefs().eInkMode ? AnimationStyle.noAnimation : null,
+              builder: (context) => AlertDialog(
+                scrollable: true,
+                title: Text(name),
+                content: SelectableText(file.path),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: Text(t.commonCancel),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: Text(t.commonCopy),
+                  ),
+                ],
+              ),
+            );
+            if (copy != true) return;
+            String message;
+            try {
+              await Clipboard.setData(ClipboardData(text: file.path));
+              message = t.notesPageCopied;
+            } on PlatformException {
+              message = t.commonFailed;
+            }
+            if (!context.mounted || ModalRoute.of(context)?.isCurrent != true)
+              return;
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text(message)));
+          },
           trailing: fonts && name != 'SourceHanSerifSC-Regular.otf'
               ? DeleteFontButton(
                   file: file,
@@ -262,7 +285,9 @@ class _StorageLocationState extends State<_StorageLocation> {
           ],
         ),
       );
-      if (ok == true && !await scheduleStorageMove(source, destination)) {
+      if (mounted &&
+          ok == true &&
+          !await scheduleStorageMove(source, destination)) {
         _message = t.storageMoveFailed;
       }
     } on Exception {

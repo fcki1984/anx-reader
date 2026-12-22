@@ -7,8 +7,10 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/ai/search/search_delegate.dart';
+import 'package:anx_reader/service/ai/search/search_report.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/book_content_search_tool.dart';
+import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:anx_reader/service/ai/tools/input/book_content_search_input.dart';
 import 'package:anx_reader/service/ai/tools/repository/book_content_search_repository.dart';
 import 'package:anx_reader/service/ai/tools/repository/books_repository.dart';
@@ -31,6 +33,18 @@ class _Library extends BooksRepository {
 }
 
 class _NoPlayer extends Fake implements WidgetRef {}
+
+class _ThoughtContext extends AiToolContext {
+  _ThoughtContext(this.book)
+      : super(
+            ref: _NoPlayer(),
+            sources: ChatBookSources(book.id),
+            discussion: true,
+            sessionId: 'thought:37:selection');
+  final Book book;
+  @override
+  BooksRepository get booksRepository => _Library(book);
+}
 
 const route = AiRoute(providerId: 'offline', model: 'script');
 const scope = (
@@ -56,11 +70,13 @@ Future<List<Evidence>> run(
   SearchDelegate agent, {
   SearchScope target = scope,
   Lookup? lookup,
+  SearchReport? report,
   Decide? decide,
   bool Function()? current,
 }) =>
     agent.run(
         scope: target,
+        report: report,
         task: 'location',
         initialQuery: 'harbor',
         lookup: lookup ?? (_) async => sample,
@@ -81,6 +97,140 @@ void main() {
       ..[true] = route;
     agent = SearchDelegate(selectedRoute: selectedRoute);
     addTearDown(agent.dispose);
+  });
+
+  test(
+      'reports actual paths and distinguishes no matches from rejected matches',
+      () async {
+    final noMatches = SearchReport();
+    final selected = await run(agent,
+        report: noMatches,
+        lookup: (_) async => {'mode': 'keyword', 'bookId': 1, 'results': []},
+        decide: (_) async => '{"select":[]}');
+    expect(selected, isEmpty);
+    expect(noMatches.summary(0)['outcome'], 'empty');
+    expect(noMatches.summary(0)['modes'], ['keyword']);
+    final filtered = SearchReport();
+    final rejected = await run(agent,
+        report: filtered,
+        lookup: (term) async =>
+            {...sample, 'mode': term == 'harbor' ? 'lexical' : 'hybrid'},
+        decide: (request) async =>
+            (jsonDecode(request)['searches'] as List).length == 1
+                ? '{"query":"port"}'
+                : '{"select":[]}');
+    expect(rejected, isEmpty);
+    final receipt = filtered.summary(0);
+    expect(receipt['outcome'], 'filtered');
+    expect(receipt['rounds'], 2);
+    expect(receipt['modes'], ['lexical', 'hybrid']);
+    expect(receipt.toString(), isNot(contains('Harbor')));
+    expect(receipt.toString(), isNot(contains('port')));
+    final firstSuccess = SearchReport();
+    await run(agent, report: firstSuccess);
+    expect(firstSuccess.reusedClues, isFalse);
+    final followUp = SearchReport();
+    final current = await run(agent,
+        report: followUp,
+        lookup: (_) async => {
+              'bookId': 1,
+              'mode': 'hybrid',
+              'results': [
+                {
+                  'source': 3,
+                  'chapterTitle': 'B',
+                  'matches': [
+                    {'match': 'Pier'}
+                  ]
+                }
+              ]
+            },
+        decide: (request) async {
+          expect(jsonDecode(request)['previousSearches'], ['harbor']);
+          expect(request, isNot(contains('Harbor')));
+          expect(request, isNot(contains('source')));
+          return '{"select":[1]}';
+        });
+    expect(current.single['source'], 3);
+    expect(current.single['match'], 'Pier');
+    expect(followUp.summary(1), {
+      'rounds': 1,
+      'modes': ['hybrid'],
+      'reusedClues': true
+    });
+  });
+
+  test('only terms that found selected evidence carry over', () async {
+    await run(agent,
+        lookup: (term) async => switch (term) {
+              'harbor' => {'bookId': 1, 'results': []},
+              'port' => sample,
+              _ => {
+                  'bookId': 1,
+                  'results': [
+                    {
+                      'chapterTitle': 'A',
+                      'source': 22,
+                      'matches': [
+                        {'match': 'Pier'}
+                      ]
+                    }
+                  ]
+                },
+            },
+        decide: (request) async =>
+            switch ((jsonDecode(request)['searches'] as List).length) {
+              1 => '{"query":"port"}',
+              2 => '{"query":"pier"}',
+              _ => '{"select":[2]}',
+            });
+    await run(agent, decide: (request) async {
+      expect(jsonDecode(request)['previousSearches'], ['pier']);
+      return '{"select":[1]}';
+    });
+  });
+
+  test('three results are the hard cap, even across three lookups', () async {
+    var count = 0;
+    final report = SearchReport();
+    final picked = await run(agent, report: report, lookup: (term) async {
+      count++;
+      return {
+        'bookId': 1,
+        'results': [
+          for (var i = 1; i <= 2; i++)
+            {
+              'chapterTitle': 'A',
+              'source': count * 2 + i,
+              'matches': [
+                {'match': 'candidate $i'}
+              ]
+            }
+        ]
+      };
+    }, decide: (request) async {
+      expect(jsonDecode(request)['moreAllowed'], count < 3);
+      return count < 3 ? '{"query":"next $count"}' : '{"select":[1,3,6]}';
+    });
+    expect(report.rounds, 3);
+    expect(picked.map((r) => r['source']), [3, 5, 8]);
+    await expectLater(
+        run(agent,
+            lookup: (_) async => {
+                  'bookId': 1,
+                  'results': [
+                    for (var i = 1; i <= 4; i++)
+                      {
+                        'chapterTitle': 'A',
+                        'source': i,
+                        'matches': [
+                          {'match': 'item'}
+                        ]
+                      }
+                  ],
+                },
+            decide: (_) async => '{"select":[1,2,3,4]}'),
+        throwsFormatException);
   });
 
   test('the globe alone never authorizes or changes either search delegate',
@@ -164,6 +314,20 @@ void main() {
         '<h1>第二章</h1><p>西岸码头值守亭只提供饮用水，不能借到急救箱。</p>'
         '<h1>第三章</h1><p>东侧高地的值守亭备有急救箱。</p>');
     final key = await BookIndex.instance.ensure(book);
+    // The same local EPUB is directly searchable in this discussion, even
+    // without an agent model. Ordinary chat is checked separately below.
+    final discussion = _ThoughtContext(book);
+    final direct =
+        AiToolRegistry.buildTools(discussion, ['book_content_search']).single;
+    final answer = jsonDecode(await direct
+        .invoke(direct.getInputFromJson({'keyword': '警戒线'})) as String);
+    expect(answer['status'], 'ok');
+    expect(answer['data']['bookId'], book.id);
+    expect(answer['data']['mode'], 'keyword');
+    expect(answer['data']['results'].single['matches'].single['match'],
+        contains('立即撤离至东侧高地'));
+    expect(discussion.sources!.evidence!.citations, hasLength(1));
+    expect(book.lastReadPosition, position);
     final target = (chat: 'parent', route: route, bookKey: key);
     final actions = <String>[];
     final snapshots = <List>[];

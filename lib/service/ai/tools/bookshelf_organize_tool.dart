@@ -8,13 +8,13 @@ import 'package:anx_reader/service/ai/tools/repository/books_repository.dart';
 import 'package:anx_reader/service/ai/tools/repository/groups_repository.dart';
 
 import 'base_tool.dart';
+import 'tool_proposal.dart';
 
 class BookshelfOrganizeTool
     extends RepositoryTool<BookshelfOrganizeInput, Map<String, dynamic>> {
-  BookshelfOrganizeTool(
-    this._booksRepository,
-    this._groupsRepository,
-  ) : super(
+  BookshelfOrganizeTool(this._booksRepository, this._groupsRepository,
+      {this.sessionId})
+      : super(
           name: 'bookshelf_organize',
           description:
               'Draft a re-organization plan for the user\'s bookshelf without mutating data yourself. Use this after you have discussed a grouping strategy and want to present concrete moves. Supply the desired groups and book IDs to relocate; the tool responds with a human-readable plan that still needs the user to click Apply inside the app.',
@@ -85,6 +85,7 @@ class BookshelfOrganizeTool
 
   final BooksRepository _booksRepository;
   final GroupsRepository _groupsRepository;
+  final String? sessionId;
 
   @override
   BookshelfOrganizeInput parseInput(Map<String, dynamic> json) {
@@ -188,23 +189,22 @@ class BookshelfOrganizeTool
           ungrouped,
         );
 
-    return {
-      'requiresConfirmation': true,
-      'plan': {
-        'summary': generatedSummary,
-        'groups': groupsPlan,
-        'ungroupedBooks': ungrouped,
-        'cleanupGroupIds': cleanupGroupIds,
-        'stats': {
-          'groups': groupsPlan.length,
-          'movedBooks': groupsPlan.fold<int>(
-            0,
-            (acc, group) => acc + (group['books'] as List).length,
-          ),
-          'ungroupedBooks': ungrouped.length,
-        },
+    final plan = <String, dynamic>{
+      'summary': generatedSummary,
+      'groups': groupsPlan,
+      'ungroupedBooks': ungrouped,
+      'cleanupGroupIds': cleanupGroupIds,
+      'stats': {
+        'groups': groupsPlan.length,
+        'movedBooks': groupsPlan.fold<int>(
+          0,
+          (acc, group) => acc + (group['books'] as List).length,
+        ),
+        'ungroupedBooks': ungrouped.length,
       },
     };
+    await ToolProposal(name, plan).prepare(sessionId);
+    return {'requiresConfirmation': true, 'plan': plan};
   }
 
   Map<String, dynamic> _serializeBook(Book book) {
@@ -249,7 +249,8 @@ final AiToolDefinition bookshelfOrganizeToolDefinition = AiToolDefinition(
   id: 'bookshelf_organize',
   displayNameBuilder: (L10n l10n) => l10n.aiToolBookshelfOrganizeName,
   descriptionBuilder: (L10n l10n) => l10n.aiToolBookshelfOrganizeDescription,
-  build: (context) =>
-      BookshelfOrganizeTool(context.booksRepository, context.groupsRepository)
-          .tool,
+  build: (context) => BookshelfOrganizeTool(
+          context.booksRepository, context.groupsRepository,
+          sessionId: context.sessionId)
+      .tool,
 );

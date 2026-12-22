@@ -14,6 +14,8 @@ import 'package:anx_reader/service/ai/chat_citation.dart';
 import 'package:anx_reader/service/ai/topic_record.dart';
 import 'package:anx_reader/widgets/ai/topic_records.dart';
 import 'package:anx_reader/service/ai/conversation_title.dart';
+import 'package:anx_reader/page/settings_page/ai.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/toast/common.dart';
@@ -860,19 +862,23 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
           if (mounted && result != null) await history.rename(entry.id, result);
         case _Action.generate:
           final chat = ref.read(aiChatProvider.notifier);
-          final target = chat.titleTarget(entry);
+          final target = ConversationTitle.target(entry);
           if (target == null) {
-            AnxToast.show(l10n.aiServiceNotConfigured);
+            await showAiScenarioIssue(context, AiScenario.title,
+                route: getAiRoute(AiScenario.title) ??
+                    AiRoute(providerId: entry.serviceId, model: entry.model));
             return;
           }
-          if (!await _confirm(
-              l10n.aiHistoryGenerate, l10n.aiTitleConfirm(target))) {
+          final destination =
+              '${target.title} · ${target.model} · ${Uri.tryParse(target.url)?.host ?? ''}';
+          if (!await _confirm(l10n.aiHistoryGenerate,
+              '$destination\n\n${l10n.aiTitleExcerpt}')) {
             return;
           }
           setState(() => _generating.add(entry.id));
           try {
             final success =
-                await chat.generateTitle(entry, expectedTarget: target);
+                await chat.generateTitle(entry, expectedProvider: target);
             if (!success && mounted) AnxToast.show(l10n.commonFailed);
           } finally {
             if (mounted) setState(() => _generating.remove(entry.id));

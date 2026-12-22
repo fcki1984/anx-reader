@@ -7,6 +7,7 @@ import 'package:langchain_core/tools.dart';
 import 'ai_tool_registry.dart';
 import 'base_tool.dart';
 import 'tool_search.dart';
+import 'scoped_query.dart';
 import 'visualization_tool.dart';
 
 /// Only these read-only operations may be added by a model-generated query.
@@ -22,14 +23,17 @@ const _discoverable = {
   'current_book_toc',
   'current_chapter_content',
   'chapter_content_by_href',
+  'read_chapter',
+  'query_tags',
   'tags_list',
   'books_tags_list',
 };
 
 Map<String, String> _descriptions(Iterable<Tool> tools) => {
       for (final tool in tools)
-        tool.name: AiToolRegistry.byId(tool.name)?.descriptionOrDefault() ??
-            tool.description,
+        for (final scope in ScopedQuery.scopes(tool))
+          scope: AiToolRegistry.byId(scope)?.descriptionOrDefault() ??
+              tool.description,
     };
 
 /// An attached passage is evidence, never a request to change settings or
@@ -45,6 +49,30 @@ String toolIntent(String input) {
       .where((line) => !line.trimLeft().startsWith('>'))
       .join('\n')
       .trim();
+}
+
+/// Relative dates belong with record lookups when the clock is authorized.
+/// Do not add a changing timestamp to ordinary reading conversations.
+String? turnLocalDate(String query, Iterable<String> enabled, {DateTime? now}) {
+  if (!enabled.contains('current_time')) return null;
+  final intent = toolIntent(query);
+  if (RegExp(
+          r'[幾几][点點]|[现現]在(?:的)?[時时][间間]|\b(?:clock|what time|time now|current time)\b',
+          caseSensitive: false)
+      .hasMatch(intent)) return null;
+  if (!RegExp(
+          r'昨天|昨日|前天|今天|今日|最近|近期|(?:上|本|[这這])(?:个|個)?(?:周|星期|月|年)|近.{1,4}天|\b(?:today|yesterday|recent(?:ly)?|(?:this|last|past) (?:\d+ )?(?:days?|weeks?|months?|years?))\b',
+          caseSensitive: false)
+      .hasMatch(intent)) return null;
+  if (!(enabled.contains('reading_history') &&
+          RegExp(r'[读讀]|看[书書]|[时時][长長]|多久|\bread(?:ing)?\b',
+                  caseSensitive: false)
+              .hasMatch(intent)) &&
+      !(enabled.contains('notes_search') &&
+          RegExp(r'[笔筆][记記]|[标標]注|[划畫劃][线線]|想法|\b(?:notes?|highlights?|annotations?)\b',
+                  caseSensitive: false)
+              .hasMatch(intent))) return null;
+  return 'Local date for record filters: ${(now ?? DateTime.now()).toLocal().toIso8601String().split('T').first}.';
 }
 
 /// Ask about permissions without making any tool callable for that turn.
@@ -72,9 +100,14 @@ String? toolAvailabilityForTurn(
   final settings = SessionTools(sessionId);
   final global = Prefs().enabledAiToolIds.toSet();
   final enabled = settings.enabled.toSet();
-  final available = granted.map((tool) => tool.name).toSet();
+  final available = granted.expand(ScopedQuery.scopes).toSet();
   final state = {
     'available': available.toList(),
+    'queryScopes': {
+      for (final t in granted)
+        if (ScopedQuery.values.any((q) => q.id == t.name))
+          t.name: ScopedQuery.scopes(t).toList()
+    },
     'enabledButContextMissing': enabled.difference(available).toList(),
     'disabledInChat': global.difference(enabled).toList(),
     'disabledGlobally': [
@@ -103,6 +136,8 @@ Future<List<Tool>> selectTurnTools(List<Tool> granted, String query,
       available.containsKey('current_book_toc');
   final intent = toolIntent(query);
   if (ToolSearch.forbidsWeb(intent)) available.remove('web_search');
+  if (turnLocalDate(intent, available.keys) != null)
+    available.remove('current_time');
   final active = <Tool>[
     if (offerWeb && intent.isNotEmpty)
       if (available.remove('web_search') case final web?) web,
@@ -138,7 +173,8 @@ Future<List<Tool>> selectTurnTools(List<Tool> granted, String query,
         continue;
       }
     }
-    active.add(available.remove(id)!);
+    final name = available.containsKey(id) ? id : ScopedQuery.nameForScope(id);
+    if (available.remove(name) case final tool?) active.add(tool);
   }
   available.removeWhere((id, _) => !_discoverable.contains(id));
   if (available.isNotEmpty) {
@@ -185,10 +221,12 @@ class _DiscoverTools extends RepositoryTool<JsonMap, JsonMap> {
         limit: 3);
     final added = <String>[];
     for (final id in matches) {
-      final tool = available.remove(id);
+      final name =
+          available.containsKey(id) ? id : ScopedQuery.nameForScope(id);
+      final tool = available.remove(name);
       if (tool == null) continue;
       active.add(tool);
-      added.add(id);
+      added.add(name);
     }
     return {'added': added};
   }

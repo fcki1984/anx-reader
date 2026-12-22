@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/page/settings_page/ai.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/pdf_ocr/vision_ocr.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -433,7 +434,11 @@ class _OcrModelTileState extends State<OcrModelTile> {
       subtitle: Text(provider != null
           ? VisionOcr.destination(provider)
           : isAiScenarioEnabled(AiScenario.ocr)
-              ? l.pdfOcrAiMissing
+              ? getAiRoute(AiScenario.ocr) != null ||
+                      loadAiProviders().isNotEmpty
+                  ? aiScenarioIssue(l, loadAiProviders(), AiScenario.ocr) ??
+                      l.pdfOcrAiMissing
+                  : l.pdfOcrAiMissing
               : l.aiSceneOff),
       trailing: const Icon(Icons.chevron_right),
       onTap: () async {

@@ -18,6 +18,44 @@ typedef ChapterRuleSession = ({
   BuildContext context,
 });
 
+/// Compare title occurrences, not just distinct names. A recurring title
+/// under another volume is legitimate and does not count as a duplicate.
+class OutlineComparison {
+  OutlineComparison(EpubOutline preview) {
+    final occurrences = <String, int>{};
+    String key(String value) =>
+        value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+    void scan(List<TocItem> siblings) {
+      final seen = <String>{};
+      for (final item in siblings) {
+        final title = key(item.label);
+        matches.add(preview.previewLabel(item));
+        occurrences.update(title, (n) => n + 1, ifAbsent: () => 1);
+        if (!seen.add(title)) duplicates.add(preview.previewLabel(item));
+        scan(item.subitems);
+      }
+    }
+
+    void compare(List<TocItem> items, String parent) {
+      for (final item in items) {
+        final path = parent.isEmpty ? item.label : '$parent › ${item.label}';
+        final title = key(item.label);
+        final remaining = occurrences[title] ?? 0;
+        if (remaining > 0) {
+          occurrences[title] = remaining - 1;
+        } else {
+          missing.add(path);
+        }
+        compare(item.subitems, path);
+      }
+    }
+
+    scan(preview.items);
+    compare(preview.original, '');
+  }
+  final matches = <String>[], missing = <String>[], duplicates = <String>[];
+}
+
 class ChapterRuleTool extends RepositoryTool<JsonMap, JsonMap> {
   ChapterRuleTool(this.session)
       : super(
@@ -81,6 +119,7 @@ class ChapterRuleTool extends RepositoryTool<JsonMap, JsonMap> {
     void checkCurrent() {
       final latest = session();
       if (!identical(latest.outline, outline) ||
+          !identical(latest.web, current.web) ||
           latest.book.id != current.book.id ||
           !current.context.mounted ||
           (existing != null &&
@@ -173,27 +212,26 @@ class ChapterRuleTool extends RepositoryTool<JsonMap, JsonMap> {
         ? null
         : await outline.preview(current.web, source, rule);
     checkCurrent();
-    final entries = preview?.customNavigation == true
-        ? preview!.flat
-        : source == EpubOutlineSource.original
-            ? outline.original
-            : const <TocItem>[];
+    final comparison = preview == null ? null : OutlineComparison(preview);
     if (action == 'preview') {
       const limit = 20;
+      final diff = comparison!;
       return {
+        'bookId': current.book.id,
         'source': source.name,
-        'matches': entries.length,
-        'entries': [
-          for (final entry in entries.take(limit)) preview!.previewLabel(entry),
-        ],
-        'truncated': entries.length > limit,
+        'matches': diff.matches.length,
+        'entries': diff.matches.take(limit).toList(),
+        'unmatchedOriginalTitles': diff.missing.length,
+        'unmatchedExamples': diff.missing.take(limit).toList(),
+        'repeatedSiblingTitles': diff.duplicates.length,
+        'repeatedExamples': diff.duplicates.take(limit).toList(),
+        'truncated': [diff.matches, diff.missing, diff.duplicates]
+            .any((rows) => rows.length > limit),
       };
     }
-    if (action == 'apply' &&
+    final empty = !deleting &&
         source != EpubOutlineSource.original &&
-        entries.isEmpty) {
-      throw StateError('No matching chapters.');
-    }
+        comparison!.matches.isEmpty;
     final l = L10n.of(current.context);
     final verb = deleting
         ? l.commonDelete
@@ -234,8 +272,16 @@ class ChapterRuleTool extends RepositoryTool<JsonMap, JsonMap> {
               if (rule.multiLine) l.multiLine,
             ],
             if (saving) l.chapterRuleShared,
-            '${l.txtOutlinePreview} · ${entries.length}',
-            for (final entry in entries.take(8)) preview!.previewLabel(entry),
+            if (empty) l.toolChapterEmpty,
+            for (final (label, rows) in [
+              (l.txtOutlinePreview, comparison!.matches),
+              (l.toolChapterMissing, comparison.missing),
+              (l.toolChapterDuplicates, comparison.duplicates),
+            ]) ...[
+              '$label · ${rows.length}',
+              ...rows.take(20),
+              if (rows.length > 20) '…',
+            ],
           ],
         ].join('\n')),
         actions: [
@@ -243,11 +289,12 @@ class ChapterRuleTool extends RepositoryTool<JsonMap, JsonMap> {
               onPressed: () => Navigator.pop(context),
               child: Text(l.commonCancel)),
           TextButton(
-              onPressed: () => Navigator.pop(context, true), child: Text(verb)),
+              onPressed: empty ? null : () => Navigator.pop(context, true),
+              child: Text(verb)),
         ],
       ),
     );
-    if (confirmed != true) return {'cancelled': true};
+    if (confirmed != true || empty) return {'cancelled': true};
     checkCurrent();
     if (saving) {
       prefs.saveCustomChapterSplitRule(rule!);
@@ -276,7 +323,7 @@ final chapterRuleToolDefinition = AiToolDefinition(
     if (player == null ||
         outline == null ||
         player.book.id != context.sources?.bookId ||
-        !Prefs().isAiToolEnabled('chapter_rule')) {
+        !context.permits('chapter_rule')) {
       throw StateError('Open the original EPUB and enable chapter rules.');
     }
     return (

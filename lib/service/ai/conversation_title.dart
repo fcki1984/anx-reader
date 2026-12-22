@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
@@ -119,17 +120,21 @@ abstract final class ConversationTitle {
   }
 
   static Future<({String title, List<String> tags})> generate(
-      AiChatHistoryEntry entry, AiProvider provider) async {
+      AiChatHistoryEntry entry, AiProvider provider,
+      {bool automatic = false}) async {
     final input = prompt(entry);
     if (input.isEmpty) return (title: '', tags: const <String>[]);
-    final runner = CancelableLangchainRunner();
+    final runner = CancelableLangchainRunner(
+        responseIdleTimeout: const Duration(seconds: 60));
     try {
       final response = await aiGenerateStream(input,
               scenario: AiScenario.title,
               explicitProvider: provider,
+              isCurrent: () =>
+                  (!automatic || Prefs().autoChatTitles) &&
+                  sameAiDestination(target(entry), provider),
               runner: runner)
-          .last
-          .timeout(const Duration(seconds: 60));
+          .last;
       return parse(response);
     } finally {
       runner.cancel();

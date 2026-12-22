@@ -147,7 +147,11 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
       final pages = await _search(client, text.trim(), _config,
           permitted: () => _hasPermission).timeout(const Duration(seconds: 15));
       if (!_hasPermission) throw StateError('Web search is unavailable.');
-      return {'source': 'web', 'results': pages};
+      return {
+        'source': 'web',
+        'results': pages.pages,
+        if (pages.filtered) 'filtered': true,
+      };
     } finally {
       if (_active == client) _active = null;
       client.close(force: true);
@@ -168,7 +172,7 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
     }
   }
 
-  static Future<List<JsonMap>> _search(
+  static Future<({List<JsonMap> pages, bool filtered})> _search(
       HttpClient client, String query, TavilySettings config,
       {bool Function()? permitted}) async {
     final request = await client.postUrl(config.endpoint!);
@@ -221,7 +225,10 @@ class TavilySearchTool extends RepositoryTool<JsonMap, JsonMap> {
       pages.add(page);
       if (pages.length == _maxResults) break;
     }
-    return pages;
+    return (
+      pages: pages,
+      filtered: pages.isEmpty && (decoded['results'] as List).isNotEmpty
+    );
   }
 
   // HTTP exceptions can include a private host, response text or headers.

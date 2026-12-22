@@ -1,4 +1,6 @@
 import 'package:anx_reader/dao/tag.dart';
+import 'package:anx_reader/service/reading_cache.dart';
+import 'tool_proposal.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/tag.dart';
 import 'package:anx_reader/service/ai/tools/base_tool.dart';
@@ -15,13 +17,16 @@ final applyBookTagsToolDefinition = AiToolDefinition(
   id: _applyBookTagsToolId,
   displayNameBuilder: (L10n l10n) => l10n.aiToolApplyBookTagsName,
   descriptionBuilder: (L10n l10n) => l10n.aiToolApplyBookTagsDescription,
-  build: (context) =>
-      ApplyBookTagsTool(context.tagRepository, context.booksRepository).tool,
+  build: (context) => ApplyBookTagsTool(
+          context.tagRepository, context.booksRepository,
+          sessionId: context.sessionId)
+      .tool,
 );
 
 class ApplyBookTagsTool
     extends RepositoryTool<ApplyBookTagsInput, Map<String, dynamic>> {
-  ApplyBookTagsTool(this._tagRepository, this._booksRepository)
+  ApplyBookTagsTool(this._tagRepository, this._booksRepository,
+      {this.sessionId})
       : super(
           name: _applyBookTagsToolId,
           description:
@@ -33,7 +38,7 @@ class ApplyBookTagsTool
                 'type': 'array',
                 'items': {
                   'type': 'object',
-                  'required': ['bookId', 'bookTitle'],
+                  'required': ['bookId', 'bookTitle', 'tags'],
                   'properties': {
                     'bookId': {'type': 'integer'},
                     'bookTitle': {'type': 'string'},
@@ -82,10 +87,29 @@ class ApplyBookTagsTool
 
   final TagRepository _tagRepository;
   final BooksRepository _booksRepository;
+  final String? sessionId;
 
   @override
-  ApplyBookTagsInput parseInput(Map<String, dynamic> json) =>
-      ApplyBookTagsInput.fromJson(json);
+  ApplyBookTagsInput parseInput(Map<String, dynamic> json) {
+    final data = {...json};
+    for (final key in ['createTags', 'updateTags']) {
+      if (json[key] is! List) continue;
+      data[key] = [
+        for (final tag in json[key])
+          <String, dynamic>{
+            ...tag,
+            if (tag.containsKey('rgb'))
+              'rgb': parseRgb(tag['rgb']) ??
+                  (throw const FormatException('Invalid tag color.'))
+          }
+      ];
+    }
+    if ((json['books'] as List? ?? []).any((b) => b['tags'] is! List)) {
+      throw const FormatException(
+          'Specify the complete tag list for each book.');
+    }
+    return ApplyBookTagsInput.fromJson(data);
+  }
 
   @override
   Future<Map<String, dynamic>> run(ApplyBookTagsInput input) async {
@@ -116,12 +140,18 @@ class ApplyBookTagsTool
       if (update.name != null) {
         final collision = await _tagRepository.fetchTagByName(update.name!);
         if (collision != null && collision.id != existing.id) {
-          mergePlans.add({'sourceId': existing.id, 'targetId': collision.id});
+          mergePlans.add({
+            'sourceId': existing.id,
+            'targetId': collision.id,
+            'source': existing.name,
+            'target': collision.name
+          });
           target = collision;
         }
       }
       updatePlans.add({
         'id': target.id,
+        'previousName': target.name,
         if (update.name != null) 'name': update.name,
         if (update.rgb != null)
           'rgb': rgbString(parseRgb(update.rgb) ?? sanitizeRgb(0)),
@@ -141,7 +171,9 @@ class ApplyBookTagsTool
     for (final bookReq in input.books.where((b) => b.isValid)) {
       final book = await _booksRepository.fetchByIds([bookReq.bookId]);
       final found = book[bookReq.bookId];
-      if (found == null || found.isDeleted) {
+      if (found == null ||
+          found.isDeleted ||
+          found.title != bookReq.bookTitle) {
         conflicts.add({
           'type': 'missing_book',
           'bookId': bookReq.bookId,
@@ -165,7 +197,7 @@ class ApplyBookTagsTool
       for (final name in desiredNames) {
         final key = name.toLowerCase();
         if (!tagByName.containsKey(key)) {
-          createPlans[key] = {
+          createPlans[key] ??= {
             'name': name,
             'rgb': rgbString(hashColor(name)),
           };
@@ -185,6 +217,9 @@ class ApplyBookTagsTool
       booksOutput.add({
         'bookId': found.id,
         'bookTitle': found.title,
+        'previousTags':
+            readingDigest(currentTags.map((tag) => tag.id).toList()..sort()),
+        'removed': removeNames,
         'finalTags': desiredNames
             .map(
               (n) => {
@@ -203,16 +238,14 @@ class ApplyBookTagsTool
       });
     }
 
-    return {
-      'requiresConfirmation': true,
-      'plan': {
-        'books': booksOutput,
-        'createTags': createPlans.values.toList(),
-        'updateTags': updatePlans,
-        'mergeTags': mergePlans,
-        'bookChanges': bookChanges,
-      },
-      'conflicts': conflicts,
+    final plan = <String, dynamic>{
+      'books': booksOutput,
+      'createTags': createPlans.values.toList(),
+      'updateTags': updatePlans,
+      'mergeTags': mergePlans,
+      'bookChanges': bookChanges,
     };
+    if (conflicts.isEmpty) await ToolProposal(name, plan).prepare(sessionId);
+    return {'requiresConfirmation': true, 'plan': plan, 'conflicts': conflicts};
   }
 }

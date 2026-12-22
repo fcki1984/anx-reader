@@ -1,3 +1,4 @@
+import 'ai_failure.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -29,13 +30,24 @@ class ChatCompletionsUsageClient extends http.BaseClient {
     }
 
     var pending = '';
+    var finished = false;
     void inspectLine(String line) {
       if (!line.startsWith('data:')) return;
       final payload = line.substring(5).trimLeft();
-      if (!payload.contains('"usage"')) return;
+      if (payload.trim() == '[DONE]') {
+        finished = true;
+        return;
+      }
+      if (!payload.contains('"usage"') && !payload.contains('"finish_reason"'))
+        return;
       try {
         final event = jsonDecode(payload);
         if (event is! Map) return;
+        final choices = event['choices'];
+        if (choices is List &&
+            choices.any((c) => c is Map && c['finish_reason'] != null)) {
+          finished = true;
+        }
         final id = event['id'];
         final usage = event['usage'];
         if (id is! String || id.isEmpty || usage is! Map) return;
@@ -74,6 +86,8 @@ class ChatCompletionsUsageClient extends http.BaseClient {
         handleError: (error, stack, sink) => sink.addError(error, stack),
         handleDone: (sink) {
           inspectLine(pending.replaceFirst('\r', ''));
+          if (!finished && response.statusCode == 200)
+            sink.addError(AiFailure.interrupted);
           sink.close();
         },
       ),

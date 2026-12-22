@@ -17,11 +17,12 @@ final personalMemoryToolDefinition = AiToolDefinition(
   displayNameBuilder: (l) => l.aiPersonalMemory,
   descriptionBuilder: (l) => l.aiMemoryToolDesc,
   agentDescription: _description,
-  build: (context) => PersonalMemoryTool(() => context.ref.context).tool,
+  build: (context) => PersonalMemoryTool(() => context.ref.context,
+      authorized: () => context.permits(_name)).tool,
 );
 
 class PersonalMemoryTool extends RepositoryTool<JsonMap, JsonMap> {
-  PersonalMemoryTool(this._context)
+  PersonalMemoryTool(this._context, {this.authorized})
       : super(
           name: _name,
           description: _description,
@@ -51,6 +52,8 @@ class PersonalMemoryTool extends RepositoryTool<JsonMap, JsonMap> {
         );
 
   final BuildContext Function() _context;
+  final bool Function()? authorized;
+  bool get allowed => authorized?.call() ?? Prefs().isAiToolEnabled(name);
 
   @override
   JsonMap parseInput(JsonMap json) => json;
@@ -60,7 +63,7 @@ class PersonalMemoryTool extends RepositoryTool<JsonMap, JsonMap> {
     final action = input['action'];
     final ids = input['ids'] ?? const [];
     final text = (input['text'] as String?)?.trim() ?? '';
-    if (!Prefs().isAiToolEnabled(name) ||
+    if (!allowed ||
         ids is! List ||
         ids.any((id) => id is! String) ||
         ids.toSet().length != ids.length ||
@@ -90,6 +93,13 @@ class PersonalMemoryTool extends RepositoryTool<JsonMap, JsonMap> {
       'edit' => l.commonEdit,
       _ => l.aiRemember,
     };
+    Iterable<PersonalMemory> originals(PersonalMemory memory) sync* {
+      yield memory;
+      for (final child in memory.originals) {
+        yield* originals(child);
+      }
+    }
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -99,10 +109,11 @@ class PersonalMemoryTool extends RepositoryTool<JsonMap, JsonMap> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text(l.toolMemoryScope),
             Text(action == 'delete'
                 ? l.aiMemoryForgetMany
                 : l.aiMemoryToolConfirm),
-            for (final m in entries)
+            for (final m in entries.expand(originals))
               Padding(
                   padding: const EdgeInsets.only(top: 12), child: Text(m.text)),
             if (entries.isNotEmpty && text.isNotEmpty)
@@ -119,9 +130,7 @@ class PersonalMemoryTool extends RepositoryTool<JsonMap, JsonMap> {
         ],
       ),
     );
-    if (confirmed != true ||
-        !context.mounted ||
-        !Prefs().isAiToolEnabled(name)) {
+    if (confirmed != true || !context.mounted || !allowed) {
       return {'applied': false};
     }
     for (final m in entries) {

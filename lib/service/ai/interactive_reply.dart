@@ -147,10 +147,8 @@ ReplyBlock? _parseList(ReplyBlockKind kind, String body) {
     }
     final label = item[2]!.trim();
     final numbers = replyCitationNumbers(label);
-    if (numbers.length > 8 ||
-        (kind == ReplyBlockKind.compare && numbers.isEmpty)) {
-      return null;
-    }
+    // A missing citation applies to this row, not to the entire comparison.
+    if (numbers.length > 8) return null;
     if (kind == ReplyBlockKind.cards) {
       final split = label.indexOf('=>');
       if (split < 1) return null;

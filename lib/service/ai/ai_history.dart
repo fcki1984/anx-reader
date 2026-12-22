@@ -1,3 +1,4 @@
+import 'ai_failure.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -112,6 +113,7 @@ class AiChatHistoryEntry {
     required this.updatedAt,
     required this.messages,
     required this.completed,
+    this.interruption,
     this.bookId,
     this.bookTitle,
     this.customTitle,
@@ -136,6 +138,7 @@ class AiChatHistoryEntry {
   final int updatedAt;
   final List<ChatMessage> messages;
   final bool completed;
+  final AiFailure? interruption;
   final int? bookId;
   final String? bookTitle;
   final String? customTitle;
@@ -216,6 +219,7 @@ class AiChatHistoryEntry {
     List<ChatMessage>? messages,
     int? updatedAt,
     bool? completed,
+    AiFailure? interruption,
     String? model,
     int? bookId,
     String? bookTitle,
@@ -244,6 +248,9 @@ class AiChatHistoryEntry {
       updatedAt: updatedAt ?? this.updatedAt,
       messages: messages ?? this.messages,
       completed: completed ?? this.completed,
+      interruption: (completed ?? this.completed)
+          ? null
+          : interruption ?? this.interruption,
       bookId: clearBookId ? null : bookId ?? this.bookId,
       bookKey: bookKey ?? this.bookKey,
       generatedTitle: generatedTitle ?? this.generatedTitle,
@@ -270,6 +277,8 @@ class AiChatHistoryEntry {
       'createdAt': createdAt,
       'updatedAt': updatedAt,
       'completed': completed,
+      if (!completed && interruption != null)
+        'interruption': interruption!.name,
       if (bookId != null) 'bookId': bookId,
       if (bookKey != null) 'bookKey': bookKey,
       if (generatedTitle != null) 'generatedTitle': generatedTitle,
@@ -446,6 +455,11 @@ class AiChatHistoryEntry {
           ? json['updatedAt'] as int
           : DateTime.now().millisecondsSinceEpoch,
       completed: json['completed'] == true,
+      interruption: json['completed'] == true
+          ? null
+          : AiFailure.values
+              .where((e) => e.name == json['interruption'])
+              .firstOrNull,
       bookId: parsedBookId,
       bookKey: key == null || key.isEmpty ? null : key,
       generatedTitle: generated == null || generated.isEmpty ? null : generated,
@@ -504,11 +518,21 @@ class AiHistoryStore {
 
   // Replies can start while sync is in flight, before the first checkpoint
   // has changed the on-disk transcript. Each live job owns its own guard.
+  // Only for successive writes during a live stream. Always compare the
+  // actual file first. Sync, recovery and public reads still parse the file.
+  static ({
+    String path,
+    String json,
+    List<AiChatHistoryEntry> history
+  })? _lastCheckpoint;
   static final _replies = <Object, String>{};
   static void Function() protectPendingReply(String id) {
     final token = Object();
     _replies[token] = id;
-    return () => _replies.remove(token);
+    return () {
+      _replies.remove(token);
+      if (_replies.isEmpty) _lastCheckpoint = null;
+    };
   }
 
   static Future<T> _serialized<T>(Future<T> Function() action) {
@@ -645,6 +669,7 @@ class AiHistoryStore {
   static Future<List<AiChatHistoryEntry>> _readHistoryUnlocked({
     required bool backupOnCorrupt,
     bool forSync = false,
+    bool checkpoint = false,
   }) async {
     final file = await _resolveFile();
     if (!await file.exists()) {
@@ -658,6 +683,15 @@ class AiHistoryStore {
       final content = await file.readAsString();
       ChatMeasurement.record?.call('read',
           micros: read?.elapsedMicroseconds, bytes: file.lengthSync());
+      final previous = _lastCheckpoint;
+      if (checkpoint &&
+          !forSync &&
+          previous != null &&
+          previous.path == file.path &&
+          previous.json == content) {
+        ChatMeasurement.record?.call('reuse');
+        return previous.history;
+      }
       final parse = ChatMeasurement.start();
       if (content.trim().isEmpty) return entries;
       final decoded = json.decode(content);
@@ -728,7 +762,7 @@ class AiHistoryStore {
       ChatMeasurement.record
           ?.call('externalize', micros: images?.elapsedMicroseconds);
       final history = List<AiChatHistoryEntry>.from(
-        await _readHistoryUnlocked(backupOnCorrupt: true),
+        await _readHistoryUnlocked(backupOnCorrupt: true, checkpoint: true),
       );
       final reviews = await _HistoryReviews.read(scope);
       // A late stream callback may still target a remotely deleted session.
@@ -786,9 +820,16 @@ class AiHistoryStore {
 
       history.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       await _writeHistoryAtomically(file, history);
-      final prune = ChatMeasurement.start();
-      await _pruneOrphanImages(history, imageDir);
-      ChatMeasurement.record?.call('prune', micros: prune?.elapsedMicroseconds);
+      // Intermediate checkpoints only append tokens. Keep the final scan on
+      // completion, failure and cancellation, and on every destructive edit.
+      if (entry.completed ||
+          entry.interruption != null ||
+          !_replies.containsValue(entry.id)) {
+        final prune = ChatMeasurement.start();
+        await _pruneOrphanImages(history, imageDir);
+        ChatMeasurement.record
+            ?.call('prune', micros: prune?.elapsedMicroseconds);
+      }
       SyncDirtyTracker.instance.markAiHistoryDirty(titles: {
         entry.id: history.firstWhere((e) => e.id == entry.id).displayTitle
       });
@@ -1163,7 +1204,15 @@ class AiHistoryStore {
     final map = ChatMeasurement.start();
     final data = entries.map((e) => e.toJson()).toList(growable: false);
     ChatMeasurement.record?.call('map', micros: map?.elapsedMicroseconds);
-    await _writeJsonAtomically(targetFile, data, beforeCommit: beforeCommit);
+    final encoded = await _writeJsonAtomically(targetFile, data,
+        beforeCommit: beforeCommit);
+    _lastCheckpoint = _replies.isEmpty || beforeCommit != null
+        ? null
+        : (
+            path: targetFile.path,
+            json: encoded,
+            history: List.unmodifiable(entries)
+          );
     // A local summary must not outlive a removed or synced-away chat.
     final retained = {
       for (final entry in entries) '$localChatSummaryPrefix${entry.id}'
@@ -1174,7 +1223,7 @@ class AiHistoryStore {
     }
   }
 
-  static Future<void> _writeJsonAtomically(File targetFile, Object data,
+  static Future<String> _writeJsonAtomically(File targetFile, Object data,
       {void Function()? beforeCommit}) async {
     await targetFile.parent.create(recursive: true);
     final tmpFile =
@@ -1191,6 +1240,7 @@ class AiHistoryStore {
       ChatMeasurement.record?.call('write',
           micros: write?.elapsedMicroseconds, bytes: targetFile.lengthSync());
       _revision++;
+      return json;
     } catch (_) {
       try {
         if (await tmpFile.exists()) {
@@ -1293,6 +1343,9 @@ class AiHistoryStore {
     return message;
   }
 
+  // The key is the immutable in-memory image, not its potentially huge
+  // base64 value. Dropping the message also releases this reference.
+  static final _storedImages = Expando<ChatMessageContentImage>();
   static Future<ChatMessageContentImage> _externalizeImagePart(
     ChatMessageContentImage imagePart,
     Directory imageDir,
@@ -1304,6 +1357,21 @@ class AiHistoryStore {
       return imagePart;
     }
     try {
+      final cached = _storedImages[imagePart];
+      if (cached != null) {
+        final name = p.basename(cached.data.substring(imageCacheScheme.length));
+        final file = File(p.join(imageDir.path, name));
+        if (await file.exists()) {
+          final digest = sha256
+              .convert(await file.readAsBytes())
+              .toString()
+              .substring(0, 16);
+          if (name.startsWith('img_$digest.')) {
+            ChatMeasurement.record?.call('diskHit');
+            return cached;
+          }
+        }
+      }
       final normalized = raw.contains(',') && raw.startsWith('data:')
           ? raw.split(',').last
           : raw;
@@ -1320,18 +1388,24 @@ class AiHistoryStore {
           sha256.convert(compressed.bytes).toString().substring(0, 16);
       final fileName = 'img_$digest.$ext';
       final targetFile = File(p.join(imageDir.path, fileName));
-      if (!await targetFile.exists()) {
+      if (!await targetFile.exists() ||
+          !sha256
+              .convert(await targetFile.readAsBytes())
+              .toString()
+              .startsWith(digest)) {
         await targetFile.writeAsBytes(compressed.bytes, flush: true);
         ChatMeasurement.record
             ?.call('imageWrite', bytes: compressed.bytes.length);
       } else {
         ChatMeasurement.record?.call('diskHit');
       }
-      return ChatMessageContentImage(
+      final stored = ChatMessageContentImage(
         data: '$imageCacheScheme$fileName',
         mimeType: compressed.mimeType,
         detail: imagePart.detail,
       );
+      _storedImages[imagePart] = stored;
+      return stored;
     } catch (_) {
       return imagePart;
     }
@@ -1396,11 +1470,13 @@ class AiHistoryStore {
       }
       final fallbackMime =
           fileName.endsWith('.jpg') ? 'image/jpeg' : 'image/png';
-      return ChatMessageContentImage(
+      final loaded = ChatMessageContentImage(
         data: base64Encode(bytes),
         mimeType: imagePart.mimeType ?? fallbackMime,
         detail: imagePart.detail,
       );
+      if (digest != null) _storedImages[loaded] = imagePart;
+      return loaded;
     } catch (_) {
       return null;
     }

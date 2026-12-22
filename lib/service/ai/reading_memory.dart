@@ -34,6 +34,16 @@ class ReadingMemory {
       key.startsWith('localReadingMemory.') &&
       !key.startsWith('localReadingMemory.personal.'));
 
+  static Future<bool> hasEntriesFor(Book book) async {
+    if (!hasLegacyEntries) return false;
+    try {
+      return (await list(book)).isNotEmpty;
+    } catch (_) {
+      // A damaged legacy record must not block opening the chat menu.
+      return false;
+    }
+  }
+
   static bool eligible(Book book, BookNote note) =>
       note.bookId == book.id &&
       note.isThought &&
@@ -43,8 +53,8 @@ class ReadingMemory {
 
   static ReadingMemory? read(Book book, BookNote note) {
     if (!eligible(book, note)) return null;
-    final raw = Prefs().prefs.getString(_key(book, note));
-    if (raw == null) return null;
+    final raw = Prefs().prefs.get(_key(book, note));
+    if (raw is! String) return null;
     try {
       final item = jsonDecode(raw) as Map;
       return ReadingMemory._(

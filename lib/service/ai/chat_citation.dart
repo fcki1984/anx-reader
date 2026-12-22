@@ -86,9 +86,29 @@ class ChatPins {
     if (pins.isEmpty || prepared.isEmpty || prepared.last is! HumanChatMessage)
       return prepared;
     final missing = <String, ChatCitation>{};
+    final pinnedIds = pins.map((item) => item.id).toSet();
     var result = prepared;
     while (true) {
-      final fit = window.fit(result, tools: overhead);
+      // Only quotes in the current request count towards the hard minimum.
+      // Older pins may be recovered below after their turns are evicted.
+      final pinnedTokens =
+          ChatCitation.parse(chatMessageDisplayContent(result.last))
+              .where((item) => pinnedIds.contains(item.id))
+              .fold<int>(0,
+                  (cost, item) => cost + AiContextWindow.estimate(item.block));
+      final List<ChatMessage> fit;
+      try {
+        fit = window.fit(result, tools: overhead, pinnedTokens: pinnedTokens);
+      } on AiContextTooLong catch (error) {
+        // A picture alone can overflow before we even reattach older pins.
+        // Include all mandatory quotes when identifying the largest expense.
+        final allPins = pins.fold<int>(
+            0, (cost, item) => cost + AiContextWindow.estimate(item.block));
+        if (allPins > error.tokens) {
+          throw AiContextTooLong(AiContextPart.pins, allPins);
+        }
+        rethrow;
+      }
       final present = <String>{
         for (final message in fit.whereType<HumanChatMessage>())
           for (final item

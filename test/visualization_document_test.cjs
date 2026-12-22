@@ -36,10 +36,14 @@ async function run() {
       assert.equal(await frame.evaluate(() => {
         try { return !!parent.document; } catch (_) { return false; }
       }), false);
-      if (['busy', 'error', 'quota'].includes(name)) {
+      if (['busy', 'error', 'quota', 'oversize'].includes(name)) {
         assert.equal(await page.evaluate(() => anxFailed()), true);
         assert.equal(await page.locator('#notice').isVisible(), true);
-        assert.equal(await frame.locator('p').textContent(), 'Static text');
+        if (name === 'oversize') {
+          assert.equal(await frame.locator('main').textContent(), '');
+        } else {
+          assert.equal(await frame.locator('p').textContent(), 'Static text');
+        }
       } else {
         assert.equal(await page.evaluate(() => anxReady()), true, name);
       }
@@ -81,6 +85,12 @@ async function run() {
       if (name === 'static') {
         await frame.locator('summary').click();
         assert.equal(await frame.locator('details').getAttribute('open'), '');
+      }
+      if (name === 'exit') {
+        await frame.locator('#leave').click();
+        await page.locator('#notice').waitFor({ state: 'visible', timeout: 6000 });
+        assert.deepEqual(await page.evaluate(() => [anxFailed(), anxReady(), anxTakeDraft()]),
+          [true, false, '']);
       }
       assert.equal(context.pages().length, 1);
       assert.equal(page.frames().length, 2);

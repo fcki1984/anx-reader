@@ -1,3 +1,5 @@
+import 'package:anx_reader/service/ai/ai_failure.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -29,6 +31,66 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
+  });
+
+  test(
+      'interruptions survive reopen and an unavailable old model stays selected',
+      () async {
+    final directory = Directory.systemTemp.createTempSync('anx_chat_image_');
+    testDocumentsPathOverride = '${directory.path}/docs';
+    testCacheDirOverride = directory;
+    addTearDown(() {
+      testDocumentsPathOverride = null;
+      testCacheDirOverride = null;
+      directory.deleteSync(recursive: true);
+    });
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      await request.drain<void>();
+      request.response.headers.contentType =
+          ContentType('text', 'event-stream');
+      request.response.write(
+          'data: {"type":"response.output_text.delta","delta":"saved phrase"}\n\n');
+      await request.response.close();
+    });
+    final service = AiProvider(
+      id: 'alpha',
+      title: 'Local',
+      url: 'http://127.0.0.1:${server.port}/v1/responses',
+      protocol: AiProtocol.responses,
+      model: 'first',
+      models: const ['first', 'second'],
+      apiKeys: const [AiApiKey(id: 'a', key: 'dummy')],
+    );
+    Prefs().saveAiProviders([service]);
+    Prefs().selectedAiService = service.id;
+    Prefs().autoChatTitles = false;
+    Prefs().enabledAiToolIds = [];
+    await const PersonalMemory('1', 'Keep it brief', [], true, null).save();
+    final ref = _TestRef(ProviderContainer());
+    addTearDown(ref.container.dispose);
+    await ref.read(aiChatProvider.future);
+    final chat = ref.read(aiChatProvider.notifier);
+    const route = AiRoute(providerId: 'alpha', model: 'second');
+    final stream = chat.sendMessageStream('Incomplete?', ref, false,
+        scenario: AiScenario.chat, route: route);
+    await expectLater(chat.startReply(stream, route), throwsA(anything));
+    final saved = (await AiHistoryStore.readHistory()).single;
+    expect(saved.completed, isFalse);
+    expect(saved.interruption, AiFailure.interrupted);
+    expect(saved.messages.last.contentAsString, contains('saved phrase'));
+    chat.clear();
+    Prefs().saveAiProviders([
+      service.copyWith(models: const ['first'])
+    ]);
+    ref.container.invalidate(aiProvidersProvider);
+    chat.loadHistoryEntry(saved);
+    expect(chat.sessionRoute, route);
+    expect(
+        resolveAiProvider(ref.read(aiProvidersProvider), AiScenario.chat,
+            override: chat.sessionRoute),
+        isNull);
   });
 
   test(

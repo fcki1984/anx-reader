@@ -76,6 +76,6 @@ final AiToolDefinition currentBookTocToolDefinition = AiToolDefinition(
   id: 'current_book_toc',
   displayNameBuilder: (L10n l10n) => l10n.aiToolCurrentBookTocName,
   descriptionBuilder: (L10n l10n) => l10n.aiToolCurrentBookTocDescription,
-  build: (context) =>
-      CurrentBookTocTool(context.ref, checkBook: context.checkBook).tool,
+  build: (context) => CurrentBookTocTool(context.ref,
+      checkBook: () => context.checkBook('current_book_toc')).tool,
 );

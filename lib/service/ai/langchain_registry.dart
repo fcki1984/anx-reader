@@ -1,3 +1,4 @@
+import 'tools/tool_selection.dart';
 import 'search/search_settings.dart';
 import 'ai_routing.dart';
 import 'package:crypto/crypto.dart';
@@ -280,6 +281,7 @@ class LangchainAiRegistry {
       'Anx Reader ${isReading ? "reading companion" : "librarian"}. Reply in $languageName unless asked otherwise. Use clear Markdown.',
       role,
       if (customInstructions.isNotEmpty) customInstructions,
+      if (turnLocalDate(readerQuery ?? '', enabled) case final date?) date,
       if (sources?.bookId != null) 'Attached bookId ${sources!.bookId}.',
       if (isReading &&
           enabled.contains('current_book_toc') &&

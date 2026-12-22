@@ -2,12 +2,24 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/settings_page/embedding_settings.dart';
 import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
-import 'package:anx_reader/service/book_index/book_index.dart';
+import 'package:anx_reader/service/book_index/reader_search.dart';
 import 'package:anx_reader/service/book_index/local_index.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:anx_reader/service/book_index/vector_jobs.dart';
 import 'package:anx_reader/service/sync/v2/vector_cloud.dart';
 import 'package:flutter/material.dart';
+
+String? semanticStatusMessage(L10n l, SemanticStatus? status) =>
+    switch (status) {
+      SemanticStatus.missingFile => l.indexMissingFile,
+      SemanticStatus.missingModel => l.lookupModelMissing,
+      SemanticStatus.disabled => l.lookupModelDisabled,
+      SemanticStatus.incomplete => l.lookupIndexIncomplete,
+      SemanticStatus.editionChanged => l.lookupEditionChanged,
+      SemanticStatus.modelChanged => l.lookupModelChanged,
+      SemanticStatus.unavailable => l.indexUnavailable,
+      SemanticStatus.ready || null => null,
+    };
 
 Future<void> showReaderIndex(BuildContext context, Book book) =>
     showDialog<void>(
@@ -33,6 +45,7 @@ class _ReaderIndexState extends State<ReaderIndex> {
   final job = LocalIndex.instance;
   final batch = VectorJobs.instance;
   LocalModel? model;
+  SemanticStatus? status;
   int done = 0, total = 0;
   bool loading = true, failed = false;
   int revision = 0;
@@ -59,23 +72,16 @@ class _ReaderIndexState extends State<ReaderIndex> {
 
   Future<void> _load() async {
     final token = ++revision;
-    try {
-      final local = await widget.model();
-      if (!mounted || token != revision) return;
-      model = local;
-      if (local != null) {
-        final index = BookIndex.instance;
-        final key = await index.fileKey(widget.book);
-        final status = await index.stats(key, local.key);
-        if (!mounted || token != revision) return;
-        done = status.done;
-        total = status.total;
-      }
-    } catch (_) {
-      if (mounted && token == revision) failed = true;
-    } finally {
-      if (mounted && token == revision) setState(() => loading = false);
-    }
+    final current =
+        await ReaderMatches.semanticIndex(widget.book, model: widget.model);
+    if (!mounted || token != revision) return;
+    setState(() {
+      model = current.model;
+      done = current.done;
+      total = current.total;
+      status = current.status;
+      loading = false;
+    });
   }
 
   Future<void> _buildIndex() async {
@@ -127,9 +133,13 @@ class _ReaderIndexState extends State<ReaderIndex> {
           if (loading)
             const LinearProgressIndicator()
           else if (model == null)
-            Text(l.readerLocalMissing)
+            Text(semanticStatusMessage(l, status) ?? l.indexUnavailable)
           else ...[
             Text(model!.title),
+            if (!active &&
+                (status == SemanticStatus.editionChanged ||
+                    status == SemanticStatus.modelChanged))
+              Text(semanticStatusMessage(l, status)!),
             const SizedBox(height: 8),
             LinearProgressIndicator(
                 value: n == 0 && busy
@@ -175,7 +185,8 @@ class _ReaderIndexState extends State<ReaderIndex> {
         TextButton(
             onPressed: () => Navigator.pop(context),
             child: Text(MaterialLocalizations.of(context).closeButtonLabel)),
-        if (!loading && model == null)
+        if (status == SemanticStatus.disabled ||
+            status == SemanticStatus.missingModel)
           FilledButton(
               onPressed: () {
                 final navigator = Navigator.of(context);
@@ -190,7 +201,7 @@ class _ReaderIndexState extends State<ReaderIndex> {
           FilledButton(
               onPressed: batch.pausing ? null : batch.pause,
               child: Text(l.bookVectorPause))
-        else if (!loading && !complete)
+        else if (!loading && model != null && !complete)
           FilledButton(
               onPressed: busy ? null : _buildIndex,
               child:

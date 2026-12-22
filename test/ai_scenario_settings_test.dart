@@ -5,6 +5,13 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/page/settings_page/ai.dart';
+import 'package:anx_reader/page/settings_page/ai_provider_list_page.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/compaction_options.dart';
+import 'package:anx_reader/service/ai/memory_background.dart';
+import 'package:anx_reader/service/ai/ai_history.dart';
+import 'package:anx_reader/service/ai/conversation_title.dart';
+import 'package:anx_reader/widgets/context_menu/translation_menu.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -228,5 +235,196 @@ void main() {
     await tap(tester, find.byKey(const ValueKey('scene-followUp')));
     expect(Prefs().aiShowFollowUpSuggestions, isFalse);
     expect(getAiRoute(AiScenario.followUp), route);
+  });
+
+  testWidgets(
+      'assistant defaults show the new chat model and distinguish separate calls',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(440, 1900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await setAiRoute(AiScenario.chat, route);
+    await open(tester);
+    final l = L10n.of(tester.element(find.byType(AiScenarioSettingsPage)));
+    expect(find.textContaining('${l.aiNewChatDefault} · First · other'),
+        findsNWidgets(2));
+    expect(find.textContaining('${l.aiSceneGlobal} · First · main'),
+        findsNWidgets(3));
+    expect(find.text(l.aiTitleExcerpt), findsOneWidget);
+    expect(find.text(l.aiFollowTogether), findsOneWidget);
+    final auto = find.byKey(const ValueKey('scene-title-auto'));
+    expect(Prefs().autoChatTitles, isFalse);
+    await tap(tester, auto);
+    expect(Prefs().autoChatTitles, isTrue);
+    await tap(tester, find.byKey(const ValueKey('scene-title')));
+    expect(tester.widget<SwitchListTile>(auto).onChanged, isNull);
+    expect(isAiScenarioEnabled(AiScenario.title), isFalse);
+    await tap(tester, find.byKey(const ValueKey('scene-title')));
+    await tap(tester, auto);
+    expect(Prefs().autoChatTitles, isFalse);
+    expect(isAiScenarioEnabled(AiScenario.title), isTrue);
+    await tap(tester, tile(AiScenario.followUp));
+    await tap(
+        tester,
+        find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('First · images')));
+    expect(find.text(l.aiFollowExtra), findsOneWidget);
+    expect(find.text(l.aiFollowTogether), findsNothing);
+    expect(getAiRoute(AiScenario.chat), route);
+  });
+
+  testWidgets(
+      'session picker disambiguates same-name sites without exposing paths',
+      (tester) async {
+    Prefs().saveAiProviders([
+      provider,
+      provider.copyWith(id: 'two', url: 'https://other.invalid/private-path'),
+      provider.copyWith(id: 'empty', title: 'No keys', apiKeys: []),
+    ]);
+    await open(tester);
+    final context = tester.element(find.byType(AiScenarioSettingsPage));
+    final l = L10n.of(context);
+    final pending = showAiSessionModelPicker(
+        context, const AiRoute(providerId: 'empty', model: 'main'));
+    await tester.pumpAndSettle();
+    expect(find.text(l.aiSessionFollowScenario), findsOneWidget);
+    expect(find.text('No keys · main'), findsOneWidget);
+    expect(find.text(l.settingsAiProviderNoValidKeys), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'MAIN');
+    await tester.pumpAndSettle();
+    expect(find.text('First · example.invalid · main'), findsOneWidget);
+    expect(find.textContaining('private-path'), findsNothing);
+    await tap(tester, find.text('First · other.invalid · main'));
+    expect((await pending)?.route,
+        const AiRoute(providerId: 'two', model: 'main'));
+    expect(getAiRoute(AiScenario.chat), isNull);
+  });
+
+  testWidgets('stale selection stays visible while filtering and repairing it',
+      (tester) async {
+    const stale = AiRoute(providerId: 'missing', model: 'lost-model');
+    await setAiRoute(AiScenario.translate, stale);
+    await open(tester);
+    final l = L10n.of(tester.element(find.byType(AiScenarioSettingsPage)));
+    final message = aiScenarioIssue(l, loadAiProviders(), AiScenario.translate);
+    expect(message, contains(l.aiSceneTranslation));
+    expect(message, contains('missing · lost-model'));
+    await tap(tester, tile(AiScenario.translate));
+    await tester.enterText(find.byType(TextField), 'no match');
+    await tester.pumpAndSettle();
+    expect(find.text(l.aiCatalogNoResults), findsOneWidget);
+    await tap(
+        tester,
+        find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('missing · lost-model')));
+    expect(find.byType(AiProviderListPage), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tap(tester, find.text(l.commonCancel));
+    expect(getAiRoute(AiScenario.translate), stale);
+    expect(resolveAiProvider(loadAiProviders(), AiScenario.translate), isNull);
+  });
+
+  testWidgets(
+      'disable and delete preview dependent scenes, jobs and search agents',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 680));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    Prefs().saveAiProviders(
+        [provider, provider.copyWith(id: 'two', title: 'Second')]);
+    await setAiRoute(AiScenario.followUp, route);
+    await setAiRoute(AiScenario.title, route);
+    await setAiRoute(
+        AiScenario.ocr, const AiRoute(providerId: 'two', model: 'main'));
+    await MemoryBackground.configure(route, enabled: true);
+    await const CompactionOptions(route: route).save();
+    await SearchAgent.book.select(route);
+    await SearchAgent.web
+        .select(const AiRoute(providerId: 'two', model: 'main'));
+    await tester.pumpWidget(const ProviderScope(
+        child: MaterialApp(
+            locale: Locale('en'),
+            supportedLocales: L10n.supportedLocales,
+            localizationsDelegates: L10n.localizationsDelegates,
+            home: AiProviderListPage())));
+    await tester.pumpAndSettle();
+    final l = L10n.of(tester.element(find.byType(AiProviderListPage)));
+    void dependencies() {
+      for (final name in [
+        l.aiChat,
+        l.aiTitleScene,
+        l.aiFollowUpSuggestionsToggle,
+        l.aiSceneTranslation,
+        l.aiSceneThought,
+        l.compactSettings,
+        l.aiMemoryAutomatic,
+        l.bookAgentTitle
+      ]) {
+        expect(find.text('• $name'), findsOneWidget);
+      }
+      expect(find.text('• ${l.webAgentTitle}'), findsNothing);
+      expect(find.text('• ${l.aiSceneOcr}'), findsNothing);
+    }
+
+    await tap(tester, find.byType(Switch).first);
+    dependencies();
+    await tap(tester, find.text(l.commonCancel));
+    expect(loadAiProviders().first.enabled, isTrue);
+    await tap(tester, find.byType(Switch).first);
+    await tap(tester, find.byType(FilledButton));
+    expect(loadAiProviders().first.enabled, isFalse);
+    await tester.longPress(find.text(provider.title));
+    await tester.pumpAndSettle();
+    dependencies();
+    await tap(tester, find.byType(FilledButton));
+    expect(loadAiProviders().single.id, 'two');
+    for (final scene in [
+      AiScenario.chat,
+      AiScenario.title,
+      AiScenario.followUp
+    ]) {
+      expect(resolveAiProvider(loadAiProviders(), scene), isNull);
+    }
+    expect(resolveAiProvider(loadAiProviders(), AiScenario.ocr)?.id, 'two');
+    expect(getAiRoute(AiScenario.followUp), route);
+    expect(SearchAgent.book.provider, isNull);
+    expect(SearchAgent.web.provider?.id, 'two');
+    expect(MemoryBackground.target, isNull);
+    await setAiRoute(AiScenario.title, null);
+    expect(
+        ConversationTitle.target(const AiChatHistoryEntry(
+            id: 'old',
+            serviceId: 'one',
+            model: 'main',
+            createdAt: 1,
+            updatedAt: 1,
+            messages: [],
+            completed: true)),
+        isNull);
+  });
+
+  testWidgets(
+      'disabled explanation links to the translation scene without sending',
+      (tester) async {
+    await setAiScenarioEnabled(AiScenario.translate, false);
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            locale: const Locale('en'),
+            supportedLocales: L10n.supportedLocales,
+            localizationsDelegates: L10n.localizationsDelegates,
+            home: Scaffold(
+                body: TranslationMenu(
+                    content: 'test',
+                    mode: SelectionMode.explain,
+                    onCollapse: () {})))));
+    await tester.pump(const Duration(milliseconds: 220));
+    await tester.pumpAndSettle();
+    final l = L10n.of(tester.element(find.byType(TranslationMenu)));
+    expect(find.textContaining(l.aiSceneOff), findsOneWidget);
+    await tap(tester, find.text(l.aiSceneRoutingTitle));
+    expect(tile(AiScenario.translate), findsOneWidget);
+    expect(tile(AiScenario.chat), findsNothing);
+    expect(isAiScenarioEnabled(AiScenario.translate), isFalse);
   });
 }

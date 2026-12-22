@@ -8,6 +8,7 @@ import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
+import 'package:langchain_core/chat_models.dart';
 import 'package:path/path.dart' as p;
 
 /// Use the actual indexed file even if the library has stale metadata.
@@ -141,7 +142,12 @@ class TopicRecord {
 
   /// Do not attach a different chat to a local note after an import.
   bool includesChat(AiChatHistoryEntry entry) {
-    if (chatId != entry.id || entry.messages.length < 2) return false;
+    if (chatId != entry.id ||
+        entry.messages.length < 2 ||
+        entry.messages.first is! HumanChatMessage ||
+        entry.messages[1] is! AIChatMessage) {
+      return false;
+    }
     final quotes = entry.evidence[1]?.citations;
     if (quotes == null ||
         quotes.isEmpty ||
@@ -173,12 +179,28 @@ class TopicRecordStore {
   static Future<Directory> _folder() async =>
       Directory(p.join(await getAnxDataBasesPath(), 'topic_readings'));
 
+  static Future<TopicRecord?> _read(File file) async {
+    try {
+      final record =
+          TopicRecord.fromJson(jsonDecode(await file.readAsString()));
+      if (p.basename(file.path) == '${record.id}.json') return record;
+    } catch (_) {
+      // Skip a broken record and continue looking for a readable one.
+    }
+    return null;
+  }
+
   static Future<bool> hasRecords() async {
     final folder = await _folder();
-    return await folder.exists() &&
-        await folder.list(followLinks: false).any(
-              (entry) => entry is File && entry.path.endsWith('.json'),
-            );
+    if (!await folder.exists()) return false;
+    await for (final entry in folder.list(followLinks: false)) {
+      if (entry is File &&
+          entry.path.endsWith('.json') &&
+          await _read(entry) != null) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static Future<TopicRecords> load() async {
@@ -188,16 +210,11 @@ class TopicRecordStore {
     if (await folder.exists()) {
       await for (final file in folder.list(followLinks: false)) {
         if (file is! File || !file.path.endsWith('.json')) continue;
-        try {
-          final record =
-              TopicRecord.fromJson(jsonDecode(await file.readAsString()));
-          if (p.basename(file.path) == '${record.id}.json') {
-            items.add(record);
-          } else {
-            unreadable = true;
-          }
-        } catch (_) {
+        final record = await _read(file);
+        if (record == null) {
           unreadable = true;
+        } else {
+          items.add(record);
         }
       }
     }

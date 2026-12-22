@@ -439,6 +439,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
       child: DropdownButtonFormField<String>(
         key: ValueKey(currentServiceId),
+        isExpanded: true,
         initialValue: currentServiceId,
         decoration: InputDecoration(
           labelText: L10n.of(context).settingsNarrateTtsService,

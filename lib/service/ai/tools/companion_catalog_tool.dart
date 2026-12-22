@@ -14,13 +14,14 @@ final companionCatalogToolDefinition = AiToolDefinition(
   build: (context) => CompanionCatalogTool(
     (skill, original, draft) => confirmCatalogChange(context.ref.context,
         skill: skill, original: original, draft: draft),
+    authorized: () => context.permits(CompanionCatalogTool.id),
   ).tool,
 );
 
 /// Only a proposal crosses the tool boundary. Prior versions and the original
 /// item are displayed locally, never returned as tool observations.
 class CompanionCatalogTool extends RepositoryTool<JsonMap, JsonMap> {
-  CompanionCatalogTool(this.confirm)
+  CompanionCatalogTool(this.confirm, {this.authorized})
       : super(
           name: id,
           description:
@@ -56,6 +57,8 @@ class CompanionCatalogTool extends RepositoryTool<JsonMap, JsonMap> {
         );
 
   static const id = 'companion_catalog';
+  final bool Function()? authorized;
+  bool get allowed => authorized?.call() ?? Prefs().isAiToolEnabled(id);
   final Future<bool> Function(bool, CatalogItem?, CatalogDraft?) confirm;
 
   @override
@@ -63,7 +66,7 @@ class CompanionCatalogTool extends RepositoryTool<JsonMap, JsonMap> {
 
   @override
   Future<JsonMap> run(JsonMap input) async {
-    if (!Prefs().isAiToolEnabled(id)) throw StateError('Tool disabled');
+    if (!allowed) throw StateError('Tool disabled');
     final action = input['action'];
     final name = input['name'];
     final kind = input['kind'];
@@ -93,8 +96,7 @@ class CompanionCatalogTool extends RepositoryTool<JsonMap, JsonMap> {
     if (items.any((e) => e.id != original?.id && e.name == draft?.name)) {
       throw const FormatException('Duplicate name');
     }
-    if (!await confirm(skill, original, draft) ||
-        !Prefs().isAiToolEnabled(id)) {
+    if (!await confirm(skill, original, draft) || !allowed) {
       return {
         'applied': false,
         'reason': 'Declined or unavailable. Do not retry.'

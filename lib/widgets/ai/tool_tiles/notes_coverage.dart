@@ -53,6 +53,8 @@ String? notesCoverage(ParsedToolStep step, L10n l) {
       l.notesCoverageRange(range, total),
     if (covered is int && covered >= count && covered <= total && total > 0)
       l.notesTurnCoverage(covered, total),
+    if (covered is int && covered >= count && covered < total)
+      '${l.toolRemainingNotes} · ${total - covered}',
     if (resume is int && resume >= 0 && resume < total && resume != end)
       l.notesTurnGap(resume + 1),
     if ((covered == null || resume == end) &&

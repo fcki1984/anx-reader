@@ -222,10 +222,22 @@ void main() {
         expect(
             (await bookNoteDao.selectBookNotesByBookId(book.id)).single.content,
             'handwritten');
-        await Future.wait([
-          for (final text in ['second', 'third'])
-            saveConfirmedBookNote({...draft, 'readerNote': text}),
+        expect(await saveConfirmedBookNote(draft), isFalse);
+        expect(await saveConfirmedBookNote({...draft, 'readerNote': 'forged'}),
+            isFalse);
+        final second = (await tool.run({'note': 'second'}))['draft'] as JsonMap;
+        final third = (await tool.run({'note': 'third'}))['draft'] as JsonMap;
+        // Both proposals refer to the same previous version. Only the first
+        // may commit. The other needs a fresh review after the append.
+        final results = await Future.wait([
+          saveConfirmedBookNote(second),
+          saveConfirmedBookNote(third),
         ]);
+        expect(results, unorderedEquals([true, false]));
+        final retry = (await tool
+                .run({'note': results.first ? 'third' : 'second'}))['draft']
+            as JsonMap;
+        expect(await saveConfirmedBookNote(retry), isTrue);
         final note =
             (await bookNoteDao.selectBookNotesByBookId(book.id)).single;
         expect(note.readerNote!.split('\n\n---\n'),

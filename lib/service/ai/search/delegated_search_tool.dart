@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
@@ -15,6 +17,7 @@ import '../tools/input/book_content_search_input.dart';
 import '../tools/repository/book_content_search_repository.dart';
 import '../tools/tavily_search_tool.dart';
 import 'search_delegate.dart';
+import 'search_report.dart';
 import 'search_settings.dart';
 
 /// The parent can delegate a question. Only the host can execute a lookup.
@@ -65,6 +68,22 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
   final AiRoute route;
   final AiProvider provider;
 
+  SearchIssue? get _blocked {
+    final session = SessionTools(context.sessionId);
+    if (session.id == null ||
+        session.id!.isEmpty ||
+        session.allOff ||
+        (agent == SearchAgent.web
+            ? !session.web
+            : !session.enabled.contains(name))) {
+      return SearchIssue.permission;
+    }
+    if (agent.route != route || agent.provider != provider) {
+      return SearchIssue.model;
+    }
+    return null;
+  }
+
   @override
   JsonMap parseInput(JsonMap json) => json;
 
@@ -80,21 +99,17 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
       throw const FormatException('Invalid search');
     }
 
+    final report = SearchReport();
     final runner = CancelableLangchainRunner();
     var cancelled = false;
-    final session = SessionTools(context.sessionId);
     final tavily = web ? TavilySearchTool() : null;
     bool current() =>
-        !cancelled &&
-        context.isCurrent?.call() != false &&
-        !session.allOff &&
-        (web ? session.web : session.enabled.contains('book_content_search')) &&
-        agent.route == route &&
-        agent.provider == provider;
+        !cancelled && context.isCurrent?.call() != false && _blocked == null;
     Future<List<Evidence>> collect(String? key, Lookup lookup) =>
         SearchAgent.delegates.run(
           scope: (chat: context.sessionId!, route: route, bookKey: key),
           task: task,
+          report: report,
           initialQuery: query,
           current: current,
           lookup: lookup,
@@ -128,21 +143,29 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
         );
 
     try {
-      if (!current()) throw StateError('Expired search');
+      if (_blocked case final reason?) throw SearchFailure(reason);
+      if (context.isCurrent?.call() == false) {
+        throw StateError('Expired search');
+      }
       if (web) {
         final results =
             await collect(null, (term) => tavily!.run({'query': term}));
         if (!current()) throw StateError('Expired search');
-        return {'source': 'web', 'results': results};
+        return {
+          'source': 'web',
+          ...report.summary(results.length),
+          'results': results
+        };
       }
 
       final id = context.sources?.bookId ?? input['bookId'];
       if (id is! int || id <= 0 || context.sources == null) {
-        throw const FormatException('Missing book');
+        throw SearchFailure(SearchIssue.book);
       }
       final books = context.booksRepository;
       final book = (await books.fetchByIds([id]))[id];
-      if (book == null || book.isDeleted) throw StateError('Missing book');
+      if (book == null || book.isDeleted) throw SearchFailure(SearchIssue.book);
+      if (!BookIndex.supports(book)) throw SearchFailure(SearchIssue.source);
       final index = BookIndex.instance;
       final key = await index.fileKey(book);
       Future<void> checkEdition() async {
@@ -151,7 +174,7 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
             actual.isDeleted ||
             await index.fileKey(actual) != key ||
             !current()) {
-          throw StateError('Book changed');
+          throw SearchFailure(SearchIssue.source);
         }
       }
 
@@ -160,7 +183,10 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
       final child = ChatBookSources(id);
       final tool = BookContentSearchTool(
           BookContentSearchRepository(
-              ref: context.ref, sources: child, booksRepository: books),
+              ref: context.ref,
+              sources: child,
+              booksRepository: books,
+              requireIndexed: true),
           onlyBookId: id);
       final selected = await collect(key, (term) async {
         final result = await tool.run(BookContentSearchInput(
@@ -178,7 +204,7 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
             .firstWhere((c) => c.number == item['source']);
         final passage = await index.resolve(book, cite.locator, cite.digest);
         if (passage == null || cite.quote(passage) != item['match']) {
-          throw StateError('Invalid evidence');
+          throw SearchFailure(SearchIssue.source);
         }
         verified.add((cite, passage));
       }
@@ -196,22 +222,25 @@ class DelegatedSearchTool extends RepositoryTool<JsonMap, JsonMap> {
           ]
         });
       }
+      if (selected.isNotEmpty && results.isEmpty) {
+        throw SearchFailure(SearchIssue.source);
+      }
       return {
+        'source': 'book',
+        ...report.summary(results.length),
         'bookId': id,
         'bookTitle': book.title,
         'keyword': query,
         'results': results
       };
+    } on FileSystemException {
+      throw SearchFailure(SearchIssue.source);
     } finally {
       runner.cancel();
     }
   }
 
   @override
-  JsonMap serializeError(Object error) => {
-        'status': 'error',
-        'name': name,
-        'message':
-            'Search delegate unavailable. Do not retry or use another source. Tell the reader what remains unverified.',
-      };
+  JsonMap serializeError(Object error) =>
+      (_blocked ?? SearchIssue.fromError(error)).envelope(name);
 }

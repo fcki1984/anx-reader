@@ -5,6 +5,8 @@ import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/session_tools.dart';
 import 'package:anx_reader/service/ai/tools/tavily_search_tool.dart';
 
+import 'search_report.dart';
+
 /// Each lookup is bound to one search backend and one parent conversation.
 typedef SearchScope = ({
   String chat,
@@ -74,7 +76,9 @@ class SearchDelegate {
     required Lookup lookup,
     required Decide decide,
     void Function()? cancel,
+    SearchReport? report,
   }) async {
+    final stats = report ?? SearchReport();
     final web = scope.bookKey == null;
     final slot = (scope.chat, web);
     final old = _trails.remove(slot);
@@ -89,12 +93,15 @@ class SearchDelegate {
 
     void check() {
       final tools = SessionTools(scope.chat);
-      if (_trails[slot] != trail ||
-          !current() ||
-          selectedRoute(web: web) != scope.route ||
-          tools.allOff ||
+      if (tools.allOff ||
           (web ? !tools.web : !tools.enabled.contains('book_content_search'))) {
-        throw StateError('Search no longer authorized');
+        throw SearchFailure(SearchIssue.permission);
+      }
+      if (selectedRoute(web: web) != scope.route) {
+        throw SearchFailure(SearchIssue.model);
+      }
+      if (_trails[slot] != trail || !current()) {
+        throw StateError('Expired search');
       }
     }
 
@@ -111,28 +118,41 @@ class SearchDelegate {
       }
       final candidates = <Evidence>[];
       final seen = <Object>{};
-      final queries = <String>{};
+      final matched = <String, Set<Object>>{};
+      Object identity(Evidence item) => (item['source'] ?? item['url'])!;
       var query = initialQuery.trim();
       for (var round = 0; round < 3; round++) {
         check();
-        if (query.isEmpty || query.length > 120 || !queries.add(query)) {
+        if (query.isEmpty || query.length > 120 || matched.containsKey(query)) {
           throw const FormatException('Invalid or repeated query');
         }
+        stats.rounds++;
         final batch = await lookup(query);
         check();
         if (web
             ? batch['source'] != 'web'
             : batch['bookId'] != int.parse(scope.bookKey!.split(':').first)) {
-          throw StateError('Wrong source');
+          throw SearchFailure(SearchIssue.source);
         }
+        if (batch['mode'] case final String mode when !web) {
+          stats.modes.add(mode);
+        }
+        if ((batch['results'] as List).isNotEmpty ||
+            batch['filtered'] == true) {
+          stats.foundCandidates = true;
+        }
+        final keys = matched[query] = <Object>{};
         for (final item in _extract(batch, web)) {
-          if (seen.add((item['source'] ?? item['url'])!)) candidates.add(item);
+          final id = identity(item);
+          keys.add(id);
+          if (seen.add(id)) candidates.add(item);
         }
 
+        stats.reusedClues = trail.clues.isNotEmpty;
         final raw = await decide(jsonEncode({
           'task': task,
           'previousSearches': trail.clues,
-          'searches': queries.toList(),
+          'searches': matched.keys.toList(),
           'moreAllowed': round < 2,
           'candidates': [
             for (final (i, item) in candidates.indexed)
@@ -162,10 +182,16 @@ class SearchDelegate {
         }
         // Only retain successful lookup terms. The parent gets actual tool
         // snippets and locators, never child-authored quotes, URLs or IDs.
-        if (ids.isNotEmpty) {
-          trail.clues = {...queries, ...trail.clues}.take(4).toList();
+        final selected = [for (final int i in ids) candidates[i - 1]];
+        if (selected.isNotEmpty) {
+          final kept = selected.map(identity).toSet();
+          trail.clues = {
+            for (final term in matched.entries)
+              if (term.value.any(kept.contains)) term.key,
+            ...trail.clues
+          }.take(4).toList();
         }
-        return [for (final int i in ids) candidates[i - 1]];
+        return selected;
       }
       throw StateError('Search limit reached');
     }

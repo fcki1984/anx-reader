@@ -273,6 +273,22 @@ void main() {
     expect(store.get('aiProviders'), false);
   });
 
+  test('a previously confirmed OCR target is rejected after changing the scene',
+      () async {
+    await setAiRoute(AiScenario.ocr, _route('image'));
+    final confirmed = resolveAiProvider(loadAiProviders(), AiScenario.ocr)!;
+    final runner = _Runner();
+    Stream<String> ask() => aiGenerateStream(input,
+        scenario: AiScenario.ocr, explicitProvider: confirmed, runner: runner);
+    expect(await ask().last, 'done');
+    await setAiRoute(AiScenario.ocr, _route('fast'));
+    await expectLater(ask().last, throwsA(isA<StateError>()));
+    await setAiRoute(AiScenario.ocr, _route('image'));
+    Prefs().saveAiProviders([_provider.copyWith(enabled: false)]);
+    await expectLater(ask().last, throwsA(isA<StateError>()));
+    expect(runner.models, hasLength(1));
+  });
+
   test('OCR uses Responses and conversational instructions stay out of OCR',
       () async {
     final previous = HttpOverrides.current;

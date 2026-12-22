@@ -5,7 +5,10 @@ import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/service/book_index/local_index.dart';
 import 'package:anx_reader/service/book_index/reader_search.dart';
+import 'package:anx_reader/service/book_index/vector_jobs.dart';
 import 'package:anx_reader/utils/env_var.dart';
+import 'package:anx_reader/widgets/reading_page/semantic_index.dart'
+    show semanticStatusMessage;
 import 'package:flutter/material.dart';
 
 import 'book_evidence_view.dart';
@@ -53,27 +56,31 @@ class _BookLookupState extends State<BookLookup> {
   String? _error;
   bool _busy = false;
   int _revision = 0;
-  bool? _semanticReady;
+  SemanticStatus? _status;
   int _check = 0;
 
   @override
   void initState() {
     super.initState();
     LocalIndex.instance.addListener(_indexChanged);
+    VectorJobs.instance.addListener(_indexChanged);
     _checkAvailability();
   }
 
   void _indexChanged() {
-    if (!LocalIndex.instance.busy) _checkAvailability();
+    if (!LocalIndex.instance.busy && !VectorJobs.instance.running) {
+      _checkAvailability();
+    }
   }
 
   Future<void> _checkAvailability() async {
     final check = ++_check;
-    final ready = await ReaderMatches.semanticReady(widget.book);
-    if (!mounted || check != _check || _semanticReady == ready) return;
+    final status = (await ReaderMatches.semanticIndex(widget.book)).status;
+    if (!mounted || check != _check || _status == status) return;
     setState(() {
-      _semanticReady = ready;
-      if (!ready && _mode == ReaderSearchMode.semantic) {
+      _status = status;
+      if (status != SemanticStatus.ready &&
+          _mode == ReaderSearchMode.semantic) {
         _reset();
         _mode = ReaderSearchMode.keyword;
       }
@@ -83,6 +90,7 @@ class _BookLookupState extends State<BookLookup> {
   @override
   void dispose() {
     LocalIndex.instance.removeListener(_indexChanged);
+    VectorJobs.instance.removeListener(_indexChanged);
     _query.dispose();
     super.dispose();
   }
@@ -112,10 +120,11 @@ class _BookLookupState extends State<BookLookup> {
       if (mounted && revision == _revision) _matches = result;
     } catch (e) {
       if (mounted && revision == _revision) {
+        if (_mode == ReaderSearchMode.semantic) _checkAvailability();
         _error = e is NoBookText
             ? l.bookNoText
             : _mode == ReaderSearchMode.semantic
-                ? l.readerLocalMissing
+                ? l.bookVectorError
                 : l.commonFailed;
       }
     } finally {
@@ -158,6 +167,7 @@ class _BookLookupState extends State<BookLookup> {
   Widget build(BuildContext context) {
     final l = L10n.of(context);
     final result = _matches;
+    final reason = semanticStatusMessage(l, _status);
     return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child:
@@ -182,7 +192,7 @@ class _BookLookupState extends State<BookLookup> {
                     label: Text(l.embeddingKeywords)),
                 ButtonSegment(
                     value: ReaderSearchMode.semantic,
-                    enabled: _semanticReady == true,
+                    enabled: _status == SemanticStatus.ready,
                     label: Text(l.bookSemantic)),
               ],
               selected: {
@@ -195,11 +205,10 @@ class _BookLookupState extends State<BookLookup> {
                 });
                 _submit();
               }),
-          if (_semanticReady == false && _query.text.isEmpty)
+          if (reason != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text(l.readerLocalMissing,
-                  style: Theme.of(context).textTheme.bodySmall),
+              child: Text(reason, style: Theme.of(context).textTheme.bodySmall),
             ),
           if (_busy) const LinearProgressIndicator(),
           Expanded(

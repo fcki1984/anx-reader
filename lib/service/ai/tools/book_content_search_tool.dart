@@ -5,13 +5,14 @@ import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 
 import '../search/delegated_search_tool.dart';
 import '../search/search_settings.dart';
+import '../search/search_report.dart';
 import 'base_tool.dart';
 import 'input/book_content_search_input.dart';
 import 'repository/book_content_search_repository.dart';
 
 class BookContentSearchTool
     extends RepositoryTool<BookContentSearchInput, Map<String, dynamic>> {
-  BookContentSearchTool(this._repository, {this.onlyBookId})
+  BookContentSearchTool(this._repository, {this.onlyBookId, this.authorized})
       : super(
           name: 'book_content_search',
           description:
@@ -62,6 +63,7 @@ class BookContentSearchTool
 
   final BookContentSearchRepository _repository;
   final int? onlyBookId;
+  final bool Function()? authorized;
 
   @override
   BookContentSearchInput parseInput(Map<String, dynamic> json) {
@@ -85,7 +87,19 @@ class BookContentSearchTool
     if (onlyBookId != null && input.bookId != onlyBookId) {
       throw ArgumentError('The discussion is limited to the attached book.');
     }
-    return _repository.search(input);
+    if (authorized?.call() == false) {
+      throw SearchFailure(SearchIssue.permission);
+    }
+    final result = await _repository.search(input);
+    if (authorized?.call() == false) {
+      throw SearchFailure(SearchIssue.permission);
+    }
+    return result;
+  }
+
+  @override
+  JsonMap serializeError(Object error) {
+    return SearchIssue.fromError(error).envelope(name);
   }
 }
 
@@ -95,7 +109,7 @@ final AiToolDefinition bookContentSearchToolDefinition = AiToolDefinition(
   descriptionBuilder: (L10n l10n) => l10n.aiToolBookContentSearchDescription,
   build: (context) => context.discussion
       ? BookContentSearchTool(context.bookContentSearchRepository,
-              onlyBookId: context.sources!.bookId)
-          .tool
+          onlyBookId: context.sources!.bookId,
+          authorized: () => context.permits('book_content_search')).tool
       : DelegatedSearchTool(context, SearchAgent.book).tool,
 );

@@ -413,6 +413,7 @@ void main() {
       }));
       expect(data['total'], 127);
       expect(data['covered'], offset == 100 ? 127 : offset + 50);
+      expect(data['remaining'], offset == 100 ? 0 : 77 - offset);
       expect(data['complete'], offset == 100);
       expect(data['resumeOffset'], offset == 100 ? null : offset + 50);
       expect(data['returned'], offset == 100 ? 27 : 50);

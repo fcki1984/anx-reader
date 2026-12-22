@@ -31,6 +31,8 @@ final _tools = {
 class _Encoder implements LocalEncoder {
   _Encoder(this.model);
   @override
+  Future<void> get stopped async {}
+  @override
   final LocalModel model;
   @override
   Directory get directory => throw UnimplementedError();
@@ -40,7 +42,7 @@ class _Encoder implements LocalEncoder {
 
   @override
   Future<List<List<double>>> encode(List<String> texts,
-      {bool query = false}) async {
+      {bool query = false, DateTime? deadline}) async {
     batches.add(texts);
     return [
       for (final text in texts)

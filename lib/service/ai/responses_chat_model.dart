@@ -147,7 +147,10 @@ class ResponsesChatModel extends BaseChatModel<ChatOpenAIResponsesOptions> {
           break;
         }
         if (controller.isClosed) return;
-        final output = _Output();
+        final output = _Output({
+          for (final tool in defaultOptions.merge(options).tools ?? const [])
+            if (_acceptsEmptyObject(tool.inputJsonSchema)) tool.name,
+        });
         await for (final event in _events(response)) {
           if (controller.isClosed) return;
           final chunk = output.add(event);
@@ -363,7 +366,29 @@ bool _contextError(Object? error) =>
     (error['code'] == 'context_length_exceeded' ||
         error['type'] == 'context_length_exceeded');
 
+// The tools published by the reader use flat object schemas. Do not
+// interpret a missing payload as permission to run a required-argument tool.
+bool _acceptsEmptyObject(_Json schema) {
+  final required = schema['required'];
+  return schema['type'] == 'object' &&
+      (required == null || required is List && required.isEmpty) &&
+      (schema['minProperties'] ?? 0) == 0 &&
+      !schema.keys.any(const {
+        'anyOf',
+        'oneOf',
+        'allOf',
+        'not',
+        'if',
+        'const',
+        'enum',
+        r'$ref'
+      }.contains);
+}
+
 class _Output {
+  _Output(this.allowEmpty);
+  final Set<String> allowEmpty;
+
   final items = SplayTreeMap<int, _Json>();
   final _text = StringBuffer();
   String _id = '';
@@ -441,7 +466,11 @@ class _Output {
           if (id.isEmpty || !callIds.add(id) || name.isEmpty) {
             throw const _ResponsesError('Invalid function call');
           }
-          final raw = item['arguments'] as String;
+          var raw = item['arguments'] as String;
+          if (raw.trim().isEmpty && allowEmpty.contains(name)) {
+            raw = '{}';
+            item['arguments'] = raw;
+          }
           calls.add(AIChatMessageToolCall(
             id: id,
             name: name,

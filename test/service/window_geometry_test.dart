@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/window_info.dart';
 import 'package:anx_reader/utils/window_geometry.dart';
+import 'package:anx_reader/utils/log/common.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -64,5 +65,46 @@ void main() {
     old.complete(a);
     await closing;
     expect(Prefs().windowInfo.x, 3);
+  });
+
+  testWidgets(
+      'a failed close is logged, and reopen keeps the last saved bounds',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = Prefs();
+    await prefs.initPrefs();
+    final messages = <String>[];
+    final log =
+        AnxLog.log.onRecord.listen((record) => messages.add(record.message));
+    addTearDown(log.cancel);
+    const saved = WindowInfo(x: 20, y: 40, width: 900, height: 800);
+    const limit = Duration(seconds: 2);
+    final first = WindowGeometry(read: () async => saved);
+    first.onWindowMoved();
+    expect(await runWindowCloseStep('first save', first.flush, limit), isTrue);
+    await prefs.prefs.reload();
+    expect(prefs.windowInfo, saved);
+    final failed = WindowGeometry(
+      read: () async => saved.copyWith(x: 35),
+      write: (_) async => throw StateError('sensitive input'),
+    );
+    expect(
+        await runWindowCloseStep('final save', failed.flush, limit), isFalse);
+    final pending = Completer<void>();
+    final closing =
+        runWindowCloseStep('close server', () => pending.future, limit);
+    await tester.pump(limit);
+    expect(await closing, isFalse);
+    pending.complete();
+    await tester.pump();
+    expect(messages.where((e) => e.contains('first save done')), hasLength(1));
+    expect(
+        messages.where((e) => e.contains('final save failed')), hasLength(1));
+    expect(
+        messages.where((e) => e.contains('close server failed')), hasLength(1));
+    expect(messages.join(), isNot(contains('final save done')));
+    expect(messages.join(), isNot(contains('sensitive input')));
+    await prefs.prefs.reload();
+    expect(prefs.windowInfo, saved);
   });
 }

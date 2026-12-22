@@ -79,7 +79,6 @@ final AiToolDefinition currentReadingMetadataToolDefinition = AiToolDefinition(
   displayNameBuilder: (L10n l10n) => l10n.aiToolCurrentReadingMetadataName,
   descriptionBuilder: (L10n l10n) =>
       l10n.aiToolCurrentReadingMetadataDescription,
-  build: (context) =>
-      CurrentReadingMetadataTool(context.ref, checkBook: context.checkBook)
-          .tool,
+  build: (context) => CurrentReadingMetadataTool(context.ref,
+      checkBook: () => context.checkBook('current_reading_metadata')).tool,
 );

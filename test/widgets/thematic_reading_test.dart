@@ -13,10 +13,32 @@ import 'package:anx_reader/service/book_index/book_index.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:archive/archive.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _MarkdownPicker extends FilePicker {
+  _MarkdownPicker(this.path);
+  final String path;
+  String? requestedName;
+
+  @override
+  Future<String?> saveFile({
+    String? dialogTitle,
+    String? fileName,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Uint8List? bytes,
+    bool lockParentWindow = false,
+  }) async {
+    requestedName = fileName;
+    return path;
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -116,6 +138,7 @@ void main() {
     expect((await TopicRecordStore.load()).items.single.thoughts, 'First');
     await TopicRecordStore.delete(round);
     expect((await TopicRecordStore.load()).items, isEmpty);
+    expect(await TopicRecordStore.hasRecords(), isFalse);
     expect(await File(a.fileFullPath).exists(), isTrue);
     expect(await File(b.fileFullPath).exists(), isTrue);
   });
@@ -188,6 +211,32 @@ void main() {
         findsNothing);
     expect(find.text('Compare with AI'), findsNothing);
     expect(find.text('Save this round'), findsNothing);
+    String? clipboard;
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard = call.arguments['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await t.tap(find.byTooltip('Copy as Markdown'));
+    await wait();
+    expect(clipboard, contains('# Why?'));
+    expect(clipboard, contains('First'));
+    expect(clipboard, contains('## Liberty'));
+    expect(clipboard, contains('## Citizens'));
+    expect(clipboard, contains('> Freedom means personal choice'));
+    expect(clipboard, contains('> Freedom requires a fair hearing.'));
+    final file = File('${root.path}/export.md');
+    final picker = _MarkdownPicker(file.path);
+    FilePicker.platform = picker;
+    await t.tap(find.byTooltip('Save as Markdown'));
+    await wait();
+    expect(picker.requestedName, endsWith('.md'));
+    expect(await t.runAsync(file.readAsString), clipboard);
+    expect((await t.runAsync(TopicRecordStore.load))!.items, hasLength(1));
     expect(t.takeException(), isNull);
   });
 }

@@ -3,6 +3,7 @@ import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/settings_page/translate.dart';
+import 'package:anx_reader/page/settings_page/ai.dart';
 import 'package:anx_reader/page/settings_page/translation_template.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
@@ -45,11 +46,12 @@ class ReaderTranslationButton extends StatelessWidget {
 
   bool checkTarget(BuildContext context) {
     if (!session.isAi) return true;
-    final target = resolveAiProvider(loadAiProviders(), AiScenario.translate);
-    if (target != null && target.hasValidKey && target.url.trim().isNotEmpty) {
+    if (aiScenarioIssue(
+            L10n.of(context), loadAiProviders(), AiScenario.translate) ==
+        null) {
       return true;
     }
-    AnxToast.show(L10n.of(context).aiServiceNotConfigured);
+    showAiScenarioIssue(context, AiScenario.translate);
     return false;
   }
 

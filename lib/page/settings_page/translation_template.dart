@@ -3,6 +3,7 @@ import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/page/settings_page/ai.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/translate/ai.dart';
 import 'package:anx_reader/service/translate/index.dart';
@@ -65,11 +66,10 @@ class _TranslationTemplatePageState extends State<TranslationTemplatePage> {
   Widget build(BuildContext context) {
     final l = L10n.of(context);
     final theme = Theme.of(context);
-    final service = resolveAiProvider(loadAiProviders(), AiScenario.translate);
-    final configured = service != null &&
-        service.hasValidKey &&
-        service.url.trim().isNotEmpty &&
-        service.model.trim().isNotEmpty;
+    final providers = loadAiProviders();
+    final service = resolveAiProvider(providers, AiScenario.translate);
+    final issue = aiScenarioIssue(l, providers, AiScenario.translate);
+    final configured = service != null && issue == null;
     return Scaffold(
       appBar: AppBar(
         title: Text(l.translationTemplate),
@@ -124,8 +124,16 @@ class _TranslationTemplatePageState extends State<TranslationTemplatePage> {
                   Text(
                       configured
                           ? '${service.title} · ${service.model}'
-                          : l.aiServiceNotConfigured,
+                          : issue ?? l.aiServiceNotConfigured,
                       style: theme.textTheme.titleSmall),
+                  if (!configured)
+                    TextButton(
+                        onPressed: () async {
+                          await showAiScenarioSettings(
+                              context, AiScenario.translate);
+                          if (mounted) setState(() {});
+                        },
+                        child: Text(l.aiSceneRoutingTitle)),
                   const SizedBox(height: 8),
                   Text(l.translationTemplatePreview,
                       style: theme.textTheme.bodySmall),

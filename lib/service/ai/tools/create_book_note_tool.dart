@@ -8,10 +8,11 @@ import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'base_tool.dart';
+import 'tool_proposal.dart';
 
 class CreateBookNoteTool
     extends RepositoryTool<Map<String, dynamic>, Map<String, dynamic>> {
-  CreateBookNoteTool(this._ref, {this.checkBook})
+  CreateBookNoteTool(this._ref, {this.checkBook, this.sessionId})
       : super(
           name: 'create_book_note',
           description:
@@ -52,6 +53,7 @@ class CreateBookNoteTool
 
   final void Function()? checkBook;
   final WidgetRef _ref;
+  final String? sessionId;
 
   @override
   Map<String, dynamic> parseInput(Map<String, dynamic> json) => json;
@@ -99,18 +101,18 @@ class CreateBookNoteTool
         ? baseCfi
         : 'ai-note:${DateTime.now().microsecondsSinceEpoch}';
 
-    return {
-      'requiresConfirmation': true,
-      'draft': {
-        'bookId': targetBookId,
-        'bookTitle': target.title,
-        'chapter': chapter,
-        'cfi': uniqueAnchor,
-        'excerpt': excerpt,
-        'readerNote': noteText,
-        'color': color,
-      },
+    final draft = <String, dynamic>{
+      'bookId': targetBookId,
+      'bookTitle': target.title,
+      'chapter': chapter,
+      'cfi': uniqueAnchor,
+      'excerpt': excerpt,
+      'readerNote': noteText,
+      'color': color,
     };
+    await ToolProposal(name, draft).prepare(sessionId);
+    checkBook?.call();
+    return {'requiresConfirmation': true, 'draft': draft};
   }
 }
 
@@ -120,6 +122,8 @@ final AiToolDefinition createBookNoteToolDefinition = AiToolDefinition(
       'Draft a structured reading note card for user confirmation before saving to SQLite book notes.',
   displayNameBuilder: (L10n l10n) => l10n.aiToolCreateBookNoteName,
   descriptionBuilder: (L10n l10n) => l10n.aiToolCreateBookNoteDescription,
-  build: (context) =>
-      CreateBookNoteTool(context.ref, checkBook: context.checkBook).tool,
+  build: (context) => CreateBookNoteTool(context.ref,
+          checkBook: () => context.checkBook('create_book_note'),
+          sessionId: context.sessionId)
+      .tool,
 );

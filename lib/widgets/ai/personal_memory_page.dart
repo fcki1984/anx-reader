@@ -261,14 +261,31 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
             leading: Checkbox(
                 value: _selected.contains(m.id), onChanged: (_) => toggle(m)),
             title: Text(m.text),
-            subtitle: Text([
-              if (!m.enabled) l.aiMemoryPaused,
-              if (m.automatic) l.aiMemoryAutomatic,
-              DateFormat.yMd()
-                  .format(DateTime.fromMicrosecondsSinceEpoch(int.parse(m.id))),
-              ...m.tags,
-              if (m.source != null) m.source!,
-            ].join(' · ')),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text([
+                  if (!m.enabled) l.aiMemoryPaused,
+                  if (m.automatic) l.aiMemoryAutomatic,
+                  DateFormat.yMd().format(
+                      DateTime.fromMicrosecondsSinceEpoch(int.parse(m.id))),
+                  ...m.tags,
+                  if (m.source != null) m.source!,
+                ].join(' · ')),
+                if (used != null && !selecting)
+                  Wrap(children: [
+                    TextButton(
+                      onPressed: () => editPersonalMemory(context, entry: m),
+                      child: Text(l.commonEdit),
+                    ),
+                    TextButton(
+                      onPressed: () => _enable([m], !m.enabled),
+                      child: Text(
+                          m.enabled ? l.readerMemoryPause : l.aiMemoryEnabled),
+                    ),
+                  ]),
+              ],
+            ),
             onTap: () =>
                 selecting ? toggle(m) : editPersonalMemory(context, entry: m),
             onLongPress: () => toggle(m),
@@ -276,11 +293,12 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
                 ? null
                 : PopupMenuButton<String>(
                     itemBuilder: (_) => [
-                      PopupMenuItem(
-                          value: 'enable',
-                          child: Text(m.enabled
-                              ? l.readerMemoryPause
-                              : l.aiMemoryEnabled)),
+                      if (used == null)
+                        PopupMenuItem(
+                            value: 'enable',
+                            child: Text(m.enabled
+                                ? l.readerMemoryPause
+                                : l.aiMemoryEnabled)),
                       if (m.originals.isNotEmpty)
                         PopupMenuItem(
                             value: 'undo', child: Text(l.aiMemoryUnmerge)),
@@ -446,15 +464,37 @@ class _PersonalMemoryPageState extends State<PersonalMemoryPage> {
           trailing: const Icon(Icons.edit_outlined),
           onTap: () => _editRules(context),
         ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Text(l.aiMemoryAutomaticHint),
+        ),
         SwitchListTile(
           title: Text(l.aiMemoryAutomatic),
-          subtitle: Text(l.aiMemoryAutomaticHint),
           value: MemoryBackground.enabled,
           onChanged: target == null && !MemoryBackground.enabled
               ? null
               : (v) => MemoryBackground.configure(route,
                   enabled: v, effort: MemoryBackground.effort),
         ),
+        if (MemoryBackground.lastCheck case final check?)
+          ListTile(
+            title: Text(l.aiMemoryLastCheck),
+            subtitle: Text([
+              DateFormat.yMd().add_jm().format(check.time),
+              switch (check.result) {
+                MemoryCheckResult.saved => l.aiMemorySavedNew,
+                MemoryCheckResult.noNew => l.aiMemoryNoNew,
+                MemoryCheckResult.skippedInput => l.aiMemorySkippedInput,
+                MemoryCheckResult.skippedDuplicate =>
+                  l.aiMemorySkippedDuplicate,
+                MemoryCheckResult.skippedModel => l.aiMemorySkippedModel,
+                MemoryCheckResult.stopped => l.aiMemoryStopped,
+                MemoryCheckResult.failed =>
+                  check.failure?.label(l) ?? l.aiMemoryFailed,
+                MemoryCheckResult.invalidResult => l.aiMemoryInvalidResult,
+              },
+            ].join(' · ')),
+          ),
         ListTile(
             title: Text(l.aiMemoryUsage),
             subtitle: Text([

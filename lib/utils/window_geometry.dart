@@ -39,7 +39,7 @@ class WindowGeometry with WindowListener {
     });
   }
 
-  Future<void> _save(Future<void>? previous) async {
+  Future<void> _save(Future<void>? previous, {bool closing = false}) async {
     await previous;
     try {
       final current = await _read();
@@ -47,6 +47,8 @@ class WindowGeometry with WindowListener {
         await _write(current);
       }
     } catch (e) {
+      // The bounded shutdown step must report a failed final write as such.
+      if (closing) rethrow;
       AnxLog.warning('Cannot save desktop window bounds (${e.runtimeType})');
     }
   }
@@ -54,7 +56,7 @@ class WindowGeometry with WindowListener {
   Future<void> flush() {
     if (!_closed) {
       dispose();
-      _pending = _save(_pending);
+      _pending = _save(_pending, closing: true);
     }
     return _pending ?? Future.value();
   }
@@ -72,4 +74,23 @@ class WindowGeometry with WindowListener {
   void onWindowUnmaximize() => _changed();
   @override
   void onWindowResized() => _changed();
+}
+
+/// 执行一步关闭清理：记录耗时、设置超时；返回是否在超时内完成。
+Future<bool> runWindowCloseStep(
+  String name,
+  Future<void> Function() action,
+  Duration timeout,
+) async {
+  final stopwatch = Stopwatch()..start();
+  try {
+    await action().timeout(timeout);
+    AnxLog.info(
+        'onWindowClose: $name done in ${stopwatch.elapsedMilliseconds}ms');
+    return true;
+  } catch (e) {
+    AnxLog.warning('onWindowClose: $name failed or timed out after '
+        '${stopwatch.elapsedMilliseconds}ms (${e.runtimeType})');
+    return false;
+  }
 }

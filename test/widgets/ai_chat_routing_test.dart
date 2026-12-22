@@ -2,6 +2,7 @@ import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:flutter/services.dart';
 import 'dart:convert';
 import 'package:anx_reader/service/ai/chat_image_target.dart';
+import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:anx_reader/service/ai/companion_catalog.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
@@ -49,6 +50,7 @@ class _RecordingChat extends AiChat {
   final finish = Completer<void>();
   final messages = <String>[];
   bool rejectImage = false;
+  bool rejectLength = false;
 
   @override
   Stream<List<ChatMessage>> sendMessageStream(
@@ -67,6 +69,7 @@ class _RecordingChat extends AiChat {
     requests.add((scenario: scenario, route: route));
     messages.add(message);
     if (rejectImage && imageBytes != null) throw StateError('image rejected');
+    if (rejectLength) throw const AiContextTooLong(AiContextPart.input, 900);
     yield [ChatMessage.humanText(message), ChatMessage.ai('## AI answer')];
     await finish.future;
   }
@@ -305,6 +308,54 @@ void main() {
     expect(find.textContaining('Image request failed'), findsOneWidget);
   });
 
+  testWidgets(
+      'a window error identifies the largest part and restores the editable draft',
+      (tester) async {
+    final chat = _RecordingChat()..rejectLength = true;
+    await _showChat(tester, chat: chat);
+    const draft = 'A long question to shorten';
+    await tester.enterText(find.byType(TextField), draft);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(
+        find.textContaining(
+            'Your current input uses the most space, about 900 tokens.'),
+        findsOneWidget);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        draft);
+    chat.rejectLength = false;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Short');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    chat.finish.complete();
+    await tester.pumpAndSettle();
+    expect(chat.messages, [draft, 'Short']);
+  });
+
+  testWidgets(
+      'regeneration resends the original question and leaves a new draft alone',
+      (tester) async {
+    final chat = _RecordingChat();
+    await _showChat(tester, chat: chat);
+    chat.restore([ChatMessage.humanText('# Earlier'), ChatMessage.ai('A')],
+        sessionId: 'saved');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '# My next question');
+    await tester.pumpAndSettle();
+    final button = find.byTooltip('Regenerate');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pump();
+    chat.finish.complete();
+    await tester.pumpAndSettle();
+    expect(chat.messages, ['# Earlier']);
+    expect(chat.currentSessionId, 'saved');
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '# My next question');
+  });
+
   testWidgets('a missing model blocks sending and leaves the draft intact',
       (tester) async {
     final chat = _RecordingChat();
@@ -314,11 +365,16 @@ void main() {
           _second.copyWith(models: []),
         );
     await tester.pump();
-    expect(find.text('Model unavailable'), findsOneWidget);
+    expect(find.text('other · Model unavailable'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'private draft');
     await tester.tap(find.byIcon(Icons.send));
     await tester.pumpAndSettle();
-    expect(find.text('private draft'), findsOneWidget);
+    expect(
+        tester
+            .widget<TextField>(find.byType(TextField, skipOffstage: false))
+            .controller!
+            .text,
+        'private draft');
     expect(find.textContaining('Choose another model'), findsOneWidget);
     expect(chat.requests, isEmpty);
   });
@@ -387,6 +443,10 @@ void main() {
     expect(selected.allOff, isTrue);
     expect(Prefs().enabledAiToolIds, ['calculator']);
     await tester.tap(find.text('Use global tool settings'));
+    await tester.pumpAndSettle();
+    expect(selected.allOff, isTrue);
+    await tester.tap(find.descendant(
+        of: find.byType(AlertDialog), matching: find.byType(FilledButton)));
     await tester.pumpAndSettle();
     expect(selected.followsGlobal, isTrue);
     expect(selected.web, isTrue);

@@ -2,12 +2,14 @@ import 'dart:convert';
 
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
+import 'package:anx_reader/service/ai/tools/tool_proposal.dart';
 import 'package:anx_reader/service/ai/tools/models/bookshelf_organize_plan.dart';
 import 'package:anx_reader/service/ai/tools/models/bookshelf_organize_plan_group.dart';
 import 'package:anx_reader/service/bookshelf/bookshelf_organize_service.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/tool_tile_base.dart';
+import 'proposal_review.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,9 +21,11 @@ class OrganizeBookshelfStepTile extends ConsumerStatefulWidget {
   const OrganizeBookshelfStepTile({
     super.key,
     required this.step,
+    this.sessionId,
   });
 
   final ParsedToolStep step;
+  final String? sessionId;
 
   @override
   ConsumerState<OrganizeBookshelfStepTile> createState() =>
@@ -34,6 +38,7 @@ class _OrganizeBookshelfStepTileState
   bool _applied = false;
   bool _requiresConfirmation = false;
   BookshelfOrganizePlan? _plan;
+  ToolProposal? _proposal;
   String? _parseError;
   bool _didInitialSync = false;
 
@@ -57,6 +62,7 @@ class _OrganizeBookshelfStepTileState
   void _syncFromStep({required bool initial, bool useSetState = false}) {
     final output = widget.step.output;
     BookshelfOrganizePlan? plan;
+    ToolProposal? proposal;
     String? parseError;
     var requiresConfirmation = false;
 
@@ -81,6 +87,8 @@ class _OrganizeBookshelfStepTileState
               plan = BookshelfOrganizePlan.fromJson(
                 Map<String, dynamic>.from(planJson),
               );
+              proposal = ToolProposal(
+                  'bookshelf_organize', Map<String, dynamic>.from(planJson));
               parseError = null;
             }
           }
@@ -94,10 +102,9 @@ class _OrganizeBookshelfStepTileState
       _plan = plan;
       _parseError = parseError;
       _requiresConfirmation = requiresConfirmation;
-      if (!initial) {
-        _applied = false;
-        _isApplying = false;
-      }
+      _proposal = proposal;
+      _applied = proposal?.applied == true;
+      _isApplying = false;
     }
 
     if (useSetState) {
@@ -114,7 +121,8 @@ class _OrganizeBookshelfStepTileState
         ToolTileBase.statusColorFor(context, widget.step.status);
 
     return ToolTileBase(
-      title: widget.step.name,
+      title: L10n.of(context).aiToolBookshelfOrganizeName,
+      subtitle: proposalStatus(L10n.of(context), _proposal, widget.sessionId),
       leadingIcon: Icons.auto_awesome_mosaic,
       statusColor: statusColor,
       initiallyExpanded: true,
@@ -162,8 +170,13 @@ class _OrganizeBookshelfStepTileState
             child: _buildCleanupSection(groupLookup, theme),
           ),
         const SizedBox(height: 8),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
+        if (_requiresConfirmation)
+          ProposalReviewButton(
+              proposal: _proposal!,
+              sessionId: widget.sessionId,
+              onReviewed: () => setState(() {})),
+        Wrap(
+          alignment: WrapAlignment.end,
           children: [
             TextButton.icon(
               onPressed: widget.step.output == null
@@ -203,7 +216,11 @@ class _OrganizeBookshelfStepTileState
   }
 
   bool get _canApplyPlan =>
-      !_isApplying && !_applied && _plan != null && _requiresConfirmation;
+      !_isApplying &&
+      !_applied &&
+      _plan != null &&
+      _requiresConfirmation &&
+      _proposal?.pendingHere(widget.sessionId) == true;
 
   Widget _buildGroupBlock(
     BookshelfOrganizePlanGroup group,
@@ -351,7 +368,9 @@ class _OrganizeBookshelfStepTileState
     });
 
     try {
-      await ref.read(bookshelfOrganizeServiceProvider).applyPlan(_plan!);
+      final proposal = _proposal!;
+      await ref.read(bookshelfOrganizeServiceProvider).applyPlan(proposal);
+      if (_proposal != proposal) return;
       if (!mounted) return;
       setState(() {
         _isApplying = false;
@@ -363,7 +382,9 @@ class _OrganizeBookshelfStepTileState
       setState(() {
         _isApplying = false;
       });
-      AnxToast.show(L10n.of(context).failedToApplyPlan(error));
+      AnxToast.show(error is StateError
+          ? L10n.of(context).toolStale
+          : L10n.of(context).commonFailed);
     }
   }
 

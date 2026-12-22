@@ -13,6 +13,7 @@ import 'package:anx_reader/service/network/http_proxy_overrides.dart';
 import 'package:anx_reader/utils/app_version.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
+import 'package:anx_reader/widgets/settings/settings_route.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/widgets/settings/settings_title.dart';
 import 'package:flutter/cupertino.dart';
@@ -60,9 +61,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
               title: Text(L10n.of(context).chapterSplitting),
               onPressed: (_) {
                 Navigator.of(context).push(
-                  CupertinoPageRoute(
-                    builder: (context) => const ChapterSplitRulesPage(),
-                  ),
+                  settingsRoute(const ChapterSplitRulesPage()),
                 );
               },
             ),
@@ -181,9 +180,8 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
               description: Text(L10n.of(context).certificateTrustDescription),
               leading: const Icon(Icons.security),
               onPressed: (_) {
-                Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => const CertificateTrustPage(),
-                ));
+                Navigator.of(context)
+                    .push(settingsRoute(const CertificateTrustPage()));
               },
             ),
             SettingsTile.navigation(
@@ -204,9 +202,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
               title: Text(L10n.of(context).searchManageEngines),
               onPressed: (_) {
                 Navigator.of(context).push(
-                  CupertinoPageRoute(
-                    builder: (context) => const SearchEnginesSetting(),
-                  ),
+                  settingsRoute(const SearchEnginesSetting()),
                 );
               },
             ),
@@ -372,23 +368,17 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
   }
 
   Future<void> _showHttpProxyDialog(BuildContext context) async {
-    await showDialog<void>(
+    final saved = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) {
-        return _HttpProxyDialog(
-          onSaved: () {
-            setState(() {});
-          },
-        );
-      },
+      animationStyle: Prefs().eInkMode ? AnimationStyle.noAnimation : null,
+      builder: (dialogContext) => const _HttpProxyDialog(),
     );
+    if (saved == true && mounted) setState(() {});
   }
 }
 
 class _HttpProxyDialog extends StatefulWidget {
-  final VoidCallback onSaved;
-
-  const _HttpProxyDialog({required this.onSaved});
+  const _HttpProxyDialog();
 
   @override
   State<_HttpProxyDialog> createState() => _HttpProxyDialogState();
@@ -398,6 +388,21 @@ class _HttpProxyDialogState extends State<_HttpProxyDialog> {
   late final TextEditingController hostController;
   late final TextEditingController portController;
   late final TextEditingController testUrlController;
+  String? _result;
+  bool _testing = false;
+
+  final _resultKey = GlobalKey();
+
+  void _report(String message) {
+    setState(() => _result = message);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final result = _resultKey.currentContext;
+      if (result != null && ModalRoute.of(result)?.isCurrent == true) {
+        Scrollable.ensureVisible(result,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -424,26 +429,26 @@ class _HttpProxyDialogState extends State<_HttpProxyDialog> {
     final testUrl = testUrlController.text.trim();
 
     if (host == null || port == null || port <= 0 || port > 65535) {
-      AnxToast.show(L10n.of(context).settingsAdvancedHttpProxyInvalidInput);
+      _report(L10n.of(context).settingsAdvancedHttpProxyInvalidInput);
       return;
     }
 
     if (testUrl.isEmpty) {
-      AnxToast.show(L10n.of(context).commonInputCannotBeEmpty);
+      _report(L10n.of(context).commonInputCannotBeEmpty);
       return;
     }
 
-    AnxToast.show(L10n.of(context).settingsAdvancedHttpProxyTesting);
+    _testing = true;
+    _report(L10n.of(context).settingsAdvancedHttpProxyTesting);
 
     final success = await AnxHttpProxyOverrides.testProxy(host, port, testUrl);
 
     if (!mounted) return;
 
-    if (success) {
-      AnxToast.show(L10n.of(context).settingsAdvancedHttpProxyTestSuccess);
-    } else {
-      AnxToast.show(L10n.of(context).settingsAdvancedHttpProxyTestFailed);
-    }
+    _testing = false;
+    _report(success
+        ? L10n.of(context).settingsAdvancedHttpProxyTestSuccess
+        : L10n.of(context).settingsAdvancedHttpProxyTestFailed);
   }
 
   @override
@@ -456,10 +461,11 @@ class _HttpProxyDialogState extends State<_HttpProxyDialog> {
         children: [
           TextField(
             controller: hostController,
+            enabled: !_testing,
+            onChanged: (_) => setState(() => _result = null),
             obscureText: hostController.text.contains('@'),
             autocorrect: false,
             enableSuggestions: false,
-            onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               border: const OutlineInputBorder(),
               labelText: L10n.of(context).settingsAdvancedHttpProxyHost,
@@ -469,6 +475,8 @@ class _HttpProxyDialogState extends State<_HttpProxyDialog> {
           const SizedBox(height: 12),
           TextField(
             controller: portController,
+            enabled: !_testing,
+            onChanged: (_) => setState(() => _result = null),
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             decoration: InputDecoration(
@@ -480,16 +488,20 @@ class _HttpProxyDialogState extends State<_HttpProxyDialog> {
           const SizedBox(height: 12),
           TextField(
             controller: testUrlController,
+            enabled: !_testing,
+            onChanged: (_) => setState(() => _result = null),
             decoration: InputDecoration(
               border: const OutlineInputBorder(),
               labelText: L10n.of(context).settingsAdvancedHttpProxyTestUrl,
             ),
           ),
+          if (_result != null)
+            Semantics(key: _resultKey, liveRegion: true, child: Text(_result!)),
         ],
       ),
       actions: [
         TextButton(
-          onPressed: _testConnection,
+          onPressed: _testing ? null : _testConnection,
           child: Text(L10n.of(context).settingsAdvancedHttpProxyTest),
         ),
         TextButton(
@@ -497,24 +509,28 @@ class _HttpProxyDialogState extends State<_HttpProxyDialog> {
           child: Text(L10n.of(context).commonCancel),
         ),
         TextButton(
-          onPressed: () {
-            final host =
-                AnxHttpProxyOverrides.normalizedHost(hostController.text);
-            final port = int.tryParse(portController.text.trim());
-            final testUrl = testUrlController.text.trim();
-            if (host == null || port == null || port <= 0 || port > 65535) {
-              AnxToast.show(
-                  L10n.of(context).settingsAdvancedHttpProxyInvalidInput);
-              return;
-            }
+          onPressed: _testing
+              ? null
+              : () {
+                  final host =
+                      AnxHttpProxyOverrides.normalizedHost(hostController.text);
+                  final port = int.tryParse(portController.text.trim());
+                  final testUrl = testUrlController.text.trim();
+                  if (host == null ||
+                      port == null ||
+                      port <= 0 ||
+                      port > 65535) {
+                    _report(
+                        L10n.of(context).settingsAdvancedHttpProxyInvalidInput);
+                    return;
+                  }
 
-            Prefs().httpProxyHost = host;
-            Prefs().httpProxyPort = port;
-            Prefs().httpProxyTestUrl =
-                testUrl.isEmpty ? 'https://google.com' : testUrl;
-            widget.onSaved();
-            Navigator.of(context).pop();
-          },
+                  Prefs().httpProxyHost = host;
+                  Prefs().httpProxyPort = port;
+                  Prefs().httpProxyTestUrl =
+                      testUrl.isEmpty ? 'https://google.com' : testUrl;
+                  Navigator.of(context).pop(true);
+                },
           child: Text(L10n.of(context).commonSave),
         ),
       ],
@@ -558,8 +574,6 @@ Future<void> _showOnboarding(BuildContext context) async {
 void onLogPressed(BuildContext context) {
   Navigator.push(
     context,
-    CupertinoPageRoute(
-      builder: (context) => const LogPage(),
-    ),
+    settingsRoute(const LogPage()),
   );
 }

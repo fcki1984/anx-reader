@@ -149,7 +149,7 @@ void main() {
       '```pick\n- item',
       '```cards\n- item => \n```',
       '```mindmap\n- item\n    - skipped level\n```',
-      '```compare\n- item [1](https://example.com)\n```',
+      '```compare\n- item [1,2,3,4,5,6,7,8,9]\n```',
       '```pick\n- item\n<script>bad()</script>\n```',
       '```pick\n${'- item\n' * 65}```',
     ]) {
@@ -223,6 +223,41 @@ void main() {
     expect(picked, ['First\nThird']);
     await showReply(tester, reply('```pick\n- Changed\n```'));
     expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+  });
+
+  testWidgets('comparison marks uncited rows without disabling valid neighbors',
+      (tester) async {
+    final cited = <int>[];
+    const data = '''```compare
+- First [1]
+- No proof
+- Link [1](https://example.invalid)
+- Code `[1]`
+- Both [来源：1、2、99]
+```''';
+    await showReply(
+        tester,
+        _app(InteractiveReply(
+            data: data,
+            fontSize: 16,
+            onCite: cited.add,
+            citationNumbers: const {1, 2})));
+    expect(find.text('No source cited'), findsNWidgets(3));
+    expect(find.text('[99] Source unavailable'), findsOneWidget);
+    expect(find.text('Compare sources'), findsOneWidget);
+    for (final label in [
+      'No proof',
+      'Link [1](https://example.invalid)',
+      'Code `[1]`',
+      'Both [来源：1、2、99]'
+    ]) {
+      await tester.tap(find.text(label));
+    }
+    await tester.tap(find.text('[99] Source unavailable'));
+    expect(cited, isEmpty);
+    await tester.tap(find.text('First [1]'));
+    await tester.tap(find.text('[2]'));
+    expect(cited, [1, 2]);
   });
 
   testWidgets('a collapsed branch remains in the full graph and copy outline',

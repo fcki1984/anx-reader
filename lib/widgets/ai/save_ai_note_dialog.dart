@@ -30,11 +30,17 @@ Future<bool> showSaveAiReplyToNoteSheet({
     return false;
   }
 
+  final cfi = quoteContext?.cfi?.trim();
+  bool eligible(BookNote note) =>
+      note.bookId == targetBookId &&
+      (cfi == null || cfi.isEmpty || cfi == note.cfi) &&
+      (note.type == 'highlight' || note.type == 'underline');
   BookNote? existingNote;
   if (quoteContext?.existingNoteId != null) {
     try {
       existingNote =
           await bookNoteDao.selectBookNoteById(quoteContext!.existingNoteId!);
+      if (!eligible(existingNote)) existingNote = null;
     } catch (_) {}
   }
   if (existingNote == null &&
@@ -45,21 +51,22 @@ Future<bool> showSaveAiReplyToNoteSheet({
         quoteContext.cfi!.trim(),
         targetBookId,
       );
-      if (matches.isNotEmpty) {
-        existingNote = matches.last;
-      }
+      existingNote = matches.where(eligible).lastOrNull;
     } catch (_) {}
   }
 
   if (!context.mounted) return false;
 
+  final chapter = quoteContext?.chapterTitle?.trim().isNotEmpty == true
+      ? quoteContext!.chapterTitle!.trim()
+      : activeBook?.id == targetBookId
+          ? readingState.chapterTitle?.trim() ?? ''
+          : '';
   final defaultExcerpt = quoteContext?.selectedText?.trim().isNotEmpty == true
       ? quoteContext!.selectedText!.trim()
-      : (quoteContext?.chapterTitle?.trim().isNotEmpty == true
-          ? quoteContext!.chapterTitle!.trim()
-          : (readingState.chapterTitle?.trim().isNotEmpty == true
-              ? readingState.chapterTitle!.trim()
-              : targetBookTitle));
+      : chapter.isNotEmpty
+          ? chapter
+          : targetBookTitle;
 
   final excerptController = TextEditingController(text: defaultExcerpt);
   final noteController = TextEditingController(text: aiReplyText.trim());
@@ -68,6 +75,7 @@ Future<bool> showSaveAiReplyToNoteSheet({
       : notesColors.first;
   bool appendToExisting = existingNote != null;
   bool saving = false;
+  bool changed = false;
 
   try {
     final saved = await showModalBottomSheet<bool>(
@@ -94,8 +102,6 @@ Future<bool> showSaveAiReplyToNoteSheet({
                                 ? '${l10n.aiSaveToNote} · $targetBookTitle'
                                 : l10n.aiSaveToNote,
                             style: Theme.of(ctx).textTheme.titleMedium,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         IconButton(
@@ -104,6 +110,24 @@ Future<bool> showSaveAiReplyToNoteSheet({
                         ),
                       ],
                     ),
+                    const SizedBox(height: 8),
+                    Text(
+                        [
+                          if (appendToExisting &&
+                              existingNote != null &&
+                              existingNote.chapter.isNotEmpty)
+                            existingNote.chapter
+                          else if (chapter.isNotEmpty)
+                            chapter,
+                          appendToExisting
+                              ? l10n.aiNoteExisting
+                              : l10n.aiNoteNew,
+                        ].join(' · '),
+                        style: Theme.of(ctx).textTheme.labelLarge),
+                    if (appendToExisting &&
+                        existingNote?.readerNote?.trim().isNotEmpty == true)
+                      Text(existingNote!.readerNote!,
+                          maxLines: 3, overflow: TextOverflow.ellipsis),
                     if (existingNote != null) ...[
                       const SizedBox(height: 8),
                       SegmentedButton<bool>(
@@ -127,7 +151,8 @@ Future<bool> showSaveAiReplyToNoteSheet({
                     ],
                     if (!appendToExisting) ...[
                       const SizedBox(height: 10),
-                      Row(
+                      Wrap(
+                        runSpacing: 8,
                         children: [
                           for (final hex in notesColors)
                             Padding(
@@ -183,9 +208,13 @@ Future<bool> showSaveAiReplyToNoteSheet({
                         border: const OutlineInputBorder(),
                       ),
                     ),
+                    if (changed)
+                      Text(l10n.aiNoteAppendChanged,
+                          style: TextStyle(
+                              color: Theme.of(ctx).colorScheme.error)),
                     const SizedBox(height: 12),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
+                    Wrap(
+                      alignment: WrapAlignment.end,
                       children: [
                         TextButton(
                           onPressed: saving
@@ -195,7 +224,7 @@ Future<bool> showSaveAiReplyToNoteSheet({
                         ),
                         const SizedBox(width: 8),
                         FilledButton.icon(
-                          onPressed: saving
+                          onPressed: saving || (changed && appendToExisting)
                               ? null
                               : () async {
                                   final noteBody = noteController.text.trim();
@@ -215,20 +244,16 @@ Future<bool> showSaveAiReplyToNoteSheet({
                                       final merged = prev.isEmpty
                                           ? noteBody
                                           : '$prev\n\n---\n$noteBody';
-                                      existingNote.readerNote = merged;
-                                      existingNote.updateTime = now;
-                                      await bookNoteDao
-                                          .updateBookNoteById(existingNote);
+                                      final updated =
+                                          BookNote.fromDb(existingNote.toMap())
+                                            ..readerNote = merged
+                                            ..updateTime = now;
+                                      await bookNoteDao.updateBookNoteById(
+                                          updated,
+                                          expected: existingNote);
                                     } else {
                                       final excerpt =
                                           excerptController.text.trim();
-                                      final chapter = quoteContext
-                                                  ?.chapterTitle
-                                                  ?.trim()
-                                                  .isNotEmpty ==
-                                              true
-                                          ? quoteContext!.chapterTitle!.trim()
-                                          : (readingState.chapterTitle ?? '');
                                       final anchor =
                                           'ai-note:${now.millisecondsSinceEpoch}';
                                       final newNote = BookNote(
@@ -251,8 +276,14 @@ Future<bool> showSaveAiReplyToNoteSheet({
                                       Navigator.of(ctx).pop(true);
                                     }
                                   } catch (e) {
-                                    setSheetState(() => saving = false);
-                                    AnxToast.show('${l10n.commonFailed}: $e');
+                                    if (!ctx.mounted) return;
+                                    setSheetState(() {
+                                      saving = false;
+                                      changed =
+                                          appendToExisting && e is StateError;
+                                    });
+                                    if (!changed)
+                                      AnxToast.show(l10n.commonFailed);
                                   }
                                 },
                           icon: saving

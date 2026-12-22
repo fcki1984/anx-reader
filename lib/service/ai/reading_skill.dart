@@ -10,7 +10,7 @@ enum ReadingSkill {
     sources:
         'Inspect the title, subtitle, contents, preface and sample openings or endings within the requested scope. Use the actual contents when available.',
     steps:
-        'Identify the kind of work and the question it likely addresses. Match the reader’s goal to one promising section. Suggest a quick first pass and one question to read for. Defer difficult details until the second pass.',
+        'First name only the materials actually inspected. Identify the question the work likely addresses. Recommend one specific place to start now, explain why it fits the reader’s goal and give one question to read for.',
     check:
         'Distinguish a guess from a verified heading. If only metadata is available, make the route provisional and never invent a chapter or page.',
   ),
@@ -70,7 +70,7 @@ enum ReadingSkill {
     sources:
         'Find the strongest version of the position, the evidence offered, qualifications and any reply to objections.',
     steps:
-        'First restate the position fairly. Distinguish missing information, false information, faulty inference and incomplete treatment. Develop the most relevant objection or counterexample. Consider the strongest reply and say what evidence might change the verdict.',
+        'Apply this method to the current analysis only. First restate the position fairly. Distinguish missing information, false information, faulty inference and incomplete treatment. Develop the most relevant objection or counterexample. Consider the strongest reply and say what evidence might change the verdict.',
     check:
         'Test whether the objection meets the actual claim rather than a stronger substitute. Separate disagreement over facts from values. Suspend judgment if the necessary evidence is absent.',
   ),
@@ -91,7 +91,7 @@ enum ReadingSkill {
     excludes:
         'Skip for the theme of a single work, unrelated summaries or a simple bibliography.',
     sources:
-        'Select relevant passages from each available work. Keep titles, speakers and source references separate. Ask for the missing text when only one side is available.',
+        'Start the answer by listing only works for which you actually have passages. Name missing works separately and never claim to have read them. Keep titles, speakers and source references separate for each work. Ask for the missing text when fewer than two works are available.',
     steps:
         'Frame a neutral question in the reader’s terms. Map each author’s vocabulary to it without erasing differences. Compare their answers, assumptions and evidence point by point. Identify a genuine dispute or a question one author does not address.',
     check:

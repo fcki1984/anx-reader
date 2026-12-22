@@ -1,7 +1,7 @@
 import 'tools/tool_selection.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'dart:async';
-import 'dart:io';
+import 'ai_failure.dart';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -9,6 +9,8 @@ import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_key_rotator.dart';
+import 'package:anx_reader/service/ai/ai_request_queue.dart';
+import 'package:anx_reader/widgets/ai/ai_queue_notice.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
 import 'package:anx_reader/service/ai/langchain_ai_config.dart';
 import 'package:anx_reader/service/ai/langchain_registry.dart';
@@ -22,29 +24,10 @@ import 'package:langchain_core/prompts.dart';
 
 final CancelableLangchainRunner _runner = CancelableLangchainRunner();
 
-// Global request timestamps list for RPM throttling
-final List<DateTime> _aiRequestTimestamps = [];
-
-/// Throttle AI requests if RPM limit is configured (sliding 1-minute window).
-Future<void> _throttleIfNeeded() async {
-  final rpm = Prefs().aiRpm;
-  if (rpm <= 0) return;
-  final now = DateTime.now();
-  final windowStart = now.subtract(const Duration(minutes: 1));
-  _aiRequestTimestamps.removeWhere((ts) => ts.isBefore(windowStart));
-  if (_aiRequestTimestamps.length >= rpm) {
-    final oldest = _aiRequestTimestamps.first;
-    final waitUntil = oldest.add(const Duration(minutes: 1));
-    final waitDuration = waitUntil.difference(DateTime.now());
-    if (waitDuration > Duration.zero) {
-      await Future.delayed(waitDuration);
-    }
-    final newNow = DateTime.now();
-    _aiRequestTimestamps.removeWhere(
-        (ts) => ts.isBefore(newNow.subtract(const Duration(minutes: 1))));
-  }
-  _aiRequestTimestamps.add(DateTime.now());
-}
+final _queue = AiRequestQueue(
+  limit: () => Prefs().aiRpm,
+  onWait: AiQueueNotice().update,
+);
 
 Stream<String> aiGenerateStream(
   List<ChatMessage> messages, {
@@ -70,37 +53,57 @@ Stream<String> aiGenerateStream(
   // own controls (automatic memory, compression and connection tests).
   final checkScene =
       explicitProvider == null || scenario != AiScenario.chat || useAgent;
+  final activeRunner = runner ?? _runner;
+  final revision = activeRunner.cancelRevision;
+  bool current() =>
+      activeRunner.cancelRevision == revision && isCurrent?.call() != false;
   void checkEnabled() {
     if (checkScene && !isAiScenarioEnabled(scenario)) {
       final context = navigatorKey.currentContext;
-      throw StateError(
-          context == null ? 'AI task disabled' : L10n.of(context).aiSceneOff);
+      if (context == null) throw StateError('AI task disabled');
+      final l = L10n.of(context);
+      throw StateError('${aiScenarioLabel(l, scenario)} · ${l.aiSceneOff}');
     }
   }
 
   checkEnabled();
-  await _throttleIfNeeded();
-  checkEnabled();
-  // The reader can be paused or closed while waiting for the rate limit.
-  if (isCurrent?.call() == false) return;
-  final provider = explicitProvider ??
-      resolveAiProvider(
-        loadAiProviders(),
-        scenario,
-        override: route ??
-            (identifier == null
-                ? null
-                : AiRoute(providerId: identifier, model: '')),
-      );
+  final selection = route ??
+      (identifier == null ? null : AiRoute(providerId: identifier, model: ''));
+  // OCR images are confirmed for a specific model. Recheck that scene
+  // before each page and after waiting, even for an already opened preview.
+  AiProvider? resolve() =>
+      explicitProvider != null && scenario != AiScenario.ocr
+          ? explicitProvider
+          : resolveAiProvider(loadAiProviders(), scenario, override: selection);
+  final provider = explicitProvider ?? resolve();
+  Never unavailable() {
+    final context = navigatorKey.currentContext;
+    if (context == null) throw StateError('AI service or model unavailable');
+    final l = L10n.of(context);
+    throw StateError(
+        aiScenarioIssue(l, loadAiProviders(), scenario, route: selection) ??
+            '${aiScenarioLabel(l, scenario)} · ${l.aiSceneUnavailable}');
+  }
+
   if (provider == null ||
       !provider.hasValidKey ||
       provider.url.trim().isEmpty ||
       provider.model.trim().isEmpty) {
-    final context = navigatorKey.currentContext;
-    throw StateError(context == null
-        ? 'AI service or model unavailable'
-        : L10n.of(context).aiServiceNotConfigured);
+    unavailable();
   }
+  if (!await _queue.enter(() {
+    checkEnabled();
+    if (!current()) return false;
+    if (Prefs().aiRpm > 0 && !sameAiDestination(resolve(), provider)) {
+      unavailable();
+    }
+    return true;
+  })) return;
+  checkEnabled();
+  if (!current()) return;
+  // Never redirect a queued question when the active default changes, or
+  // send using a provider or key removed while the request was waiting.
+  if (!sameAiDestination(resolve(), provider)) unavailable();
   final window = AiContextWindow.forProvider(provider);
   final output = (maxOutputTokens ?? window.replyTokens)
       .clamp(1, window.replyTokens)
@@ -145,7 +148,7 @@ Stream<String> aiGenerateStream(
     pipeline.model.close();
     checkEnabled();
   }
-  if (isCurrent?.call() == false) {
+  if (!current()) {
     pipeline.model.close();
     return;
   }
@@ -164,7 +167,7 @@ Stream<String> aiGenerateStream(
           AiContextWindow.toolCost(pipeline.tools) +
               extra.fold<int>(
                   0, (cost, m) => cost + AiContextWindow.messageCost(m)));
-      if (isCurrent?.call() == false) {
+      if (!current()) {
         pipeline.model.close();
         return;
       }
@@ -174,6 +177,14 @@ Stream<String> aiGenerateStream(
       rethrow;
     }
   }
+  if (checkScene && !isAiScenarioEnabled(scenario)) {
+    pipeline.model.close();
+    checkEnabled();
+  }
+  if (!sameAiDestination(resolve(), provider)) {
+    pipeline.model.close();
+    unavailable();
+  }
   if (status != null && input.isNotEmpty) {
     input.insert(input.length - 1, ChatMessage.system(status));
   }
@@ -182,7 +193,7 @@ Stream<String> aiGenerateStream(
     runner: runner ?? _runner,
     model: pipeline.model,
     pipeline: pipeline,
-    sanitizedMessages: _sanitizeMessagesForPrompt(input),
+    sanitizedMessages: sanitizeMessagesForPrompt(input),
     useAgent: agent,
   );
 }
@@ -206,7 +217,7 @@ Stream<String> executeAiPipelineForTest({
     runner: _runner,
     model: model,
     pipeline: pipeline,
-    sanitizedMessages: _sanitizeMessagesForPrompt(messages),
+    sanitizedMessages: sanitizeMessagesForPrompt(messages),
     useAgent: useAgent,
   );
 }
@@ -264,7 +275,7 @@ Stream<String> _executeStream({
         message.contains('context window')) {
       throw const AiContextTooLong();
     }
-    throw StateError(_mapError(error));
+    throw AiFailure.classify(error);
   } finally {
     try {
       model.close();
@@ -272,51 +283,7 @@ Stream<String> _executeStream({
   }
 }
 
-String _mapError(Object error) {
-  final base = 'Error: ';
-
-  if (error is TimeoutException) {
-    return '${base}Request timed out';
-  }
-
-  if (error is SocketException) {
-    return '${base}Network error';
-  }
-
-  final message = error.toString().toLowerCase();
-
-  if (message.contains('401') ||
-      message.contains('unauthorized') ||
-      message.contains('invalid api key')) {
-    return '${base}Authentication failed. Please verify API key.';
-  }
-
-  if (message.contains('429') || message.contains('rate limit')) {
-    return '${base}Rate limit reached. Try again later.';
-  }
-
-  if (message.contains('timeout')) {
-    return '${base}Request timed out';
-  }
-
-  if (message.contains('network') ||
-      message.contains('socket') ||
-      message.contains('failed host lookup')) {
-    return '${base}Network error';
-  }
-
-  if (error is TypeError ||
-      message.contains("is not a subtype of type 'string'") ||
-      (message.contains('null') && message.contains('string'))) {
-    return '${base}Provider returned an unexpected response. '
-        'Check that the URL, protocol, and model match the API '
-        '(Claude-compatible endpoints must return Anthropic-shaped messages).';
-  }
-
-  return '${base}AI request failed. Check the URL, protocol and model.';
-}
-
-List<ChatMessage> _sanitizeMessagesForPrompt(List<ChatMessage> messages) {
+List<ChatMessage> sanitizeMessagesForPrompt(List<ChatMessage> messages) {
   return messages.map((message) {
     if (message is AIChatMessage) {
       final plainText = chatAnswerForContext(message.content);

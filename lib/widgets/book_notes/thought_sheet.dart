@@ -9,7 +9,10 @@ import 'dart:convert';
 
 import 'package:anx_reader/models/thought_thread.dart';
 import 'package:anx_reader/models/note_excerpts.dart';
+import 'package:anx_reader/service/ai/ai_failure.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
+import 'package:anx_reader/page/settings_page/ai.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
@@ -153,9 +156,9 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   final failed = <(String?, String?), String>{};
   final omitted = <(String?, String?), List<String>>{};
   bool busy = false;
-  bool get canAsk =>
+  bool get canAsk => showInvite && isAiScenarioEnabled(AiScenario.inline);
+  bool get showInvite =>
       widget.allowAI &&
-      isAiScenarioEnabled(AiScenario.inline) &&
       EnvVar.enableAIFeature &&
       !(EnvVar.isAppStore &&
           Prefs().shouldShowHint(HintKey.aiDataSharingConsent));
@@ -438,7 +441,13 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
             expectedParent: reply,
             replyTo: reply?.thoughtId);
         posted = post.id;
-        if (canAsk && mention.hasMatch(text)) unawaited(ask(post, l));
+        if (showInvite && mention.hasMatch(text)) {
+          if (canAsk) {
+            unawaited(ask(post, l));
+          } else if (mounted) {
+            unawaited(_showInlineIssue());
+          }
+        }
       } else {
         final overlay = Overlay.of(context, rootOverlay: true);
         final floor = ThoughtThread(notes ?? const [])
@@ -540,6 +549,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   // contain credentials, request data, or model reasoning.
   String _requestFailure(Object error, L10n l) {
     if (error is AiContextTooLong) return l.aiContextTooLong;
+    if (error is AiFailure) return error.label(l);
     if (error is FormatException) return l.thoughtFailedEmpty;
     final message = error.toString().toLowerCase();
     if (error is TimeoutException || message.contains('timed out')) {
@@ -548,7 +558,13 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     if (message.contains('network')) return l.thoughtFailedNetwork;
     if (message.contains('rate limit')) return l.thoughtFailedLimit;
     if (message.contains('unexpected response')) return l.aiCatalogTestFailed;
-    return l.aiServiceNotConfigured;
+    return aiScenarioIssue(l, loadAiProviders(), AiScenario.inline) ??
+        l.aiServiceNotConfigured;
+  }
+
+  Future<void> _showInlineIssue() async {
+    await showAiScenarioIssue(context, AiScenario.inline);
+    if (mounted) setState(() {});
   }
 
   void insertMention() {
@@ -721,6 +737,10 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
       onSelected: (action) {
         switch (action) {
           case 'mention':
+            if (!canAsk) {
+              unawaited(_showInlineIssue());
+              return;
+            }
             setState(() => start(note, edit: false));
             insertMention();
           case 'note':
@@ -734,7 +754,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
       itemBuilder: (_) {
         final count = tree.branch(note).length - 1;
         return [
-          if (canAsk && note.isThought)
+          if (showInvite && note.isThought)
             PopupMenuItem(value: 'mention', child: Text(l.thoughtInviteAI)),
           if (note.isThought)
             PopupMenuItem(value: 'note', child: Text(_noteAction(note, l))),
@@ -850,6 +870,19 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
               Row(children: [
                 Expanded(
                     child: Text(reason, style: TextStyle(color: colors.error))),
+                if (showInvite &&
+                    (reason == l.aiServiceNotConfigured ||
+                        reason ==
+                            aiScenarioIssue(
+                                l, loadAiProviders(), AiScenario.inline)))
+                  IconButton(
+                      tooltip: l.aiSceneRoutingTitle,
+                      onPressed: () async {
+                        await showAiScenarioSettings(
+                            context, AiScenario.inline);
+                        if (mounted) setState(() {});
+                      },
+                      icon: const Icon(Icons.settings_outlined)),
                 if (canAsk &&
                     !pending.containsKey(note.id) &&
                     mention.hasMatch(body))
@@ -980,12 +1013,16 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                   tooltip: MaterialLocalizations.of(context).backButtonTooltip,
                   icon: const Icon(Icons.keyboard_hide_outlined),
                   onPressed: focus.unfocus)
-            else if (canMention)
+            else if (showInvite && editing == null)
               TextButton(
                 style: TextButton.styleFrom(
                     minimumSize: const Size(44, 48),
                     padding: const EdgeInsets.symmetric(horizontal: 6)),
-                onPressed: busy ? null : insertMention,
+                onPressed: busy
+                    ? null
+                    : canAsk
+                        ? insertMention
+                        : _showInlineIssue,
                 child: const Text('@AI',
                     style: TextStyle(fontWeight: FontWeight.w700)),
               ),

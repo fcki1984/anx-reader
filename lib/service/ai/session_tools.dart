@@ -7,6 +7,7 @@ class SessionTools {
   SessionTools(this.id);
   final String? id;
   static const prefix = 'localChatTools.';
+  static const proposalPrefix = '${prefix}proposal.';
   String get _key => '$prefix$id';
   Set<String> get _flags => id == null
       ? {}
@@ -71,14 +72,23 @@ class SessionTools {
     if (_flags.contains('+web')) {
       await Prefs().prefs.setStringList(_key, ['+web']);
     } else {
-      await clear();
+      await Prefs().prefs.remove(_key);
     }
   }
 
   Future<void> clear() async {
     if (id != null) {
       SearchAgent.delegates.forget(id!);
-      await Prefs().prefs.remove(_key);
+      final store = Prefs().prefs;
+      await store.remove(_key);
+      for (final key in store
+          .getKeys()
+          .where((k) => k.startsWith(proposalPrefix))
+          .toList()) {
+        final receipt = store.get(key);
+        if (receipt is List && receipt.firstOrNull == id)
+          await store.remove(key);
+      }
     }
   }
 

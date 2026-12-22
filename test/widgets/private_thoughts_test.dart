@@ -4,8 +4,10 @@ import 'dart:io';
 import 'dart:convert';
 
 import 'package:anx_reader/service/ai/thought_discussion.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/context_window.dart';
 
+import 'package:anx_reader/service/ai/personal_memory.dart';
 import 'package:anx_reader/service/ai/reading_memory.dart';
 import 'package:anx_reader/enums/hint_key.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -704,6 +706,52 @@ void main() {
   });
 
   testWidgets(
+      'disabled @AI opens its setting without sending or losing the draft',
+      (tester) async {
+    Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
+    await setAiScenarioEnabled(AiScenario.inline, false);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        thoughtReplyProvider
+            .overrideWithValue((ref, book, target, posts, onOmitted) async {
+          fail('Disabled scene made a request');
+        }),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+            body: ThoughtSheet(
+                book: Book.mock(),
+                quote: quote.copyWith(cfi: 'test:off'),
+                allowAI: true)),
+      ),
+    ));
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 60));
+      if (find.byType(ThoughtSheet).evaluate().isNotEmpty &&
+          find.byType(CircularProgressIndicator).evaluate().isEmpty) {
+        break;
+      }
+    }
+    final l = L10n.of(tester.element(find.byType(ThoughtSheet)));
+    expect(find.text(l.thoughtHint), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Draft');
+    await tester.tap(find.text('@AI'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(l.aiSceneOff), findsOneWidget);
+    await tester.tap(find.text(l.aiSceneRoutingTitle));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey(AiScenario.inline)), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Draft'), findsOneWidget);
+    expect(isAiScenarioEnabled(AiScenario.inline), isFalse);
+  });
+
+  testWidgets(
       'A failed @AI reply retries just the request and identifies omitted floors',
       (tester) async {
     Prefs().setShowHint(HintKey.aiDataSharingConsent, false);
@@ -1097,7 +1145,10 @@ void main() {
     final note = await post('my private interpretation');
     final ai = await post('answer', ai: true);
     expect(ReadingMemory.eligible(book, ai), isFalse);
+    expect(await ReadingMemory.hasEntriesFor(book), isFalse);
     await ReadingMemory.save(book, note, 'plot  people plot');
+    expect(await ReadingMemory.hasEntriesFor(book), isTrue);
+    expect(await ReadingMemory.hasEntriesFor(book.copyWith(id: 3)), isFalse);
     final memory = ReadingMemory.read(book, note)!;
     expect(memory.tags, ['plot', 'people']);
     expect(ReadingMemory.read(book.copyWith(id: 3), note), isNull);
@@ -1136,7 +1187,13 @@ void main() {
     final note = await tester.runAsync(() => post('my secret reading'));
     final other = await tester.runAsync(() => post('unselected thought'));
     await ReadingMemory.save(book, note!, 'private_tag');
-    await ReadingMemory.save(book, other!, 'test');
+    await ReadingMemory.save(book, other!, 'test', paused: true);
+    final before = Prefs()
+        .prefs
+        .getKeys()
+        .where((key) => key.startsWith('localReadingMemory.'))
+        .map((key) => Prefs().prefs.getString(key))
+        .toSet();
     Set<String>? selected;
     await tester.pumpWidget(ProviderScope(
         child: MaterialApp(
@@ -1165,10 +1222,28 @@ void main() {
     }
 
     await tap('Attach memories');
+    expect(find.byType(TextFormField), findsNothing);
+    expect(find.byIcon(Icons.edit_outlined), findsNothing);
+    expect(find.textContaining('read-only'), findsOneWidget);
+    expect(
+        tester
+            .widget<CheckboxListTile>(
+                find.widgetWithText(CheckboxListTile, 'unselected thought'))
+            .onChanged,
+        isNull);
     await tap('my secret reading');
     await tap('Confirm');
     expect(selected, hasLength(1));
     expect(await tester.runAsync(() => ReadingMemory.material(book, selected!)),
         ['my secret reading']);
+    expect(PersonalMemory.all(), isEmpty);
+    expect(
+        Prefs()
+            .prefs
+            .getKeys()
+            .where((key) => key.startsWith('localReadingMemory.'))
+            .map((key) => Prefs().prefs.getString(key))
+            .toSet(),
+        before);
   });
 }

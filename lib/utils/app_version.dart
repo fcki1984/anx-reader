@@ -10,14 +10,20 @@ Future<String> getAppVersion() async {
   return pubspec.version.toString();
 }
 
-const _repository = 'fcki1984/anx-reader';
+const forkRepository = 'fcki1984/anx-reader';
 const latestReleaseApi =
-    'https://api.github.com/repos/$_repository/releases/latest';
+    'https://api.github.com/repos/$forkRepository/releases/latest';
 final _stableTag = RegExp(r'^fork-(\d+\.\d+\.\d+)-[0-9a-f]{7,40}$');
 
+typedef ForkRelease = ({
+  String version,
+  Uri page,
+  String notes,
+  List<String> assets,
+});
+
 /// Only offer a published fork build with an installer usable by this app.
-({String version, Uri page, String notes})? forkReleaseFor(
-    Object? data, Abi abi) {
+ForkRelease? forkReleaseFor(Object? data, Abi abi) {
   if (data is! Map ||
       data['draft'] != false ||
       data['prerelease'] != false ||
@@ -44,16 +50,20 @@ final _stableTag = RegExp(r'^fork-(\d+\.\d+\.\d+)-[0-9a-f]{7,40}$');
       'Anx-Reader-windows-$version.zip',
     ],
   };
-  final uploaded = (data['assets'] as List).any((asset) =>
-      asset is Map &&
-      asset['state'] == 'uploaded' &&
-      asset['size'] is int &&
-      asset['size'] > 0 &&
-      names.contains(asset['name']));
-  if (!uploaded) return null;
+  final uploaded = (data['assets'] as List)
+      .where((asset) =>
+          asset is Map &&
+          asset['state'] == 'uploaded' &&
+          asset['size'] is int &&
+          asset['size'] > 0 &&
+          names.contains(asset['name']))
+      .map((asset) => asset['name'] as String)
+      .toSet();
+  if (uploaded.isEmpty) return null;
   return (
     version: version,
-    page: Uri.https('github.com', '/$_repository/releases/tag/$tag'),
+    assets: names.where(uploaded.contains).toList(),
+    page: Uri.https('github.com', '/$forkRepository/releases/tag/$tag'),
     notes: data['body'] is String ? data['body'] as String : '',
   );
 }

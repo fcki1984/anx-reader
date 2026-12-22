@@ -214,7 +214,7 @@ class _ReplacementEditorState extends State<ReplacementEditor> {
   TextReplacement? previewed;
   int? hits;
   List<(String, String)> examples = [];
-  int revision = 0;
+  int revision = 0, visibleExamples = 3;
 
   @override
   void initState() {
@@ -228,6 +228,7 @@ class _ReplacementEditorState extends State<ReplacementEditor> {
 
   void changed([String? _]) => setState(() {
         revision++;
+        visibleExamples = 3;
         error = false;
         previewed = null;
         hits = null;
@@ -264,8 +265,7 @@ class _ReplacementEditorState extends State<ReplacementEditor> {
       }
       hits = edits.values.fold<int>(0, (n, v) => n + v.count);
       examples = [
-        for (final entry in edits.entries.take(3))
-          (input[entry.key], entry.value.text)
+        for (final entry in edits.entries) (input[entry.key], entry.value.text)
       ];
     } catch (_) {
       if (mounted && revision == rev) error = true;
@@ -358,6 +358,7 @@ class _ReplacementEditorState extends State<ReplacementEditor> {
                                     style: theme.textTheme.titleSmall
                                         ?.copyWith(color: colors.primary)),
                                 Text(l.cleanupDraftHint),
+                                Text(l.toolCleanupReview),
                                 if (widget.initial case final old?) ...[
                                   const SizedBox(height: 8),
                                   Text(
@@ -436,7 +437,8 @@ class _ReplacementEditorState extends State<ReplacementEditor> {
                                 Text(
                                     '${translation ? l.cleanupSampleHits : l.cleanupHits} · $hits',
                                     style: theme.textTheme.titleSmall),
-                                for (final (before, after) in examples)
+                                for (final (before, after)
+                                    in examples.take(visibleExamples))
                                   Container(
                                       padding: const EdgeInsets.all(14),
                                       margin: const EdgeInsets.only(top: 10),
@@ -465,6 +467,12 @@ class _ReplacementEditorState extends State<ReplacementEditor> {
                                                         fontWeight:
                                                             FontWeight.w600)),
                                           ])),
+                                if (visibleExamples < examples.length)
+                                  TextButton(
+                                      onPressed: () =>
+                                          setState(() => visibleExamples += 10),
+                                      child: Text(
+                                          '${l.more} · ${examples.length - visibleExamples}')),
                               ],
                               const SizedBox(height: 14),
                               Text(l.cleanupHint,

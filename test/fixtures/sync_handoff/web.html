@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sync v2 EPUB handoff</title>
+<style>iframe { display:block; border:0; width:95vw; height:80vh }</style>
+<body><output>Loading generated fixtures…</output></body>
+<script type="module">
+// See README.md. Use the same entry point and CFI resolver as the reader.
+const root = new URL('../../../', location.href)
+const data = new URL('build/sync-handoff/', root)
+const reader = new URL('assets/foliate-js/index.html', root)
+const output = document.querySelector('output')
+const bytes = value => Uint8Array.from(atob(value), c => c.charCodeAt(0))
+const read = async name => (await fetch(new URL(name + '.json', data))).json()
+function check(condition, message) {
+  if (!condition) throw new Error(message)
+}
+const style = {
+  fontSize:1.4, fontName:'system', fontPath:'', fontWeight:400, letterSpacing:0,
+  spacing:1.8, paragraphSpacing:1, textIndent:0, fontColor:'#23372fff',
+  backgroundColor:'#faf9f5ff', topMargin:42, bottomMargin:42, sideMargin:6,
+  justify:true, hyphenate:false, pageTurnStyle:'slide', maxColumnCount:1,
+  columnThreshold:720, writingMode:'horizontal-tb', textAlign:'justify',
+  backgroundImage:'none', bgimgBlur:0, bgimgOpacity:1, bgimgFit:'cover',
+  allowScript:false, customCSS:'', customCSSEnabled:false, useBookStyles:false,
+  headingFontSize:1, codeHighlightTheme:'off',
+}
+async function run(name, side, index, sample, html) {
+  const { files } = await read(name)
+  const state = Object.keys(files).filter(key => key.endsWith('/state.json'))
+    .map(key => JSON.parse(new TextDecoder().decode(bytes(files[key]))))
+    .find(doc => doc.deviceName === side)
+  const book = Object.values(state.books).find(b => b.filePath === sample.file)
+  const notes = Object.values(state.notes).filter(n => n.bookKey === book.bookKey)
+  check(notes.length === index + 1, 'Wrong thought count')
+  const expected = sample.resume[index]
+  check(book.lastReadPosition === expected.cfi, 'Wrong synchronized location')
+  const url = URL.createObjectURL(new Blob([bytes(files['anx/data/' + book.filePath])],
+    { type:'application/epub+zip' }))
+  const params = { importing:false, url, initialCfi:book.lastReadPosition, style,
+    readingRules:{ convertChineseMode:'none', bionicReadingMode:false, replaceText:false } }
+  const query = new URLSearchParams(Object.entries(params).map(([k,v]) => [k, JSON.stringify(v)]))
+  const frame = document.createElement('iframe')
+  document.body.append(frame)
+  try {
+    const win = frame.contentWindow
+    win.document.open()
+    win.history.replaceState(null, '', reader.href + '?' + query)
+    win.flutter_inappwebview = { callHandler:async () => {} }
+    win.document.write(html)
+    win.document.close()
+    for (let i = 0; i < 160; i++) {
+      const view = win.reader?.view
+      const page = view?.renderer?.getContents?.()[0]
+      if (view?.lastLocation?.cfi && page?.index === index && page.doc?.body) {
+        check(page.doc.body.textContent.includes(expected.text), 'Wrong resumed text')
+        for (const note of notes) {
+          check(note.cfi === sample.selection.cfi, 'Wrong selection CFI')
+          const {index: section, anchor} = view.resolveCFI(note.cfi)
+          const doc = await view.book.sections[section].createDocument()
+          const selected = anchor(doc).toString()
+          check(selected === note.content && selected === sample.selection.text,
+              'Wrong selected text: ' + selected)
+        }
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    throw new Error('Reader did not resume ' + side)
+  } finally {
+    frame.remove()
+    URL.revokeObjectURL(url)
+  }
+}
+try {
+  const sample = await read('positions')
+  const html = await (await fetch(reader)).text()
+  await run('phone', 'phone', 0, sample, html)
+  await run('desktop', 'pc', 1, sample, html)
+  output.textContent = document.title = 'PASS: both EPUB locations and thought selections'
+} catch (error) {
+  output.textContent = document.title = 'FAIL: ' + error
+  throw error
+}
+</script>

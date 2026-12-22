@@ -5,14 +5,18 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/service/ai/tools/tool_proposal.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/tool_tile_base.dart';
+import 'proposal_review.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:flutter/material.dart';
 
 Future<bool> saveConfirmedBookNote(Map<String, dynamic> draft) async {
+  final proposal = ToolProposal('create_book_note', draft);
+  if (!proposal.pending) return false;
   final bookId = draft['bookId'];
   final title = draft['bookTitle'];
   final text = (draft['readerNote']?.toString() ?? '').trim();
@@ -26,6 +30,11 @@ Future<bool> saveConfirmedBookNote(Map<String, dynamic> draft) async {
   }
   // Drafts can outlive their book, or be opened on a different device.
   final saved = await bookNoteDao.transaction((txn) async {
+    try {
+      await proposal.check(txn);
+    } on StateError {
+      return false;
+    }
     final books = await txn.query(BookDao.table,
         columns: ['id'],
         where: 'id = ? AND title = ? AND is_deleted = 0',
@@ -37,7 +46,7 @@ Future<bool> saveConfirmedBookNote(Map<String, dynamic> draft) async {
         where:
             "book_id = ? AND cfi = ? AND type IN ('highlight', 'underline', 'bookmark')",
         whereArgs: [bookId, cfi],
-        orderBy: 'update_time DESC',
+        orderBy: 'update_time DESC, id DESC',
         limit: 1);
     if (existing.isNotEmpty) {
       final previous = existing.first['reader_note'] as String? ?? '';
@@ -67,14 +76,18 @@ Future<bool> saveConfirmedBookNote(Map<String, dynamic> draft) async {
     }
     return true;
   });
-  if (saved) SyncDirtyTracker.instance.markCoreDirty();
+  if (saved) {
+    SyncDirtyTracker.instance.markCoreDirty();
+    await proposal.markApplied();
+  }
   return saved;
 }
 
 class CreateBookNoteStepTile extends StatefulWidget {
-  const CreateBookNoteStepTile({super.key, required this.step});
+  const CreateBookNoteStepTile({super.key, required this.step, this.sessionId});
 
   final ParsedToolStep step;
+  final String? sessionId;
 
   @override
   State<CreateBookNoteStepTile> createState() => _CreateBookNoteStepTileState();
@@ -123,7 +136,7 @@ class _CreateBookNoteStepTileState extends State<CreateBookNoteStepTile> {
       setState(() {
         _draft = Map<String, dynamic>.from(data['draft'] as Map);
         _error = null;
-        _saved = false;
+        _saved = ToolProposal('create_book_note', _draft!).applied;
         _saving = false;
       });
     } catch (e) {
@@ -146,7 +159,7 @@ class _CreateBookNoteStepTileState extends State<CreateBookNoteStepTile> {
         _saved = saved;
       });
       final l10n = L10n.of(context);
-      AnxToast.show(saved ? l10n.aiSavedToNote : l10n.commonFailed);
+      AnxToast.show(saved ? l10n.aiSavedToNote : l10n.toolStale);
     } catch (_) {
       if (!mounted || draft != _draft) return;
       setState(() => _saving = false);
@@ -160,7 +173,10 @@ class _CreateBookNoteStepTileState extends State<CreateBookNoteStepTile> {
     final statusColor =
         ToolTileBase.statusColorFor(context, widget.step.status);
 
+    final proposal =
+        _draft == null ? null : ToolProposal('create_book_note', _draft!);
     return ToolTileBase(
+      subtitle: proposalStatus(l10n, proposal, widget.sessionId),
       title: l10n.aiToolCreateBookNoteName,
       leadingIcon: Icons.note_add_outlined,
       statusColor: statusColor,
@@ -234,10 +250,19 @@ class _CreateBookNoteStepTileState extends State<CreateBookNoteStepTile> {
             Text(readerNote, style: theme.textTheme.bodyMedium),
           ],
           const SizedBox(height: 10),
+          ProposalReviewButton(
+              proposal: ToolProposal('create_book_note', draft),
+              sessionId: widget.sessionId,
+              onReviewed: () => setState(() {})),
           Align(
             alignment: Alignment.centerRight,
             child: FilledButton.icon(
-              onPressed: (_saving || _saved) ? null : _saveDraft,
+              onPressed: (_saving ||
+                      _saved ||
+                      !ToolProposal('create_book_note', draft)
+                          .pendingHere(widget.sessionId))
+                  ? null
+                  : _saveDraft,
               icon: _saving
                   ? const SizedBox(
                       width: 14,

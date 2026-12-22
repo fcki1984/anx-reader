@@ -1,6 +1,12 @@
 import 'dart:convert';
 import 'dart:math';
 
+const visualizationMaxBytes = 256 * 1024;
+
+bool visualizationFits(String html) =>
+    html.length <= visualizationMaxBytes &&
+    utf8.encode(html).length <= visualizationMaxBytes;
+
 /// Builds a standalone document for an isolated, network-disabled WebView.
 /// Never install a native bridge, grant permissions or allow navigation in this
 /// WebView. The host can only poll anxReady(), anxFailed() and anxTakeDraft().
@@ -43,9 +49,10 @@ String visualizationDocument({
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="x-dns-prefetch-control" content="off">
 <meta name="viewport" content="width=device-width, initial-scale=1">''';
-  const limit = 256 * 1024;
-  final bytes = html.length <= limit ? utf8.encode(html) : const <int>[];
-  final source = bytes.length <= limit ? base64Encode(bytes) : '';
+  final bytes =
+      html.length <= visualizationMaxBytes ? utf8.encode(html) : const <int>[];
+  final source =
+      bytes.length <= visualizationMaxBytes ? base64Encode(bytes) : '';
   // JSON strings are not by themselves safe in an HTML script element.
   // Encode the whole inner document again at the outer HTML boundary.
   String literal(Object value) => jsonEncode(value).replaceAll('<', r'\u003c');
@@ -74,6 +81,7 @@ iframe{border:0;width:100%;flex:1;min-height:0}
   function fail() {
     failed = true; ready = false; draft = ''; notice.hidden = false;
   }
+  window.addEventListener('pagehide', fail, {once:true});
   window.addEventListener('message', event => {
     if (failed || event.source !== frame.contentWindow || event.origin !== 'null') return;
     if (event.data === 'ready') ready = true;
@@ -291,7 +299,7 @@ const _renderer = r'''
       if (pending && now - last > 2400) return fail();
       if (!pending) { last = now; pending = Math.random() + 1; worker.postMessage(pending); }
     }, 500);
-    window.addEventListener('pagehide', () => { worker.terminate(); URL.revokeObjectURL(url); });
+    window.addEventListener('pagehide', fail, {once:true});
   } catch (_) { fail(); }
 }
 ''';

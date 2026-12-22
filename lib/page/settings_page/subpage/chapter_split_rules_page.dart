@@ -1,6 +1,9 @@
 import 'dart:convert';
 
 import 'package:anx_reader/service/ai/index.dart';
+import 'package:anx_reader/page/settings_page/ai.dart';
+import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:langchain_core/chat_models.dart';
@@ -491,6 +494,11 @@ class _ChapterSplitRuleEditorPageState
   }
 
   Future<void> _generate() async {
+    if (aiScenarioIssue(L10n.of(context), loadAiProviders(), AiScenario.chat) !=
+        null) {
+      await showAiScenarioIssue(context, AiScenario.chat);
+      return;
+    }
     final data = jsonEncode({
       'request': _request.text.trim(),
       'pattern': _patternController.text,

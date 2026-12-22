@@ -339,6 +339,10 @@ jobs:
             https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.13-96d9891/Anx-Reader-android-2.0.13-x86_64.apk \
             --output stable2013.apk
           echo 'c0f7347e0aa7a19d1d2d7b47036241cc06f4b65a49caab42f3e28868e1886178  stable2013.apk' | sha256sum --check
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.14-4feb9bc/Anx-Reader-android-2.0.14-x86_64.apk \
+            --output stable2014.apk
+          echo 'cbcbc7474fbe3d5cb516c71830ffbf00158dc23cc45d7e17ddbcba327c97c1f3  stable2014.apk' | sha256sum --check
 
       - name: Enable KVM group permissions
         run: |
@@ -438,7 +442,7 @@ jobs:
       - name: Check reading panels and library upgrades on Windows
         shell: pwsh
         run: |
-          flutter test --no-pub -r expanded test/widgets/epub_page_input_test.dart test/service/reader_l10n_test.dart test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_sync_test.dart test/service/comic_webdav_test.dart test/widgets/comic_reader_test.dart test/service/reading_data_sync_test.dart test/widgets/sync_center_test.dart test/service/search_delegate_test.dart
+          flutter test --no-pub -r expanded test/widgets/fork_about_test.dart test/widgets/epub_page_input_test.dart test/service/reader_l10n_test.dart test/widgets/reading_panels_test.dart test/widgets/reading_skill_test.dart test/service/reading_library_upgrade_test.dart test/service/app_version_test.dart test/service/comic/comic_library_test.dart test/widgets/comic_sync_test.dart test/service/comic_webdav_test.dart test/widgets/comic_reader_test.dart test/service/reading_data_sync_test.dart test/widgets/sync_center_test.dart test/service/search_delegate_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'Book file integrity'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -528,9 +532,131 @@ jobs:
           path: chat-windows-profile/
           if-no-files-found: error
 
+  android-handoff-send:
+    needs: [meta]
+    if: ${{ inputs.build_android && inputs.run_android_smoke_test && inputs.build_windows }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ needs.meta.outputs.flutter_version }}
+          cache: true
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '21'
+          cache: gradle
+      - run: |
+          flutter pub get
+          flutter gen-l10n
+          dart run build_runner build --delete-conflicting-outputs
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
+          disable-animations: true
+          script: bash scripts/android_sync_handoff.sh send
+      - name: Save synthetic Android WebDAV snapshot for Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: handoff-android-cloud
+          path: handoff/android-cloud.json
+          if-no-files-found: error
+      - name: Save synthetic Android offline library for the return trip
+        uses: actions/upload-artifact@v4
+        with:
+          name: handoff-android-local
+          path: handoff/android-local.json
+          if-no-files-found: error
+
+
+  handoff-windows:
+    needs: [meta, android-handoff-send]
+    if: ${{ inputs.build_android && inputs.run_android_smoke_test && inputs.build_windows }}
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ needs.meta.outputs.flutter_version }}
+          cache: true
+      - shell: pwsh
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter gen-l10n
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dart run build_runner build --delete-conflicting-outputs
+      - uses: actions/download-artifact@v4
+        with:
+          name: handoff-android-cloud
+          path: handoff
+      - name: Continue the Android library on Windows and publish changes
+        shell: pwsh
+        run: flutter test --no-pub -r expanded --dart-define=HANDOFF_WINDOWS=true test/service/sync_handoff_test.dart
+      - uses: actions/upload-artifact@v4
+        with:
+          name: handoff-windows-cloud
+          path: handoff/windows-cloud.json
+          if-no-files-found: error
+
+
+  android-handoff-return:
+    needs: [meta, handoff-windows]
+    if: ${{ inputs.build_android && inputs.run_android_smoke_test && inputs.build_windows }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ needs.meta.outputs.flutter_version }}
+          cache: true
+      - uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: '21'
+          cache: gradle
+      - run: |
+          flutter pub get
+          flutter gen-l10n
+          dart run build_runner build --delete-conflicting-outputs
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/download-artifact@v4
+        with:
+          name: handoff-android-local
+          path: handoff
+      - uses: actions/download-artifact@v4
+        with:
+          name: handoff-windows-cloud
+          path: handoff
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
+          disable-animations: true
+          script: bash scripts/android_sync_handoff.sh receive
+
   publish-release:
     name: Publish Fork Pre-release
-    needs: [meta, build-android, android-smoke-test, build-windows]
+    needs: [meta, build-android, android-smoke-test, build-windows, android-handoff-return]
     if: ${{ always() && inputs.publish_release && !failure() && !cancelled() && (needs.build-android.result == 'success' || needs.build-windows.result == 'success') }}
     runs-on: ubuntu-latest
 

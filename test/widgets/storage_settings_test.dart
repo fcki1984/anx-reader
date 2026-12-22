@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
@@ -7,6 +6,7 @@ import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/page/home_page/settings_page.dart';
 import 'package:anx_reader/page/settings_page/advanced.dart';
 import 'package:anx_reader/page/settings_page/narrate.dart';
 import 'package:anx_reader/page/settings_page/reading_cache.dart';
@@ -15,12 +15,16 @@ import 'package:anx_reader/page/settings_page/storege.dart';
 import 'package:anx_reader/page/settings_page/subpage/log_page.dart';
 import 'package:anx_reader/providers/storage_info.dart';
 import 'package:anx_reader/service/reading_cache.dart';
+import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
+import 'package:provider/provider.dart' as app_provider;
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/get_path/log_file.dart';
 import 'package:anx_reader/widgets/settings/about.dart';
+import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 // The default method-channel implementation rejects Linux downloads in tests.
@@ -39,6 +43,8 @@ class _Downloads extends PathProviderPlatform {
 
   @override
   Future<String?> getDownloadsPath() async => root.path;
+  @override
+  Future<String?> getApplicationSupportPath() async => root.path;
 }
 
 void main() {
@@ -196,6 +202,21 @@ void main() {
     expect(usage['missing'], (audioBytes: 0, translations: 1));
   });
 
+  testWidgets(
+      'a log read error is visible and a retry loads the corrected file',
+      (t) async {
+    final file = (await t.runAsync(getLogFile))!;
+    file.writeAsBytesSync([0xff, 0xff]);
+    await t.pumpWidget(app(const LogPage()));
+    final retry = find.textContaining('无法读取日志');
+    await waitFor(t, retry);
+    file.writeAsStringSync('INFO^*^2026-01-01^*^ after retry');
+    await t.tap(retry);
+    await waitFor(t, find.textContaining('after retry'));
+    expect(retry, findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('logs show redacted lines and a review warning before export',
       (t) async {
     await t.runAsync(() async {
@@ -208,8 +229,11 @@ void main() {
     await t.tap(find.byIcon(Icons.more_vert));
     await t.pumpAndSettle();
     await t.tap(find.text('导出日志'));
-    await t.pumpAndSettle();
-    expect(find.textContaining('服务器信息'), findsOneWidget);
+    await waitFor(t, find.textContaining('服务器信息'));
+    expect(find.textContaining('自定义文本'), findsOneWidget);
+    expect(find.textContaining('INFO^*^2026-01-01^*^ [credential]'),
+        findsOneWidget);
+    expect(find.textContaining('hidden'), findsNothing);
     await t.tap(find.text('取消'));
     await t.pumpAndSettle();
     expect(find.byType(LogPage), findsOneWidget);
@@ -219,7 +243,11 @@ void main() {
     await t.tap(find.byIcon(Icons.more_vert));
     await t.pumpAndSettle();
     await t.tap(find.text('导出日志'));
-    await t.pumpAndSettle();
+    await waitFor(t, find.textContaining('服务器信息'));
+    await t.runAsync(() async {
+      await (await getLogFile())
+          .writeAsString('not reviewed', mode: FileMode.append);
+    });
     await t.tap(find.widgetWithText(FilledButton, '导出日志'));
     await waitFor(t, find.textContaining('已保存'));
     final exported = root
@@ -228,6 +256,7 @@ void main() {
         .singleWhere((file) => file.path.endsWith('.txt'));
     expect(exported.readAsStringSync(), contains('[credential]'));
     expect(exported.readAsStringSync(), isNot(contains('hidden')));
+    expect(exported.readAsStringSync(), isNot(contains('not reviewed')));
     expect(t.takeException(), isNull);
   });
 
@@ -254,6 +283,27 @@ void main() {
     await t.ensureVisible(proxy);
     await t.pumpAndSettle();
     expect(proxy, findsOneWidget);
+    final l = L10n.of(t.element(find.byType(AdvancedSetting)));
+    final button = find.text(l.settingsAdvancedHttpProxyConfig);
+    await t.ensureVisible(button);
+    await t.pumpAndSettle();
+    await t.tap(button);
+    await t.pumpAndSettle();
+    await t.enterText(
+        find.byType(TextField).first, 'user:secret@proxy.invalid');
+    await t.enterText(find.byType(TextField).at(1), '65536');
+    await t.tap(find.text(l.commonSave));
+    await t.pumpAndSettle();
+    expect(find.text(l.settingsAdvancedHttpProxyInvalidInput).hitTestable(),
+        findsOneWidget);
+    expect(Prefs().httpProxyHost, isNot(contains('proxy.invalid')));
+    await t.enterText(find.byType(TextField).at(1), '8080');
+    await t.tap(find.text(l.commonSave));
+    await t.pumpAndSettle();
+    expect(Prefs().httpProxyHost, 'user:secret@proxy.invalid');
+    expect(Prefs().httpProxyPort, 8080);
+    expect(find.text('proxy.invalid:8080'), findsOneWidget);
+    expect(find.textContaining('secret'), findsNothing);
     expect(t.takeException(), isNull);
   });
 
@@ -273,4 +323,208 @@ void main() {
     expect(find.textContaining('接收设置不会打开联网搜索'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
+
+  testWidgets(
+      'small phone opens every direct settings page and reaches its last section',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(320, 480));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final original = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _Downloads(root);
+    addTearDown(() => PathProviderPlatform.instance = original);
+    await t.runAsync(() => OcrStore.saveConfig(
+        url: 'https://example.invalid', token: '', engine: OcrEngine.mineru));
+    await t.pumpWidget(app_provider.ChangeNotifierProvider<Prefs>.value(
+      value: Prefs(),
+      child: ProviderScope(
+          child: MaterialApp(
+        navigatorKey: navigatorKey,
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('zh', 'CN'),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: const SettingsPage(),
+      )),
+    ));
+    await t.pumpAndSettle();
+    final l = L10n.of(t.element(find.byType(SettingsPage)));
+    for (final (title, last) in [
+      (l.settingsAppearance, find.text(l.navBarNotes)),
+      (l.settingsReading, find.text(l.readingPagePageTurningMethod)),
+      (l.comicReadingDefaults, find.byType(Slider)),
+      (l.settingsSync, find.text(l.exportAndImportImport)),
+      (l.settingsNarrate, find.text(l.settingsNarrateGetVoiceList)),
+      (l.settingsTranslate, find.text(l.translationTemplate)),
+      (l.ocrSettingsTitle, find.text(l.ocrSettingsCache)),
+      (l.settingsAi, find.text(l.commonReset)),
+      (l.storage, find.text(l.storageDataFileDetails)),
+      (l.settingsAdvanced, find.text(l.viewOnboarding)),
+    ]) {
+      final tile = find.byWidgetPredicate(
+          (w) => w is SettingsPageBuilder && w.title == title);
+      await t.scrollUntilVisible(tile, 190,
+          scrollable: find.byType(Scrollable).first);
+      await t.pumpAndSettle();
+      await t.tap(tile);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.byType(SettingsPageBody), findsOneWidget, reason: title);
+      if (title == l.storage) await waitFor(t, find.text(l.storageTotalSize));
+      if (title == l.ocrSettingsTitle) {
+        await waitFor(t, find.text(l.commonSave));
+      }
+      await t.pumpAndSettle();
+      final body = t.widget<SettingsPageBody>(find.byType(SettingsPageBody));
+      final view = find
+          .descendant(
+              of: find.byType(body.sections.runtimeType),
+              matching: find.byType(Scrollable))
+          .first;
+      final changes = <String, (String, bool Function())>{
+        l.settingsAppearance: (
+          l.reduceVibrationFeedback,
+          () => Prefs().reduceVibrationFeedback
+        ),
+        l.settingsReading: (
+          l.readingPageAutoMarkSelection,
+          () => Prefs().autoMarkSelection
+        ),
+        l.settingsSync: (l.webdavOnlyWifi, () => Prefs().onlySyncWhenWifi),
+        l.settingsNarrate: (
+          l.allowMixing,
+          () => Prefs().allowMixWithOtherAudio
+        ),
+        l.settingsTranslate: (
+          l.readingPageAutoTranslateSelection,
+          () => Prefs().autoTranslateSelection
+        ),
+        l.settingsAi: (l.enterSendsMessage, () => Prefs().enterSendsMessage),
+        l.settingsAdvanced: (
+          l.settingsAdvancedClearLogWhenStart,
+          () => Prefs().clearLogWhenStart
+        ),
+      };
+      if (changes[title] case (final label, final read)) {
+        final before = read();
+        final row = find
+            .ancestor(
+                of: find.text(label),
+                matching: find.byWidgetPredicate((w) =>
+                    w is SettingsTile || w is ListTile || w is SwitchListTile))
+            .first;
+        final control =
+            find.descendant(of: row, matching: find.byType(Switch)).first;
+        await t.scrollUntilVisible(find.text(label), 220,
+            scrollable: view, maxScrolls: 80);
+        await Scrollable.ensureVisible(t.element(control), alignment: 0.5);
+        await t.pumpAndSettle();
+        await t.tap(control);
+        await t.pumpAndSettle();
+        expect(t.widget<Switch>(control).value, !before, reason: title);
+        expect(read(), !before, reason: title);
+      }
+      if (title == l.ocrSettingsTitle) {
+        await Scrollable.ensureVisible(t.element(find.text(l.commonSave)),
+            alignment: 0.5);
+        await t.pumpAndSettle();
+        await t.tap(find.text(l.commonSave));
+        await waitFor(t, find.text(l.commonSaved));
+      }
+      await t.scrollUntilVisible(last, 260, scrollable: view, maxScrolls: 120);
+      await Scrollable.ensureVisible(t.element(last), alignment: 0.5);
+      await t.pumpAndSettle();
+      expect(last.hitTestable(), findsOneWidget, reason: title);
+      expect(t.takeException(), isNull, reason: title);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.byType(SettingsPageBody), findsNothing, reason: title);
+    }
+  });
+
+  for (final (width, eInk) in [(360.0, false), (960.0, false), (360.0, true)]) {
+    testWidgets(
+        'storage copy feedback stays in its own page at $width, e-ink=$eInk',
+        (t) async {
+      await t.binding.setSurfaceSize(Size(width, 630));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      Prefs().eInkMode = eInk;
+      final messenger = t.binding.defaultBinaryMessenger;
+      String? copied;
+      bool failCopy = false;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          if (failCopy) throw PlatformException(code: 'clipboard-unavailable');
+          copied = call.arguments['text'];
+        }
+        return null;
+      });
+      addTearDown(() =>
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await t.pumpWidget(app_provider.ChangeNotifierProvider<Prefs>.value(
+          value: Prefs(), child: app(const SettingsPage())));
+      await t.pumpAndSettle();
+      final l = L10n.of(t.element(find.byType(SettingsPage)));
+      final list = find
+          .descendant(
+              of: find.byType(SettingsPage), matching: find.byType(Scrollable))
+          .first;
+      final storage = find.widgetWithText(SettingsPageBuilder, l.storage);
+      await t.scrollUntilVisible(storage, 180, scrollable: list);
+      await t.pumpAndSettle();
+      await t.tap(storage);
+      await t.pump();
+      await waitFor(t, find.text(l.storageTotalSize));
+      if (eInk) {
+        final route = ModalRoute.of(t.element(find.byType(StorageSettings)))!;
+        expect(route.transitionDuration, Duration.zero);
+        expect(route.reverseTransitionDuration, Duration.zero);
+      }
+      final file = find.text('atlas.epub');
+      final view = find
+          .descendant(
+              of: find.byType(StorageSettings),
+              matching: find.byType(Scrollable))
+          .first;
+      for (final error in [false, true]) {
+        failCopy = error;
+        for (var i = 0; i < 16 && file.hitTestable().evaluate().isEmpty; i++) {
+          await t.drag(view, const Offset(0, -160));
+          await t.pumpAndSettle();
+        }
+        expect(file.hitTestable(), findsOneWidget);
+        await t.tap(file);
+        await t.pumpAndSettle();
+        await t.tap(find.widgetWithText(FilledButton, l.commonCopy));
+        await t.pumpAndSettle();
+        final feedback = find.text(error ? l.commonFailed : l.notesPageCopied);
+        expect(feedback.hitTestable(), findsOneWidget);
+        expect(
+            find.ancestor(
+                of: feedback, matching: find.byType(SettingsPageBody)),
+            findsOneWidget);
+        if (!error) {
+          expect(copied, getBasePath('file/atlas.epub'));
+          await t.pump(const Duration(seconds: 5));
+          await t.pumpAndSettle();
+        }
+      }
+      if (width > 600) {
+        final next =
+            find.widgetWithText(SettingsPageBuilder, l.settingsAdvanced);
+        await t.scrollUntilVisible(next, 100, scrollable: list);
+        await t.pumpAndSettle();
+        await t.tap(next);
+      } else {
+        await t.binding.handlePopRoute();
+      }
+      await t.pumpAndSettle();
+      expect(find.byType(StorageSettings), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
 }

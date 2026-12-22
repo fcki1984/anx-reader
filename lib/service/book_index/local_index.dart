@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,6 +16,32 @@ class LocalIndex extends ChangeNotifier {
   static final instance = LocalIndex();
   final ModelInstall _installer;
   final _index = BookIndex.instance;
+  final _sessions = <LocalModel, _EncoderSession>{};
+
+  // Hold a lease for the whole build and for each overlapping query. No idle
+  // model is retained after the last operation, including cancellation.
+  Future<T> _withEncoder<T>(
+      LocalModel model, Future<T> Function(LocalEncoder) run,
+      {DateTime? deadline}) async {
+    if (!await _installer.installed(model)) throw StateError('Missing model');
+    final directory = await _installer.directory(model);
+    if (deadline != null && !DateTime.now().isBefore(deadline)) {
+      throw TimeoutException('Local query expired');
+    }
+    final session = _sessions.putIfAbsent(
+        model, () => _EncoderSession(LocalEncoder(model, directory)));
+    session.users++;
+    try {
+      return await run(session.worker);
+    } finally {
+      if (--session.users == 0) {
+        _sessions.remove(model);
+        session.worker.close();
+        await session.worker.stopped;
+      }
+    }
+  }
+
   (int, String, String?)? _activeBook;
   Future<bool>? _running;
   LocalModel? _model;
@@ -55,7 +82,6 @@ class LocalIndex extends ChangeNotifier {
   }
 
   Future<bool> _build(Book book, LocalModel model) async {
-    LocalEncoder? worker;
     try {
       final key = await _index.ensure(book);
       final stats = await _index.stats(key, model.key);
@@ -63,31 +89,29 @@ class LocalIndex extends ChangeNotifier {
       done = stats.done;
       notifyListeners();
       if (done == total) return total > 0;
-      if (!await _installer.installed(model)) throw StateError('Missing model');
-      worker = LocalEncoder(model, await _installer.directory(model));
-      SharedPreferences? prefs;
-      try {
-        prefs = await SharedPreferences.getInstance();
-      } catch (_) {
-        // Offline tools can build an index without platform preferences.
-      }
-      while (!_paused && done < total) {
-        final batch =
-            await _index.pending(key, model.key, limit: localBatchSize(prefs));
-        if (_paused || batch.isEmpty) break;
-        final vectors = await worker.encode([for (final p in batch) p.text]);
-        await _index.cacheVectors(key, model.key, batch, vectors);
-        done += batch.length;
-        notifyListeners();
-      }
-      return !_paused &&
-          done == total &&
-          (await _index.stats(key, model.key)).done == total;
+      return await _withEncoder(model, (worker) async {
+        SharedPreferences? prefs;
+        try {
+          prefs = await SharedPreferences.getInstance();
+        } catch (_) {
+          // Offline tools can build an index without platform preferences.
+        }
+        while (!_paused && done < total) {
+          final batch = await _index.pending(key, model.key,
+              limit: localBatchSize(prefs));
+          if (_paused || batch.isEmpty) break;
+          final vectors = await worker.encode([for (final p in batch) p.text]);
+          await _index.cacheVectors(key, model.key, batch, vectors);
+          done += batch.length;
+          notifyListeners();
+        }
+        return !_paused &&
+            done == total &&
+            (await _index.stats(key, model.key)).done == total;
+      });
     } catch (e) {
       failed = true;
       return false;
-    } finally {
-      worker?.close();
     }
   }
 
@@ -99,13 +123,23 @@ class LocalIndex extends ChangeNotifier {
         scope: scope, locator: locator);
   }
 
-  Future<List<double>> encodeQuery(LocalModel model, String query) async {
-    if (!await _installer.installed(model)) throw StateError('Missing model');
-    final worker = LocalEncoder(model, await _installer.directory(model));
-    try {
-      return (await worker.encode([query], query: true)).single;
-    } finally {
-      worker.close();
-    }
+  Future<List<double>> encodeQuery(LocalModel model, String query,
+      {Duration? timeout}) {
+    final deadline = timeout == null ? null : DateTime.now().add(timeout);
+    final result = _withEncoder(
+        model,
+        (worker) async =>
+            (await worker.encode([query], query: true, deadline: deadline))
+                .single,
+        deadline: deadline);
+    // Wake the caller on time even while an in-progress native operation
+    // finishes. The worker checks the same deadline before starting more work.
+    return timeout == null ? result : result.timeout(timeout);
   }
+}
+
+class _EncoderSession {
+  _EncoderSession(this.worker);
+  final LocalEncoder worker;
+  int users = 0;
 }

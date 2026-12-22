@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:convert';
 
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/utils/save_file_to_download.dart';
 import 'package:anx_reader/utils/get_path/log_file.dart';
@@ -17,6 +18,8 @@ class LogPage extends StatefulWidget {
 
 class _LogPageState extends State<LogPage> {
   List<String> logs = [];
+  bool _readFailed = false;
+  int _read = 0;
 
   @override
   void initState() {
@@ -26,17 +29,19 @@ class _LogPageState extends State<LogPage> {
 
   Future<void> initData() async {
     // 日志文件可能被另一个实例独占/不可读，读取失败不应把异常抛给全局错误处理
-    List<String> loaded = [];
+    final read = ++_read;
+    List<String>? loaded;
     try {
       final File logFile = await getLogFile();
       loaded =
           (await logFile.readAsLines()).reversed.map(AnxLog.redact).toList();
     } catch (e) {
-      AnxLog.info('LogPage: failed to read log file: $e');
+      AnxLog.info('LogPage: failed to read log file (${e.runtimeType})');
     }
-    if (!mounted) return;
+    if (!mounted || read != _read) return;
     setState(() {
-      logs = loaded;
+      _readFailed = loaded == null;
+      logs = loaded ?? [];
     });
   }
 
@@ -57,10 +62,18 @@ class _LogPageState extends State<LogPage> {
               icon: const Icon(Icons.more_vert)),
         ],
       ),
-      body: ListView.builder(
-        itemCount: logs.length,
-        itemBuilder: (context, index) => logItem(logs[index], context),
-      ),
+      body: _readFailed
+          ? Center(
+              child: TextButton.icon(
+                onPressed: initData,
+                icon: const Icon(Icons.refresh),
+                label: Text(L10n.of(context).forkLogReadFailed),
+              ),
+            )
+          : ListView.builder(
+              itemCount: logs.length,
+              itemBuilder: (context, index) => logItem(logs[index], context),
+            ),
     );
   }
 
@@ -100,40 +113,56 @@ class _LogPageState extends State<LogPage> {
   Future<void> exportLog() async {
     Navigator.pop(context);
     final l = L10n.of(context);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l.settingsAdvancedLogExportLog),
-        scrollable: true,
-        content: Text(l.logExportHint),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(l.commonCancel),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(l.settingsAdvancedLogExportLog),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true) return;
     try {
-      final logFile = await getLogFile();
+      // Preview and save one snapshot. Entries written while reviewing it
+      // must not be added to the file behind the reader's back.
+      final bytes = await logExportBytes(await getLogFile());
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final lines = const LineSplitter().convert(utf8.decode(bytes));
+      final confirmed = await showDialog<bool>(
+        context: context,
+        animationStyle: Prefs().eInkMode ? AnimationStyle.noAnimation : null,
+        builder: (context) => AlertDialog(
+          insetPadding: const EdgeInsets.all(16),
+          title: Text(l.settingsAdvancedLogExportLog),
+          content: SizedBox(
+            width: 520,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: lines.length + 1,
+              itemBuilder: (_, i) => i == 0
+                  ? Text('${l.logExportHint}\n\n${l.forkLogReview}\n')
+                  : Text(lines[i - 1]),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(l.commonCancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(l.settingsAdvancedLogExportLog),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
       final filePath = await saveFileToDownload(
-          bytes: await logExportBytes(logFile),
+          bytes: bytes,
           fileName:
               'AnxReader-Log-${DateTime.now().millisecondsSinceEpoch}.txt',
           mimeType: 'text/plain');
-      if (mounted && filePath != null) {
+      if (mounted &&
+          filePath != null &&
+          ModalRoute.of(context)?.isCurrent == true) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('${l.commonSaved} · $filePath')),
         );
       }
     } catch (e) {
       AnxLog.info('LogPage: export failed (${e.runtimeType})');
-      if (mounted) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(l.logExportFailed)),
         );
