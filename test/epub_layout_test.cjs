@@ -78,6 +78,9 @@ async function check(browser, bundle) {
         script:doc().body.dataset.script || 'off', visible, cfi:view.lastLocation.cfi,
         border:doc().defaultView.getComputedStyle(doc().querySelector('p')).borderTopWidth }
       if (action === 'layout') {
+        // The first visible frame can precede the end of the opening page
+        // turn. Flutter only receives the book's contents after onLoadEnd.
+        await wait(()=>win.ready)
         await win.goToHref('b.xhtml')
         await wait(()=>r.getContents()[0]?.index===1)
         await frame(); await frame()
