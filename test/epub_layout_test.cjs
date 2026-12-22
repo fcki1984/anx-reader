@@ -30,6 +30,7 @@ async function check(browser, bundle) {
     window.moves = []
     window.flutter_inappwebview = { callHandler: async (name, data) => {
       if (name === 'onRelocated') window.moves.push(data.cfi)
+      if (name === 'onLoadEnd') { window.target = data.initialTarget; window.ready = true }
     }}
   })
   const cdp = await page.context().newCDPSession(page)
@@ -109,6 +110,11 @@ async function check(browser, bundle) {
         result.layoutRenders=renders
         result.layoutMoves=win.moves.length-moved
         window.saved=view.lastLocation.cfi
+        const range = doc().createRange()
+        const text = doc().querySelectorAll('p')[1].firstChild
+        range.setStart(text, 0)
+        range.setEnd(text, text.length)
+        window.citation = {initialCfi:view.getCFI(1,range), initialTargetText:text.data}
       }
       await frame()
       cancelAnimationFrame(raf)
@@ -140,6 +146,33 @@ async function check(browser, bundle) {
   }
   for(const action of ['first','layout','reopen','allow','close-and-open'])
     await run(bundle?'bundle':'source',action)
+  // During a cross-book handoff the new WebView can start with a zero-size
+  // viewport. A correctly matched passage still has to be saved after layout.
+  for (const match of [true, false]) {
+    const target = await page.evaluate(async match => {
+      document.querySelector('iframe').remove()
+      const el = document.createElement('iframe')
+      const params = {url:window.url,style:window.style,importing:false,...window.citation,
+        readingRules:{convertChineseMode:'none',bionicReadingMode:false,replaceText:false}}
+      if (!match) params.initialTargetText = 'This is another edition.'
+      el.src='/index.html?'+new URLSearchParams(Object.entries(params).map(([k,v])=>[k,JSON.stringify(v)]))
+      el.style.cssText='width:0;height:0'
+      document.body.append(el)
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+      const win = el.contentWindow
+      for (let n=0; n<300 && !win.reader?.view?.renderer; n++) await frame()
+      for (let n=0; n<20; n++) await frame()
+      el.style.cssText=''
+      for (let n=0; n<300 && !win.ready; n++) await frame()
+      if (!win.ready || !win.target) throw Error('Missing citation result')
+      return win.target
+    }, match)
+    assert.equal(target.resolved, match, 'deferred citation must match the text and have a layout')
+    if (match) {
+      assert.match(target.cfi, /^epubcfi\(\/6\/4/)
+      assert.ok(Number.isFinite(target.fraction))
+    }
+  }
   assert.deepEqual(errors,[])
   await page.close()
 }

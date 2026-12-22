@@ -123,7 +123,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   bool chapterNavigation = false;
 
   void setBookScripts(bool allow) {
-    if (!mounted || !_pageReady || widget.reference || _bookScripts == allow ||
+    if (!mounted ||
+        !_pageReady ||
+        widget.reference ||
+        _bookScripts == allow ||
         !book.filePath.toLowerCase().endsWith('.epub')) return;
     removeOverlay();
     setState(() {
@@ -138,6 +141,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     _footnoteOpen = false;
     _displayRevision++;
   }
+
   bool _ruleError = false;
   late List<TextReplacement> _rules = _loadRules();
 
@@ -1023,15 +1027,6 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
 
   Future<void> setHandler(EpubWebViewController controller) async {
     controller.addJavaScriptHandler(
-        handlerName: 'onInitialTargetResult',
-        callback: (args) async {
-          if (!mounted ||
-              controller != webViewController ||
-              !widget.resumeAtCfi ||
-              args.isEmpty) return;
-          await _resumeVerifiedTarget(args.first);
-        });
-    controller.addJavaScriptHandler(
         handlerName: 'onReadingFocusClosed',
         callback: (_) {
           if (!mounted || controller != webViewController) return;
@@ -1040,12 +1035,20 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         });
     controller.addJavaScriptHandler(
         handlerName: 'onLoadEnd',
-        callback: (args) {
+        callback: (args) async {
           if (!mounted || controller != webViewController) return;
           final capabilities = args.isEmpty ? null : args.first;
           if (capabilities is Map) {
             fixedLayout = capabilities['fixedLayout'] == true;
             chapterNavigation = capabilities['chapterNavigation'] == true;
+            // Publish readiness only after the verified handoff is persisted.
+            // A style reload has no quoted text and cannot promote a preview.
+            if (widget.resumeAtCfi &&
+                !widget.reference &&
+                _displayRevision == 0) {
+              await _resumeVerifiedTarget(capabilities['initialTarget']);
+              if (!mounted || controller != webViewController) return;
+            }
           }
           _applyTranslationMode();
           _pageReady = true;

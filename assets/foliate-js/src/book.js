@@ -1715,9 +1715,9 @@ const open = async (file, cfi, expectedText) => {
   }
   
   if (!importing) {
-    if (cfi) callFlutter('onInitialTargetResult', targetResolved)
     const renderer = reader.view.renderer
     callFlutter('onLoadEnd', {
+      initialTarget: cfi ? targetResolved : null,
       fixedLayout: reader.view.isFixedLayout,
       chapterNavigation: typeof renderer.prevSection === 'function'
         && typeof renderer.nextSection === 'function',

@@ -188,6 +188,14 @@ export class View extends HTMLElement {
     if (lastLocation && expectedText != null) {
       // A citation must use the same text check and visible selection as
       // an in-book jump. Never persist the fallback page after a failed match.
+      // The incoming platform view may still be 0 × 0 while the old reader
+      // is closing. Laying out a citation then can lose the first relocation.
+      const request = this.#passageRequest
+      const renderer = this.renderer
+      for (let frame = 0; frame < 90 && (!renderer.clientWidth || !renderer.clientHeight); frame++) {
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        if (renderer !== this.renderer || request !== this.#passageRequest) return { resolved: false }
+      }
       const resolved = await this.showBookPassage(lastLocation, expectedText)
       if (resolved) return this.verifiedLocation(this.resolveNavigation(lastLocation)?.index)
       if (!this.lastLocation) await this.goTo(0)
@@ -209,11 +217,16 @@ export class View extends HTMLElement {
   async verifiedLocation(expectedIndex) {
     // The iframe can already be displaying the target while relocate still
     // describes the previous chapter. Never save that stale location.
-    for (let frame = 0; frame < 8 && expectedIndex != null && this.#index !== expectedIndex; frame++)
+    const request = this.#passageRequest
+    for (let frame = 0; frame <= 30; frame++) {
+      if (request !== this.#passageRequest) break
+      const { cfi, fraction } = this.lastLocation ?? {}
+      if ((expectedIndex == null || this.#index === expectedIndex) && cfi && Number.isFinite(fraction))
+        return { resolved: true, cfi, fraction }
+      if (expectedIndex == null || frame === 30) break
       await new Promise(resolve => requestAnimationFrame(resolve))
-    if (expectedIndex != null && this.#index !== expectedIndex) return { resolved: false }
-    const { cfi, fraction } = this.lastLocation ?? {}
-    return { resolved: !!cfi && Number.isFinite(fraction), cfi, fraction }
+    }
+    return { resolved: false }
   }
   #emit(name, detail, cancelable) {
     return this.dispatchEvent(new CustomEvent(name, { detail, cancelable }))
@@ -547,13 +560,14 @@ export class View extends HTMLElement {
       point.collapse(start)
       return point
     })
-    for (let frame = 0; frame < 8; frame++) {
-      if (endpoints.every(point => point.getClientRects().length)) break
+    const visible = () => Array.from(range.getClientRects()).some(r => r.width && r.height)
+    for (let frame = 0; frame < 30; frame++) {
+      if (visible() && endpoints.every(point => point.getClientRects().length)) break
       await new Promise(resolve => requestAnimationFrame(resolve))
       if (request !== this.#passageRequest ||
         !this.renderer.getContents().some(page => page.doc === content.doc)) return false
     }
-    if (!Array.from(range.getClientRects()).some(r => r.width && r.height)) return false
+    if (!visible()) return false
 
     // Fixed-layout pages have no annotation layer. Keep the temporary layer
     // separate from notes, search results and the active narration sentence.

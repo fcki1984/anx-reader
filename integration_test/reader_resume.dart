@@ -174,7 +174,7 @@ void registerReaderResumeTest(Book Function() pdfBook) {
       await wait('EPUB second chapter', secondChapter);
       await wait('EPUB saved at citation', () async {
         final saved = (await bookDao.selectBookById(epub.id)).lastReadPosition;
-        return saved.isNotEmpty && saved != original;
+        return saved.startsWith('epubcfi(/6/4') && saved != original;
       });
       await close();
       expect((await bookDao.selectBookById(epub.id)).lastReadPosition,
@@ -196,9 +196,9 @@ void registerReaderResumeTest(Book Function() pdfBook) {
       final open = reader.open;
       final close = reader.close;
       final wait = reader.wait;
-      // Start from a saved position in the second chapter / page 2. A note or
-      // library hit opens there temporarily. Only the explicit in-book search
-      // result moves the saved position back to the first chapter / page 1.
+      // Notes open temporarily. Library hits first preview, then explicitly
+      // resume on the second chapter / page 2. A second confirmation in
+      // in-book search moves the saved position back to the first page.
       Future<void> checkTemporary(Book book, {required bool notes}) async {
         final source = book.isPdf ? 'LEFT_COL_SECOND_LINE' : 'midnight';
         final target = book.isPdf ? 'E2E_SEARCH_TOKEN' : 'sealed';
@@ -206,7 +206,9 @@ void registerReaderResumeTest(Book Function() pdfBook) {
         await job.run(() {});
         final hit =
             job.results.singleWhere((r) => r.book.id == book.id).shown.first;
-        final before = (await bookDao.selectBookById(book.id)).lastReadPosition;
+        Future<String> position() async =>
+            (await bookDao.selectBookById(book.id)).lastReadPosition;
+        var before = await position();
         final note = notes
             ? await bookNoteDao.addThought(
                 bookId: book.id,
@@ -234,6 +236,31 @@ void registerReaderResumeTest(Book Function() pdfBook) {
         final entry = entries.first;
         await t.ensureVisible(entry);
         await t.tap(entry);
+        final resume = find.text('Continue reading here');
+        if (!notes) {
+          await wait('library preview', () => resume.evaluate().isNotEmpty);
+          await t.pump(const Duration(milliseconds: 500));
+          expect(await position(), before);
+          expect(find.byType(PdfReadingPage), findsNothing);
+          expect(epubPlayerKey.currentState, isNull);
+          await navigatorKey.currentState!.maybePop();
+          await t.pump(const Duration(milliseconds: 600));
+          expect(await position(), before);
+          await wait('library entry after cancel',
+              () => entry.hitTestable().evaluate().isNotEmpty);
+          await t.tap(entry);
+          await wait('reopen preview', () => resume.evaluate().isNotEmpty);
+          await t.pump(const Duration(milliseconds: 500));
+          await t.ensureVisible(resume);
+          await t.tap(resume);
+          await wait('saved library hit', () async {
+            final saved = await position();
+            return book.isPdf
+                ? PdfLocator.extractPageNumber(saved) == 2
+                : saved.startsWith('epubcfi(/6/4');
+          });
+          before = await position();
+        }
         if (book.isPdf) {
           await wait(
               'temporary page 2',
@@ -265,7 +292,6 @@ void registerReaderResumeTest(Book Function() pdfBook) {
         await wait('in-book match', () => match.evaluate().isNotEmpty);
         await t.ensureVisible(match.first);
         await t.tap(match.first);
-        final resume = find.text('Continue reading here');
         await wait('in-book preview', () => resume.evaluate().isNotEmpty);
         expect(
             (await bookDao.selectBookById(book.id)).lastReadPosition, before);
@@ -291,7 +317,10 @@ void registerReaderResumeTest(Book Function() pdfBook) {
         await wait('new saved position', () async {
           final saved =
               (await bookDao.selectBookById(book.id)).lastReadPosition;
-          return saved.isNotEmpty && saved != before;
+          return saved != before &&
+              (book.isPdf
+                  ? PdfLocator.extractPageNumber(saved) == 1
+                  : saved.startsWith('epubcfi(/6/2'));
         });
         await open(book);
         await wait('reopen on first page', firstPage);
@@ -307,7 +336,9 @@ void registerReaderResumeTest(Book Function() pdfBook) {
                 ? PdfLocator.encodePageCfi(2)
                 : 'epubcfi(/6/4!/2/2,/1:0,/1:34)');
         for (final notes in [true, false]) {
-          await bookDao.updateBook(saved);
+          await bookDao.updateBook(notes
+              ? saved
+              : saved.copyWith(lastReadPosition: '', readingPercentage: 0));
           await checkTemporary(book, notes: notes);
         }
       }

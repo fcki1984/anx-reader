@@ -24,9 +24,6 @@ abstract class _BaseReadingDurationTile extends StatisticsDashboardTileBase {
   final int days;
 
   @override
-  String get title => l10nLocal.readerTrend;
-
-  @override
   StatisticsDashboardTileMetadata get metadata {
     final l10n = l10nLocal;
     return StatisticsDashboardTileMetadata(
@@ -70,28 +67,95 @@ class _SelectableReadingDurationBodyState
   late int days = widget.initialDays;
 
   @override
-  Widget build(BuildContext context) => Column(children: [
-        SegmentedButton<int>(
-          style: const ButtonStyle(visualDensity: VisualDensity.compact),
-          segments: [
-            ButtonSegment(
-                value: 7,
-                label: Text(L10n.of(context).tileReadingDuration7Title,
-                    maxLines: 1, overflow: TextOverflow.ellipsis)),
-            ButtonSegment(
-                value: 30,
-                label: Text(L10n.of(context).tileReadingDuration30Title,
-                    maxLines: 1, overflow: TextOverflow.ellipsis)),
-          ],
-          selected: {days},
-          onSelectionChanged: (value) => setState(() => days = value.first),
-        ),
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final labels = {
+      7: l10n.tileReadingDuration7Title,
+      30: l10n.tileReadingDuration30Title
+    };
+    final series =
+        days == 7 ? widget.data.lastSevenDays : widget.data.lastThirtyDays;
+    final text = Theme.of(context).textTheme;
+    final title = Text(l10n.readerTrend, style: text.titleSmall, maxLines: 1);
+    final total = Text(convertSeconds(series.totalSeconds),
+        style: text.bodyMedium, maxLines: 1);
+    return LayoutBuilder(builder: (context, size) {
+      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      final compact =
+          size.maxHeight < 120 * scale || size.maxWidth < 248 * scale;
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (compact)
+          SizedBox(
+            height: (size.maxHeight * .62).clamp(0, 52),
+            child: Row(children: [
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [title, total]),
+                ),
+              ),
+              Expanded(
+                  child: PopupMenuButton<int>(
+                initialValue: days,
+                onSelected: (value) => setState(() => days = value),
+                itemBuilder: (_) => [
+                  for (final entry in labels.entries)
+                    PopupMenuItem(value: entry.key, child: Text(entry.value)),
+                ],
+                child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                  Flexible(
+                      child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(labels[days]!, style: text.labelLarge))),
+                  const Icon(Icons.arrow_drop_down, size: 20),
+                ]),
+              )),
+            ]),
+          )
+        else ...[
+          title,
+          Center(
+              child: SegmentedButton<int>(
+            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+            segments: [
+              for (final entry in labels.entries)
+                ButtonSegment(
+                    value: entry.key,
+                    label: Text(entry.value,
+                        maxLines: 1, overflow: TextOverflow.ellipsis)),
+            ],
+            selected: {days},
+            onSelectionChanged: (value) => setState(() => days = value.first),
+          )),
+          total,
+          const SizedBox(height: 8),
+        ],
         Expanded(
-            child: _ReadingDurationTileBody(
-                series: days == 7
-                    ? widget.data.lastSevenDays
-                    : widget.data.lastThirtyDays)),
+            child: BookReadingChart(
+          cumulativeValues: series.cumulativeSeconds,
+          dailySeconds: _dailyAmounts(series.cumulativeSeconds),
+          dates: series.dates,
+        )),
       ]);
+    });
+  }
+
+  List<int> _dailyAmounts(List<int> cumulative) {
+    if (cumulative.isEmpty) return const [];
+    final daily = <int>[];
+    for (var i = 0; i < cumulative.length; i++) {
+      if (i == 0) {
+        daily.add(cumulative[i]);
+      } else {
+        final delta = cumulative[i] - cumulative[i - 1];
+        daily.add(delta < 0 ? 0 : delta);
+      }
+    }
+    return daily;
+  }
 }
 
 class ReadingDurationLast7Tile extends _BaseReadingDurationTile {
@@ -112,48 +176,4 @@ class ReadingDurationLast30Tile extends _BaseReadingDurationTile {
           descriptionBuilder: (l10n) => l10n.tileReadingDuration30Description,
           days: 30,
         );
-}
-
-class _ReadingDurationTileBody extends StatelessWidget {
-  const _ReadingDurationTileBody({required this.series});
-
-  final ReadingDurationSeries series;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final totalLabel = convertSeconds(series.totalSeconds);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          totalLabel,
-          style: theme.textTheme.bodyMedium,
-        ),
-        const SizedBox(height: 8),
-        Expanded(
-          child: BookReadingChart(
-            cumulativeValues: series.cumulativeSeconds,
-            dailySeconds: _dailyAmounts(series.cumulativeSeconds),
-            dates: series.dates,
-          ),
-        ),
-      ],
-    );
-  }
-
-  List<int> _dailyAmounts(List<int> cumulative) {
-    if (cumulative.isEmpty) return const [];
-    final daily = <int>[];
-    for (var i = 0; i < cumulative.length; i++) {
-      if (i == 0) {
-        daily.add(cumulative[i]);
-      } else {
-        final delta = cumulative[i] - cumulative[i - 1];
-        daily.add(delta < 0 ? 0 : delta);
-      }
-    }
-    return daily;
-  }
 }

@@ -20,6 +20,7 @@ import 'package:anx_reader/providers/notes_statistics.dart';
 import 'package:anx_reader/providers/total_reading_time.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
+import 'package:anx_reader/widgets/statistic/book_reading_chart.dart';
 import 'package:anx_reader/widgets/statistic/dashboard_tiles/dashboard_tile_registry.dart';
 import 'package:anx_reader/widgets/statistic/statistics_dashboard_title.dart';
 import 'package:flutter/material.dart';
@@ -336,6 +337,42 @@ void main() {
     expect(loads - initial, 1);
     expect(await done, isNotEmpty);
   });
+  testWidgets('compact trend tile keeps both periods and a visible chart',
+      (t) async {
+    final tile = dashboardTileRegistry[
+        StatisticsDashboardTileType.readingDurationLast7]!;
+    for (final scale in [1.0, 1.5]) {
+      await t.pumpWidget(host(Center(
+          child: MediaQuery(
+        key: ValueKey(scale),
+        data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+        child: SizedBox(
+          width: 190.7,
+          height: 88,
+          child: Consumer(
+              builder: (context, ref, _) => tile.buildTile(context, ref)),
+        ),
+      ))));
+      for (var i = 0; i < 8; i++) {
+        await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)));
+        await t.pump(const Duration(milliseconds: 130));
+      }
+      final chart = find.byType(BookReadingChart);
+      expect(t.takeException(), isNull);
+      expect(t.widget<BookReadingChart>(chart).dates, hasLength(7));
+      expect(t.getSize(chart).height, greaterThanOrEqualTo(24));
+      await t.tap(find.byType(PopupMenuButton<int>));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Past 30 days').last);
+      await t.pumpAndSettle();
+      expect(t.widget<BookReadingChart>(chart).dates, hasLength(30));
+      expect(t.getSize(chart).height, greaterThanOrEqualTo(24));
+      expect(t.takeException(), isNull);
+    }
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('7 and 30 day tiles can coexist and switch independently',
       (t) async {
     await t.pumpWidget(host(Row(children: [
