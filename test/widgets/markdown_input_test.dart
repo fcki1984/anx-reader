@@ -53,6 +53,59 @@ void main() {
     }
   }
 
+  testWidgets('switching back to formatting keeps Send immediately tappable',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final input = MarkdownInputController()..text = '## C';
+    addTearDown(input.dispose);
+    String? sent;
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: L10n.localizationsDelegates,
+      supportedLocales: L10n.supportedLocales,
+      locale: const Locale('en'),
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.bottomCenter,
+          child: Row(children: [
+            Expanded(
+              child: TextField(
+                controller: input,
+                decoration:
+                    InputDecoration(suffixIcon: MarkdownSourceButton(input)),
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.send),
+              onPressed: () => sent = input.text,
+            ),
+          ]),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final send = find.byIcon(Icons.send);
+    final original = tester.getCenter(send);
+    final hint = L10n.of(tester.element(send)).aiInputPreviewHint;
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byTooltip('Show Markdown source'));
+      await tester.pumpAndSettle();
+      expect(find.text(hint), findsNothing);
+      await tester.tap(find.byTooltip('Show Markdown formatting'));
+      await tester.pumpAndSettle();
+      expect(find.text(hint), findsOneWidget);
+      expect(tester.getCenter(send), original);
+      expect(send.hitTestable(), findsOneWidget);
+      expect(tester.getBottomLeft(find.text(hint)).dy,
+          lessThan(tester.getTopLeft(send).dy));
+    }
+    await tester.tap(send);
+    expect(sent, '## C');
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text(hint), findsNothing);
+  });
+
   testWidgets('a heading is editable immediately, both modes share one draft',
       (tester) async {
     await open(tester);

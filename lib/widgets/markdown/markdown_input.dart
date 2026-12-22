@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:flutter/material.dart';
 
@@ -155,33 +157,85 @@ class _Snapshot extends TextEditingValue {
   }
 }
 
-class MarkdownSourceButton extends StatelessWidget {
+class MarkdownSourceButton extends StatefulWidget {
   const MarkdownSourceButton(this.controller, {super.key});
   final MarkdownInputController controller;
 
   @override
+  State<MarkdownSourceButton> createState() => _MarkdownSourceButtonState();
+}
+
+class _MarkdownSourceButtonState extends State<MarkdownSourceButton> {
+  final _hint = OverlayPortalController();
+  Timer? _timer;
+
+  void _toggle() {
+    _timer?.cancel();
+    widget.controller.toggleSource();
+    if (widget.controller.source) {
+      _hint.hide();
+    } else {
+      _hint.show();
+      _timer = Timer(const Duration(seconds: 3), _hint.hide);
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
+    final controller = widget.controller;
+    final theme = Theme.of(context);
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) => controller.text.isEmpty
           ? const SizedBox.shrink()
-          : IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: controller.source
-                  ? l.markdownShowFormatting
-                  : l.markdownShowSource,
-              onPressed: () {
-                controller.toggleSource();
-                if (!controller.source) {
-                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-                    content: Text(l.aiInputPreviewHint),
-                    duration: const Duration(seconds: 3),
-                  ));
-                }
+          : OverlayPortal.overlayChildLayoutBuilder(
+              controller: _hint,
+              overlayChildBuilder: (context, info) {
+                // Both composers sit at the bottom of the screen. A SnackBar
+                // here covers Send just when the reader finishes editing.
+                final anchor = MatrixUtils.transformRect(
+                    info.childPaintTransform, Offset.zero & info.childSize);
+                return Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: info.overlaySize.height - anchor.top + 8,
+                  child: IgnorePointer(
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 420),
+                        child: Material(
+                          borderRadius: BorderRadius.circular(12),
+                          color: theme.colorScheme.inverseSurface,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 8),
+                            child: Text(l.aiInputPreviewHint,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: theme.colorScheme.onInverseSurface)),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
               },
-              icon: Icon(controller.source ? Icons.text_format : Icons.code,
-                  size: 20),
+              child: IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: controller.source
+                    ? l.markdownShowFormatting
+                    : l.markdownShowSource,
+                onPressed: _toggle,
+                icon: Icon(controller.source ? Icons.text_format : Icons.code,
+                    size: 20),
+              ),
             ),
     );
   }

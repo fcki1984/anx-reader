@@ -462,7 +462,11 @@ jobs:
         run: |
           flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --name '212 source|A27 recently deleted|2.0.12 snapshots|212 notifications'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub -r expanded test/service/sync_account_scope_test.dart test/widgets/backup_and_legacy_sync_test.dart test/widgets/settings_source_tile_test.dart test/widgets/startup_and_stale_reader_test.dart test/widgets/recently_deleted_test.dart test/service/settings_source_webdav_test.dart test/widgets/book_download_card_test.dart test/widgets/book_replacement_test.dart test/service/sync_change_monitor_test.dart
+          # These two widget suites poll real file and SQLite work while
+          # pumping frames. Keep their original deadlines, run them separately.
+          flutter test --no-pub -r expanded --concurrency=1 test/widgets/startup_and_stale_reader_test.dart test/widgets/recently_deleted_test.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test --no-pub -r expanded test/service/sync_account_scope_test.dart test/widgets/backup_and_legacy_sync_test.dart test/widgets/settings_source_tile_test.dart test/service/settings_source_webdav_test.dart test/widgets/book_download_card_test.dart test/widgets/book_replacement_test.dart test/service/sync_change_monitor_test.dart
 
       - name: Check 2.0.13 library moves, settings sync, conversation cleanup and undo on Windows
         shell: pwsh

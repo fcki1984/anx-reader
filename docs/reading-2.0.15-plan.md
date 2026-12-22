@@ -10,6 +10,8 @@
 
 ![对话中断、保存笔记和标题生成的界面示意](reading-2.0.15-sketches.png)
 
+![Markdown 切换时保留发送键](reading-2.0.15-markdown.png)
+
 ## 编译前逐项核对
 
 下列测试路径均相对仓库根目录，未带目录的测试名可在 test 中按文件名查找。离线回答来自本机脚本或回环 HTTP 服务。实际 ONNX 模型数据单列。没有用脚本输出代替付费模型的自主决策。
@@ -36,7 +38,7 @@
 |---|---|---|
 |M05|区分主动停止、认证问题、限流、请求被拒、网络断开、服务提前结束和长时间无回应。中断类别随未完成回复保存，不落服务原始报错。|test/service/ai_chat_history_routing_test.dart 让回环服务送半句后断流，重开文件仍见正文与中断状态。test/service/responses_chat_model_test.dart 检查 HTTP 401、403、429、空返回、停滞与持续输出。test/service/chat_completions_usage_model_test.dart 覆盖无结束标志的半句。|
 |M11|正文、引用、代码沿用会话字号，操作图标可以换行。|test/widgets/conversation_drawer_test.dart 在宽 335、字号 24 下展开收起思考、显示长代码和引用、复制答案。检查布局异常和剪贴板。|
-|M12|源码与带格式编辑共用一份 Markdown。切回格式时提示只预览常用语法，复杂表格和公式以发送后为准。|test/widgets/markdown_input_test.dart、test/widgets/ai_chat_routing_test.dart 检查标题、源码互切、回车和实际发送。两处编辑器的模拟器输入另查。|
+|M12|源码与带格式编辑共用一份 Markdown。切回格式时在切换键上方提示只预览常用语法，表格和公式以发送后为准。提示 3 秒后收起，不接收触摸，立即发送无需等待。|test/widgets/markdown_input_test.dart、test/widgets/ai_chat_routing_test.dart 检查标题、源码互切、回车和实际发送。宽 360 下连续切换，检查提示存在期间发送位置不变、可点击，实际发出原始 Markdown。两处编辑器的模拟器输入另查。|
 |M15|编辑改名为「改写后再问」，原消息仍在。重新生成只使用原问题和对应图片，不清空正在写的下一问。|test/widgets/conversation_drawer_test.dart 验证铅笔位置和原文恢复。test/widgets/ai_chat_routing_test.dart 验证新草稿不被重生成覆盖，仍在原会话。|
 |M18|存入笔记显示目标书、可用章节、已有笔记和追加或新建。凭书籍版本和本轮选文确定目标，失联时不改存当前打开的另一本书。|test/widgets/save_ai_note_test.dart 用同名两书和临时 SQLite 验证错误书号、新建、已有笔记以及并发改写后拒绝覆盖。test/widgets/conversation_drawer_test.dart 验证版本匹配。重开后没有本轮划线关联时只能新建。|
 |M20|服务返回的思考过程默认收起，复制和存入笔记取答案正文。|test/widgets/conversation_drawer_test.dart 展开、收起并检查复制的 Markdown 保留标题和引用，不含思考。另见 test/service/ai_chat_history_routing_test.dart 的工具记录隔离。|
@@ -178,3 +180,11 @@
 重新生成翻译与 Dart 代码后，完整 Flutter 测试通过 1,564 项，另有两项仅在 Windows 运行（旧缓存迁移、文件占用时移动失败）。本轮修正旧文案断言，并让保存笔记的回归测试使用独立临时书库，排除上一页面遗留状态后重跑全套通过。静态分析无错误，已有两条警告（旧分析插件、第三方 WebDAV 库使用内部接口）和 706 条提示，分析命令因警告返回非零。已核对本机三阶段接续、浏览器样例、模型及长会话离线结果。
 
 平台检查随 GitHub Actions 执行。升级覆盖 2.0.12 直接升级和 2.0.14 原签名安装包。发布前逐项检查本表对应的提交、四个 APK、Windows 安装包和便携包、平台结果与已接受的限制。
+
+### 首次构建后修正与复核
+
+[第 104 次构建](https://github.com/fcki1984/anx-reader/actions/runs/50978251141) 不发布。Android 14 的 AI 对话和写想法在编辑后发送时未命中按钮。触摸日志显示底部提示截获点击。用 360 × 640 的控件测试在旧实现复现，改为编辑器上方的提示后通过，保留原模拟器的实际点击和 Markdown 内容断言。
+
+Windows 的「最近删除」按钮与混合导入重试结果在轮询结束前未显示。相关功能和测试与 2.0.14 相同，同批 92 项在本机连续三次通过。两项都在轮询真实文件或 SQLite 操作，无法仅凭日志认定唯一原因。将这两个测试文件独立串行执行，保留时限、断言和全部 9 个测试文件。本机按调整后的命令依次通过 18 项和 74 项。
+
+再次编译前，逐项对照 78 项和 6 项补查、O35、两项旧入口取舍及工程检查。变更限于 M12 共用输入控件与回归、Windows 测试调度和此处记录。生成本地化及 Dart 代码后，188 套测试通过 1,565 项，仅余同两项 Windows 专用检查。分析结果仍为零错误、上述两条警告及 706 条提示。新提交重新构建两个平台，重做实际输入、跨端接续和升级检查。
