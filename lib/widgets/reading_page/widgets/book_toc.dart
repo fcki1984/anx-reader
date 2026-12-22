@@ -33,16 +33,33 @@ class BookToc extends ConsumerStatefulWidget {
   ConsumerState<BookToc> createState() => _BookTocState();
 }
 
-class _BookTocState extends ConsumerState<BookToc> {
+class _BookTocState extends ConsumerState<BookToc>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+  bool _dirty = true;
+  int _interaction = 0;
+  bool _browsing = false;
+
+  void _manualBrowse() {
+    _interaction++;
+    _pendingScrollKey = null;
+    _browsing = true;
+  }
+
   final TextEditingController searchBarController = TextEditingController();
   final ScrollController searchResultsScrollController = ScrollController();
-  late List<TocItem> tocItems;
+  List<TocItem> tocItems = const [];
   List<_VisibleTocEntry> _visibleItems = const [];
   final Set<String> _expandedItemKeys = {};
   final ItemScrollController _itemScrollController = ItemScrollController();
   final ItemPositionsListener _itemPositionsListener =
       ItemPositionsListener.create();
   String? _lastAutoScrolledHref;
+  String? _pathHref;
+  List<TocItem> _currentPath = const [];
+  Object? _countedNotes;
+  Map<String, int> _thoughtCounts = const {};
   String? _pendingScrollKey;
   bool _pendingScrollAnimated = false;
   bool _hasRestoredScrollPosition = false;
@@ -133,11 +150,10 @@ class _BookTocState extends ConsumerState<BookToc> {
       }
     }
 
+    final interaction = _interaction;
     void scheduleScroll() {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) {
-          return;
-        }
+        if (!mounted || interaction != _interaction) return;
         final key = _keyForItem(item);
         if (!_itemScrollController.isAttached) {
           _pendingScrollKey = key;
@@ -152,9 +168,11 @@ class _BookTocState extends ConsumerState<BookToc> {
         }
         _pendingScrollKey = null;
         _pendingScrollAnimated = false;
-        final duration = animated
-            ? const Duration(milliseconds: 250)
-            : const Duration(milliseconds: 1);
+        if (!animated) {
+          _itemScrollController.jumpTo(index: index);
+          return;
+        }
+        const duration = Duration(milliseconds: 250);
         _itemScrollController.scrollTo(
           index: index,
           duration: duration,
@@ -166,6 +184,7 @@ class _BookTocState extends ConsumerState<BookToc> {
 
     if (keysToExpand.isNotEmpty) {
       setState(() {
+        _dirty = true;
         _expandedItemKeys.addAll(keysToExpand);
       });
     }
@@ -185,6 +204,8 @@ class _BookTocState extends ConsumerState<BookToc> {
   }
 
   void _toggleExpanded(TocItem item) {
+    _manualBrowse();
+    _dirty = true;
     final key = _keyForItem(item);
     setState(() {
       if (_expandedItemKeys.contains(key)) {
@@ -259,7 +280,8 @@ class _BookTocState extends ConsumerState<BookToc> {
       if (!mounted) {
         return;
       }
-      if (!_itemScrollController.isAttached) {
+      if (_pendingScrollKey != pendingKey ||
+          !_itemScrollController.isAttached) {
         return;
       }
       _pendingScrollKey = null;
@@ -278,9 +300,21 @@ class _BookTocState extends ConsumerState<BookToc> {
 
   @override
   Widget build(BuildContext context) {
-    tocItems = ref.watch(bookTocProvider);
-    _pruneExpandedKeys(tocItems);
-    _visibleItems = _buildVisibleItems(tocItems);
+    super.build(context);
+    final items = ref.watch(bookTocProvider);
+    if (!identical(items, tocItems)) {
+      tocItems = items;
+      _dirty = true;
+      _interaction++;
+      _pendingScrollKey = null;
+      _lastAutoScrolledHref = null;
+      _pathHref = null;
+      _pruneExpandedKeys(tocItems);
+    }
+    if (_dirty) {
+      _visibleItems = _buildVisibleItems(tocItems);
+      _dirty = false;
+    }
     _fulfillPendingScrollIfPossible();
     final tocSearchState = ref.watch(tocSearchProvider);
     final currentQuery = tocSearchState.query ?? '';
@@ -328,37 +362,48 @@ class _BookTocState extends ConsumerState<BookToc> {
     }
 
     final currentHref = widget.epubPlayerKey.currentState?.chapterHref ?? '';
-    final currentPath = currentHref.isEmpty
-        ? <TocItem>[]
-        : (_findPath(tocItems, currentHref) ?? <TocItem>[]);
+    if (currentHref != _pathHref) {
+      _pathHref = currentHref;
+      _currentPath = currentHref.isEmpty
+          ? const []
+          : (_findPath(tocItems, currentHref) ?? const []);
+    }
+    final currentPath = _currentPath;
 
-    if (!isSearchActive &&
+    if (!_browsing &&
+        !_titleFilterMode &&
+        !isSearchActive &&
         currentHref.isNotEmpty &&
         currentHref != _lastAutoScrolledHref &&
         currentPath.isNotEmpty) {
       _lastAutoScrolledHref = currentHref;
+      final interaction = _interaction;
       final target = currentPath.last;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) {
           return;
         }
-        _ensureItemVisible(target);
+        if (interaction == _interaction) _ensureItemVisible(target);
       });
     }
 
     final selectedKeys = currentPath.map(_keyForItem).toSet();
     final currentState = widget.epubPlayerKey.currentState;
-    final counts = <String, int>{};
+    Map<String, int> counts = const {};
     if (!isSearchActive && currentState != null) {
       final notes =
           ref.watch(bookNotesControllerProvider(currentState.book)).valueOrNull;
-      if (notes != null) {
+      if (notes != null && !identical(notes, _countedNotes)) {
+        _countedNotes = notes;
+        _thoughtCounts = <String, int>{};
         for (final note in notes.allNotes) {
           if (!note.hasThought) continue;
           final id = TocThought.idOf(note.cfi);
-          if (id != null) counts.update(id, (n) => n + 1, ifAbsent: () => 1);
+          if (id != null)
+            _thoughtCounts.update(id, (n) => n + 1, ifAbsent: () => 1);
         }
       }
+      if (notes != null) counts = _thoughtCounts;
     }
     final currentProgress = currentState == null
         ? ''
@@ -534,7 +579,10 @@ class _BookTocState extends ConsumerState<BookToc> {
               ),
             ),
     );
-    return Column(children: columnChildren);
+    return Listener(
+        onPointerDown: (_) => _manualBrowse(),
+        onPointerSignal: (_) => _manualBrowse(),
+        child: Column(children: columnChildren));
   }
 }
 

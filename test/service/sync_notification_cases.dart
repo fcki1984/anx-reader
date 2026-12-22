@@ -27,8 +27,6 @@ void _notificationCases(Directory Function() root,
     prefs.setSyncInfo(SyncProtocol.webdav, server.config);
     prefs.saveWebdavStatus(true);
     prefs.autoSync = true;
-    prefs.syncV2Enabled = true;
-    prefs.syncCalibreBridgeEnabled = false;
     prefs.syncCompletedToast = false;
     prefs.syncGeneralSettings = true;
     SyncClientFactory.setClientForTesting(server);

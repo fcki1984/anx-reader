@@ -78,6 +78,7 @@ Future<void> showThoughts(
       clipBehavior: Clip.antiAlias,
       builder: (_) => PointerInterceptor(
           child: ReaderPanel(
+              startExpanded: write || edit != null,
               child: ThoughtSheet(
                   book: book,
                   quote: quote,
@@ -116,6 +117,10 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   final input = MarkdownInputController();
   final focus = FocusNode();
   final scroll = ItemScrollController();
+  final positions = ItemPositionsListener.create();
+  bool _savingPost = false;
+  bool _reloadPending = false;
+  int _draftRevision = 0;
   List<BookNote>? notes;
   Map<int?, ThoughtConflict> pending = {};
   BookNote? editing, reply;
@@ -189,7 +194,13 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   void initState() {
     super.initState();
     input.onMarkdownChanged = draft;
-    changes = bookNoteDao.changesFor(widget.book.id).listen((_) => load());
+    changes = bookNoteDao.changesFor(widget.book.id).listen((_) {
+      if (_savingPost) {
+        _reloadPending = true;
+      } else {
+        load();
+      }
+    });
     restoreDraft();
     load(reveal: widget.edit?.id ?? widget.revealPost);
 
@@ -261,6 +272,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   }
 
   Future<void> load({int? reveal}) async {
+    _reloadPending = false;
     revealPost = reveal ?? revealPost;
     final token = ++revision;
     try {
@@ -286,7 +298,13 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
               .visible(collapsed)
               .indexWhere((row) => row.post.id == id);
           revealPost = null;
-          if (index >= 0) scroll.jumpTo(index: index, alignment: .12);
+          if (index >= 0 &&
+              !positions.itemPositions.value.any((p) =>
+                  p.index == index &&
+                  p.itemLeadingEdge >= 0 &&
+                  p.itemTrailingEdge <= 1)) {
+            scroll.jumpTo(index: index, alignment: .12);
+          }
         });
       }
     } catch (_) {
@@ -316,6 +334,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
       '$draftKey.${note.thoughtId ?? note.id}.${sha256.convert(utf8.encode(note.readerNote ?? ""))}';
 
   void draft(String value) {
+    _draftRevision++;
     final key = editing == null ? composerKey : editKey(editing!);
     if (value.isEmpty) {
       Prefs().prefs.remove(key);
@@ -369,6 +388,8 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
   Future<void> save({BookNote? remove}) async {
     if (busy) return;
     final l = L10n.of(context);
+    final submitted = _draftRevision;
+    final key = currentKey;
     final text = input.text.trim();
     if (remove == null && text.isEmpty) return;
     final original = remove ?? editing;
@@ -423,6 +444,13 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
       if (!mounted || yes != true) return;
       if (skip) unawaited(Prefs().prefs.setBool(skipWarning, true));
     }
+    if (!mounted ||
+        busy ||
+        (remove == null &&
+            (key != currentKey || submitted != _draftRevision))) {
+      return;
+    }
+    _savingPost = true;
     setState(() {
       busy = true;
       error = null;
@@ -462,12 +490,20 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
             removeReplies: referenceOnly ? null : branch);
         offerThoughtUndo(overlay, change, floor ?? '–');
       }
-      if (original != null) await clearDraft(editKey(original));
-      if (remove == null && original == null) {
-        await clearDraft(composerKey);
+      if (remove != null) {
+        await clearDraft(editKey(remove));
+      } else if (submitted == _draftRevision) {
+        await clearDraft(key);
       }
       if (!mounted) return;
-      if (remove == null || remove.id == editing?.id) {
+      if (remove == null) {
+        if (submitted == _draftRevision && key == currentKey) {
+          restoreDraft();
+        } else if (original != null && key == currentKey) {
+          // A newer edit must stay reachable after the old editing key expires.
+          detachDraft();
+        }
+      } else if (remove.id == editing?.id) {
         restoreDraft();
       } else if (remove.id == reply?.id ||
           branch.any((n) => n.id == (reply ?? editing)?.id)) {
@@ -488,7 +524,11 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
               : l.inlineCompanionSaveFailed;
       await load();
     } finally {
-      if (mounted) setState(() => busy = false);
+      _savingPost = false;
+      if (mounted) {
+        setState(() => busy = false);
+        if (_reloadPending) unawaited(load());
+      }
     }
   }
 
@@ -731,52 +771,64 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
               },
       );
     }
-    return PopupMenuButton<String>(
-      enabled: !busy,
-      icon: const Icon(Icons.more_horiz),
-      onSelected: (action) {
-        switch (action) {
-          case 'mention':
-            if (!canAsk) {
-              unawaited(_showInlineIssue());
-              return;
-            }
-            setState(() => start(note, edit: false));
-            insertMention();
-          case 'note':
-            takeNote(note, l);
-          case 'delete':
-            save(remove: note);
-          case 'edit':
-            setState(() => start(note, edit: true));
-        }
-      },
-      itemBuilder: (_) {
-        final count = tree.branch(note).length - 1;
-        return [
-          if (showInvite && note.isThought)
-            PopupMenuItem(value: 'mention', child: Text(l.thoughtInviteAI)),
-          if (note.isThought)
-            PopupMenuItem(value: 'note', child: Text(_noteAction(note, l))),
-          if (!note.isAiThought)
-            PopupMenuItem(value: 'edit', child: Text(l.commonEdit)),
-          PopupMenuItem(
-              value: 'delete',
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(l.commonDelete,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.error)),
-                  if (count > 0)
-                    Text(l.thoughtDismissReplies(count),
-                        style: Theme.of(context).textTheme.bodySmall),
-                ],
-              )),
-        ];
-      },
-    );
+    return TextFieldTapRegion(
+        child: ListenableBuilder(
+            listenable: focus,
+            builder: (context, _) => PopupMenuButton<String>(
+                  requestFocus: focus.hasFocus &&
+                          FocusManager.instance.highlightMode ==
+                              FocusHighlightMode.touch
+                      ? false
+                      : null,
+                  enabled: !busy,
+                  icon: const Icon(Icons.more_horiz),
+                  onSelected: (action) {
+                    switch (action) {
+                      case 'mention':
+                        if (!canAsk) {
+                          unawaited(_showInlineIssue());
+                          return;
+                        }
+                        setState(() => start(note, edit: false));
+                        insertMention();
+                      case 'note':
+                        takeNote(note, l);
+                      case 'delete':
+                        save(remove: note);
+                      case 'edit':
+                        setState(() => start(note, edit: true));
+                    }
+                  },
+                  itemBuilder: (_) {
+                    final count = tree.branch(note).length - 1;
+                    return [
+                      if (showInvite && note.isThought)
+                        PopupMenuItem(
+                            value: 'mention', child: Text(l.thoughtInviteAI)),
+                      if (note.isThought)
+                        PopupMenuItem(
+                            value: 'note', child: Text(_noteAction(note, l))),
+                      if (!note.isAiThought)
+                        PopupMenuItem(value: 'edit', child: Text(l.commonEdit)),
+                      PopupMenuItem(
+                          value: 'delete',
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(l.commonDelete,
+                                  style: TextStyle(
+                                      color:
+                                          Theme.of(context).colorScheme.error)),
+                              if (count > 0)
+                                Text(l.thoughtDismissReplies(count),
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall),
+                            ],
+                          )),
+                    ];
+                  },
+                )));
   }
 
   Widget item(ThoughtRow row, L10n l, ColorScheme colors, ThoughtThread tree) {
@@ -1032,7 +1084,6 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                 onSend: save,
                 style: const TextStyle(fontSize: 17, height: 1.45),
                 focusNode: focus,
-                readOnly: busy,
                 maxLines: maxLines,
                 decoration: InputDecoration(
                   isDense: true,
@@ -1053,7 +1104,8 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
               ),
             ),
             const SizedBox(width: 8),
-            ValueListenableBuilder(
+            TextFieldTapRegion(
+                child: ValueListenableBuilder(
               valueListenable: input,
               builder: (_, value, child) {
                 final invite = canMention && mention.hasMatch(input.text);
@@ -1076,7 +1128,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                   ),
                 );
               },
-            ),
+            )),
           ]),
           if (canMention && !compact)
             ValueListenableBuilder(
@@ -1187,6 +1239,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                                 color: colors.onSurfaceVariant, fontSize: 16)))
                     : ScrollablePositionedList.builder(
                         itemScrollController: scroll,
+                        itemPositionsListener: positions,
                         itemCount: rows.length,
                         padding: const EdgeInsets.only(bottom: 8),
                         itemBuilder: (_, i) {

@@ -1,3 +1,6 @@
+import 'package:anx_reader/service/sync/v2/retired_devices.dart';
+import 'package:anx_reader/service/sync/v2/legacy_library.dart';
+import 'package:anx_reader/service/sync/webdav_client.dart';
 import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/models/book_note.dart';
@@ -63,7 +66,6 @@ import 'package:anx_reader/service/recently_deleted.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
-import 'package:anx_reader/service/sync/v2/calibre_db_bridge.dart';
 import 'package:anx_reader/service/sync/v2/sync_book_change.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
@@ -364,9 +366,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
     });
   });
 
-  group(
-      'WebDAV Sync v2 (Option A+: Per-Device + Calibre Bridge + Optional Modules)',
-      () {
+  group('WebDAV Sync v2 (Option A+: Per-Device + Optional Modules)', () {
     late Directory tempRoot;
     late _FakeSyncV2WebdavClient server;
     // The production Sync notifier is a singleton tied to one Riverpod scope.
@@ -404,6 +404,68 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       }
     });
 
+    if (Platform.environment['ANX_TEST_DAV_URL'] case final String endpoint) {
+      test('216 isolated DAV two libraries', () async {
+        final uri = Uri.parse(endpoint);
+        expect(uri.host, '127.0.0.1');
+        final previous = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = previous);
+        sqfliteFfiInit();
+        databaseFactory = databaseFactoryFfi;
+        final client = WebdavClient(
+            url: endpoint,
+            username: Platform.environment['ANX_TEST_DAV_USER']!,
+            password: Platform.environment['ANX_TEST_DAV_PASSWORD']!);
+        addTearDown(client.close);
+        final prefs = Prefs();
+        prefs.setSyncInfo(SyncProtocol.webdav, client.config);
+        prefs.saveWebdavStatus(true);
+        prefs.syncAppearanceSettings = true;
+        final a = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
+        final b = await _openTempAnxDb(p.join(tempRoot.path, 'b.db'));
+        final ma = SyncMetaStore(
+            dbPathOverride: p.join(tempRoot.path, 'ma.db'),
+            accountScope: prefs.syncAccountScope);
+        final mb = SyncMetaStore(
+            dbPathOverride: p.join(tempRoot.path, 'mb.db'),
+            accountScope: prefs.syncAccountScope);
+        addTearDown(a.close);
+        addTearDown(b.close);
+        addTearDown(ma.close);
+        addTearDown(mb.close);
+        Future<void> run(Database db, SyncMetaStore meta) async {
+          final result = await SyncV2Engine(metaStore: meta).runMetadataSync(
+              client: client,
+              localDb: db,
+              options: const SyncV2Options(computeMissingMd5: false));
+          expect(result.success, true, reason: result.errorMessage);
+        }
+
+        await client.ping();
+        await _insertBookRow(a,
+            title: '跨端测试',
+            filePath: 'file/demo.epub',
+            md5: 'book1',
+            position: 'A');
+        await run(a, ma);
+        await run(b, mb);
+        expect((await b.query('tb_books')).single['last_read_position'], 'A');
+        await b.update(
+            'tb_books', {'last_read_position': 'B', 'reading_percentage': 0.7});
+        await run(b, mb);
+        await run(a, ma);
+        expect((await a.query('tb_books')).single['last_read_position'], 'B');
+        final shown = await SettingsSource.preview(client, ma);
+        await SettingsSource.choose(client, ma, shown,
+            sourceId: shown.localId, paused: {});
+        expect((await SettingsSource.read(client, mb)).device, shown.localId);
+        await SettingsSource.choose(
+            client, ma, await SettingsSource.preview(client, ma),
+            sourceId: null, paused: {});
+        expect((await SettingsSource.read(client, mb)).device, isNull);
+      });
+    }
     group('2.0.8 safety',
         () => _safetyCases(() => tempRoot, () => server, container));
 
@@ -447,7 +509,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
                 client: server,
                 localDb: db,
                 options: SyncV2Options(
-                    enableCalibreBridge: false,
                     computeMissingMd5: false,
                     readingData: legacy ? {} : ReadingData.enabled,
                     readingAccount: account));
@@ -489,7 +550,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
               options: SyncV2Options(
                   readingData: ReadingData.enabled,
                   readingAccount: account,
-                  enableCalibreBridge: false,
                   computeMissingMd5: false));
           expect(download.report.applied, contains(SyncV2Module.roles));
           expect(
@@ -527,7 +587,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           client: server,
           localDb: dbA,
           options: const SyncV2Options(
-            enableCalibreBridge: false,
             computeMissingMd5: false,
           ),
         );
@@ -541,7 +600,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
             client: server,
             localDb: dbA,
             options: const SyncV2Options(
-              enableCalibreBridge: false,
               computeMissingMd5: false,
             ),
           );
@@ -624,8 +682,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         addTearDown(b.close);
         addTearDown(ma.close);
         addTearDown(mb.close);
-        const opts =
-            SyncV2Options(enableCalibreBridge: false, computeMissingMd5: false);
+        const opts = SyncV2Options(computeMissingMd5: false);
         Future<SyncV2RunResult> run(Database db, SyncMetaStore meta) =>
             SyncV2Engine(metaStore: meta)
                 .runMetadataSync(client: server, localDb: db, options: opts);
@@ -799,8 +856,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       addTearDown(b.close);
       addTearDown(ma.close);
       addTearDown(mb.close);
-      const opts =
-          SyncV2Options(enableCalibreBridge: false, computeMissingMd5: false);
+      const opts = SyncV2Options(computeMissingMd5: false);
       Future<SyncV2RunResult> run(Database db, SyncMetaStore meta) =>
           SyncV2Engine(metaStore: meta)
               .runMetadataSync(client: server, localDb: db, options: opts);
@@ -864,8 +920,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       addTearDown(dbB.close);
       addTearDown(metaA.close);
       addTearDown(metaB.close);
-      const opts =
-          SyncV2Options(enableCalibreBridge: false, computeMissingMd5: false);
+      const opts = SyncV2Options(computeMissingMd5: false);
       Future<SyncV2RunResult> syncA() => SyncV2Engine(metaStore: metaA)
           .runMetadataSync(client: server, localDb: dbA, options: opts);
       Future<SyncV2RunResult> syncB() => SyncV2Engine(metaStore: metaB)
@@ -973,7 +1028,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       var entriesB = <AiChatHistoryEntry>[];
       const options = SyncV2Options(
         syncAiHistory: true,
-        enableCalibreBridge: false,
         computeMissingMd5: false,
       );
       Future<SyncV2RunResult> syncA() => SyncV2Engine(
@@ -1052,7 +1106,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
             client: server,
             localDb: db,
             options: const SyncV2Options(
-              enableCalibreBridge: false,
               computeMissingMd5: false,
               syncGeneralSettings: true,
             ),
@@ -1093,8 +1146,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       await DBHelper().initDB();
       Prefs().saveWebdavStatus(true);
       Prefs().autoSync = true;
-      Prefs().syncV2Enabled = true;
-      Prefs().syncCalibreBridgeEnabled = false;
       Prefs().syncCompletedToast = false;
       Prefs().syncAiHistory = true;
       Prefs().syncGeneralSettings = true;
@@ -1166,8 +1217,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           SyncV2Engine(metaStore: meta).runMetadataSync(
               client: server,
               localDb: db,
-              options: const SyncV2Options(
-                  enableCalibreBridge: false, computeMissingMd5: false));
+              options: const SyncV2Options(computeMissingMd5: false));
       Future<void> cycle() async {
         for (final (db, meta) in [(a, ma), (b, mb)]) {
           final result = await run(db, meta);
@@ -1214,8 +1264,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           SyncV2Engine(metaStore: meta).runMetadataSync(
               client: server,
               localDb: db,
-              options: const SyncV2Options(
-                  enableCalibreBridge: false, computeMissingMd5: false));
+              options: const SyncV2Options(computeMissingMd5: false));
       Future<void> cycle() async {
         for (final (db, meta) in [(a, ma), (b, mb)]) {
           final result = await run(db, meta);
@@ -1287,7 +1336,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       addTearDown(metaB.close);
 
       const options = SyncV2Options(
-        enableCalibreBridge: false,
         computeMissingMd5: false,
       );
       Future<SyncV2RunResult> syncA() => SyncV2Engine(metaStore: metaA)
@@ -1370,7 +1418,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
             client: server,
             localDb: db,
             options: const SyncV2Options(
-              enableCalibreBridge: false,
               computeMissingMd5: false,
               syncAiHistory: true,
               syncGeneralSettings: true,
@@ -1471,7 +1518,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
         final engineA = SyncV2Engine(metaStore: metaA);
         final engineB = SyncV2Engine(metaStore: metaB);
         const opts = SyncV2Options(
-          enableCalibreBridge: false,
           computeMissingMd5: false,
         );
 
@@ -1600,229 +1646,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
     });
 
     test(
-        'anx-calibre-manager bridge seamlessly absorbs Calibre book push & KOReader progress from database7.db and projects merged local notes back with zero popups',
-        () async {
-      // Point DBHelper() at Device A's local database so CalibreDbBridge.pushMergedSnapshotIfNeeded
-      // snapshots Device A's real SQLite DB cleanly.
-      final localDbDir =
-          Directory(p.join(testDocumentsPathOverride!, 'databases'))
-            ..createSync(recursive: true);
-      await DBHelper.close();
-      final dbA = await DBHelper().initDB();
-      final metaA = SyncMetaStore(
-        dbPathOverride: p.join(localDbDir.path, 'sync_meta.db'),
-      );
-
-      try {
-        final b1Id = await _insertBookRow(
-          dbA,
-          title: 'Existing Book',
-          filePath: 'file/existing.epub',
-          md5: 'md5_existing',
-          position: 'cfi_10',
-          percentage: 0.10,
-        );
-
-        final engineA = SyncV2Engine(metaStore: metaA);
-        const opts = SyncV2Options(
-          enableCalibreBridge: true,
-          computeMissingMd5: false,
-        );
-
-        server.rejectCalibrePush = true;
-        final conflict = await engineA.runMetadataSync(
-          client: server,
-          localDb: dbA,
-          options: opts,
-        );
-        expect(conflict.report.partial, isTrue);
-        expect(conflict.report.failedModules, {SyncV2Module.calibre});
-        expect(server.files, isNot(contains(CalibreDbBridge.remoteDbPath)));
-        server.rejectCalibrePush = false;
-
-        // Retry projects the initial database7.db to anx-calibre-manager.
-        final r1 = await engineA.runMetadataSync(
-          client: server,
-          localDb: dbA,
-          options: opts,
-        );
-        expect(r1.success, isTrue);
-        expect(r1.calibreBridgePushed, isTrue);
-        expect(server.files.containsKey(CalibreDbBridge.remoteDbPath), isTrue);
-
-        // Simulate `anx-calibre-manager` directly mutating `/anx/database7.db`
-        // (pushing a new Calibre book + KOReader updating progress & reading time)!
-        final calibreTmpPath = p.join(tempRoot.path, 'calibre_edit.db');
-        await File(calibreTmpPath).writeAsBytes(
-          server.files[CalibreDbBridge.remoteDbPath]!,
-          flush: true,
-        );
-        final calibreDb = await databaseFactoryFfi.openDatabase(
-          calibreTmpPath,
-          options: OpenDatabaseOptions(readOnly: false, singleInstance: false),
-        );
-        await _insertBookRow(
-          calibreDb,
-          title: 'Calibre Pushed Book',
-          filePath: 'file/calibre_new.epub',
-          md5: 'md5_calibre_new',
-          author: 'Calibre Author',
-        );
-        await calibreDb.update(
-          'tb_books',
-          {
-            'last_read_position': 'cfi_koreader_75',
-            'reading_percentage': 0.75,
-            'update_time': DateTime(2026, 12, 8, 14, 0).toIso8601String(),
-          },
-          where: "file_md5 = 'md5_existing'",
-        );
-        await calibreDb.insert('tb_reading_time', {
-          'book_id': b1Id,
-          'date': '2026-12-08',
-          'reading_time': 900,
-        });
-        await calibreDb.close();
-
-        // Replace remote database7.db as anx-calibre-manager writes it on disk.
-        await server.writeBytes(
-          CalibreDbBridge.remoteDbPath,
-          await File(calibreTmpPath).readAsBytes(),
-        );
-
-        // Concurrently, Device A adds a brand-new local note offline!
-        await dbA.insert('tb_notes', {
-          'book_id': b1Id,
-          'content': 'Local note created offline',
-          'cfi': 'cfi_local_note',
-          'chapter': 'Ch 2',
-          'type': 'highlight',
-          'color': '00FF00',
-          'reader_note': 'Must survive Calibre bridge!',
-          'create_time': DateTime(2026, 12, 8, 13, 30).toIso8601String(),
-          'update_time': DateTime(2026, 12, 8, 13, 30).toIso8601String(),
-        });
-
-        // Pass 2: Device A syncs -> MUST absorb Calibre book + KOReader progress
-        // + 900s reading time AND preserve Device A's local note AND project
-        // everything cleanly back to `/anx/database7.db`!
-        final r2 = await engineA.runMetadataSync(
-          client: server,
-          localDb: dbA,
-          options: opts,
-        );
-        expect(r2.success, isTrue);
-        expect(r2.calibreBridgeImported, greaterThan(0));
-        expect(r2.calibreBridgePushed, isTrue);
-
-        // Verify Device A local DB has BOTH Calibre book & local note!
-        final localBooks = await dbA.query('tb_books', where: 'is_deleted = 0');
-        final localMd5s = localBooks.map((b) => b['file_md5']).toSet();
-        expect(localMd5s, containsAll(['md5_existing', 'md5_calibre_new']));
-        final existingBook =
-            localBooks.firstWhere((b) => b['file_md5'] == 'md5_existing');
-        expect(existingBook['last_read_position'], equals('cfi_koreader_75'));
-        final localNotes = await dbA.query('tb_notes');
-        expect(localNotes.length, equals(1));
-        expect(localNotes.first['reader_note'],
-            equals('Must survive Calibre bridge!'));
-
-        // Verify projected `/anx/database7.db` on server ALSO has Device A's note
-        // AND Calibre's pushed book!
-        final verifyPath = p.join(tempRoot.path, 'verify_remote_db7.db');
-        await File(verifyPath).writeAsBytes(
-          server.files[CalibreDbBridge.remoteDbPath]!,
-          flush: true,
-        );
-        final verifyDb = await databaseFactoryFfi.openDatabase(
-          verifyPath,
-          options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
-        );
-        final remoteBooks =
-            await verifyDb.query('tb_books', where: 'is_deleted = 0');
-        final remoteNotes = await verifyDb.query('tb_notes');
-        await verifyDb.close();
-
-        expect(
-          remoteBooks.map((b) => b['file_md5']).toSet(),
-          containsAll(['md5_existing', 'md5_calibre_new']),
-        );
-        expect(remoteNotes.length, equals(1));
-        expect(remoteNotes.first['reader_note'],
-            equals('Must survive Calibre bridge!'));
-      } finally {
-        await metaA.close();
-        await DBHelper.close();
-      }
-    });
-
-    test('A stale Calibre mirror cannot revive deleted thoughts or undo edits',
-        () async {
-      final dir = Directory(p.join(testDocumentsPathOverride!, 'databases'))
-        ..createSync(recursive: true);
-      await DBHelper.close();
-      final db = await DBHelper().initDB();
-      final meta = SyncMetaStore(dbPathOverride: p.join(dir.path, 'meta.db'));
-      addTearDown(DBHelper.close);
-      addTearDown(meta.close);
-      final engine = SyncV2Engine(metaStore: meta);
-      Future<SyncV2RunResult> sync() async {
-        final result = await engine.runMetadataSync(
-            client: server,
-            localDb: db,
-            options: const SyncV2Options(
-                forceCalibreRead: true, computeMissingMd5: false));
-        expect(result.success, isTrue, reason: result.errorMessage);
-        return result;
-      }
-
-      final id = await _insertBookRow(db,
-          title: 'Mirror', filePath: 'file/mirror.epub');
-      final ts = DateTime.now().toIso8601String();
-      for (final type in [
-        'thought:v1:user:1',
-        'thought:v1:user:2',
-        'highlight'
-      ]) {
-        await db.insert('tb_notes', {
-          'book_id': id,
-          'content': 'sample',
-          'chapter': 'Chapter',
-          'cfi': 'epubcfi(/6/2!/4/2:5)',
-          'type': type,
-          'color': '408675',
-          'reader_note': 'initial',
-          'create_time': ts,
-          'update_time': ts,
-        });
-      }
-      final path = CalibreDbBridge.remoteDbPath;
-      expect((await sync()).calibreBridgePushed, isTrue);
-      final stale = await server.readBytes(path);
-      await db.delete('tb_notes',
-          where: 'type = ?', whereArgs: ['thought:v1:user:1']);
-      await db.update('tb_notes', {'reader_note': 'new'},
-          where: 'type = ?', whereArgs: ['thought:v1:user:2']);
-      expect((await sync()).calibreBridgePushed, isTrue);
-      await server.writeBytes(path, stale!);
-      final repaired = await sync();
-      expect(repaired.calibreBridgeImported, 0);
-      expect(repaired.calibreBridgePushed, isTrue);
-      expect((await sync()).calibreBridgePushed, isFalse);
-      final copy = File(p.join(tempRoot.path, 'verified-mirror.db'));
-      await copy.writeAsBytes((await server.readBytes(path))!);
-      final remote = await databaseFactoryFfi.openDatabase(copy.path,
-          options: OpenDatabaseOptions(singleInstance: false, readOnly: true));
-      addTearDown(remote.close);
-      for (final source in [db, remote]) {
-        final rows = await source.query('tb_notes');
-        expect({for (final row in rows) row['type']: row['reader_note']},
-            {'thought:v1:user:2': 'new', 'highlight': 'initial'});
-        expect(await ThoughtConflicts.list(source), isEmpty);
-      }
-    });
-
-    test(
         'Opt-in AI history remaps bookId by file_md5 across devices, strips huge inline images, and grouped settings keep API keys & tablet appearance isolated by default',
         () async {
       final dbA = await _openTempAnxDb(p.join(tempRoot.path, 'optA.db'));
@@ -1917,7 +1740,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           client: server,
           localDb: dbA,
           options: const SyncV2Options(
-            enableCalibreBridge: false,
             syncAiHistory: true,
             syncGeneralSettings: true,
             syncAiApiKeys: false,
@@ -1930,7 +1752,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           client: server,
           localDb: dbB,
           options: const SyncV2Options(
-            enableCalibreBridge: false,
             syncAiHistory: true,
             syncGeneralSettings: true,
             syncAiApiKeys: false,
@@ -2155,8 +1976,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
             SyncV2Engine(metaStore: meta).runMetadataSync(
                 client: server,
                 localDb: db,
-                options: const SyncV2Options(
-                    enableCalibreBridge: false, computeMissingMd5: false));
+                options: const SyncV2Options(computeMissingMd5: false));
         await _insertBookRow(phone,
             title: 'Page check',
             filePath: 'file/check.cbz',
@@ -2235,8 +2055,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       prefs.setSyncInfo(SyncProtocol.webdav, server.config);
       prefs.saveWebdavStatus(true);
       prefs.autoSync = true;
-      prefs.syncV2Enabled = true;
-      prefs.syncCalibreBridgeEnabled = false;
       prefs.syncCompletedToast = false;
       SyncClientFactory.setClientForTesting(server);
       final sync = container.read(syncProvider.notifier);
@@ -2253,7 +2071,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           client: server,
           localDb: peer,
           options: const SyncV2Options(
-            enableCalibreBridge: false,
             computeMissingMd5: false,
           ),
         );
@@ -2308,7 +2125,6 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
 
       // Keep both copies when disabling, regardless of cached sync status.
       prefs.syncComicFiles = false;
-      prefs.syncV2Enabled = false;
       server.files[path] = Uint8List.fromList([8, 9]);
       await sync.syncFiles();
       await sync.releaseBook(comic);
@@ -2332,8 +2148,7 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       expect(await file.readAsBytes(), [8, 9]);
     });
 
-    test(
-        'Sync provider auto-sync with syncV2Enabled=true never invokes conflict dialog even when PUT returns null ETag',
+    test('Sync provider supports missing PUT ETags, file repair and retry',
         () async {
       await DBHelper.close();
       final db = await DBHelper().initDB();
@@ -2347,21 +2162,14 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
       bookFile.parent.createSync(recursive: true);
       await bookFile.writeAsBytes([1, 2, 3, 4]);
 
+      Prefs().setSyncInfo(SyncProtocol.webdav, server.config);
       Prefs().saveWebdavStatus(true);
       Prefs().autoSync = true;
-      Prefs().syncV2Enabled = true;
-      Prefs().syncCalibreBridgeEnabled = true;
       Prefs().syncCompletedToast = false;
       SyncClientFactory.setClientForTesting(server);
 
       final syncNotifier = container.read(syncProvider.notifier);
       syncNotifier.resetSyncCoordinationForTesting();
-
-      var dialogCount = 0;
-      syncNotifier.testDirectionConflictHandler = (_, __) async {
-        dialogCount++;
-        return SyncDirection.upload;
-      };
 
       try {
         await syncNotifier.syncData(
@@ -2369,12 +2177,20 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
           null,
           trigger: SyncTrigger.auto,
         );
+        var listed = false;
+        server.afterFileListings = () async {
+          listed = true;
+        };
+        await db.update('tb_books',
+            {'last_read_position': 'next', 'reading_percentage': .24},
+            where: 'id=?', whereArgs: [bookId]);
         await syncNotifier.syncData(
           SyncDirection.both,
           null,
           trigger: SyncTrigger.manual,
         );
-        expect(dialogCount, equals(0));
+        expect(listed, isFalse);
+        expect(server.files, isNot(contains('anx/database7.db')));
         expect(syncNotifier.lastSyncError, isNull);
         expect(syncNotifier.lastSyncV2Result?.success, isTrue);
 
@@ -2391,8 +2207,8 @@ console.log(JSON.stringify({ cssCustom, cssBook }));
 
         await server.remove(path);
         server.failWrites.add('/provider_test.epub');
-        await syncNotifier.syncData(SyncDirection.both, null,
-            trigger: SyncTrigger.manual);
+        await syncNotifier.checkLibraryFiles();
+        expect(listed, isTrue);
         final partial = await container.read(syncV2ReportProvider.future);
         expect(partial?.failedModules, {SyncV2Module.files});
         expect(syncNotifier.lastSyncV2Result?.success, isFalse);

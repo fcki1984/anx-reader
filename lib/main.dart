@@ -137,8 +137,7 @@ bool shouldSyncOnPause() {
   final prefs = Prefs();
   return prefs.webdavStatus &&
       prefs.autoSync &&
-      (!prefs.syncV2Enabled ||
-          SyncDirtyTracker.instance.hasUnsyncedChanges ||
+      (SyncDirtyTracker.instance.hasUnsyncedChanges ||
           PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit ||
           SyncChangeMonitor.instance.capture().hasChanges);
 }
@@ -238,7 +237,7 @@ class _MyAppState extends ConsumerState<MyApp>
       if (AnxPlatform.isIOS) {
         Server().start();
       }
-      if (Prefs().webdavStatus && Prefs().syncV2Enabled) {
+      if (Prefs().webdavStatus) {
         ref
             .read(syncProvider.notifier)
             .syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto);

@@ -1757,24 +1757,6 @@ class Prefs extends ChangeNotifier {
     return prefs.getBool('autoSync') ?? true;
   }
 
-  set syncV2Enabled(bool status) {
-    prefs.setBool('syncV2Enabled', status);
-    notifyListeners();
-  }
-
-  bool get syncV2Enabled {
-    return prefs.getBool('syncV2Enabled') ?? true;
-  }
-
-  set syncCalibreBridgeEnabled(bool status) {
-    prefs.setBool('syncCalibreBridgeEnabled', status);
-    notifyListeners();
-  }
-
-  bool get syncCalibreBridgeEnabled {
-    return prefs.getBool('syncCalibreBridgeEnabled') ?? true;
-  }
-
   void _setSyncPermission(String key, bool status) {
     prefs.setBool(syncRecordKey(key, syncAccountScope), status);
     notifyListeners();

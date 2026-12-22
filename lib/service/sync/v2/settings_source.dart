@@ -1,15 +1,16 @@
 import 'dart:convert';
-import 'package:uuid/uuid.dart';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
 
 import 'book_settings_codec.dart';
 import 'preference_groups.dart';
 import 'provider_settings_sync.dart';
+import 'retired_devices.dart';
 import 'settings_source_view.dart';
 import 'sync_meta_store.dart';
 import 'sync_optional_modules.dart';
@@ -140,12 +141,12 @@ class SettingsSource {
   // followed by a GET can then look valid despite overwriting another writer.
   // Verify rejection and success on a unique disposable path, never on a
   // configuration or book. Recheck on each explicit ownership change.
-  static Future<void> _probe(SyncClientBase client) async {
+  static Future<void> probe(SyncClientBase client) async {
     _capable[client] = null;
     final nonce = const Uuid().v4();
     final target = 'anx/sync_v2/.source_$nonce.tmp';
     final first = Uint8List.fromList(utf8.encode(nonce));
-    final next = Uint8List.fromList(utf8.encode('updated-$nonce'));
+    final next = Uint8List.fromList(first)..[0] ^= 1;
     Future<void> mustReject({String? match}) async {
       try {
         await client.writeBytes(target, next,
@@ -173,6 +174,7 @@ class SettingsSource {
           !listEquals(await client.readBytes(target), next)) {
         throw UnsupportedError('Cannot verify revision');
       }
+      await mustReject(match: tag);
     } finally {
       await client.remove(target);
     }
@@ -183,7 +185,7 @@ class SettingsSource {
   Future<SettingsSource> _put(SyncClientBase client, SyncMetaStore store,
       String? id, String label, Map<String, dynamic> settings,
       {required bool newGeneration, void Function()? checkPermissions}) async {
-    if (newGeneration || _capable[client] != true) await _probe(client);
+    if (newGeneration || _capable[client] != true) await probe(client);
     checkPermissions?.call();
     final gen = newGeneration ? const Uuid().v4() : generation;
     final doc = <String, dynamic>{
@@ -315,7 +317,6 @@ class SettingsSource {
     if (store.accountScope == null ||
         store.accountScope != p.syncAccountScope ||
         !p.webdavStatus ||
-        !p.syncV2Enabled ||
         (allowed.isEmpty && active.isEmpty) ||
         !setEquals(allowed, _legacyGroups(access)) ||
         !setEquals(active, _authorized(access)) ||
@@ -518,7 +519,18 @@ class SettingsSource {
           values: groups.isEmpty ? {} : await localValues(groups),
           preferences: await _localPreferences(preferences))
     ];
-    if (active.device != null && active.device != localId) {
+    const root = 'anx/sync_v2/devices';
+    // Never initiate a normal sync just to list candidates. That would
+    // merge the preferences the reader is trying to compare.
+    final dirs = await client.isExist(root) ? await client.readDir(root) : null;
+    final retired = await RetiredDevices.read(client, store,
+        listed: dirs?.any((e) => e.name == 'retired.json') ?? false);
+    if (retired.entries.containsKey(localId)) throw const DeviceRemoved();
+    // In a race with removal, keep the option to release or change the
+    // source, but never offer the removed installation as a candidate.
+    if (active.device != null &&
+        active.device != localId &&
+        !retired.entries.containsKey(active.device)) {
       check();
       devices.add(_device(
           id: active.device!,
@@ -528,14 +540,12 @@ class SettingsSource {
           preferences: await _published(client, active.device!, preferences,
               generation: active.generation, check: check)));
     }
-    const root = 'anx/sync_v2/devices';
-    // Never initiate a normal sync just to list candidates. That would
-    // merge the preferences the reader is trying to compare.
-    if (await client.isExist(root)) {
-      for (final dir in await client.readDir(root)) {
+    if (dirs != null) {
+      for (final dir in dirs) {
         final id = dir.name?.replaceAll('/', '').trim() ?? '';
         if (dir.isDir != true ||
             !_id.hasMatch(id) ||
+            retired.entries.containsKey(id) ||
             devices.any((d) => d.id == id)) {
           continue;
         }
@@ -657,16 +667,38 @@ class SettingsSource {
     if (switching) {
       if (current.revision == null) await client.mkdirAll('anx/sync_v2');
       check();
-      await current._put(client, store, sourceId, original?.name ?? '',
-          filter(original?.values ?? current.values, before.allowed),
-          newGeneration: true, checkPermissions: check);
+      final written = await current._put(
+          client,
+          store,
+          sourceId,
+          original?.name ?? '',
+          filter(
+              original?.values ?? current.values,
+              sourceId == before.localId
+                  ? before.allowed.difference(paused)
+                  : before.allowed),
+          newGeneration: true,
+          checkPermissions: check);
+      if (sourceId != null) {
+        // The source and device register are independently conditional.
+        // Confirm both after the PUT. In a race, undo only our own version.
+        final registry = await RetiredDevices.read(client, store,
+            listed: false, editing: true);
+        if (registry.entries.containsKey(sourceId) ||
+            registry.entries.containsKey(before.localId)) {
+          await written._put(
+              client, store, current.device, current.name, current.values,
+              newGeneration: true, checkPermissions: check);
+          throw const SyncPreconditionFailedException(RetiredDevices.path);
+        }
+      }
     } else {
       await current.checkCurrent(client);
     }
     check();
-    await store.setKv(
-        _paused, sourceId == null ? null : paused.map((g) => g.name).join(','));
-    if (sourceId == null || sourceId == before.localId) return;
+    // Releasing ownership never opts a private group back into sync.
+    if (sourceId == null && switching) return;
+    await store.setKv(_paused, paused.map((g) => g.name).join(','));
     check();
     final access = PreferenceAccess.current();
     for (final group in before.preferenceGroups) {

@@ -9,12 +9,10 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:flutter/foundation.dart';
 
 enum _Grant {
-  v2,
   history,
   general,
   appearance,
   credentials,
-  bridge,
   comics,
   vectors,
   vectorUpload,
@@ -50,20 +48,16 @@ class SyncClientFactory {
     final prefs = Prefs();
     return {
       if (prefs.syncComicFiles) _Grant.comics,
-      if (prefs.syncV2Enabled) ...{
-        _Grant.v2,
-        if (prefs.syncAiHistory) _Grant.history,
-        if (prefs.syncGeneralSettings) _Grant.general,
-        if (prefs.syncAppearanceSettings) _Grant.appearance,
-        if (prefs.syncAiApiKeys) _Grant.credentials,
-        if (prefs.syncCalibreBridgeEnabled) _Grant.bridge,
-        ...ReadingData.enabled,
-        ...PreferenceAccess.current().transferGrants,
-        if (VectorSettings.enabled) ...{
-          _Grant.vectors,
-          if (VectorSettings.upload) _Grant.vectorUpload,
-          if (VectorSettings.download) _Grant.vectorDownload,
-        },
+      if (prefs.syncAiHistory) _Grant.history,
+      if (prefs.syncGeneralSettings) _Grant.general,
+      if (prefs.syncAppearanceSettings) _Grant.appearance,
+      if (prefs.syncAiApiKeys) _Grant.credentials,
+      ...ReadingData.enabled,
+      ...PreferenceAccess.current().transferGrants,
+      if (VectorSettings.enabled) ...{
+        _Grant.vectors,
+        if (VectorSettings.upload) _Grant.vectorUpload,
+        if (VectorSettings.download) _Grant.vectorDownload,
       },
     };
   }

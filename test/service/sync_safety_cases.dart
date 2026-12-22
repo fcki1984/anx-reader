@@ -12,8 +12,7 @@ void _safetyCases(Directory Function() root,
       SyncV2Engine(metaStore: m).runMetadataSync(
           client: server,
           localDb: d,
-          options: const SyncV2Options(
-              enableCalibreBridge: false, computeMissingMd5: false));
+          options: const SyncV2Options(computeMissingMd5: false));
 
   test('209 time deletion after peer adds 30 offline', () async {
     final a = await _openTempAnxDb(p.join(tempRoot.path, 'a.db'));
@@ -351,104 +350,88 @@ void _safetyCases(Directory Function() root,
     }
   });
 
-  for (final enabled in [true, false]) {
-    for (final legacy in [false, true]) {
-      for (final clear in [true, false]) {
-        test('reading bridge=$enabled legacy=$legacy clear=$clear', () async {
-          final totals = <int>[];
-          for (final name in [
-            'A',
-            'B',
-            'A',
-            'B',
-            'A',
-            'B',
-            'A',
-            'B',
-            'A',
-            'B',
-            'A',
-            'B'
-          ]) {
-            await DBHelper.close();
-            testDocumentsPathOverride = p.join(tempRoot.path, name);
-            Directory(p.join(testDocumentsPathOverride!, 'databases'))
-                .createSync(recursive: true);
-            documentPath = testDocumentsPathOverride!;
-            final db = await DBHelper().initDB();
-            final meta = SyncMetaStore(
-              dbPathOverride: p.join(tempRoot.path, '$name-meta.db'),
+  for (final legacy in [false, true]) {
+    for (final clear in [true, false]) {
+      test('reading legacy=$legacy clear=$clear', () async {
+        final totals = <int>[];
+        for (final name in [
+          'A',
+          'B',
+          'A',
+          'B',
+          'A',
+          'B',
+          'A',
+          'B',
+          'A',
+          'B',
+          'A',
+          'B'
+        ]) {
+          await DBHelper.close();
+          testDocumentsPathOverride = p.join(tempRoot.path, name);
+          Directory(p.join(testDocumentsPathOverride!, 'databases'))
+              .createSync(recursive: true);
+          documentPath = testDocumentsPathOverride!;
+          final db = await DBHelper().initDB();
+          final meta = SyncMetaStore(
+            dbPathOverride: p.join(tempRoot.path, '$name-meta.db'),
+          );
+          final i = totals.length;
+          if (i == 0) {
+            await _insertBookRow(
+              db,
+              title: 'Audit',
+              filePath: 'file/demo.epub',
+              md5: 'book1',
             );
-            final i = totals.length;
-            if (i == 0) {
-              await _insertBookRow(
-                db,
-                title: 'Audit',
-                filePath: 'file/demo.epub',
-                md5: 'book1',
-              );
-            }
-            if (name == 'A' && i == (legacy ? 0 : 2)) {
-              await db.insert('tb_reading_time', {
-                'book_id': 1,
-                'date': '2026-12-10',
-                'reading_time': 100,
-              });
-            }
-            if (i == 7) {
-              await db.rawUpdate(
-                  'UPDATE tb_reading_time SET reading_time=reading_time+30');
-            }
-            if (i == 9 && enabled) {
-              final path = p.join(tempRoot.path, 'external.db');
-              final remote = CalibreDbBridge.remoteDbPath;
-              await File(path).writeAsBytes(server.files[remote]!);
-              final other = await _openTempAnxDb(path);
-              await other.rawUpdate(
-                  'UPDATE tb_reading_time SET reading_time=reading_time+20');
-              await other.close();
-              await server.writeBytesAtomic(
-                  remote, await File(path).readAsBytes());
-              await db.rawUpdate(
-                  'UPDATE tb_reading_time SET reading_time=reading_time+10');
-            }
-            if (i == 6 && clear) {
-              await ReadingTimeEdit.delete(db,
-                  bookId: 1,
-                  period: ReadingPeriod(DateTime(2026, 12), ChartMode.month),
-                  expectedSeconds: 100);
-            }
-            final result = await SyncV2Engine(metaStore: meta).runMetadataSync(
-              client: server,
-              localDb: db,
-              options: SyncV2Options(
-                enableCalibreBridge: enabled,
-                computeMissingMd5: false,
-              ),
-            );
-            expect(result.success, true, reason: result.errorMessage);
-            totals.add(
-              (await db.rawQuery(
-                'select coalesce(sum(reading_time),0) as s from tb_reading_time',
-              ))
-                  .single['s'] as int,
-            );
-            await meta.close();
           }
-          expect(totals, [
-            legacy ? 100 : 0,
-            legacy ? 100 : 0,
-            100,
-            100,
-            100,
-            100,
-            clear ? 0 : 100,
-            clear ? 30 : 130,
-            clear ? 30 : 130,
-            ...List.filled(3, (enabled ? 160 : 130) - (clear ? 100 : 0))
-          ]);
-        });
-      }
+          if (name == 'A' && i == (legacy ? 0 : 2)) {
+            await db.insert('tb_reading_time', {
+              'book_id': 1,
+              'date': '2026-12-10',
+              'reading_time': 100,
+            });
+          }
+          if (i == 7) {
+            await db.rawUpdate(
+                'UPDATE tb_reading_time SET reading_time=reading_time+30');
+          }
+          if (i == 6 && clear) {
+            await ReadingTimeEdit.delete(db,
+                bookId: 1,
+                period: ReadingPeriod(DateTime(2026, 12), ChartMode.month),
+                expectedSeconds: 100);
+          }
+          final result = await SyncV2Engine(metaStore: meta).runMetadataSync(
+            client: server,
+            localDb: db,
+            options: SyncV2Options(
+              computeMissingMd5: false,
+            ),
+          );
+          expect(result.success, true, reason: result.errorMessage);
+          totals.add(
+            (await db.rawQuery(
+              'select coalesce(sum(reading_time),0) as s from tb_reading_time',
+            ))
+                .single['s'] as int,
+          );
+          await meta.close();
+        }
+        expect(totals, [
+          legacy ? 100 : 0,
+          legacy ? 100 : 0,
+          100,
+          100,
+          100,
+          100,
+          clear ? 0 : 100,
+          clear ? 30 : 130,
+          clear ? 30 : 130,
+          ...List.filled(3, 130 - (clear ? 100 : 0))
+        ]);
+      });
     }
   }
   for (final edit in ['Hello', 'Rewrite', '']) {
@@ -489,7 +472,6 @@ void _safetyCases(Directory Function() root,
           client: server,
           localDb: d,
           options: const SyncV2Options(
-            enableCalibreBridge: false,
             computeMissingMd5: false,
           ),
         );
@@ -788,7 +770,6 @@ void _safetyCases(Directory Function() root,
         client: server,
         localDb: d,
         options: const SyncV2Options(
-          enableCalibreBridge: false,
           computeMissingMd5: false,
         ),
       );
@@ -850,97 +831,93 @@ void _safetyCases(Directory Function() root,
     expect(await active(a), unorderedEquals(['Early', 'New']));
     expect(await active(b), unorderedEquals(['Early', 'New']));
   });
-  for (final bridge in [true, false]) {
-    for (final mode in ['control', 'short-lock', 'injected', 'sqlite-lock']) {
-      test('query exception $mode bridge=$bridge', () async {
-        Future<Database> switchTo(String name) async {
-          await DBHelper.close();
-          testDocumentsPathOverride = p.join(tempRoot.path, name);
-          Directory(p.join(testDocumentsPathOverride!, 'databases'))
-              .createSync(recursive: true);
-          documentPath = testDocumentsPathOverride!;
-          return DBHelper().initDB();
-        }
+  for (final mode in ['control', 'short-lock', 'injected', 'sqlite-lock']) {
+    test('query exception $mode', () async {
+      Future<Database> switchTo(String name) async {
+        await DBHelper.close();
+        testDocumentsPathOverride = p.join(tempRoot.path, name);
+        Directory(p.join(testDocumentsPathOverride!, 'databases'))
+            .createSync(recursive: true);
+        documentPath = testDocumentsPathOverride!;
+        return DBHelper().initDB();
+      }
 
-        var a = await switchTo('A');
-        final ma = SyncMetaStore(
-          dbPathOverride: p.join(tempRoot.path, 'ma.db'),
-        );
-        final mb = SyncMetaStore(
-          dbPathOverride: p.join(tempRoot.path, 'mb.db'),
-        );
-        addTearDown(() async {
-          await DBHelper.close();
-          await ma.close();
-          await mb.close();
-        });
-        for (final j in [1, 2, 3]) {
-          final i = await _insertBookRow(
-            a,
-            title: 'Audit$j',
-            filePath: 'file/demo$j.epub',
-            md5: 'book$j',
-          );
-          await a.insert('tb_notes', {
-            'book_id': i,
-            'content': 'A quote',
-            'cfi': 'cfi_a',
-            'chapter': 'Ch 1',
-            'type': 'highlight',
-            'color': 'FFFF00',
-            'reader_note': 'hello',
-            'create_time': '2026-01-01T10:00:00',
-            'update_time': '2026-01-01T10:00:00',
-          });
-        }
-        Future<SyncV2RunResult> pass(Database d, SyncMetaStore m) =>
-            SyncV2Engine(metaStore: m).runMetadataSync(
-              client: server,
-              localDb: d,
-              options: SyncV2Options(
-                enableCalibreBridge: bridge,
-                computeMissingMd5: false,
-              ),
-            );
-        expect((await pass(a, ma)).success, true);
-        var b = await switchTo('B');
-        expect((await pass(b, mb)).success, true);
-        expect((await b.query('tb_books', where: 'is_deleted=0')).length, 3);
-        final sid = await ma.getOrCreateDeviceId();
-        a = await switchTo('A');
-        await a.rawQuery('PRAGMA journal_mode = DELETE');
-        await a.rawQuery(mode == 'short-lock'
-            ? 'PRAGMA busy_timeout = 3000'
-            : 'PRAGMA busy_timeout = 80');
-        final path = 'anx/sync_v2/devices/$sid/state.json';
-        final previous = server.files[path]!;
-        final r = await pass(_Fault(a, mode), ma);
-        if (mode == 'control' || mode == 'short-lock') {
-          expect(r.success, true);
-        } else {
-          expect(r.success, false);
-          expect(r.remoteStateUploaded, false);
-          expect(server.files[path], previous);
-        }
-        b = await switchTo('B');
-        expect((await pass(b, mb)).success, true);
-        expect(await b.query('tb_books', where: 'is_deleted=0'), hasLength(3));
-        expect(await b.query('tb_notes'), hasLength(3));
-        a = await switchTo('A');
-        expect((await pass(a, ma)).success, true);
-        expect(await a.query('tb_notes'), hasLength(3));
-        if (mode == 'control') {
-          await a.update('tb_books', {'is_deleted': 1}, where: 'id=1');
-          expect((await pass(a, ma)).success, true);
-          b = await switchTo('B');
-          final afterDelete = await pass(b, mb);
-          expect(afterDelete.success, true, reason: afterDelete.errorMessage);
-          expect(
-              await b.query('tb_books', where: 'is_deleted=0'), hasLength(2));
-          expect(await DeletionReview.load(mb), isNull);
-        }
+      var a = await switchTo('A');
+      final ma = SyncMetaStore(
+        dbPathOverride: p.join(tempRoot.path, 'ma.db'),
+      );
+      final mb = SyncMetaStore(
+        dbPathOverride: p.join(tempRoot.path, 'mb.db'),
+      );
+      addTearDown(() async {
+        await DBHelper.close();
+        await ma.close();
+        await mb.close();
       });
-    }
+      for (final j in [1, 2, 3]) {
+        final i = await _insertBookRow(
+          a,
+          title: 'Audit$j',
+          filePath: 'file/demo$j.epub',
+          md5: 'book$j',
+        );
+        await a.insert('tb_notes', {
+          'book_id': i,
+          'content': 'A quote',
+          'cfi': 'cfi_a',
+          'chapter': 'Ch 1',
+          'type': 'highlight',
+          'color': 'FFFF00',
+          'reader_note': 'hello',
+          'create_time': '2026-01-01T10:00:00',
+          'update_time': '2026-01-01T10:00:00',
+        });
+      }
+      Future<SyncV2RunResult> pass(Database d, SyncMetaStore m) =>
+          SyncV2Engine(metaStore: m).runMetadataSync(
+            client: server,
+            localDb: d,
+            options: SyncV2Options(
+              computeMissingMd5: false,
+            ),
+          );
+      expect((await pass(a, ma)).success, true);
+      var b = await switchTo('B');
+      expect((await pass(b, mb)).success, true);
+      expect((await b.query('tb_books', where: 'is_deleted=0')).length, 3);
+      final sid = await ma.getOrCreateDeviceId();
+      a = await switchTo('A');
+      await a.rawQuery('PRAGMA journal_mode = DELETE');
+      await a.rawQuery(mode == 'short-lock'
+          ? 'PRAGMA busy_timeout = 3000'
+          : 'PRAGMA busy_timeout = 80');
+      final path = 'anx/sync_v2/devices/$sid/state.json';
+      final previous = server.files[path]!;
+      final r = await pass(_Fault(a, mode), ma);
+      if (mode == 'control' || mode == 'short-lock') {
+        expect(r.success, true);
+      } else {
+        expect(r.success, false);
+        expect(r.remoteStateUploaded, false);
+        expect(server.files[path], previous);
+      }
+      b = await switchTo('B');
+      expect((await pass(b, mb)).success, true);
+      expect(await b.query('tb_books', where: 'is_deleted=0'), hasLength(3));
+      expect(await b.query('tb_notes'), hasLength(3));
+      a = await switchTo('A');
+      expect((await pass(a, ma)).success, true);
+      expect(await a.query('tb_notes'), hasLength(3));
+      if (mode == 'control') {
+        await a.update('tb_books', {'is_deleted': 1}, where: 'id=1');
+        expect((await pass(a, ma)).success, true);
+        b = await switchTo('B');
+        final afterDelete = await pass(b, mb);
+        expect(afterDelete.success, true, reason: afterDelete.errorMessage);
+        expect(await b.query('tb_books', where: 'is_deleted=0'), hasLength(2));
+        expect(await DeletionReview.load(mb), isNull);
+      }
+    });
   }
 }
 
@@ -949,6 +926,13 @@ class _Fault implements Database {
   final String mode;
   final Database db;
   bool thrown = false;
+  @override
+  Future<List<Map<String, Object?>>> rawQuery(String sql,
+          [List<Object?>? arguments]) =>
+      db.rawQuery(sql, arguments);
+  @override
+  Future<int> delete(String table, {String? where, List<Object?>? whereArgs}) =>
+      db.delete(table, where: where, whereArgs: whereArgs);
   @override
   Future<T> transaction<T>(
     Future<T> Function(Transaction) action, {

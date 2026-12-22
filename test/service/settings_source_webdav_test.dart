@@ -59,7 +59,6 @@ void main() {
       await prefs.initPrefs();
       prefs.setSyncInfo(SyncProtocol.webdav, client.config);
       prefs.saveWebdavStatus(true);
-      prefs.syncV2Enabled = true;
       prefs.syncGeneralSettings = true;
       prefs.syncAppearanceSettings = true;
       devices[id] = prefs.prefs;

@@ -102,13 +102,54 @@ class _LocalFiles extends SyncStatus {
 }
 
 void main() {
+  testWidgets('216 preserve history on refresh only for the same account',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = Prefs();
+    await prefs.initPrefs();
+    const account = {'url': 'https://reader.example/dav', 'username': 'A'};
+    prefs.setSyncInfo(SyncProtocol.webdav, account);
+    prefs.saveWebdavStatus(true);
+    final report = SyncV2Report(
+        completedAt: DateTime(2026, 12, 12),
+        modules: const {SyncV2Module.library: SyncV2Status.completed});
+    final waiting = Completer<List<SyncV2Report>>();
+    var reads = 0;
+    final container = ProviderContainer(overrides: [
+      syncV2HistoryProvider.overrideWith(
+          (ref, _) async => ++reads == 1 ? [report] : await waiting.future),
+    ]);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+            locale: Locale('en'),
+            supportedLocales: L10n.supportedLocales,
+            localizationsDelegates: L10n.localizationsDelegates,
+            home: Scaffold(body: SyncHistoryView()))));
+    await tester.pumpAndSettle();
+    final row = find.byType(ExpansionTile);
+    final y = tester.getTopLeft(row).dy;
+    container.invalidate(syncV2HistoryProvider);
+    await tester.pump();
+    await tester.pump();
+    expect(tester.getTopLeft(row).dy, y);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    prefs.setSyncInfo(SyncProtocol.webdav, {...account, 'username': 'B'});
+    await tester.pump();
+    await tester.pump();
+    expect(row, findsNothing);
+    waiting.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.text('No sync history yet.'), findsOneWidget);
+  });
+
   testWidgets(
       'sync center keeps pending items after clearing history on a narrow screen',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
     Prefs().saveWebdavStatus(true);
-    Prefs().syncV2Enabled = true;
     tester.view.physicalSize = const Size(320, 820);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -149,7 +190,7 @@ void main() {
           pendingThoughtsProvider.overrideWith((ref) async => []),
           syncV2ReportProvider.overrideWith((ref) async => report),
           syncV2HistoryProvider
-              .overrideWith((ref) async => sync.clears == 0 ? [report] : []),
+              .overrideWith((ref, _) async => sync.clears == 0 ? [report] : []),
           syncBookTitlesProvider.overrideWith((ref) async =>
               {'test': 'A very long local title with words that need to wrap'}),
         ],
@@ -603,7 +644,6 @@ void main() {
     await prefs.initPrefs();
     prefs.setSyncInfo(SyncProtocol.webdav, current);
     prefs.saveWebdavStatus(true);
-    prefs.syncV2Enabled = true;
     prefs.syncCompletedToast = false;
     final sync = _LocalSync();
     addTearDown(SyncDirtyTracker.instance.resetForTesting);

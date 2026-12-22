@@ -45,7 +45,7 @@ class _SyncButtonState extends ConsumerState<SyncButton>
     final prefs = Prefs();
     final t = L10n.of(context);
     final local = ref.watch(syncLocalChangesProvider);
-    final enabled = prefs.syncV2Enabled && prefs.webdavStatus;
+    final enabled = prefs.webdavStatus;
     final latest = enabled ? ref.watch(syncV2ReportProvider) : null;
     final reading = enabled ? ref.watch(readingConflictsProvider) : null;
     final thoughts = enabled ? ref.watch(pendingThoughtsProvider) : null;

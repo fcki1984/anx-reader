@@ -1,22 +1,24 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:anx_reader/service/sync/v2/deletion_review.dart';
-import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
 import 'package:anx_reader/service/sync/v2/sync_book_change.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
+import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:dio/dio.dart';
+
+import 'legacy_library.dart';
+import 'retired_devices.dart';
 
 enum SyncV2Module {
   library,
   aiHistory,
   vectors,
   settings,
-  calibre,
   manifest,
   roles,
   skills,
@@ -36,9 +38,15 @@ enum SyncFailure {
   conflict,
   data,
   storage,
+  legacy,
+  removed,
+  unsupported,
   unknown;
 
   static SyncFailure classify(Object error) {
+    if (error is DeviceRemoved) return removed;
+    if (error is LegacyLibrary) return legacy;
+    if (error is UnsupportedError) return unsupported;
     if (error is SocketException || error is HandshakeException) return network;
     if (error is FileSystemException) return storage;
     if (error is SyncPreconditionFailedException ||

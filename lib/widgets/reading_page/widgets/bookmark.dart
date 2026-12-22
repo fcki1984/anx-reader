@@ -22,10 +22,15 @@ class BookmarkWidget extends ConsumerStatefulWidget {
   ConsumerState<BookmarkWidget> createState() => _BookmarkWidgetState();
 }
 
-class _BookmarkWidgetState extends ConsumerState<BookmarkWidget> {
+class _BookmarkWidgetState extends ConsumerState<BookmarkWidget>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   @override
   Widget build(BuildContext context) {
-    final bookId = widget.epubPlayerKey.currentState!.book.id;
+    super.build(context);
+    final bookId = widget.epubPlayerKey.currentState?.book.id;
+    if (bookId == null) return const SizedBox.shrink();
 
     final bookmarkList = ref.watch(BookmarkProvider(bookId));
     return bookmarkList.when(

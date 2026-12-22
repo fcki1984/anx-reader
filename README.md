@@ -94,9 +94,9 @@ The following projects are maintained by the community and not officially suppor
 A Calibre plugin that enables direct management of your ANX Reader ebook library from Calibre. Particularly useful for NAS users looking to centralize their ebook collection.
 
 
-**Web Library Manager** [anx-calibre-manager](https://github.com/ptbsare/anx-calibre-manager)
+**[Self-hosted WebDAV for this fork](deploy/webdav/README.md)**
 
-A modern web application for managing your ebook library with Calibre integration and WebDAV server functionality for ANX Reader devices.
+Starting with 2.0.16, this fork uses Sync v2 and stops updating the Calibre Manager database. Existing standard WebDAV storage can still be used. The optional Docker Compose setup includes HTTPS proxy, backup, migration and rollback instructions.
 
 
 ## I Encountered a Problem, What Should I Do?

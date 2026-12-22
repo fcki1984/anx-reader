@@ -1,10 +1,11 @@
+import 'package:anx_reader/service/sync/v2/retired_devices.dart';
+import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/utils/toast/common.dart';
-import 'package:anx_reader/utils/webdav/test_webdav.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -21,16 +22,13 @@ Future<void> showSyncDiagnosticsSheet(
       listenable: Prefs(),
       builder: (context, _) => _SyncDiagnosticsSheet(
         key: ValueKey(Prefs().syncAccountScope),
-        onManual: () => chooseDirection(ref),
       ),
     ),
   );
 }
 
 class _SyncDiagnosticsSheet extends ConsumerStatefulWidget {
-  const _SyncDiagnosticsSheet({super.key, required this.onManual});
-
-  final VoidCallback onManual;
+  const _SyncDiagnosticsSheet({super.key});
 
   @override
   ConsumerState<_SyncDiagnosticsSheet> createState() =>
@@ -38,6 +36,7 @@ class _SyncDiagnosticsSheet extends ConsumerStatefulWidget {
 }
 
 class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
+  Map<String, String> _removed = {};
   String _deviceId = '';
   String _deviceName = '';
   List<SyncKnownDeviceInfo> _devices = const [];
@@ -57,16 +56,58 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
     final devName = await notifier.getLocalDeviceName();
     if (!mounted || account != Prefs().syncAccountScope) return;
     final devices = await notifier.listKnownDevices();
+    final removed = await notifier.removedDevices();
     if (!mounted || account != Prefs().syncAccountScope) return;
     final logs = await notifier.listSyncLogs(limit: 40);
     if (!mounted || account != Prefs().syncAccountScope) return;
     setState(() {
       _deviceId = devId;
       _deviceName = devName;
-      _devices = devices;
+      _removed = removed;
+      _devices =
+          devices.where((d) => !removed.containsKey(d.deviceId)).toList();
       _logs = logs;
       _loading = false;
     });
+  }
+
+  Future<void> _changeDevice(String id, String name,
+      {required bool remove}) async {
+    final t = L10n.of(context);
+    final account = Prefs().syncAccountScope;
+    final action = remove ? t.syncRemoveDevice : t.syncRestoreDevice;
+    final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                scrollable: true,
+                title: Text(action),
+                content: Text(
+                    '$name · $id\n\n${remove ? t.syncRemoveDeviceHint : t.syncRestoreDeviceHint}'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: Text(t.commonCancel)),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: Text(action)),
+                ]));
+    if (!mounted || confirm != true || account != Prefs().syncAccountScope)
+      return;
+    try {
+      await ref
+          .read(syncProvider.notifier)
+          .setDeviceRemoved(id, remove: remove);
+    } catch (error) {
+      if (mounted) {
+        AnxToast.show(switch (error) {
+          TransferSourceFirst() => t.syncTransferFirst,
+          UnsupportedError() => t.syncConnectionUnavailable,
+          SyncPreconditionFailedException() => t.syncV2ErrorConflict,
+          _ => t.syncV2Failed,
+        });
+      }
+    }
+    if (mounted) await _reload();
   }
 
   Future<void> _editDeviceName() async {
@@ -221,38 +262,37 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
                     leading: const Icon(Icons.smartphone_outlined),
                     title: Text('${d.deviceName} (${d.platform})'),
                     subtitle: Text('${d.deviceId} • ${d.lastSeenIso}'),
+                    trailing: IconButton(
+                        tooltip: l10n.syncRemoveDevice,
+                        icon: const Icon(Icons.link_off),
+                        onPressed: sync.canRunDiagnosticAction
+                            ? () => _changeDevice(d.deviceId, d.deviceName,
+                                remove: true)
+                            : null),
                   ),
                 ),
               ),
+            if (_removed.isNotEmpty) ...[
+              Text(l10n.syncRemovedDevices, style: theme.textTheme.titleSmall),
+              for (final d in _removed.entries)
+                ListTile(
+                    title: Text(d.value),
+                    subtitle: Text(d.key),
+                    trailing: TextButton(
+                        onPressed: sync.canRunDiagnosticAction
+                            ? () => _changeDevice(d.key, d.value, remove: false)
+                            : null,
+                        child: Text(l10n.syncRestoreDevice))),
+            ],
             const SizedBox(height: 16),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  icon: const Icon(Icons.refresh_outlined, size: 18),
-                  label: Text(l10n.syncV2CalibreRescanTitle),
-                  onPressed: sync.canRescanCalibre
-                      ? () {
-                          Navigator.pop(context);
-                          sync.forceCalibreBridgeRescan(null);
-                        }
-                      : null,
-                ),
-                OutlinedButton.icon(
                   icon: const Icon(Icons.restart_alt, size: 18),
                   label: Text(l10n.syncV2ResetMetadata),
                   onPressed: sync.canResetSyncV2 ? _confirmReset : null,
-                ),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.swap_vert, size: 18),
-                  label: Text(l10n.syncV2LegacyManualTitle),
-                  onPressed: sync.canRunDiagnosticAction
-                      ? () {
-                          Navigator.pop(context);
-                          widget.onManual();
-                        }
-                      : null,
                 ),
               ],
             ),

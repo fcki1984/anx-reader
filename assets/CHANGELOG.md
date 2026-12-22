@@ -1,3 +1,13 @@
+## 2.0.16
+- This version stops updating the Calibre Manager database. Back up your library before switching services. You can preview a legacy library once or start with your local library.
+- Use standard WebDAV or the optional self-hosted server. Choose which settings follow a primary device, pause groups, and remove or restore old devices.
+- Progress updates skip routine file listings. Use the full file check in Sync settings to find missing files. Interrupted syncs can recover reading time without counting it twice.
+- Keep your place when switching between contents and bookmarks. The notes and chat panels stay expanded after you close the keyboard.
+- 本版停止向 Calibre Manager 写回旧数据库。换服务前请备份完整书库。仅有旧库时可先预览再迁移，也可从本机书库开始。
+- 支持标准 WebDAV 和可选的自托管服务。可选择跟随主设备的设置组、暂停跟随、移除或恢复旧设备。
+- 仅更新进度时减少文件目录查询。缺少文件可到同步设置做完整检查。修复同步中断重试时可能重复计算阅读时长的问题。
+- 开书时沿用阅读底色。目录和书签各自记住滚动位置。想法和书内 AI 对话收起键盘后保持展开。
+
 ## 2.0.15
 - Check which model will receive a request and see affected tasks before disabling a service. Missing selections stay visible until you fix them.
 - See why a reply stopped. Revise a message as a new question, review the destination before saving a reply to notes, and resume long conversations with fewer repeated image conversions.

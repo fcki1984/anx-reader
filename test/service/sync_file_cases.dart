@@ -103,8 +103,6 @@ void _bookFileCases(ProviderContainer container) {
       final prefs = Prefs();
       prefs.setSyncInfo(
           SyncProtocol.webdav, {...server.config, 'password': 'test'});
-      prefs.syncV2Enabled = true;
-      prefs.syncCalibreBridgeEnabled = false;
       prefs.syncCompletedToast = false;
       await VectorSettings.enable(true);
       await VectorSettings.setFlag('upload', true);
@@ -824,7 +822,6 @@ void _bookFileCases(ProviderContainer container) {
         client: server,
         localDb: d,
         options: const SyncV2Options(
-          enableCalibreBridge: false,
           computeMissingMd5: false,
         ),
       );

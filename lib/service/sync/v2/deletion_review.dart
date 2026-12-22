@@ -25,23 +25,6 @@ class DeletionReview {
   final List<String> sources;
   static const _pending = 'review_deletions';
   static const _decision = 'review_deletions_decision';
-  static const _keptMirror = 'review_kept_mirror_notes';
-
-  // A failed upload leaves the same rows absent from the mirror. Suppress
-  // only those already kept by the reader, and only for that exact file.
-  static Future<Set<String>> keptMirrorNotes(
-      SyncMetaStore store, String mirrorHash) async {
-    final raw = await store.getKv(_keptMirror);
-    if (raw == null) return const {};
-    final saved = jsonDecode(raw);
-    return saved['sha'] == mirrorHash
-        ? Set<String>.from(saved['notes'])
-        : const {};
-  }
-
-  static Future<void> mirrorPublished(SyncMetaStore store) =>
-      store.setKv(_keptMirror, null);
-
   static Future<DeletionReview?> load(SyncMetaStore store) async {
     final raw = await store.getKv(_pending);
     if (raw == null) return null;
@@ -66,15 +49,7 @@ class DeletionReview {
 
   static Future<void> check(SyncMetaStore store, RawSqliteSnapshot before,
       DeviceStateSnapshot local, SyncV2MergeOutcome merged, HlcClock clock,
-      {String? mirrorHash,
-      Iterable<SyncNoteRecord> externalNotes = const [],
-      Map<String, String> writerNames = const {}}) async {
-    // Bridge timestamps are synthesized again on every pull. Bind those
-    // decisions to the downloaded file instead of the transient clock.
-    String revision(HlcTimestamp time) =>
-        time.nodeId == externalBridgeDeviceId && mirrorHash != null
-            ? mirrorHash
-            : time.encode();
+      {Map<String, String> writerNames = const {}}) async {
     final books = merged.books.values
         .where((b) =>
             b.isDeleted &&
@@ -87,18 +62,10 @@ class DeletionReview {
         .toList()
       ..sort((a, b) => a.bookKey.compareTo(b.bookKey));
     final keys = books.map((e) => e.bookKey).toSet();
-    // Missing mirror rows are inferred deletions, even if a saved projection
-    // supplies their revision history. Count only this pull, never earlier
-    // deletions relayed by peers. Bookmarks have no revision history.
-    final missing = {
-      for (final n in externalNotes)
-        if (n.isDeleted) n.noteKey: n.deleteHlc
-    };
     final notes = merged.notes.values.where((n) {
       if (!before.notes.containsKey(n.noteKey)) return false;
       if (keys.contains(n.bookKey)) return true;
       if (!n.isDeleted) return false;
-      if (missing.length > 1 && missing[n.noteKey] == n.deleteHlc) return true;
       return n.tracksText && (n.versions?.seen.isEmpty ?? true);
     }).toList()
       ..sort((a, b) => a.noteKey.compareTo(b.noteKey));
@@ -111,18 +78,18 @@ class DeletionReview {
           for (final b in books)
             [
               b.bookKey,
-              revision(b.deleteHlc),
+              b.deleteHlc.encode(),
               before.books[b.bookKey]!.toJson()
             ],
           for (final n in notes)
             [
               n.noteKey,
-              revision(n.deleteHlc),
+              n.deleteHlc.encode(),
               before.notes[n.noteKey]!.toJson(),
               before.notes[n.noteKey]!.conflict,
               if (n.versions != null)
                 for (final stamp in n.history.ordered)
-                  [revision(stamp), n.history.heads[stamp]]
+                  [stamp.encode(), n.history.heads[stamp]]
             ],
         ])))
         .toString();
@@ -149,16 +116,6 @@ class DeletionReview {
       throw const DeletionReviewRequired();
     }
     final keep = response['keep'] == true;
-    if (keep && mirrorHash != null && missing.isNotEmpty) {
-      final kept = [
-        for (final n in notes)
-          if (missing[n.noteKey] == n.deleteHlc) n.noteKey
-      ];
-      if (kept.isNotEmpty) {
-        await store.setKv(
-            _keptMirror, jsonEncode({'sha': mirrorHash, 'notes': kept}));
-      }
-    }
     for (final b in books) {
       clock.observe(b.deleteHlc);
       merged.books[b.bookKey] = b.copyWith(

@@ -43,7 +43,6 @@ void main() {
   testWidgets(
       'WebDAV comic transfer toggle defaults off and works with legacy sync',
       (tester) async {
-    Prefs().syncV2Enabled = false;
     tester.view.physicalSize = const Size(412, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);

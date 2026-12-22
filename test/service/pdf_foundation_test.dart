@@ -1,3 +1,4 @@
+import '../support/fake_sync_webdav.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -11,7 +12,6 @@ import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/pdf_config.dart';
-import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_annotation_manager.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_context_menu.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_keyboard_handler.dart';
@@ -1180,8 +1180,8 @@ trailer
       await DBHelper.close();
       PdfPersistenceCoordinator.instance.resetForTesting();
 
-      fakeClient = _InMemorySyncClient(tempDir: tempRoot);
-      Prefs().syncV2Enabled = false;
+      fakeClient = _InMemorySyncClient();
+      Prefs().setSyncInfo(SyncProtocol.webdav, fakeClient.config);
       SyncClientFactory.setClientForTesting(fakeClient);
       syncNotifier.resetSyncCoordinationForTesting();
     });
@@ -1471,371 +1471,6 @@ trailer
       await syncNotifier.waitUntilSyncQueueIdleForTesting();
 
       expect(fakeClient.uploadedDbPositions, [PdfLocator.encodePageCfi(55)]);
-    });
-
-    test(
-        'real Sync.syncData: concurrent manual download + PDF auto upload preserves manual download and never overwrites remote',
-        () async {
-      // 1. Build a valid remote DB snapshot where the book is at Page 7.
-      final book = await seedBookInLocalDb(
-        title: 'Remote Book',
-        lastReadPosition: PdfLocator.encodePageCfi(7),
-        readingPercentage: 0.07,
-      );
-      // Seed matching DB row for other.pdf so SyncStatus.pathToBookId resolves it.
-      await seedBookInLocalDb(
-        title: 'Other PDF',
-        filePath: 'file/other.pdf',
-        coverPath: 'cover/other.jpg',
-        lastReadPosition: PdfLocator.encodePageCfi(1),
-        md5: 'other456md5',
-      );
-      final remoteSnapshotPath = await DBHelper.prepareUploadSnapshot();
-      final remoteDbBytes = await File(remoteSnapshotPath).readAsBytes();
-      await File(remoteSnapshotPath).delete();
-      fakeClient.seedRemoteDb(
-        'anx/database$currentDbVersion.db',
-        remoteDbBytes,
-        mTime: DateTime.now().subtract(const Duration(minutes: 10)),
-      );
-      fakeClient.seedRemoteFile('anx/data/file/other.pdf', Uint8List(16));
-
-      // 2. Advance local DB to Page 55 via PdfPersistenceCoordinator (newer
-      //    timestamp AND active unuploaded PDF commit revision!).
-      book.title = 'Local Book';
-      await bookDao.updateBook(book);
-      PdfPersistenceCoordinator.instance.recordPendingProgress(
-        PendingPdfProgress(
-          book: book,
-          pageNumber: 55,
-          lastReadPosition: PdfLocator.encodePageCfi(55),
-          readingPercentage: 0.55,
-          updateTime: DateTime.now(),
-        ),
-      );
-      await PdfPersistenceCoordinator.instance.flushAll();
-      expect(
-          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
-
-      // 3. Hold sync busy via standalone file download so both requests enqueue.
-      final gateStarted = Completer<void>();
-      final allowGateFinish = Completer<void>();
-      fakeClient.pauseNextFileDownload(
-        started: gateStarted,
-        release: allowGateFinish,
-      );
-      final holdFuture = syncNotifier.downloadFile(
-        'anx/data/file/other.pdf',
-        p.join(tempRoot.path, 'file', 'other.pdf'),
-      );
-      await gateStarted.future;
-
-      // Enqueue PDF auto-upload AND explicit manual download concurrently.
-      await syncNotifier.syncData(
-        SyncDirection.upload,
-        null,
-        trigger: SyncTrigger.auto,
-      );
-      await syncNotifier.syncData(
-        SyncDirection.download,
-        null,
-        trigger: SyncTrigger.manual,
-      );
-
-      // Release gate -> manual download executes FIRST with exact download
-      // direction, replacing local DB with Remote Book (Page 7) and NEVER
-      // uploading Local Book (Page 55) over remote!
-      allowGateFinish.complete();
-      await holdFuture;
-      await syncNotifier.waitUntilSyncQueueIdleForTesting();
-
-      expect(fakeClient.dbDownloadCount, 1);
-      expect(fakeClient.uploadedDbPositions, isEmpty);
-      expect(
-        PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit,
-        isFalse,
-      );
-
-      final localAfter = await bookDao.selectBookById(book.id);
-      expect(localAfter.title, 'Remote Book');
-      expect(localAfter.lastReadPosition, PdfLocator.encodePageCfi(7));
-    });
-
-    test(
-        'real Sync.syncData: two devices updating within <5s with different ETags triggers conflict dialog and never auto-overwrites remote',
-        () async {
-      final book = await seedBookInLocalDb(
-        lastReadPosition: PdfLocator.encodePageCfi(10),
-      );
-
-      // 1. Device A performs initial upload -> records ETag & timestamp.
-      await syncNotifier.syncData(
-        SyncDirection.upload,
-        null,
-        trigger: SyncTrigger.auto,
-      );
-      expect(fakeClient.uploadedDbPositions, [PdfLocator.encodePageCfi(10)]);
-      final deviceAEtag = Prefs().lastUploadBookEtag;
-      expect(deviceAEtag, isNotNull);
-
-      // 2. Device A advances locally to Page 55 (1 second later).
-      PdfPersistenceCoordinator.instance.recordPendingProgress(
-        PendingPdfProgress(
-          book: book,
-          pageNumber: 55,
-          lastReadPosition: PdfLocator.encodePageCfi(55),
-          readingPercentage: 0.55,
-          updateTime: DateTime.now(),
-        ),
-      );
-      await PdfPersistenceCoordinator.instance.flushAll();
-      expect(
-          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
-
-      // 3. Device B updates remote DB within 2 seconds (< 5s!) with a DIFFERENT ETag.
-      final remoteDbKey = 'anx/database$currentDbVersion.db';
-      final existingBytes = fakeClient.rawFileBytes(remoteDbKey)!;
-      fakeClient.seedRemoteDb(
-        remoteDbKey,
-        existingBytes,
-        mTime: DateTime.now().add(const Duration(seconds: 1)),
-        eTag: '"device-b-etag"',
-      );
-
-      // 4. Device A triggers background SyncDirection.both AND auto upload:
-      //    BOTH must invoke conflict confirmation instead of auto-overwriting B.
-      int conflictPrompts = 0;
-      syncNotifier.testDirectionConflictHandler = (_, __) async {
-        conflictPrompts++;
-        return null; // User cancels / postpones resolution
-      };
-
-      await syncNotifier.syncData(
-        SyncDirection.both,
-        null,
-        trigger: SyncTrigger.auto,
-      );
-      await syncNotifier.syncData(
-        SyncDirection.upload,
-        null,
-        trigger: SyncTrigger.auto,
-      );
-
-      expect(conflictPrompts, 2);
-      // Still only the initial Round 1 upload; Device B's snapshot was NOT overwritten.
-      expect(fakeClient.uploadedDbPositions.length, 1);
-      expect(fakeClient.currentEtag(remoteDbKey), '"device-b-etag"');
-    });
-
-    test(
-        'real Sync.syncData: manual download on empty remote with non-empty local library produces zero uploads',
-        () async {
-      await seedBookInLocalDb(
-        title: 'Local Non-Empty Library',
-        lastReadPosition: PdfLocator.encodePageCfi(12),
-      );
-
-      int abortedPrompts = 0;
-      syncNotifier.testSyncAbortedHandler = () async {
-        abortedPrompts++;
-      };
-
-      await syncNotifier.syncData(
-        SyncDirection.download,
-        null,
-        trigger: SyncTrigger.manual,
-      );
-      await syncNotifier.waitUntilSyncQueueIdleForTesting();
-
-      expect(abortedPrompts, 1);
-      expect(fakeClient.uploadedDbPositions, isEmpty);
-      expect(fakeClient.uploadedAllPaths, isEmpty);
-    });
-
-    test(
-        'real Sync.syncData: remote changing AFTER direction check triggers 412 If-Match, skips pre-delete, keeps remote snapshot and local pending progress',
-        () async {
-      final book = await seedBookInLocalDb(
-        lastReadPosition: PdfLocator.encodePageCfi(10),
-      );
-
-      // 1. Round 1 upload establishes confirmed remote ETag.
-      await syncNotifier.syncData(
-        SyncDirection.upload,
-        null,
-        trigger: SyncTrigger.auto,
-      );
-      expect(fakeClient.uploadedDbPositions, [PdfLocator.encodePageCfi(10)]);
-      final remoteDbKey = 'anx/database$currentDbVersion.db';
-      final round1Etag = Prefs().lastUploadBookEtag!;
-
-      // Build a distinct Device B snapshot (Page 88) to inject mid-flight.
-      book.lastReadPosition = PdfLocator.encodePageCfi(88);
-      await bookDao.updateBook(book);
-      final deviceBSnapshotPath = await DBHelper.prepareUploadSnapshot();
-      final deviceBBytes = await File(deviceBSnapshotPath).readAsBytes();
-      await File(deviceBSnapshotPath).delete();
-
-      // 2. Device A advances locally to Page 55 via PdfPersistenceCoordinator.
-      PdfPersistenceCoordinator.instance.recordPendingProgress(
-        PendingPdfProgress(
-          book: book,
-          pageNumber: 55,
-          lastReadPosition: PdfLocator.encodePageCfi(55),
-          readingPercentage: 0.55,
-          updateTime: DateTime.now(),
-        ),
-      );
-      await PdfPersistenceCoordinator.instance.flushAll();
-      expect(
-          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
-
-      // 3. Intercept right before DB PUT (AFTER determineSyncDirection already
-      //    confirmed round1Etag) and let Device B write Page 88 with a new ETag!
-      fakeClient.onBeforeDbPut = () {
-        fakeClient.seedRemoteDb(
-          remoteDbKey,
-          deviceBBytes,
-          mTime: DateTime.now(),
-          eTag: '"device-b-midflight-etag"',
-        );
-      };
-
-      int conflictPrompts = 0;
-      syncNotifier.testDirectionConflictHandler = (_, remoteDb) async {
-        conflictPrompts++;
-        expect(remoteDb.eTag, '"device-b-midflight-etag"');
-        return null; // User postpones resolution
-      };
-
-      await syncNotifier.syncData(
-        SyncDirection.upload,
-        null,
-        trigger: SyncTrigger.auto,
-      );
-
-      // Conditional PUT used If-Match: round1Etag with NO pre-delete, hit 412!
-      expect(fakeClient.removedPaths, isEmpty);
-      expect(fakeClient.lastDbPutIfMatch, round1Etag);
-      expect(fakeClient.lastDbPutReplace, isFalse);
-      expect(conflictPrompts, 1);
-
-      // Device B's remote snapshot (Page 88) is still intact, and Device A's
-      // local pending progress is still preserved for later conflict resolution.
-      expect(fakeClient.currentEtag(remoteDbKey), '"device-b-midflight-etag"');
-      expect(
-        await fakeClient.readBookPositionFromRemoteDb(remoteDbKey),
-        PdfLocator.encodePageCfi(88),
-      );
-      expect(
-          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
-    });
-
-    for (final duringDownload in [false, true]) {
-      test(
-          'real Sync.syncData: switch account during ${duringDownload ? 'GET' : '412 confirmation'} keeps both libraries and tracking intact',
-          () async {
-        fakeClient = _InMemorySyncClient(tempDir: tempRoot, config: const {
-          'url': 'https://saved.invalid/dav',
-          'username': 'saved',
-        });
-        Prefs().setSyncInfo(SyncProtocol.webdav, fakeClient.config);
-        SyncClientFactory.setClientForTesting(fakeClient);
-        final book = await seedBookInLocalDb(title: 'Server A');
-        final snapshot = File(await DBHelper.prepareUploadSnapshot());
-        final bytes = await snapshot.readAsBytes();
-        await snapshot.delete();
-        book.title = 'Local';
-        await bookDao.updateBook(book);
-        const key = 'anx/database$currentDbVersion.db';
-        fakeClient.seedRemoteDb(key, bytes, eTag: '"before"');
-        final other = _InMemorySyncClient(tempDir: tempRoot, config: const {
-          'url': 'https://other.invalid/dav',
-          'username': 'other',
-        });
-        other.seedRemoteDb(key, bytes, eTag: '"after"');
-        var switched = false;
-        void switchAccount() {
-          Prefs().setSyncInfo(SyncProtocol.webdav, other.config);
-          SyncClientFactory.setClientForTesting(other);
-          switched = true;
-        }
-
-        if (duringDownload) {
-          fakeClient.onAfterDbDownload = switchAccount;
-        } else {
-          fakeClient.onBeforeDbPut =
-              () => fakeClient.seedRemoteDb(key, bytes, eTag: '"after"');
-          syncNotifier.testDirectionConflictHandler = (_, __) async {
-            switchAccount();
-            return SyncDirection.upload;
-          };
-        }
-        await syncNotifier.syncData(
-          duringDownload ? SyncDirection.download : SyncDirection.upload,
-          null,
-          trigger: SyncTrigger.manual,
-        );
-        await syncNotifier.waitUntilSyncQueueIdleForTesting();
-        expect(switched, isTrue);
-        expect((await bookDao.selectBookById(book.id)).title, 'Local');
-        expect(other.uploadedAllPaths, isEmpty);
-        expect(other.dbDownloadCount, 0);
-        expect(other.currentEtag(key), '"after"');
-        expect(Prefs().lastUploadBookEtag, isNull);
-        expect(Prefs().lastUploadBookDate, isNull);
-        expect(container.read(syncProvider).isSyncing, isFalse);
-      });
-    }
-
-    test(
-        'real Sync.syncData: readProps 503 error aborts cleanly with zero deletes/uploads and preserves pending local progress',
-        () async {
-      final book = await seedBookInLocalDb(
-        lastReadPosition: PdfLocator.encodePageCfi(10),
-      );
-      PdfPersistenceCoordinator.instance.recordPendingProgress(
-        PendingPdfProgress(
-          book: book,
-          pageNumber: 55,
-          lastReadPosition: PdfLocator.encodePageCfi(55),
-          readingPercentage: 0.55,
-          updateTime: DateTime.now(),
-        ),
-      );
-      await PdfPersistenceCoordinator.instance.flushAll();
-      expect(
-          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
-
-      // Simulate transient WebDAV 503 on readProps (NOT 404!).
-      fakeClient.readPropsError = DioException(
-        requestOptions:
-            RequestOptions(path: 'anx/database$currentDbVersion.db'),
-        response: Response(
-          requestOptions:
-              RequestOptions(path: 'anx/database$currentDbVersion.db'),
-          statusCode: 503,
-          statusMessage: 'Service Unavailable',
-        ),
-        type: DioExceptionType.badResponse,
-      );
-
-      await syncNotifier.syncData(
-        SyncDirection.both,
-        null,
-        trigger: SyncTrigger.auto,
-      );
-      await syncNotifier.syncData(
-        SyncDirection.upload,
-        null,
-        trigger: SyncTrigger.auto,
-      );
-
-      expect(fakeClient.removedPaths, isEmpty);
-      expect(fakeClient.uploadedDbPositions, isEmpty);
-      expect(fakeClient.uploadedAllPaths, isEmpty);
-      expect(
-          PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit, isTrue);
     });
 
     test(
@@ -2301,307 +1936,48 @@ trailer
   });
 }
 
-class _InMemorySyncClient extends SyncClientBase {
-  _InMemorySyncClient({required this.tempDir, this.config = const {}});
+class _InMemorySyncClient extends FakeSyncV2WebdavClient {
+  final uploadedDbPositions = <String>[];
+  Future<void> Function()? _pauseUpload, _pauseDownload;
+  void pauseFirstDbUpload(
+      {required Completer<void> started, required Completer<void> release}) {
+    _pauseUpload = () {
+      started.complete();
+      return release.future;
+    };
+  }
 
-  final Directory tempDir;
-  final Map<String, Uint8List> _files = {};
-  final Map<String, DateTime> _mTimes = {};
-  final Map<String, String?> _eTags = {};
-  final List<String> uploadedDbPositions = [];
-  final List<String> uploadedAllPaths = [];
-  final List<String> removedPaths = [];
-  int dbDownloadCount = 0;
-  int _etagCounter = 0;
+  void pauseNextFileDownload(
+      {required Completer<void> started, required Completer<void> release}) {
+    _pauseDownload = () {
+      started.complete();
+      return release.future;
+    };
+  }
 
-  String? lastDbPutIfMatch;
-  bool? lastDbPutIfNoneMatchAny;
-  bool? lastDbPutReplace;
-  void Function()? onBeforeDbPut;
-  Future<void> Function(String path)? onSafeReadDir;
-  void Function()? onAfterDbDownload;
-  bool omitEtagInTransferResponse = false;
-  Object? readPropsError;
-
-  Completer<void>? _pauseDbUploadStarted;
-  Completer<void>? _pauseDbUploadRelease;
-  Completer<void>? _pauseFileDownloadStarted;
-  Completer<void>? _pauseFileDownloadRelease;
-
-  Uint8List? rawFileBytes(String remotePath) => _files[_norm(remotePath)];
-  String? currentEtag(String remotePath) => _eTags[_norm(remotePath)];
-
-  Future<String?> readBookPositionFromRemoteDb(String remotePath) async {
-    final bytes = _files[_norm(remotePath)];
-    if (bytes == null) return null;
-    final inspectPath = p.join(
-      tempDir.path,
-      'cache',
-      'inspect_remote_${DateTime.now().microsecondsSinceEpoch}.db',
-    );
-    await File(inspectPath).writeAsBytes(bytes, flush: true);
-    final db = await databaseFactoryFfi.openDatabase(
-      inspectPath,
-      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
-    );
-    try {
-      final rows = await db.query('tb_books', columns: ['last_read_position']);
-      if (rows.isEmpty) return null;
-      return rows.first['last_read_position'] as String?;
-    } finally {
-      await db.close();
-      await File(inspectPath).delete();
+  void seedRemoteFile(String path, Uint8List bytes) => files[path] = bytes;
+  @override
+  Future<RemoteTransferMetadata?> writeBytesAtomic(String path, Uint8List data,
+      {CancelToken? cancelToken}) async {
+    if (path.endsWith('/state.json')) {
+      final books = jsonDecode(utf8.decode(data))['books'] as Map;
+      uploadedDbPositions.add(books.values.firstWhere(
+              (b) => b['filePath'] == 'file/book.pdf')['lastReadPosition']
+          as String);
+      final pause = _pauseUpload;
+      _pauseUpload = null;
+      await pause?.call();
     }
-  }
-
-  void pauseFirstDbUpload({
-    required Completer<void> started,
-    required Completer<void> release,
-  }) {
-    _pauseDbUploadStarted = started;
-    _pauseDbUploadRelease = release;
-  }
-
-  void pauseNextFileDownload({
-    required Completer<void> started,
-    required Completer<void> release,
-  }) {
-    _pauseFileDownloadStarted = started;
-    _pauseFileDownloadRelease = release;
-  }
-
-  void seedRemoteDb(
-    String remotePath,
-    Uint8List bytes, {
-    DateTime? mTime,
-    String? eTag,
-  }) {
-    final key = _norm(remotePath);
-    _files[key] = bytes;
-    _mTimes[key] = mTime ?? DateTime.now();
-    _eTags[key] = eTag ?? '"etag-${++_etagCounter}"';
-  }
-
-  void seedRemoteFile(String remotePath, Uint8List bytes) {
-    final key = _norm(remotePath);
-    _files[key] = bytes;
-    _mTimes[key] = DateTime.now();
-    _eTags[key] = '"etag-${++_etagCounter}"';
-  }
-
-  String _norm(String path) => path.startsWith('/') ? path.substring(1) : path;
-
-  @override
-  Future<void> ping() async {}
-
-  @override
-  Future<void> testFullCapabilities() async {}
-
-  @override
-  Future<void> mkdirAll(String path) async {}
-
-  @override
-  Future<bool> isExist(String path) async => true;
-
-  @override
-  Future<List<RemoteFile>> readDir(String path) async {
-    final prefix = _norm(path);
-    final dirPrefix = prefix.endsWith('/') ? prefix : '$prefix/';
-    final result = <RemoteFile>[];
-    for (final entry in _files.entries) {
-      if (!entry.key.startsWith(dirPrefix)) continue;
-      final rest = entry.key.substring(dirPrefix.length);
-      if (rest.isEmpty || rest.contains('/')) continue;
-      result.add(
-        RemoteFile(
-          path: entry.key,
-          name: rest,
-          isDir: false,
-          size: entry.value.length,
-          eTag: _eTags[entry.key],
-          mTime: _mTimes[entry.key],
-        ),
-      );
-    }
-    return result;
-  }
-
-  @override
-  Future<List<RemoteFile>> safeReadDir(String path) async {
-    if (onSafeReadDir != null) {
-      await onSafeReadDir!(path);
-    }
-    return readDir(path);
-  }
-
-  @override
-  Future<RemoteFile?> readProps(String path) async {
-    if (readPropsError != null) {
-      throw readPropsError!;
-    }
-    final key = _norm(path);
-    final bytes = _files[key];
-    if (bytes == null) return null;
-    return RemoteFile(
-      path: key,
-      name: p.basename(key),
-      isDir: false,
-      size: bytes.length,
-      eTag: _eTags[key],
-      mTime: _mTimes[key],
-    );
-  }
-
-  @override
-  Future<void> remove(String path) async {
-    final key = _norm(path);
-    removedPaths.add(key);
-    _files.remove(key);
-    _mTimes.remove(key);
-    _eTags.remove(key);
-  }
-
-  @override
-  Future<RemoteTransferMetadata?> uploadFile(
-    String localPath,
-    String remotePath, {
-    bool replace = true,
-    String? ifMatchEtag,
-    bool ifNoneMatchAny = false,
-    void Function(int sent, int total)? onProgress,
-    CancelToken? cancelToken,
-  }) async {
-    final key = _norm(remotePath);
-    final bytes = await File(localPath).readAsBytes();
-    onProgress?.call(0, bytes.length);
-
-    if (key.endsWith('.db')) {
-      lastDbPutIfMatch = ifMatchEtag;
-      lastDbPutIfNoneMatchAny = ifNoneMatchAny;
-      lastDbPutReplace = replace;
-
-      final beforeHook = onBeforeDbPut;
-      if (beforeHook != null) {
-        onBeforeDbPut = null;
-        beforeHook();
-      }
-
-      if (_pauseDbUploadStarted != null) {
-        final started = _pauseDbUploadStarted!;
-        final release = _pauseDbUploadRelease!;
-        _pauseDbUploadStarted = null;
-        _pauseDbUploadRelease = null;
-        if (!started.isCompleted) started.complete();
-        await release.future;
-      }
-
-      // Enforce WebDAV conditional PUT semantics (If-None-Match: * / If-Match).
-      if (ifNoneMatchAny && _files.containsKey(key)) {
-        throw SyncPreconditionFailedException(key, 'If-None-Match: * failed');
-      }
-      if (ifMatchEtag != null && ifMatchEtag.trim().isNotEmpty) {
-        final current = _eTags[key]?.trim();
-        if (current != ifMatchEtag.trim()) {
-          throw SyncPreconditionFailedException(
-            key,
-            'If-Match failed: expected=$ifMatchEtag actual=$current',
-          );
-        }
-      }
-    } else if (replace && !ifNoneMatchAny && ifMatchEtag == null) {
-      if (_files.containsKey(key)) {
-        removedPaths.add(key);
-      }
-    }
-
-    _files[key] = bytes;
-    _mTimes[key] = DateTime.now();
-    _eTags[key] = '"etag-${++_etagCounter}"';
-    uploadedAllPaths.add(key);
-
-    if (key.endsWith('.db')) {
-      final inspectPath = p.join(
-        tempDir.path,
-        'cache',
-        'inspect_${DateTime.now().microsecondsSinceEpoch}.db',
-      );
-      await File(inspectPath).writeAsBytes(bytes, flush: true);
-      final db = await databaseFactoryFfi.openDatabase(
-        inspectPath,
-        options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
-      );
-      try {
-        final rows =
-            await db.query('tb_books', columns: ['last_read_position']);
-        if (rows.isNotEmpty) {
-          uploadedDbPositions.add(rows.first['last_read_position'] as String);
-        }
-      } finally {
-        await db.close();
-        await File(inspectPath).delete();
-      }
-    }
-
-    onProgress?.call(bytes.length, bytes.length);
-    return RemoteTransferMetadata(
-      eTag: omitEtagInTransferResponse ? null : _eTags[key],
-      mTime: _mTimes[key],
-    );
+    return super.writeBytesAtomic(path, data, cancelToken: cancelToken);
   }
 
   @override
   Future<RemoteTransferMetadata?> downloadFile(
-    String remotePath,
-    String localPath, {
-    void Function(int received, int total)? onProgress,
-  }) async {
-    final key = _norm(remotePath);
-    final bytes = _files[key];
-    if (bytes == null) {
-      throw StateError('Remote file not found: $key');
-    }
-    final transferredEtag = _eTags[key];
-    final transferredMTime = _mTimes[key];
-
-    onProgress?.call(0, bytes.length);
-
-    if (!key.endsWith('.db') && _pauseFileDownloadStarted != null) {
-      final started = _pauseFileDownloadStarted!;
-      final release = _pauseFileDownloadRelease!;
-      _pauseFileDownloadStarted = null;
-      _pauseFileDownloadRelease = null;
-      if (!started.isCompleted) started.complete();
-      await release.future;
-    }
-
-    final file = File(localPath);
-    await file.parent.create(recursive: true);
-    await file.writeAsBytes(bytes, flush: true);
-
-    if (key.endsWith('.db')) {
-      dbDownloadCount++;
-      final afterHook = onAfterDbDownload;
-      if (afterHook != null) {
-        onAfterDbDownload = null;
-        afterHook();
-      }
-    }
-    onProgress?.call(bytes.length, bytes.length);
-    return RemoteTransferMetadata(
-      eTag: omitEtagInTransferResponse ? null : transferredEtag,
-      mTime: transferredMTime,
-    );
+      String remotePath, String localPath,
+      {void Function(int, int)? onProgress}) async {
+    final pause = _pauseDownload;
+    _pauseDownload = null;
+    await pause?.call();
+    return super.downloadFile(remotePath, localPath, onProgress: onProgress);
   }
-
-  @override
-  String get protocolName => 'FakeSync';
-
-  @override
-  final Map<String, dynamic> config;
-
-  @override
-  void updateConfig(Map<String, dynamic> newConfig) {}
-
-  @override
-  bool get isConfigured => true;
 }

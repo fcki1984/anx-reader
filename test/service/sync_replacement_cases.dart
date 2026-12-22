@@ -83,8 +83,7 @@ void _replacementCases(Directory Function() root,
     expect(await keepBookOnReplacement(local, metaStore: otherScope), isFalse);
   });
 
-  test(
-      'replacement recognizes a legacy database upload without an original file',
+  test('replacement recognizes a published snapshot without an original file',
       () async {
     final server = client();
     await Directory(p.join(documentPath, 'databases')).create();
@@ -99,8 +98,8 @@ void _replacementCases(Directory Function() root,
         title: '旧书', filePath: 'file/story.epub', md5: 'legacy');
     final published = await bookDao.selectBookById(id);
     expect(await keepBookOnReplacement(published), isFalse);
-    expect(await sync.syncDatabase(SyncDirection.upload), isTrue);
-    expect(server.files, contains('anx/database7.db'));
+    await sync.syncData(SyncDirection.both, null, trigger: SyncTrigger.manual);
+    expect(server.files, isNot(contains('anx/database7.db')));
     expect(await keepBookOnReplacement(published), isTrue);
     final laterId = await _insertBookRow(db,
         title: '新书', filePath: 'file/new.epub', md5: 'local-only');
@@ -118,8 +117,7 @@ void _replacementCases(Directory Function() root,
     Future<SyncV2RunResult> run() => engine.runMetadataSync(
         client: server,
         localDb: db,
-        options: const SyncV2Options(
-            enableCalibreBridge: false, computeMissingMd5: false));
+        options: const SyncV2Options(computeMissingMd5: false));
     final input =
         await File(p.join(root().path, 'old.txt')).writeAsString('旧版');
     await getFileDir().create();
@@ -180,8 +178,7 @@ void _replacementCases(Directory Function() root,
           await SyncV2Engine(metaStore: db == a ? ma : mb).runMetadataSync(
         client: server,
         localDb: db,
-        options: const SyncV2Options(
-            enableCalibreBridge: false, computeMissingMd5: false),
+        options: const SyncV2Options(computeMissingMd5: false),
       );
       expect(result.success, !offline, reason: result.errorMessage);
     }

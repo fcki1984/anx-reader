@@ -17,7 +17,6 @@ void _settingsSourceCases(Directory Function() root,
         client: server,
         localDb: dbs[id]!,
         options: SyncV2Options(
-            enableCalibreBridge: false,
             preferenceAccess: PreferenceAccess.current(),
             syncGeneralSettings: prefs.syncGeneralSettings,
             syncAppearanceSettings: prefs.syncAppearanceSettings,
@@ -74,7 +73,6 @@ void _settingsSourceCases(Directory Function() root,
       await prefs.initPrefs();
       prefs.setSyncInfo(SyncProtocol.webdav, server.config);
       prefs.saveWebdavStatus(true);
-      prefs.syncV2Enabled = true;
       prefs.syncGeneralSettings = true;
       prefs.syncAppearanceSettings = true;
       devices[d] = prefs.prefs;
@@ -98,6 +96,109 @@ void _settingsSourceCases(Directory Function() root,
     for (final store in stores.values) {
       await store.close();
     }
+  });
+
+  test('216 promotion during removal keeps the new source active', () async {
+    await ok('phone');
+    await ok('pc');
+    final engine = SyncV2Engine(metaStore: stores['pc']!);
+    server.beforePut = (path) async {
+      if (path != RetiredDevices.path) return;
+      server.beforePut = null;
+      await choose('phone', 'phone');
+      use('pc');
+    };
+    await expectLater(engine.setRetired(server, 'phone', remove: true),
+        throwsA(isA<TransferSourceFirst>()));
+    expect((await preview('pc')).sourceId, 'phone');
+    expect(await RetiredDevices.cached(stores['pc']!), isEmpty);
+    await ok('phone');
+    await ok('pc');
+  });
+
+  test('216 removal during promotion prevents applying a retired source',
+      () async {
+    await ok('phone');
+    await ok('pc');
+    await edit('pc', 'scroll');
+    final engine = SyncV2Engine(metaStore: stores['pc']!);
+    server.beforePut = (path) async {
+      if (path != SettingsSource.path) return;
+      server.beforePut = null;
+      use('pc');
+      await engine.setRetired(server, 'phone', remove: true);
+      use('phone');
+    };
+    await expectLater(choose('phone', 'phone'),
+        throwsA(isA<SyncPreconditionFailedException>()));
+    expect((await preview('pc')).sourceId, isNull);
+    expect(await RetiredDevices.cached(stores['pc']!), contains('phone'));
+    expect(prefs.prefs.get('pageTurnStyle'), 'scroll');
+  });
+
+  test('216 cannot remove owner or choose a removed device', () async {
+    await ok('phone');
+    await ok('pc');
+    await choose('phone', 'phone');
+    use('pc');
+    final engine = SyncV2Engine(metaStore: stores['pc']!);
+    await expectLater(engine.setRetired(server, 'phone', remove: true),
+        throwsA(isA<TransferSourceFirst>()));
+    await choose('pc', 'pc');
+    await engine.setRetired(server, 'phone', remove: true);
+    expect((await preview('pc')).devices.map((d) => d.id),
+        isNot(contains('phone')));
+    await expectLater(preview('phone'), throwsA(isA<DeviceRemoved>()));
+    await engine.setRetired(server, 'phone', remove: false);
+    await ok('phone');
+  });
+
+  test('216 paused settings stay private after release and promotion',
+      () async {
+    for (final id in devices.keys) {
+      use(id);
+      await PreferenceAccess.current()
+          .setEnabled(PreferenceGroup.reading, true);
+    }
+    await choose('phone', 'phone');
+    await ok('phone');
+    await ok('pc');
+    await PreferenceAccess.current().setFollow(PreferenceGroup.reading, false);
+    await edit('pc', 'scroll');
+    await devices['pc']!.setBool('useBookStyles', true);
+    await choose('phone', null);
+    await ok('pc');
+    const remotePath = 'anx/sync_v2/devices/pc/preferences-reading.json';
+    expect(server.files, isNot(contains(remotePath)));
+    await ok('phone');
+    expect(prefs.prefs.get('useBookStyles'), isNot(true));
+    await choose('pc', 'pc');
+    await ok('pc');
+    expect(server.files, isNot(contains(remotePath)));
+    await ok('phone');
+    expect(prefs.prefs.getString('pageTurnStyle'), 'slide');
+    await choose('pc', null);
+    final resume = await preview('pc');
+    resume.selectFollowing({...resume.followed, PreferenceGroup.reading});
+    await choose('pc', null, shown: resume);
+    await ok('pc');
+    expect(server.files, contains(remotePath));
+  });
+
+  test('216 old permissions respect pause across ownership changes', () async {
+    await choose('phone', 'phone');
+    await choose('pc', 'phone', paused: {SourceGroup.appearance});
+    await edit('pc', 'scroll');
+    await choose('phone', null);
+    await ok('pc');
+    expect(remote('pc')['entries'], isNot(contains('pageTurnStyle')));
+    expect(prefs.prefs.get('pageTurnStyle'), 'scroll');
+    await choose('pc', 'pc', paused: {SourceGroup.appearance});
+    await ok('pc');
+    expect((await SettingsSource.read(server, stores['pc']!)).values,
+        isNot(contains('pageTurnStyle')));
+    await ok('phone');
+    expect(prefs.prefs.get('pageTurnStyle'), 'slide');
   });
 
   test(

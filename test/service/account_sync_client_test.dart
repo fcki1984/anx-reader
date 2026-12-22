@@ -198,7 +198,6 @@ void main() {
     await revoke(() => prefs.syncGeneralSettings = false);
     await revoke(() => prefs.syncAppearanceSettings = false);
     await revoke(() => prefs.syncAiHistory = false);
-    await revoke(() => prefs.syncCalibreBridgeEnabled = false);
     await revoke(() => prefs.syncComicFiles = false);
     await revoke(() => VectorSettings.setFlag('upload', false));
     await revoke(() => VectorSettings.setFlag('download', false));
@@ -210,7 +209,6 @@ void main() {
     prefs.syncAiHistory = false;
     prefs.syncAiApiKeys = false;
     expect(current(), same(fresh));
-    await revoke(() => prefs.syncV2Enabled = false);
   });
 
   test('a delayed settings payload cannot upload after credential revocation',

@@ -21,8 +21,7 @@ void _recentlyDeletedCases(
     final result = await SyncV2Engine(metaStore: meta).runMetadataSync(
         client: client(),
         localDb: db,
-        options: const SyncV2Options(
-            enableCalibreBridge: false, computeMissingMd5: false));
+        options: const SyncV2Options(computeMissingMd5: false));
     expect(result.success, !fail, reason: result.errorMessage);
     await (db == a ? phone : desktop).reconcile();
   }

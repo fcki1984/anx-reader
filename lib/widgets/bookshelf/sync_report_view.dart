@@ -46,6 +46,9 @@ String _heading(SyncV2Report report, L10n t) => report.success
         : t.syncV2Failed;
 
 String _failure(SyncFailure? reason, L10n t) => switch (reason) {
+      SyncFailure.legacy => t.syncOldLibrary,
+      SyncFailure.removed => t.syncDeviceRemovedHint,
+      SyncFailure.unsupported => t.syncConnectionUnavailable,
       SyncFailure.access => t.syncV2ErrorAccess,
       SyncFailure.network => t.syncV2ErrorNetwork,
       SyncFailure.data => t.syncV2ErrorData,
@@ -92,7 +95,6 @@ class SyncReportView extends StatelessWidget {
       SyncV2Module.vectors: t.vectorCloud,
       SyncV2Module.settings: t.syncV2ReportSettings,
       for (final kind in ReadingData.values) kind.module: kind.label(t),
-      SyncV2Module.calibre: 'Calibre',
       SyncV2Module.manifest: t.syncV2ReportManifest,
     };
 
@@ -100,7 +102,6 @@ class SyncReportView extends StatelessWidget {
       t.syncGroupRecords: [
         SyncV2Module.library,
         SyncV2Module.manifest,
-        SyncV2Module.calibre
       ],
       t.syncGroupFiles: [SyncV2Module.files, SyncV2Module.vectors],
       t.syncGroupPersonal: [
@@ -120,7 +121,6 @@ class SyncReportView extends StatelessWidget {
             SyncV2Module.files,
             SyncV2Module.vectors,
             SyncV2Module.aiHistory,
-            SyncV2Module.calibre
           }.contains(module)) {
         return t.syncBlockedByLibrary;
       }
@@ -473,8 +473,33 @@ class _BookChangesState extends ConsumerState<_BookChanges> {
   }
 }
 
-class SyncHistoryView extends ConsumerWidget {
+class SyncHistoryView extends ConsumerStatefulWidget {
   const SyncHistoryView({super.key});
+
+  @override
+  ConsumerState<SyncHistoryView> createState() => _SyncHistoryViewState();
+}
+
+class _SyncHistoryViewState extends ConsumerState<SyncHistoryView> {
+  String? _scope;
+
+  @override
+  void initState() {
+    super.initState();
+    _scope = Prefs().syncAccountScope;
+    Prefs().addListener(_checkScope);
+  }
+
+  void _checkScope() {
+    final current = Prefs().syncAccountScope;
+    if (_scope != current) setState(() => _scope = current);
+  }
+
+  @override
+  void dispose() {
+    Prefs().removeListener(_checkScope);
+    super.dispose();
+  }
 
   Future<void> _confirmClear(BuildContext context, WidgetRef ref) async {
     final t = L10n.of(context);
@@ -500,45 +525,50 @@ class SyncHistoryView extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final t = L10n.of(context);
     final theme = Theme.of(context);
-    return ref.watch(syncV2HistoryProvider).when(
-          skipLoadingOnRefresh: false,
-          loading: () => const LinearProgressIndicator(),
-          error: (_, __) => Text(t.syncV2ReadError),
-          data: (items) =>
-              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text(t.syncV2HistoryHint, style: theme.textTheme.bodySmall),
-            if (items.isEmpty)
-              Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Text(t.syncV2NoHistory))
-            else ...[
-              Align(
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: TextButton.icon(
-                      icon: const Icon(Icons.delete_sweep_outlined),
-                      onPressed: () => _confirmClear(context, ref),
-                      label: Text(t.syncV2Clear))),
-              for (final item in items)
-                ExpansionTile(
-                  key: ValueKey(item.completedAt),
-                  tilePadding: EdgeInsets.zero,
-                  title: Text(_heading(item, t),
-                      style: theme.textTheme.titleSmall?.copyWith(
-                          color: item.success
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.error)),
-                  subtitle:
-                      Text(_time(item, t), style: theme.textTheme.bodySmall),
-                  children: [
-                    SyncReportView(
-                        report: item, onRetry: null, historical: true)
-                  ],
-                ),
-            ]
-          ]),
-        );
+    // Keep an expanded record during refresh, never across accounts.
+    final history = ref.watch(syncV2HistoryProvider(_scope));
+    return history.when(
+      skipLoadingOnRefresh: true,
+      loading: () => const LinearProgressIndicator(),
+      error: (_, __) => Text(t.syncV2ReadError),
+      data: (items) =>
+          Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SizedBox(
+            height: 2,
+            child: history.isLoading ? const LinearProgressIndicator() : null),
+        Text(t.syncV2HistoryHint, style: theme.textTheme.bodySmall),
+        if (items.isEmpty)
+          Padding(
+              padding: const EdgeInsets.symmetric(vertical: 24),
+              child: Text(t.syncV2NoHistory))
+        else ...[
+          Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton.icon(
+                  icon: const Icon(Icons.delete_sweep_outlined),
+                  onPressed: history.isLoading
+                      ? null
+                      : () => _confirmClear(context, ref),
+                  label: Text(t.syncV2Clear))),
+          for (final item in items)
+            ExpansionTile(
+              key: ValueKey((_scope, item.completedAt)),
+              tilePadding: EdgeInsets.zero,
+              title: Text(_heading(item, t),
+                  style: theme.textTheme.titleSmall?.copyWith(
+                      color: item.success
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.error)),
+              subtitle: Text(_time(item, t), style: theme.textTheme.bodySmall),
+              children: [
+                SyncReportView(report: item, onRetry: null, historical: true)
+              ],
+            ),
+        ]
+      ]),
+    );
   }
 }

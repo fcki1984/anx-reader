@@ -36,7 +36,6 @@ void main() {
     await Prefs().initPrefs();
     login('Alice');
     Prefs().saveWebdavStatus(true);
-    Prefs().syncV2Enabled = true;
   });
 
   Future<L10n> mount(WidgetTester tester, {_Issue? issue}) async {

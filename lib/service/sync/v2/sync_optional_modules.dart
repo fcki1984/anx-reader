@@ -12,6 +12,7 @@ import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
+import 'package:anx_reader/service/sync/v2/retired_devices.dart';
 import 'package:anx_reader/service/sync/v2/settings_source.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
@@ -664,9 +665,13 @@ class SyncOptionalModules {
 
     if (readLocalPrefsBackup == null) _requireAccount(metaStore);
     var source = await SettingsSource.read(client, metaStore);
+    await RetiredDevices.checkSource(metaStore, source.device);
     final active = source.device != null;
     final owner = source.device == localDeviceId;
-    final groups = sourceGroups(syncGeneral, syncAppearance);
+    final groups =
+        sourceGroups(syncGeneral, syncAppearance).difference(source.paused);
+    bool private(String k) =>
+        managedPreference(k) && source.paused.contains(sourceGroup(k));
     final joiningEpoch = !active &&
         source.generation.isNotEmpty &&
         await metaStore.getKv(SettingsSource.appliedEpoch) != source.generation;
@@ -714,6 +719,7 @@ class SyncOptionalModules {
       }
       if (access != null)
         entries.removeWhere((k, _) => !access.legacyAllows(k));
+      entries.removeWhere((k, _) => private(k));
       remoteEntriesList.add(entries);
     }
 
@@ -790,6 +796,7 @@ class SyncOptionalModules {
 
     if (access != null)
       localEntries.removeWhere((k, _) => !access.legacyAllows(k));
+    localEntries.removeWhere((k, _) => private(k));
     if (owner) {
       final prior = source.revision;
       source = await source.publish(client, metaStore, localEntries, groups,
@@ -797,10 +804,7 @@ class SyncOptionalModules {
       if (source.revision != prior) onUploaded?.call();
     }
     final authoritative = SettingsSource.filter(
-        source.values,
-        owner || (!active && !joiningEpoch)
-            ? {}
-            : (active ? groups.difference(source.paused) : groups));
+        source.values, owner || (!active && !joiningEpoch) ? {} : groups);
     if (access != null)
       authoritative.removeWhere((k, _) => !access.legacyAllows(k));
     if (active && !owner) {

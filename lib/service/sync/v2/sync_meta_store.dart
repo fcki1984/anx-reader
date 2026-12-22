@@ -14,8 +14,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// Independent local SQLite store (`sync_meta.db`) that holds all Sync v2
 /// metadata (device identity, HLC timestamps, tombstones, per-device reading
-/// time counters, remote device caches, Calibre bridge baseline, undo notices,
-/// and sync diagnostic logs) WITHOUT modifying `app_database.db` schema v7.
+/// time counters, remote device caches, undo notices, and diagnostic logs).
+/// The library DB also journals pending time edits and interrupted applies.
 class SyncMetaStore {
   SyncMetaStore({String? dbPathOverride, this.accountScope})
       : _dbPathOverride = dbPathOverride;
@@ -296,6 +296,8 @@ class SyncMetaStore {
   static const _restoreGeneration = 'library_restore_generation';
   static const _restored = 'library_restored';
   static const _appliedRestore = 'library_restore_applied';
+
+  Future<String?> get restoreGeneration => getKv(_restoreGeneration);
 
   Future<String?> beginLibraryRestore() async {
     final previous = await getKv(_restoreGeneration);
@@ -797,11 +799,10 @@ class SyncMetaStore {
       const caches = [
         'v2_last_uploaded_state_hash',
         'v2_last_published_manifest',
+        'files.checked',
         'v2_last_sync_iso',
         'opt_ai_last_hash',
         'opt_settings_last_hash',
-        'calibre_bridge_last_remote_sig',
-        'calibre_bridge_base_sha256',
       ];
       final placeholders = List.filled(caches.length, '?').join(',');
       await txn.delete('kv',

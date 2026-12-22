@@ -66,7 +66,6 @@ void main() {
     await prefs.initPrefs();
     prefs.setSyncInfo(SyncProtocol.webdav, client.config);
     prefs.saveWebdavStatus(true);
-    prefs.syncV2Enabled = true;
     store = SyncMetaStore(
         dbPathOverride: '${dir.path}/meta.db',
         accountScope: prefs.syncAccountScope);

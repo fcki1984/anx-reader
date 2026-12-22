@@ -24,7 +24,6 @@ class VectorSettings {
       Prefs().getSyncInfo(SyncProtocol.webdav);
   static bool get configured =>
       Prefs().webdavStatus &&
-      Prefs().syncV2Enabled &&
       SyncClientFactory.getCurrentSyncProtocol() == SyncProtocol.webdav &&
       ['url', 'username', 'password']
           .every((k) => (_config[k] as String?)?.isNotEmpty == true);

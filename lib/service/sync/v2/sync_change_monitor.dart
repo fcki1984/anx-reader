@@ -78,9 +78,7 @@ class SyncChangeMonitor {
 
   String? get _account {
     final prefs = Prefs();
-    return prefs.webdavStatus && prefs.syncV2Enabled
-        ? prefs.syncAccountScope
-        : null;
+    return prefs.webdavStatus ? prefs.syncAccountScope : null;
   }
 
   static String _digest(Map<String, Object?> entries) => sha256

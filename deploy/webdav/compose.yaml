@@ -1,0 +1,20 @@
+services:
+  webdav:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${DAV_PORT:-8080}:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - books:/storage
+      - type: bind
+        source: ./.auth
+        target: /auth
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  books:

@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
-import 'package:anx_reader/service/sync/v2/calibre_db_bridge.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
@@ -42,7 +41,7 @@ class FakeSyncV2WebdavClient extends SyncClientBase {
 
   bool failNextManifestWrite = false;
   bool offline = false;
-  bool rejectCalibrePush = false;
+  Future<void> Function(String)? beforePut;
   Future<void> Function()? afterFileListings;
   void Function()? duringVerification;
   final failWrites = <String>{};
@@ -221,6 +220,7 @@ class FakeSyncV2WebdavClient extends SyncClientBase {
     CancelToken? cancelToken,
   }) async {
     final norm = _norm(remotePath);
+    await beforePut?.call(norm);
     if (ifNoneMatchAny && files.containsKey(norm)) {
       throw SyncPreconditionFailedException(norm);
     }
@@ -269,9 +269,6 @@ class FakeSyncV2WebdavClient extends SyncClientBase {
     void Function(int sent, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
-    if (rejectCalibrePush && remotePath == CalibreDbBridge.remoteDbPath) {
-      throw SyncPreconditionFailedException(remotePath);
-    }
     if (failWrites.any(remotePath.endsWith)) {
       throw const SocketException('Interrupted upload');
     }

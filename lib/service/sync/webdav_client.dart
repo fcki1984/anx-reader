@@ -407,6 +407,7 @@ class WebdavClient extends SyncClientBase {
       return await readDir(path);
     } catch (e) {
       if (e is DioException && e.response?.statusCode == 404) {
+        _ensuredDirs.remove(path.replaceAll(RegExp(r'^/+|/+$'), ''));
         await mkdirAll(path);
         return [];
       }

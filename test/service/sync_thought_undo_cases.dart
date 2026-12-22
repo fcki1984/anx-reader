@@ -19,8 +19,7 @@ void _thoughtUndoCases(
             .runMetadataSync(
                 client: server,
                 localDb: db,
-                options: const SyncV2Options(
-                    enableCalibreBridge: false, computeMissingMd5: false));
+                options: const SyncV2Options(computeMissingMd5: false));
         expect(result.success, !fail, reason: result.errorMessage);
       }
 

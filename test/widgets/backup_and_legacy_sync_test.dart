@@ -17,7 +17,6 @@ import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/sync_test_helper.dart';
 import 'package:anx_reader/utils/toast/common.dart';
-import 'package:anx_reader/utils/webdav/test_webdav.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_diagnostics_sheet.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/widgets/settings/webdav_switch.dart';
@@ -34,7 +33,7 @@ void main() {
     // The test uses the real local metadata store. The historical report
     // drawer is covered separately and must not start native IO in fake time.
     syncV2ReportProvider.overrideWith((ref) async => null),
-    syncV2HistoryProvider.overrideWith((ref) async => []),
+    syncV2HistoryProvider.overrideWith((ref, _) async => []),
   ]);
   tearDownAll(container.dispose);
 
@@ -65,10 +64,6 @@ void main() {
                         .read(syncProvider.notifier)
                         .showBackupManagementDialog(),
                     child: const Text('Backups'),
-                  ),
-                  TextButton(
-                    onPressed: () => chooseDirection(ref),
-                    child: const Text('Override'),
                   ),
                   StatefulBuilder(
                     builder: (context, setState) =>
@@ -102,58 +97,7 @@ void main() {
     });
   }
 
-  testWidgets('sync mode changes require current account confirmation',
-      (tester) async {
-    useLocalSyncStore();
-    final client = _PingClient();
-    Prefs().setSyncInfo(SyncProtocol.webdav, client.config);
-    Prefs().saveWebdavStatus(true);
-    SyncClientFactory.setClientForTesting(client);
-    await tester.pumpWidget(UncontrolledProviderScope(
-      container: container,
-      child: MaterialApp(
-        locale: const Locale('zh', 'CN'),
-        supportedLocales: L10n.supportedLocales,
-        localizationsDelegates: L10n.localizationsDelegates,
-        navigatorKey: navigatorKey,
-        home: const Scaffold(body: SyncSetting()),
-      ),
-    ));
-    await tester.pumpAndSettle();
-    final t = L10n.of(navigatorKey.currentContext!);
-    Future<void> toggle(String action, {bool changed = false}) async {
-      final tile = find.text(t.syncV2EnableTitle);
-      await tester.scrollUntilVisible(tile, 300,
-          scrollable: find.byType(Scrollable).first);
-      await tester.pumpAndSettle();
-      await tester.tap(tile);
-      await tester.pumpAndSettle();
-      expect(
-          find.text(Prefs().syncV2Enabled
-              ? t.syncModeLegacyExplanation
-              : t.syncModeV2Explanation),
-          findsOneWidget);
-      if (changed) {
-        Prefs().setSyncInfo(
-            SyncProtocol.webdav, {...client.config, 'username': 'other'});
-      }
-      await tester.tap(find.text(action));
-      await tester.pumpAndSettle();
-    }
-
-    await toggle(t.commonCancel);
-    expect(Prefs().syncV2Enabled, isTrue);
-    await toggle(t.commonConfirm);
-    expect(Prefs().syncV2Enabled, isFalse);
-    await toggle(t.commonConfirm);
-    expect(Prefs().syncV2Enabled, isTrue);
-    await toggle(t.commonConfirm, changed: true);
-    expect(Prefs().syncV2Enabled, isTrue);
-    expect(client.requests, 0);
-  });
-
-  testWidgets(
-      'WebDAV switch opens legacy directions only in compatibility mode',
+  testWidgets('WebDAV switch starts v2 without offering whole database uploads',
       (tester) async {
     useLocalSyncStore();
     final client = _PingClient()..firstPing = Future.value();
@@ -168,7 +112,7 @@ void main() {
       await tester.widget<SettingsTile>(toggle).onToggle!(true);
     });
     await tester.pumpAndSettle();
-    expect(find.text(t.syncV2LegacyManualTitle), findsNothing);
+    expect(find.textContaining('database7.db'), findsNothing);
     expect(Prefs().webdavStatus, isTrue);
     // Initial check succeeded, then a regular v2 run encountered the offline
     // transport. Its report proves the second call wasn't a legacy upload.
@@ -180,14 +124,6 @@ void main() {
     await tester.tap(find.text(t.settingsSyncEnableWebdav));
     await tester.pumpAndSettle();
     expect(Prefs().webdavStatus, isFalse);
-    Prefs().syncV2Enabled = false;
-    client.firstPing = Future.value();
-    await tester.tap(find.text(t.settingsSyncEnableWebdav));
-    await tester.pumpAndSettle();
-    expect(find.text(t.syncV2LegacyManualTitle), findsOneWidget);
-    expect(client.requests, 3);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
   });
 
   testWidgets(
@@ -195,7 +131,6 @@ void main() {
       (tester) async {
     final client = _PingClient();
     Prefs().setSyncInfo(SyncProtocol.webdav, client.config);
-    Prefs().syncV2Enabled = false;
     SyncClientFactory.setClientForTesting(client);
     final t = await openSettings(tester);
     final toggle = find.text(t.settingsSyncEnableWebdav);
@@ -209,7 +144,7 @@ void main() {
     delayed.completeError(StateError('late failure'));
     await tester.pumpAndSettle();
     expect(Prefs().webdavStatus, isTrue);
-    expect(find.text(t.syncV2LegacyManualTitle), findsNothing);
+    expect(find.textContaining('database7.db'), findsNothing);
     Prefs().setSyncInfo(SyncProtocol.webdav, client.config);
     await tester.tap(toggle);
     await tester.pump();
@@ -223,7 +158,7 @@ void main() {
     lateSuccess.complete();
     await tester.pumpAndSettle();
     expect(Prefs().webdavStatus, isTrue);
-    expect(find.text(t.syncV2LegacyManualTitle), findsNothing);
+    expect(find.textContaining('database7.db'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -249,8 +184,6 @@ void main() {
     final t = await openSettings(tester);
     await tester.tap(find.text('Diagnostics'));
     final reset = find.widgetWithText(OutlinedButton, t.syncV2ResetMetadata);
-    final rescan =
-        find.widgetWithText(OutlinedButton, t.syncV2CalibreRescanTitle);
     for (var i = 0; i < 80 && reset.evaluate().isEmpty; i++) {
       await tester.pump(const Duration(milliseconds: 50));
       await tester.runAsync(
@@ -260,31 +193,14 @@ void main() {
     bool enabled(Finder finder) =>
         tester.widget<OutlinedButton>(finder).onPressed != null;
     expect(enabled(reset), isTrue);
-    expect(enabled(rescan), isTrue);
-    Prefs().syncCalibreBridgeEnabled = false;
-    await tester.pump();
-    expect(enabled(reset), isTrue);
-    expect(enabled(rescan), isFalse);
-    await sync.forceCalibreBridgeRescan(null);
-    Prefs().syncCalibreBridgeEnabled = true;
-    Prefs().syncV2Enabled = false;
-    await tester.pump();
-    expect(enabled(reset), isFalse);
-    expect(enabled(rescan), isFalse);
-    expect(await sync.resetSyncV2Metadata(), isFalse);
-    await sync.forceCalibreBridgeRescan(null);
-    Prefs().syncV2Enabled = true;
     Prefs().saveWebdavStatus(false);
     await tester.pump();
     expect(enabled(reset), isFalse);
-    expect(enabled(rescan), isFalse);
     expect(await sync.resetSyncV2Metadata(), isFalse);
-    await sync.forceCalibreBridgeRescan(null);
     Prefs().saveWebdavStatus(true);
     sync.changeState(Sync.initialState.copyWith(isSyncing: true));
     await tester.pump();
     expect(enabled(reset), isFalse);
-    expect(enabled(rescan), isFalse);
     sync.changeState(Sync.initialState);
     await tester.pump();
     await tester.ensureVisible(reset);
@@ -304,7 +220,6 @@ void main() {
       expect(await store.getKv(cache), 'cached');
       final first = sync.resetSyncV2Metadata();
       expect(await sync.resetSyncV2Metadata(), isFalse);
-      await sync.forceCalibreBridgeRescan(null);
       expect(await first, isTrue);
       expect(await store.getKv(cache), isNull);
       expect(await store.getKv(pending), 'pending');
@@ -419,50 +334,6 @@ void main() {
     await tester.tap(find.text(t.commonCancel));
     await tester.pumpAndSettle();
     expect(cache.listSync(), hasLength(1));
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('both legacy directions require confirmation before any request',
-      (tester) async {
-    final client = _PingClient();
-    Prefs().setSyncInfo(SyncProtocol.webdav, client.config);
-    Prefs().saveWebdavStatus(true);
-    SyncClientFactory.setClientForTesting(client);
-    Prefs().onlySyncWhenWifi = false;
-    final t = await openSettings(tester);
-    for (final (label, warning) in [
-      (t.webdavUpload, t.legacyUploadWarning),
-      (t.webdavDownload, t.legacyDownloadWarning),
-    ]) {
-      await tester.tap(find.text('Override'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(label));
-      await tester.pumpAndSettle();
-      expect(find.text(warning), findsOneWidget);
-      await tester.tap(find.text(t.commonCancel));
-      await tester.pumpAndSettle();
-      expect(find.text('Override'), findsOneWidget);
-      expect(client.requests, 0);
-    }
-    // A confirmation opened for one account cannot authorize the other.
-    await tester.tap(find.text('Override'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(t.webdavUpload));
-    await tester.pumpAndSettle();
-    Prefs()
-        .setSyncInfo(SyncProtocol.webdav, {...client.config, 'username': 'B'});
-    await tester.tap(find.widgetWithText(FilledButton, t.webdavUpload));
-    await tester.pumpAndSettle();
-    expect(client.requests, 0);
-    Prefs().setSyncInfo(SyncProtocol.webdav, client.config);
-    SyncClientFactory.setClientForTesting(client);
-    await tester.tap(find.text('Override'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(t.webdavDownload));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, t.webdavDownload));
-    await tester.pumpAndSettle();
-    expect(client.requests, 1);
     expect(tester.takeException(), isNull);
   });
 

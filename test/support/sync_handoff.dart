@@ -186,8 +186,6 @@ class SyncHandoff {
       ..setSyncInfo(SyncProtocol.webdav,
           {..._server.config, 'password': '${_secret}webdav-$_side'})
       ..saveWebdavStatus(true)
-      ..syncV2Enabled = true
-      ..syncCalibreBridgeEnabled = false
       ..syncGeneralSettings = true
       ..syncComicFiles = true
       ..syncCompletedToast = false

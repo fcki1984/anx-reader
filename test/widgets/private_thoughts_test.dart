@@ -52,6 +52,7 @@ void main() {
 
   setUpAll(() async {
     // Load the deferred Chinese library before entering the fake clock.
+    await L10n.delegate.load(const Locale('en'));
     await L10n.delegate.load(const Locale('zh', 'CN'));
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
@@ -485,6 +486,65 @@ void main() {
     await tester.runAsync(() async {
       await bookNoteDao.changeThought(saved!, null);
     });
+  });
+
+  testWidgets(
+      '216 sending and opening a comment menu keep the input connected and the next draft intact',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 840);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('en'),
+            home: Scaffold(
+                body: Builder(
+                    builder: (ctx) => TextButton(
+                        onPressed: () =>
+                            showThoughts(ctx, Book.mock(), quote, write: true),
+                        child: const Text('Write')))))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Write'));
+    await tester.pump(const Duration(milliseconds: 330));
+    for (int i = 0; i < 5; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    final sheet = find.byType(ThoughtSheet);
+    expect(tester.getTopLeft(sheet).dy, 28);
+    await tester.enterText(field, '216 test message');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+    tester.testTextInput.log.clear();
+    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.pump();
+    tester.testTextInput.enterText('next draft');
+    for (int i = 0; i < 8; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'next draft');
+    expect(tester.testTextInput.log.map((e) => e.method),
+        isNot(contains('TextInput.clearClient')));
+    final more = find.byIcon(Icons.more_horiz).hitTestable();
+    expect(more, findsWidgets);
+    await tester.tap(more.first);
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.log.map((e) => e.method),
+        isNot(contains('TextInput.hide')));
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(sheet).dy, 28);
+    expect(tester.widget<TextField>(field).controller!.text, 'next draft');
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets(

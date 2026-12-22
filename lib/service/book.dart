@@ -551,7 +551,14 @@ Future<void> pushToReadingPage(
 
   while (true) {
     chat.clear();
+    final paper = Prefs().effectiveReadTheme(
+        Theme.of(navigatorKey.currentContext!).brightness == Brightness.dark,
+        initialThemes);
     final route = ReaderRoute<ReaderDestination>(
+        paper: book.isPdf
+            ? null
+            : Color(
+                int.tryParse(paper.backgroundColor, radix: 16) ?? 0xFFFBFBF3),
         cover: animate && heroTag != null
             ? Hero(
                 tag: heroTag,

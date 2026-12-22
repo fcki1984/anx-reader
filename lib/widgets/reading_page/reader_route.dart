@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -30,7 +31,15 @@ class ReaderRoute<T> extends CupertinoPageRoute<T> {
   ReaderRoute({
     required super.builder,
     required this.cover,
+    this.paper,
   });
+
+  // Only EPUB signals restored content. PDF and comic have their own loaders.
+  final Color? paper;
+  final _ready = Completer<void>();
+  void revealReader() {
+    if (!_ready.isCompleted) _ready.complete();
+  }
 
   final Widget? cover;
 
@@ -44,11 +53,15 @@ class ReaderRoute<T> extends CupertinoPageRoute<T> {
   @override
   Widget buildContent(BuildContext context) {
     final reader = ScaffoldMessenger(child: super.buildContent(context));
-    if (cover == null) return reader;
+    if (cover == null && paper == null) return reader;
     // Hero discovery briefly sets ModalRoute.animation to completed offstage.
     // Listen to the underlying controller so that pass cannot mount the reader.
     return _ReaderOpening(
-        animation: controller!.view, cover: cover!, reader: reader);
+        animation: controller!.view,
+        cover: cover,
+        reader: reader,
+        paper: paper,
+        ready: _ready.future);
   }
 }
 
@@ -57,10 +70,14 @@ class _ReaderOpening extends StatefulWidget {
     required this.animation,
     required this.cover,
     required this.reader,
+    required this.paper,
+    required this.ready,
   });
 
   final Animation<double> animation;
-  final Widget cover;
+  final Widget? cover;
+  final Color? paper;
+  final Future<void> ready;
   final Widget reader;
 
   @override
@@ -69,37 +86,67 @@ class _ReaderOpening extends StatefulWidget {
 
 class _ReaderOpeningState extends State<_ReaderOpening> {
   late bool opened;
+  bool revealed = false;
+  Timer? _fallback;
+
+  void _mountedReader() {
+    if (widget.paper == null) {
+      revealed = true;
+      return;
+    }
+    // A failed renderer must not leave the reader permanently covered.
+    _fallback = Timer(const Duration(seconds: 8), _reveal);
+    widget.ready.then((_) {
+      if (!mounted) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
+      WidgetsBinding.instance.scheduleFrame();
+    });
+  }
+
+  void _reveal() {
+    _fallback?.cancel();
+    if (mounted && !revealed) setState(() => revealed = true);
+  }
 
   @override
   void initState() {
     super.initState();
-    opened = widget.animation.isCompleted;
+    opened = widget.cover == null || widget.animation.isCompleted;
+    if (opened) _mountedReader();
     widget.animation.addStatusListener(_onStatus);
   }
 
   void _onStatus(AnimationStatus status) {
     if (!opened && status == AnimationStatus.completed) {
       setState(() => opened = true);
+      _mountedReader();
     }
   }
 
   @override
   void dispose() {
+    _fallback?.cancel();
     widget.animation.removeStatusListener(_onStatus);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (opened) return widget.reader;
-    return ColoredBox(
-      color: Theme.of(context).colorScheme.surface,
-      child: Center(
-        child: FractionallySizedBox(
-          heightFactor: .68,
-          child: AspectRatio(aspectRatio: 2 / 3, child: widget.cover),
+    return Stack(fit: StackFit.expand, children: [
+      if (opened) widget.reader,
+      if (!revealed)
+        ColoredBox(
+          key: const ValueKey('reader-opening-paper'),
+          color: widget.paper ?? Theme.of(context).colorScheme.surface,
+          child: Center(
+            child: widget.cover == null
+                ? null
+                : FractionallySizedBox(
+                    heightFactor: .68,
+                    child: AspectRatio(aspectRatio: 2 / 3, child: widget.cover),
+                  ),
+          ),
         ),
-      ),
-    );
+    ]);
   }
 }

@@ -11,6 +11,7 @@ import 'hlc.dart';
 import 'preference_groups.dart';
 import 'provider_settings_sync.dart';
 import 'service_settings_codec.dart';
+import 'retired_devices.dart';
 import 'settings_source.dart';
 import 'sync_dirty_tracker.dart';
 import 'sync_meta_store.dart';
@@ -57,8 +58,7 @@ class PreferenceSync {
         access.scope != store.accountScope ||
         current.scope != access.scope ||
         !setEquals(access.grants, current.grants) ||
-        !Prefs().webdavStatus ||
-        !Prefs().syncV2Enabled) {
+        !Prefs().webdavStatus) {
       throw StateError('Sync permission changed');
     }
   }
@@ -154,16 +154,14 @@ class PreferenceSync {
   }) async {
     _check();
     final source = await SettingsSource.read(client, store);
+    await RetiredDevices.checkSource(store, source.device);
     Object? failure;
     for (final group in [
       if (access.enabled(_credentials)) _credentials,
       ...access.active.where((g) => g != _credentials)
     ]) {
       _check();
-      if (group != _credentials &&
-          source.device != null &&
-          source.device != device &&
-          !access.follows(group)) {
+      if (group != _credentials && !access.follows(group)) {
         continue;
       }
       final errorKey = 'preference.failed.${group.name}';
@@ -515,14 +513,12 @@ class PreferenceSync {
   Future<List<PreferenceIssue>> pending(
       {required Future<Database> Function() database,
       required Future<void> Function(Future<void> Function()) guard}) async {
-    if (access.active.isEmpty ||
-        !Prefs().webdavStatus ||
-        !Prefs().syncV2Enabled) return [];
+    if (access.active.isEmpty || !Prefs().webdavStatus) return [];
     final issues = <PreferenceIssue>[];
     final generation = await SettingsSource.cachedGeneration(store);
     for (final g in access.active) {
       final state = await _state(g);
-      if (state['follower'] == true && !access.follows(g)) {
+      if (g != _credentials && !access.follows(g)) {
         continue;
       }
       final epoch = g == _credentials ? '' : generation;

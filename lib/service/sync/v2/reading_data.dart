@@ -38,7 +38,7 @@ enum ReadingData {
 
   static String? get account {
     final prefs = Prefs();
-    if (!prefs.webdavStatus || !prefs.syncV2Enabled) return null;
+    if (!prefs.webdavStatus) return null;
     return prefs.syncAccountScope;
   }
 

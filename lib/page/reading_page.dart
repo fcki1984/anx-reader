@@ -673,6 +673,9 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   Future<void> onLoadEnd() async {
+    if (!mounted) return;
+    final route = ModalRoute.of(context);
+    if (route is ReaderRoute) route.revealReader();
     unawaited(_maybeShowSyncedProgressNotice());
     if (EnvVar.enableAIFeature && BookIndex.supports(_book)) {
       unawaited(BookIndex.instance.warmUp(_book));

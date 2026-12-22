@@ -74,7 +74,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     final localDb = File(join(widget.dbPath, 'app_database.db'));
 
     final DateTime? lastUploadTime = Prefs().lastUploadBookDate;
-    final v2 = Prefs().syncV2Enabled && Prefs().webdavStatus;
+    final v2 = Prefs().webdavStatus;
     final latest = v2 ? ref.watch(syncV2ReportProvider) : null;
     // A provider refresh can carry the previous account's value until the
     // next read completes. Never offer its decisions in the new account.

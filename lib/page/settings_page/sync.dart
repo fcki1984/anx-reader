@@ -1,3 +1,4 @@
+import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/widgets/bookshelf/settings_source_tile.dart';
 import 'package:anx_reader/widgets/bookshelf/legacy_sync_permissions.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
@@ -31,7 +32,6 @@ import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/sync_test_helper.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/utils/webdav/test_webdav.dart';
 import 'package:anx_reader/widgets/settings/settings_title.dart';
 import 'package:anx_reader/widgets/settings/webdav_switch.dart';
 import 'package:archive/archive_io.dart';
@@ -52,9 +52,45 @@ class SyncSetting extends ConsumerStatefulWidget {
 }
 
 class _SyncSettingState extends ConsumerState<SyncSetting> {
+  Future<void> _migrate(bool useLocal) async {
+    final t = L10n.of(context);
+    if (useLocal &&
+        await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                        title: Text(t.syncKeepLocal),
+                        content: Text(t.syncKeepLocalHint),
+                        actions: [
+                          TextButton(
+                              onPressed: () => Navigator.pop(ctx, false),
+                              child: Text(t.commonCancel)),
+                          FilledButton(
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: Text(t.syncKeepLocal))
+                        ])) !=
+            true) return;
+    if (!mounted) return;
+    try {
+      await ref
+          .read(syncProvider.notifier)
+          .migrateLegacyLibrary(useLocal: useLocal);
+    } catch (_) {
+      if (mounted) AnxToast.show(t.commonFailed);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final counts = Prefs().syncAiApiKeys && Prefs().syncV2Enabled
+    final t = L10n.of(context);
+    final old = Prefs().webdavStatus &&
+        ref
+                .watch(syncV2ReportProvider)
+                .asData
+                ?.value
+                ?.errors[SyncV2Module.library] ==
+            SyncFailure.legacy;
+
+    final counts = Prefs().syncAiApiKeys
         ? ref.watch(providerSyncCountsProvider).asData?.value
         : null;
     return settingsSections(
@@ -63,6 +99,16 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
           title: Text(L10n.of(context).settingsSyncWebdav),
           tiles: [
             webdavSwitch(context, setState, ref),
+            if (old) ...[
+              SettingsTile.navigation(
+                  title: Text(t.syncImportOld),
+                  leading: const Icon(Icons.archive_outlined),
+                  onPressed: (_) => _migrate(false)),
+              SettingsTile.navigation(
+                  title: Text(t.syncKeepLocal),
+                  description: Text(t.syncKeepLocalHint),
+                  onPressed: (_) => _migrate(true)),
+            ],
             if (Prefs().syncAccountScope != null)
               CustomSettingsTile(
                   child:
@@ -105,15 +151,11 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                 leading: const Icon(Icons.sync_alt),
                 enabled: Prefs().webdavStatus,
                 onPressed: (context) {
-                  if (Prefs().syncV2Enabled) {
-                    ref.read(syncProvider.notifier).syncData(
-                          SyncDirection.both,
-                          ref,
-                          trigger: SyncTrigger.manual,
-                        );
-                  } else {
-                    chooseDirection(ref);
-                  }
+                  ref.read(syncProvider.notifier).syncData(
+                        SyncDirection.both,
+                        ref,
+                        trigger: SyncTrigger.manual,
+                      );
                 }),
             SettingsTile.switchTile(
                 title: Text(L10n.of(context).webdavOnlyWifi),
@@ -175,12 +217,18 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                       builder: (_) => const PreferenceSyncPage())),
             ),
             const CustomSettingsTile(child: SettingsSourceTile()),
+            SettingsTile.navigation(
+                title: Text(t.syncCheckFiles),
+                leading: const Icon(Icons.fact_check_outlined),
+                enabled: Prefs().webdavStatus,
+                onPressed: (_) =>
+                    ref.read(syncProvider.notifier).checkLibraryFiles()),
             SettingsTile.switchTile(
               title: Text(L10n.of(context).syncV2AiHistoryTitle),
               description: Text(L10n.of(context).syncV2AiHistorySubtitle),
               leading: const Icon(Icons.auto_awesome_outlined),
               initialValue: Prefs().syncAiHistory,
-              enabled: Prefs().webdavStatus && Prefs().syncV2Enabled,
+              enabled: Prefs().webdavStatus,
               onToggle: (bool value) {
                 setState(() {
                   Prefs().syncAiHistory = value;
@@ -199,7 +247,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
               description: Text(L10n.of(context).syncV2GeneralSettingsSubtitle),
               leading: const Icon(Icons.tune),
               initialValue: Prefs().syncGeneralSettings,
-              enabled: Prefs().webdavStatus && Prefs().syncV2Enabled,
+              enabled: Prefs().webdavStatus,
               onToggle: (bool value) {
                 setState(() {
                   Prefs().syncGeneralSettings = value;
@@ -219,9 +267,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
               ].join('\n')),
               leading: const Icon(Icons.key_outlined),
               initialValue: Prefs().syncAiApiKeys,
-              enabled: Prefs().webdavStatus &&
-                  Prefs().syncV2Enabled &&
-                  Prefs().syncGeneralSettings,
+              enabled: Prefs().webdavStatus && Prefs().syncGeneralSettings,
               onToggle: (bool value) {
                 setState(() {
                   Prefs().syncAiApiKeys = value;
@@ -234,7 +280,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                   Text(L10n.of(context).syncV2AppearanceSettingsSubtitle),
               leading: const Icon(Icons.format_size),
               initialValue: Prefs().syncAppearanceSettings,
-              enabled: Prefs().webdavStatus && Prefs().syncV2Enabled,
+              enabled: Prefs().webdavStatus,
               onToggle: (bool value) {
                 setState(() {
                   Prefs().syncAppearanceSettings = value;
@@ -251,37 +297,12 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
                       builder: (_) => const ReadingSyncPage())),
             ),
             SettingsTile.navigation(
-              title: Text(L10n.of(context).syncV2DiagnosticsTitle),
+              title: Text(t.syncDeviceList),
+              description: Text(t.syncV2DiagnosticsTitle),
               leading: const Icon(Icons.monitor_heart_outlined),
               enabled: Prefs().webdavStatus,
               onPressed: (context) {
                 showSyncDiagnosticsSheet(context, ref);
-              },
-            ),
-          ],
-        ),
-        SettingsSection(
-          title: Text(L10n.of(context).syncCompatibility),
-          tiles: [
-            SettingsTile.switchTile(
-              title: Text(L10n.of(context).syncV2EnableTitle),
-              description: Text(L10n.of(context).syncV2EnableSubtitle),
-              leading: const Icon(Icons.hub_outlined),
-              initialValue: Prefs().syncV2Enabled,
-              enabled: Prefs().webdavStatus &&
-                  !ref.watch(syncProvider.select((state) => state.isSyncing)),
-              onToggle: _switchProtocol,
-            ),
-            SettingsTile.switchTile(
-              title: Text(L10n.of(context).syncV2CalibreBridgeTitle),
-              description: Text(L10n.of(context).syncV2CalibreBridgeSubtitle),
-              leading: const Icon(Icons.compare_arrows),
-              initialValue: Prefs().syncCalibreBridgeEnabled,
-              enabled: Prefs().webdavStatus && Prefs().syncV2Enabled,
-              onToggle: (bool value) {
-                setState(() {
-                  Prefs().syncCalibreBridgeEnabled = value;
-                });
               },
             ),
           ],
@@ -305,41 +326,6 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
         ),
       ],
     );
-  }
-
-  Future<void> _switchProtocol(bool next) async {
-    final t = L10n.of(context);
-    final client = SyncClientFactory.currentClient;
-    final prefs = Prefs();
-    final scope = prefs.syncAccountScope;
-    if (ref.read(syncProvider.notifier).busyWithLibrary) return;
-    final accept = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        scrollable: true,
-        title: Text(next ? t.syncModeUseV2 : t.syncModeUseLegacy),
-        content:
-            Text(next ? t.syncModeV2Explanation : t.syncModeLegacyExplanation),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(t.commonCancel)),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(t.commonConfirm)),
-        ],
-      ),
-    );
-    if (!mounted ||
-        accept != true ||
-        scope == null ||
-        scope != prefs.syncAccountScope ||
-        !identical(client, SyncClientFactory.currentClient) ||
-        !prefs.webdavStatus ||
-        ref.read(syncProvider.notifier).busyWithLibrary) {
-      return;
-    }
-    setState(() => prefs.syncV2Enabled = next);
   }
 
   void _showDataDialog(String title) {

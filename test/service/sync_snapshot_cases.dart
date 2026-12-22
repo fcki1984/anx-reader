@@ -31,8 +31,7 @@ void _snapshotCases(Directory Function() root) {
   late _SnapshotServer server;
   const alpha = 'anx/sync_v2/devices/alpha';
   const beta = 'anx/sync_v2/devices/beta';
-  const defaults =
-      SyncV2Options(enableCalibreBridge: false, computeMissingMd5: false);
+  const defaults = SyncV2Options(computeMissingMd5: false);
   Future<SyncV2RunResult> run(Database db, SyncMetaStore meta,
           [SyncV2Options options = defaults]) =>
       SyncV2Engine(
@@ -68,7 +67,6 @@ void _snapshotCases(Directory Function() root) {
     a = await _openTempAnxDb(p.join(root().path, 'a.db'));
     Directory(p.join(testDocumentsPathOverride!, 'databases'))
         .createSync(recursive: true);
-    // The compatibility bridge exports the installation's live database.
     b = await DBHelper().database;
     ma = SyncMetaStore(dbPathOverride: p.join(root().path, 'ma.db'));
     mb = SyncMetaStore(dbPathOverride: p.join(root().path, 'mb.db'));
@@ -87,6 +85,292 @@ void _snapshotCases(Directory Function() root) {
         position: 'start',
         percentage: .7);
   });
+
+  test('216 removal freezes verified state, restore includes later writes',
+      () async {
+    await connect();
+    await a.insert('tb_reading_time',
+        {'book_id': 1, 'date': '2026-12-10', 'reading_time': 3600});
+    await sync(a, ma);
+    await sync(b, mb);
+    final engine = SyncV2Engine(metaStore: mb);
+    await engine.setRetired(server, 'alpha', remove: true);
+    await engine.setRetired(server, 'alpha', remove: true);
+    expect(await RetiredDevices.cached(mb), {'alpha': 'Phone'});
+    expect((await run(a, ma)).report.errors[SyncV2Module.library],
+        SyncFailure.removed);
+    expect(server.files, contains('$alpha/state.json'));
+    final manifest = read('$alpha/manifest.json');
+    final state = read('$alpha/state.json');
+    final times = state['ownReadingTime'] as Map;
+    times[times.keys.single] = 3900;
+    manifest['stateHash'] =
+        DeviceStateSnapshot.fromJson(state).computeSemanticHash();
+    replace('$alpha/state.json', state);
+    replace('$alpha/manifest.json', manifest);
+    final db = await _openTempAnxDb(p.join(root().path, 'new.db'));
+    final mc =
+        SyncMetaStore(dbPathOverride: p.join(root().path, 'new-meta.db'));
+    addTearDown(db.close);
+    addTearDown(mc.close);
+    await mc.setKv('device_id', 'gamma');
+    await sync(db, mc);
+    expect((await db.query('tb_reading_time')).single['reading_time'], 3600);
+    expect((await db.query('tb_books')).single['title'], 'Book');
+    await sync(b, mb);
+    expect((await b.query('tb_reading_time')).single['reading_time'], 3600);
+    await engine.setRetired(server, 'alpha', remove: false);
+    await sync(db, mc);
+    expect((await db.query('tb_reading_time')).single['reading_time'], 3900);
+    expect(await RetiredDevices.cached(mc), isEmpty);
+    await sync(a, ma);
+  });
+
+  test(
+      '216 same-name devices keep cleared time when both retire and one returns',
+      () async {
+    const day = '2026-12-10';
+    final c = await _openTempAnxDb(p.join(root().path, 'third.db'));
+    final mc =
+        SyncMetaStore(dbPathOverride: p.join(root().path, 'third-meta.db'));
+    addTearDown(c.close);
+    addTearDown(mc.close);
+    await mc.setKv('device_id', 'gamma');
+    await mb.setDeviceName('Phone');
+    await connect();
+    await a.insert(
+        'tb_reading_time', {'book_id': 1, 'date': day, 'reading_time': 100});
+    await sync(a, ma);
+    await sync(b, mb);
+    await ReadingTimeEdit.delete(b,
+        bookId: 1,
+        period: ReadingPeriod(DateTime.parse(day), ChartMode.week),
+        expectedSeconds: 100);
+    // Alpha had not seen the deletion when it read for 30 more seconds.
+    await a.rawUpdate('UPDATE tb_reading_time SET reading_time=130');
+    await sync(b, mb);
+    await sync(a, ma);
+    await sync(c, mc);
+    final engine = SyncV2Engine(metaStore: mc);
+    await engine.setRetired(server, 'beta', remove: true);
+    await engine.setRetired(server, 'alpha', remove: true);
+    expect(
+        await RetiredDevices.cached(mc), {'alpha': 'Phone', 'beta': 'Phone'});
+    await sync(c, mc);
+    expect((await c.query('tb_reading_time')).single['reading_time'], 30);
+
+    final d = await _openTempAnxDb(p.join(root().path, 'fourth.db'));
+    final md =
+        SyncMetaStore(dbPathOverride: p.join(root().path, 'fourth-meta.db'));
+    addTearDown(d.close);
+    addTearDown(md.close);
+    await md.setKv('device_id', 'delta');
+    await sync(d, md);
+    expect((await d.query('tb_reading_time')).single['reading_time'], 30);
+    await engine.setRetired(server, 'alpha', remove: false);
+    await sync(a, ma);
+    await sync(d, md);
+    expect(await RetiredDevices.cached(md), {'beta': 'Phone'});
+    expect((await d.query('tb_reading_time')).single['reading_time'], 30);
+  });
+
+  test('216 interrupted retirement cannot hide an unreadable archive',
+      () async {
+    await connect();
+    final engine = SyncV2Engine(metaStore: mb);
+    final entry = DeviceManifest.fromJson(read('$alpha/manifest.json'));
+    final path = RetiredDevices.archive(entry);
+    server.denyRead = path;
+    await expectLater(engine.setRetired(server, 'alpha', remove: true),
+        throwsA(isA<DioException>()));
+    expect(server.files, isNot(contains(RetiredDevices.path)));
+    server.denyRead = null;
+    await engine.setRetired(server, 'alpha', remove: true);
+    expect(await RetiredDevices.cached(mb), contains('alpha'));
+    final registry = server.files.remove(RetiredDevices.path)!;
+    expect((await run(b, mb)).success, isFalse);
+    server.files[RetiredDevices.path] = registry;
+    await sync(b, mb);
+  });
+
+  test(
+      '216 old library migration previews exact download and never uploads a db',
+      () async {
+    const path = 'anx/database7.db';
+    await _insertBookRow(b,
+        title: 'Old', filePath: 'file/old.epub', md5: 'old');
+    final bytes =
+        await File(await DBHelper.prepareUploadSnapshot()).readAsBytes();
+    await server.writeBytes(path, bytes);
+    await expectLater(
+        LegacyLibrary.check(server, ma), throwsA(isA<LegacyLibrary>()));
+    var restores = 0;
+    bool valid = true;
+    Future<bool> migrate(bool accept, {bool expire = false}) =>
+        LegacyLibrary.migrate(server, ma,
+            current: () => valid,
+            preview: (file) async {
+              expect(await File(file).readAsBytes(), bytes);
+              valid = !expire;
+              return accept;
+            },
+            restore: (file) async {
+              expect(await File(file).readAsBytes(), bytes);
+              restores++;
+            },
+            useLocal: false);
+    expect(await migrate(false), isFalse);
+    await expectLater(migrate(true, expire: true),
+        throwsA(isA<SyncPreconditionFailedException>()));
+    expect(restores, 0);
+    valid = true;
+    expect(await migrate(true), isTrue);
+    expect(restores, 1);
+    expect(await LegacyLibrary.pending(ma), isNull);
+    await LegacyLibrary.check(server, ma);
+    expect(server.files[path], bytes);
+    await sync(a, ma);
+    await LegacyLibrary.check(server, mb);
+    expect(await LegacyLibrary.pending(mb), isNull);
+  });
+
+  test(
+      '216 ignore legacy db explicitly, retry corrupt download without publishing',
+      () async {
+    await server.writeBytes('anx/database7.db', Uint8List(20));
+    await expectLater(
+        LegacyLibrary.check(server, ma), throwsA(isA<LegacyLibrary>()));
+    Future<bool> migrate(bool local) => LegacyLibrary.migrate(server, ma,
+        current: () => true,
+        preview: (_) async => fail('invalid preview'),
+        restore: (_) async => fail('invalid restore'),
+        useLocal: local);
+    await expectLater(migrate(false), throwsFormatException);
+    expect(await LegacyLibrary.pending(ma), 'database7.db');
+    expect(await migrate(true), isTrue);
+    await sync(a, ma);
+    expect(server.files['anx/database7.db'], Uint8List(20));
+  });
+  test(
+      '216 legacy import restores the old local library if reopening fails and can retry',
+      () async {
+    const remote = 'anx/database7.db';
+    await _insertBookRow(b,
+        title: 'Imported', filePath: 'file/import.epub', md5: 'import');
+    final bytes =
+        await File(await DBHelper.prepareUploadSnapshot()).readAsBytes();
+    await server.writeBytes(remote, bytes);
+    await b.update('tb_books', {'title': 'On this device'});
+    await expectLater(
+        LegacyLibrary.check(server, mb), throwsA(isA<LegacyLibrary>()));
+    Future<bool> migrate(bool injectFailure) async {
+      return LegacyLibrary.migrate(server, mb,
+          current: () => true,
+          useLocal: false,
+          preview: (file) async {
+            await DatabaseSyncManager.compareBackup(b, file);
+            return true;
+          },
+          restore: (file) async {
+            final path = b.path;
+            await DatabaseSyncManager.retainBeforeRestore();
+            var fail = injectFailure;
+            final result = await DatabaseSyncManager.replaceDatabaseSafely(
+                sourceDbPath: file,
+                localDbPath: path,
+                remapLocalTranslations: true,
+                openDatabaseFn: () async {
+                  if (fail) {
+                    fail = false;
+                    throw StateError('injected reopen failure');
+                  }
+                  b = await DBHelper().initDB();
+                });
+            if (!result.isSuccess) throw StateError('replacement rejected');
+          });
+    }
+
+    await expectLater(migrate(true), throwsStateError);
+    expect((await b.query('tb_books')).single['title'], 'On this device');
+    expect(await LegacyLibrary.pending(mb), 'database7.db');
+    expect(await migrate(false), isTrue);
+    expect((await b.query('tb_books')).single['title'], 'Imported');
+    final backup = (await DatabaseSyncManager.getAvailableBackups()).first;
+    final db = await databaseFactoryFfi.openDatabase(backup,
+        options: OpenDatabaseOptions(readOnly: true));
+    try {
+      expect((await db.query('tb_books')).single['title'], 'On this device');
+    } finally {
+      await db.close();
+    }
+    expect(server.files[remote], bytes);
+    expect(await LegacyLibrary.pending(mb), isNull);
+  });
+
+  for (final (prior, extra, remove) in [
+    (0, 0, false),
+    (0, 30, false),
+    (240, 0, false),
+    (240, 30, false),
+    (240, 30, true)
+  ]) {
+    test(
+        '216 interrupted clock commit prior $prior, extra $extra, delete $remove',
+        () async {
+      await connect();
+      if (prior > 0) {
+        await b.insert('tb_reading_time',
+            {'book_id': 1, 'date': '2026-12-10', 'reading_time': prior});
+        await sync(b, mb);
+        await sync(a, ma);
+      }
+      if (prior == 0) {
+        await a.insert('tb_reading_time',
+            {'book_id': 1, 'date': '2026-12-10', 'reading_time': 3600});
+      } else {
+        await a.rawUpdate(
+            'UPDATE tb_reading_time SET reading_time=reading_time+3600');
+      }
+      await sync(a, ma);
+      final metaPath = p.join(root().path, 'mb.db');
+      Future<void> alter(String sql) async {
+        await mb.close();
+        final db = await databaseFactoryFfi.openDatabase(metaPath);
+        try {
+          await db.execute(sql);
+        } finally {
+          await db.close();
+        }
+      }
+
+      await alter(
+          "CREATE TRIGGER reject_time BEFORE INSERT ON reading_time_applied BEGIN SELECT RAISE(ABORT,'test failure'); END");
+      expect((await run(b, mb)).success, false);
+      expect((await b.query('tb_reading_time')).single['reading_time'],
+          prior + 3600);
+      await DBHelper.close();
+      b = await DBHelper().database;
+      if (remove) {
+        await ReadingTimeEdit.delete(b,
+            bookId: 1,
+            period: ReadingPeriod(DateTime(2026, 12, 10), ChartMode.week),
+            expectedSeconds: prior + 3600);
+        await b.insert('tb_reading_time',
+            {'book_id': 1, 'date': '2026-12-10', 'reading_time': extra});
+      } else {
+        await b.rawUpdate(
+            'UPDATE tb_reading_time SET reading_time=reading_time+?', [extra]);
+      }
+      await alter('DROP TRIGGER reject_time');
+      await sync(b, mb);
+      await sync(a, ma);
+      await sync(b, mb);
+      for (final db in [a, b]) {
+        expect((await db.query('tb_reading_time')).single['reading_time'],
+            (remove ? 0 : prior + 3600) + extra);
+      }
+    });
+  }
 
   test(
       'invalid peers block the entire library but independent documents retry once',
@@ -126,13 +410,12 @@ void _snapshotCases(Directory Function() root) {
     for (final m in [
       SyncV2Module.aiHistory,
       SyncV2Module.manifest,
-      SyncV2Module.calibre
     ]) {
       expect(bad.report.modules[m], SyncV2Status.skipped);
     }
     expect(server.etags['$beta/state.json'], before['$beta/state.json']);
     expect(server.etags['$beta/manifest.json'], before['$beta/manifest.json']);
-    expect(server.files, isNot(contains(CalibreDbBridge.remoteDbPath)));
+    expect(server.files, isNot(contains('anx/database7.db')));
     expect((await b.query('tb_books', where: 'id=1')).single['title'], 'Book');
     expect((await mb.loadRemoteDevices())['alpha']!.cachedStateJson,
         oldCache.cachedStateJson);
@@ -250,7 +533,6 @@ void _snapshotCases(Directory Function() root) {
           b,
           mb,
           const SyncV2Options(
-              enableCalibreBridge: false,
               computeMissingMd5: false,
               syncAiHistory: true,
               syncGeneralSettings: true));
@@ -433,166 +715,6 @@ void _snapshotCases(Directory Function() root) {
     await sync(a, ma);
     expect((await a.query('tb_books')).single['is_deleted'], 0);
     expect(await DeletionReview.load(mb), isNull);
-  });
-
-  group('external bulk deletion', () {
-    const bridge = SyncV2Options(
-        enableCalibreBridge: true,
-        computeMissingMd5: false,
-        forceCalibreRead: true);
-    final path = CalibreDbBridge.remoteDbPath;
-    Future<void> mirror(Future<void> Function(Database) edit,
-        {bool writeBack = true}) async {
-      final file = File(p.join(root().path, 'mirror.db'));
-      await file.writeAsBytes((await server.readBytes(path))!);
-      final db = await _openTempAnxDb(file.path);
-      try {
-        await edit(db);
-      } finally {
-        await db.close();
-      }
-      if (writeBack) await server.writeBytes(path, await file.readAsBytes());
-    }
-
-    setUp(() async {
-      final other = await _insertBookRow(a,
-          title: 'Second', filePath: 'file/two.epub', md5: 'two');
-      for (final (id, type) in [
-        (1, 'highlight'),
-        (1, 'bookmark'),
-        (other, 'highlight'),
-      ]) {
-        await a.insert('tb_notes', {
-          'book_id': id,
-          'content': 'Quote $id',
-          'cfi': 'same',
-          'chapter': 'Ch',
-          'type': type,
-          'color': 'FFFF00',
-          if (type != 'bookmark') 'reader_note': 'Comment $id',
-          'create_time': '2026-01-01T10:00:00',
-          'update_time': '2026-01-01T10:00:00',
-        });
-      }
-      await connect();
-      expect((await run(b, mb, bridge)).calibreBridgePushed, isTrue);
-    });
-
-    for (final keep in [true, false]) {
-      test('books remain, notes and bookmark missing, keep=$keep', () async {
-        await mirror((db) async {
-          expect(await db.query('tb_books'), hasLength(2));
-          expect(await db.delete('tb_notes'), 3);
-          if (keep) await db.execute('DROP TABLE anx_v2_projection');
-        });
-        final unchanged = Map.of(server.etags);
-        final result = await run(b, mb, bridge);
-        expect(await b.query('tb_notes'), hasLength(3));
-        expect(
-            result.report.errors, {SyncV2Module.library: SyncFailure.conflict});
-        expect(server.etags, unchanged);
-        await mb.close();
-        final review = (await DeletionReview.load(mb))!;
-        expect(review.books, 0);
-        expect(review.notes, 3);
-        expect(review.titles, unorderedEquals(['Book', 'Second']));
-        expect(review.sources, ['anx-calibre-manager']);
-        await review.choose(mb, keep: keep);
-        final retried = await run(b, mb, bridge);
-        expect(retried.success, isTrue, reason: retried.errorMessage);
-        expect(await DeletionReview.load(mb), isNull);
-        await sync(a, ma);
-        expect((await run(b, mb, bridge)).success, isTrue);
-        Future<void> verify(Database db) async {
-          expect(
-              await db.query('tb_books', where: 'is_deleted=0'), hasLength(2));
-          final notes = await db.query('tb_notes');
-          expect(notes, hasLength(keep ? 3 : 0));
-          if (keep) {
-            expect(notes.map((n) => n['reader_note']),
-                unorderedEquals(['Comment 1', 'Comment 2', null]));
-          }
-        }
-
-        await verify(a);
-        await verify(b);
-        await mirror(verify, writeBack: false);
-      });
-    }
-
-    test('a decision for two missing rows cannot cover a third', () async {
-      await mirror((db) async {
-        expect(await db.delete('tb_notes', where: "content='Quote 1'"), 2);
-      });
-      expect((await run(b, mb, bridge)).success, isFalse);
-      final review = (await DeletionReview.load(mb))!;
-      expect(review.notes, 2);
-      expect(review.titles, ['Book']);
-      await review.choose(mb, keep: false);
-      await mirror((db) async {
-        expect(await db.delete('tb_notes'), 1);
-      });
-      expect((await run(b, mb, bridge)).success, isFalse);
-      expect((await DeletionReview.load(mb))!.notes, 3);
-      expect(await b.query('tb_notes'), hasLength(3));
-    });
-
-    for (final repairedByPeer in [false, true]) {
-      test(
-          'keeping missing rows survives an interrupted projection, repaired by peer=$repairedByPeer',
-          () async {
-        final intact = (await server.readBytes(path))!;
-        await mirror((db) async {
-          expect(await db.delete('tb_notes'), 3);
-        });
-        final emptyMirror = (await server.readBytes(path))!;
-        expect((await run(b, mb, bridge)).success, isFalse);
-        await (await DeletionReview.load(mb))!.choose(mb, keep: true);
-        server.failWrites.add(path);
-        final failed = await run(b, mb, bridge);
-        expect(failed.report.failedModules, {SyncV2Module.calibre});
-        server.failWrites.clear();
-        if (!repairedByPeer) await mb.resetSyncState();
-        await mb.close();
-        if (repairedByPeer) await server.writeBytes(path, intact);
-        final retry = await run(
-            b,
-            mb,
-            const SyncV2Options(
-                enableCalibreBridge: true, computeMissingMd5: false));
-        expect(retry.success, isTrue, reason: retry.errorMessage);
-        expect(retry.calibreBridgePushed, !repairedByPeer);
-        expect(await DeletionReview.load(mb), isNull);
-        await sync(a, ma);
-        for (final db in [a, b]) {
-          expect(await db.query('tb_notes'), hasLength(3));
-          expect(await ThoughtConflicts.list(db), isEmpty);
-        }
-        // Replacing a successfully repaired mirror is a new deletion event.
-        await server.writeBytes(path, emptyMirror);
-        expect((await run(b, mb, bridge)).success, isFalse);
-        expect((await DeletionReview.load(mb))!.notes, 3);
-      });
-    }
-
-    test(
-        'single missing bookmark and note on separate pulls propagate normally',
-        () async {
-      for (final (where, left) in [
-        ("type='bookmark'", 2),
-        ("content='Quote 2'", 1),
-      ]) {
-        await mirror((db) async {
-          expect(await db.delete('tb_notes', where: where), 1);
-        });
-        expect((await run(b, mb, bridge)).success, isTrue);
-        await sync(a, ma);
-        for (final db in [a, b]) {
-          expect(await db.query('tb_notes'), hasLength(left));
-          expect(await db.query('tb_notes', where: where), isEmpty);
-        }
-      }
-    });
   });
 
   test('deleting one same-title edition preserves the other and its bookmark',

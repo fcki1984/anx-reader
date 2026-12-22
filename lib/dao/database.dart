@@ -114,7 +114,7 @@ class DBHelper {
     return _database!;
   }
 
-  // The Calibre bridge uses the v7 filename. Extend existing local libraries
+  // Preserve v7 backup compatibility. Extend existing local libraries
   // in place, keeping old snapshots and the external reader compatible.
   static Future<void> ensureFolderOrderColumn(DatabaseExecutor db) async {
     final columns = await db.rawQuery('PRAGMA table_info(tb_groups)');
@@ -289,10 +289,11 @@ class DBHelper {
       // This guarantees the uploaded file is compatible with all platforms
       await fixDatabaseHeader(snapshotPath);
       // A local delete intent belongs to this device's last Sync v2 baseline.
-      // Backups and Calibre mirrors must carry only the resulting visible rows.
+      // Backups must carry only the resulting visible rows.
       final copy = await openDatabase(snapshotPath, singleInstance: false);
       try {
         await copy.execute('DROP TABLE IF EXISTS anx_pending_time_delete');
+        await copy.execute('DROP TABLE IF EXISTS anx_pending_time_apply');
       } finally {
         await copy.close();
       }
@@ -463,8 +464,8 @@ class DBHelper {
 
         // Get all unique group_ids from books
         final List<Map<String, dynamic>> uniqueGroups = await db.rawQuery('''
-          SELECT DISTINCT group_id 
-          FROM tb_books 
+          SELECT DISTINCT group_id
+          FROM tb_books
           WHERE group_id IS NOT NULL AND group_id != 0
         ''');
 

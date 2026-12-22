@@ -51,7 +51,6 @@ class SyncV2Merger {
   static Map<String, String> writerNames(
           Iterable<DeviceStateSnapshot> states) =>
       {
-        externalBridgeDeviceId: 'anx-calibre-manager',
         for (final state in states)
           state.deviceId:
               state.deviceName.isEmpty ? state.deviceId : state.deviceName,

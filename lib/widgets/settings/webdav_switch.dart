@@ -5,7 +5,6 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/utils/toast/common.dart';
-import 'package:anx_reader/utils/webdav/test_webdav.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -46,15 +45,11 @@ AbstractSettingsTile webdavSwitch(
         return;
       }
       if (!context.mounted || !current()) return;
-      if (Prefs().syncV2Enabled) {
-        await ref.read(syncProvider.notifier).syncData(
-              SyncDirection.both,
-              ref,
-              trigger: SyncTrigger.manual,
-            );
-      } else {
-        await chooseDirection(ref);
-      }
+      await ref.read(syncProvider.notifier).syncData(
+            SyncDirection.both,
+            ref,
+            trigger: SyncTrigger.manual,
+          );
     },
     title: Text(L10n.of(context).settingsSyncEnableWebdav),
   );

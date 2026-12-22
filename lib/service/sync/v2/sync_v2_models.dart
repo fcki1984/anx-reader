@@ -9,12 +9,11 @@ import 'package:path/path.dart' as p;
 
 const int syncV2SchemaVersion = 2;
 
-/// Sentinel device ID used for reading time imported from external writers
-/// such as `anx-calibre-manager` / KOReader on `/anx/database7.db`.
+/// Stable attribution for totals imported before per-device tracking.
+/// Changing this identifier would count the historic seconds again.
 const String externalBridgeDeviceId = '_external_bridge';
 
-/// Canonical stable key helpers shared across local extraction, merging, and
-/// `anx-calibre-manager` database7.db bridging.
+/// Canonical stable keys shared by extraction and merging.
 class SyncKeyBuilder {
   static String bookKey({
     String? fileMd5,
@@ -733,8 +732,7 @@ class DeviceStateSnapshot {
   /// `bookKey|date` (e.g. `md5:abc|2026-12-08`).
   final Map<String, int> ownReadingTime;
 
-  /// Reading seconds imported from external sources (e.g. `anx-calibre-manager`
-  /// KOReader bridge), keyed by `bookKey|date`.
+  /// Historical imported seconds, keyed by `bookKey|date`.
   final Map<String, int> externalReadingTime;
 
   /// Per original writer and book/day, the cumulative seconds observed when

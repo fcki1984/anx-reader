@@ -9,6 +9,7 @@ import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/page/settings_page/preference_sync.dart';
 import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/v2/retired_devices.dart';
 import 'package:anx_reader/service/sync/v2/settings_source.dart';
 import 'package:anx_reader/service/sync/v2/settings_source_view.dart';
 import 'package:anx_reader/service/translate/index.dart';
@@ -36,7 +37,7 @@ typedef _Access = ({
 _Access? _access() {
   final prefs = Prefs();
   final account = prefs.syncAccountScope;
-  if (!prefs.webdavStatus || !prefs.syncV2Enabled || account == null) {
+  if (!prefs.webdavStatus || account == null) {
     return null;
   }
   return (
@@ -67,9 +68,8 @@ class SettingsSourceTile extends StatelessWidget {
                 enabled ? ref.watch(_sourceName(access.account)) : null;
             return Card(
               child: ListTile(
-                enabled: enabled,
                 leading: const Icon(Icons.devices_outlined),
-                trailing: enabled ? const Icon(Icons.chevron_right) : null,
+                trailing: const Icon(Icons.chevron_right),
                 title: Text(t.syncSourceTitle),
                 subtitle: Text(name == null
                     ? t.syncSourcePermission
@@ -82,7 +82,8 @@ class SettingsSourceTile extends StatelessWidget {
                             : t.syncSourceLoadFailed,
                         loading: () => t.syncSourcePick)),
                 onTap: !enabled
-                    ? null
+                    ? () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) => const PreferenceSyncPage()))
                     : () async {
                         if (access != _access()) return;
                         await showModalBottomSheet<void>(
@@ -114,7 +115,7 @@ class _SourceSheet extends ConsumerStatefulWidget {
   ConsumerState<_SourceSheet> createState() => _SourceSheetState();
 }
 
-enum _SourceFailure { unavailable, unsupported }
+enum _SourceFailure { unavailable, unsupported, removed }
 
 class _SourceSheetState extends ConsumerState<_SourceSheet> {
   SettingsSourceView? _view;
@@ -148,9 +149,11 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
 
   void _showFailure(Object error) {
     if (!mounted || !_valid) return;
-    setState(() => _failure = error is UnsupportedError
-        ? _SourceFailure.unsupported
-        : _SourceFailure.unavailable);
+    setState(() => _failure = switch (error) {
+          DeviceRemoved() => _SourceFailure.removed,
+          UnsupportedError() => _SourceFailure.unsupported,
+          _ => _SourceFailure.unavailable,
+        });
   }
 
   Future<void> _load() async {
@@ -224,13 +227,13 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
     }
     setState(() => _saving = true);
     try {
-      if (id != null && id != view.localId) {
+      if (!remove) {
         view.selectFollowing(Set.of(_following));
       }
       await ref.read(syncProvider.notifier).saveSettingsSource(
             view,
             sourceId: id,
-            paused: id == null || id == view.localId ? {} : Set.of(_paused),
+            paused: remove ? view.paused : Set.of(_paused),
           );
       if (!mounted || !_valid) return;
       if (ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context);
@@ -293,9 +296,11 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
               if (!_valid)
                 Text(t.syncSourceLocalChanged)
               else if (_failure != null) ...[
-                Text(_failure == _SourceFailure.unsupported
-                    ? t.syncSourceUnsupported
-                    : t.syncSourceLoadFailed),
+                Text(switch (_failure) {
+                  _SourceFailure.removed => t.syncDeviceRemovedHint,
+                  _SourceFailure.unsupported => t.syncSourceUnsupported,
+                  _ => t.syncSourceLoadFailed
+                }),
                 const SizedBox(height: 12),
                 OutlinedButton(onPressed: _load, child: Text(t.commonRefresh)),
               ] else if (view == null)
@@ -333,9 +338,8 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
     final peers = view.devices
         .where((d) => d.id != view.localId && d.id != _selected && d.supported);
     final changed = !current ||
-        (!here &&
-            (!setEquals(_paused, view.paused) ||
-                !setEquals(_following, view.followed)));
+        !setEquals(_paused, view.paused) ||
+        !setEquals(_following, view.followed);
     final colors = theme.colorScheme;
     final note =
         theme.textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant);
@@ -379,6 +383,38 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
             ]);
       }),
       const SizedBox(height: 16),
+      if (view.sourceId == null &&
+          _selected == null &&
+          (view.paused.isNotEmpty ||
+              view.preferenceGroups.difference(view.followed).isNotEmpty)) ...[
+        Text(t.syncPausedPrivate),
+        for (final g in groups.where(view.paused.contains))
+          CheckboxListTile(
+              value: !_paused.contains(g),
+              title: Text(_label(t, g)),
+              onChanged: (v) => setState(() {
+                    if (v == true) {
+                      _paused.remove(g);
+                    } else {
+                      _paused.add(g);
+                    }
+                  })),
+        for (final g
+            in preferenceGroups.where((g) => !view.followed.contains(g)))
+          CheckboxListTile(
+              value: _following.contains(g),
+              title: Text(preferenceGroupLabel(g, t)),
+              onChanged: (v) => setState(() {
+                    if (v == true) {
+                      _following.add(g);
+                    } else {
+                      _following.remove(g);
+                    }
+                  })),
+        FilledButton(
+            onPressed: changed && !_saving ? _save : null,
+            child: Text(t.syncSourceSave)),
+      ],
       if (!ready)
         Text(_selected == null ? t.syncSourcePick : t.syncSourceUnavailable)
       else ...[
@@ -422,16 +458,14 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
                   local: local,
                   source: selected,
                   group: group,
-                  enabled: here || !_paused.contains(group),
-                  onChanged: here
-                      ? null
-                      : (value) => setState(() {
-                            if (value) {
-                              _paused.remove(group);
-                            } else {
-                              _paused.add(group);
-                            }
-                          }),
+                  enabled: !_paused.contains(group),
+                  onChanged: (value) => setState(() {
+                    if (value) {
+                      _paused.remove(group);
+                    } else {
+                      _paused.add(group);
+                    }
+                  }),
                 ),
               ],
             ]),
@@ -454,16 +488,14 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
                   : here
                       ? t.syncSourceNoValues
                       : t.syncSourceMissing),
-              value: here || _following.contains(group),
-              onChanged: here
-                  ? null
-                  : (value) => setState(() {
-                        if (value) {
-                          _following.add(group);
-                        } else {
-                          _following.remove(group);
-                        }
-                      }),
+              value: _following.contains(group),
+              onChanged: (value) => setState(() {
+                if (value) {
+                  _following.add(group);
+                } else {
+                  _following.remove(group);
+                }
+              }),
             ),
             if (!here && _following.contains(group)) ...[
               if (selected.unavailable[group] case final fields?)
@@ -479,7 +511,7 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
           ],
         ],
         const SizedBox(height: 12),
-        Text(here ? t.syncSourceLocalHint : t.syncSourceFollowHint,
+        Text(here ? t.syncPublishedGroups : t.syncSourceFollowHint,
             style: theme.textTheme.bodyMedium),
       ],
       if (peers.isNotEmpty) ...[
@@ -500,7 +532,7 @@ class _SourceSheetState extends ConsumerState<_SourceSheet> {
       if (_saving)
         const LinearProgressIndicator()
       else ...[
-        if (ready && (!here || !current))
+        if (ready && (!here || !current || changed))
           FilledButton(
             onPressed: changed &&
                     (here ||
@@ -805,18 +837,16 @@ class _GroupPreview extends StatelessWidget {
       ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
         horizontalTitleGap: 8,
-        leading: here
-            ? null
-            : Checkbox(
-                key: ValueKey('follow-${group.name}'),
-                value: enabled,
-                onChanged: (value) => onChanged!(value!),
-              ),
+        leading: Checkbox(
+          key: ValueKey('follow-${group.name}'),
+          value: enabled,
+          onChanged: (value) => onChanged!(value!),
+        ),
         title: Text(_label(t, group), style: theme.textTheme.titleSmall),
         subtitle: keys.isEmpty
             ? Text(here ? t.syncSourceNoValues : t.syncSourceMissing)
             : comparison(keys.first),
-        onTap: here ? null : () => onChanged!(!enabled),
+        onTap: () => onChanged!(!enabled),
       ),
       if (keys.length > 1)
         ExpansionTile(

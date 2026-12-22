@@ -22,8 +22,7 @@ class LibraryChangedDuringSync implements Exception {
   const LibraryChangedDuringSync();
 }
 
-/// Unstamped raw snapshot extracted directly from a schema-v7 SQLite database
-/// (`app_database.db` or remote `database7.db`).
+/// Unstamped snapshot of the local library or a staged recovery copy.
 class RawSqliteSnapshot {
   const RawSqliteSnapshot({
     required this.books,
@@ -207,7 +206,7 @@ class RawNoteRow {
     required this.updateTimeIso,
   });
 
-  // Local projection only. Never copy into Calibre delta JSON.
+  // Keep the local conflict display separate from the synced note body.
   final String? conflict;
   final String? excerptSourcesJson;
   final String? referenceJson;
@@ -1153,6 +1152,7 @@ class SqliteSnapshotCodec {
     SyncV2MergeOutcome outcome, {
     required RawSqliteSnapshot before,
     required HlcClock clock,
+    required Future<void> Function(Transaction) checkpoint,
   }) async {
     final liveProgress = <String, SyncBookRecord>{};
     await SyncDirtyTracker.instance.runSuppressed(() async {
@@ -1595,6 +1595,7 @@ class SqliteSnapshotCodec {
             }
           }
         }
+        await checkpoint(txn);
       });
     });
     // The local database, sync metadata and outgoing snapshot must agree.

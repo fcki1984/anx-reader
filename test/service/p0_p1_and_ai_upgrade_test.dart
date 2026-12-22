@@ -8,9 +8,7 @@ import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/enums/ai_reading_persona.dart';
-import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
-import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'package:anx_reader/models/ai_study_card.dart';
 import 'package:anx_reader/models/book.dart';
@@ -125,7 +123,8 @@ void main() {
     sharedSyncContainer.dispose();
   });
 
-  group('P0 #1: Sync.syncFiles never deletes newly imported or remote files', () {
+  group('P0 #1: Sync.syncFiles never deletes newly imported or remote files',
+      () {
     late Directory tempRoot;
     late _PausableSyncClient fakeClient;
 
@@ -134,11 +133,9 @@ void main() {
       await _initTestSqliteEnv(tempRoot);
       PdfPersistenceCoordinator.instance.resetForTesting();
       fakeClient = _PausableSyncClient(tempDir: tempRoot);
-      Prefs().syncV2Enabled = false;
       SyncClientFactory.setClientForTesting(fakeClient);
       sharedSyncNotifier.resetSyncCoordinationForTesting();
       sharedSyncNotifier.testSyncAbortedHandler = () async {};
-      sharedSyncNotifier.testDirectionConflictHandler = (_, __) async => null;
     });
 
     tearDown(() async {
@@ -215,7 +212,8 @@ void main() {
         await syncFuture;
 
         // 1. Newly imported book stays on disk AND gets uploaded
-        expect(File(getBasePath('file/newly_imported.epub')).existsSync(), isTrue);
+        expect(
+            File(getBasePath('file/newly_imported.epub')).existsSync(), isTrue);
         expect(
           fakeClient.hasFile('anx/data/file/newly_imported.epub'),
           isTrue,
@@ -232,7 +230,8 @@ void main() {
         );
         expect(fakeClient.removedPaths, isEmpty);
         // 4. Explicitly soft-deleted local copy is quarantined into recoverable trash
-        expect(File(getBasePath('file/deleted_old.epub')).existsSync(), isFalse);
+        expect(
+            File(getBasePath('file/deleted_old.epub')).existsSync(), isFalse);
         expect(
           File(getBasePath('.trash/sync/file/deleted_old.epub')).existsSync(),
           isTrue,
@@ -291,7 +290,8 @@ void main() {
       return dir;
     }
 
-    test('copy failure mid-staging leaves original library completely untouched',
+    test(
+        'copy failure mid-staging leaves original library completely untouched',
         () async {
       await _insertBook(
         title: 'Original Library Book',
@@ -310,7 +310,8 @@ void main() {
         () => BackupRestoreService.restoreFromExtractedDir(
           extractedDir: extracted,
           documentsDir: Directory(testDocumentsPathOverride!),
-          databasesDir: Directory(p.join(testDocumentsPathOverride!, 'databases')),
+          databasesDir:
+              Directory(p.join(testDocumentsPathOverride!, 'databases')),
           closeDatabase: () => DBHelper.close(),
           openAndVerifyDatabase: () async => await DBHelper().initDB(),
           copyFile: (src, dst) {
@@ -353,7 +354,8 @@ void main() {
         () => BackupRestoreService.restoreFromExtractedDir(
           extractedDir: extracted,
           documentsDir: Directory(testDocumentsPathOverride!),
-          databasesDir: Directory(p.join(testDocumentsPathOverride!, 'databases')),
+          databasesDir:
+              Directory(p.join(testDocumentsPathOverride!, 'databases')),
           closeDatabase: () => DBHelper.close(),
           openAndVerifyDatabase: () async {
             openCalls++;
@@ -403,11 +405,9 @@ void main() {
       await _initTestSqliteEnv(tempRoot);
       PdfPersistenceCoordinator.instance.resetForTesting();
       fakeClient = _PausableSyncClient(tempDir: tempRoot);
-      Prefs().syncV2Enabled = false;
       SyncClientFactory.setClientForTesting(fakeClient);
       sharedSyncNotifier.resetSyncCoordinationForTesting();
       sharedSyncNotifier.testSyncAbortedHandler = () async {};
-      sharedSyncNotifier.testDirectionConflictHandler = (_, __) async => null;
     });
 
     tearDown(() async {
@@ -452,16 +452,11 @@ void main() {
           );
         };
 
-        await sharedSyncNotifier.init();
-        await sharedSyncNotifier.syncData(
-          SyncDirection.download,
-          null,
-          trigger: SyncTrigger.manual,
-        );
-
-        // Must record E1 (the version actually downloaded), NOT E2!
-        expect(Prefs().lastUploadBookEtag, equals('"E1"'));
-        expect(Prefs().lastUploadBookEtag, isNot(equals('"E2"')));
+        final result = await DatabaseSyncManager.safeDownloadDatabase(
+            client: fakeClient,
+            remoteDbFileName: 'database$currentDbVersion.db');
+        expect(result.isSuccess, isTrue);
+        expect(result.transferMetadata?.eTag, equals('"E1"'));
       },
     );
 
@@ -600,7 +595,8 @@ void main() {
 
         expect(ok, isFalse);
         // Old files untouched
-        expect(File(p.join(oldDir.path, 'file', 'book.epub')).existsSync(), isTrue);
+        expect(File(p.join(oldDir.path, 'file', 'book.epub')).existsSync(),
+            isTrue);
         expect(File(dbPath).existsSync(), isTrue);
         // New target has NO partial folders or completion marker
         expect(
@@ -641,7 +637,8 @@ void main() {
     );
   });
 
-  group('P1 #6: BookNoteDao.save preserves handwritten readerNote on duplicate CFI',
+  group(
+      'P1 #6: BookNoteDao.save preserves handwritten readerNote on duplicate CFI',
       () {
     late Directory tempRoot;
 
@@ -702,7 +699,8 @@ void main() {
     });
   });
 
-  group('P1 #7: foliate-js TTS stops cleanly at last chapter & skips blank chapters',
+  group(
+      'P1 #7: foliate-js TTS stops cleanly at last chapter & skips blank chapters',
       () {
     test('Node execution of book.js TTS loop terminates without recursion',
         () async {
@@ -789,7 +787,8 @@ const ttsPrevSection = window.ttsPrevSection;
     });
   });
 
-  group('P1 #8: AiHistoryStore concurrency, atomic writes & corrupt preservation',
+  group(
+      'P1 #8: AiHistoryStore concurrency, atomic writes & corrupt preservation',
       () {
     late Directory tempRoot;
 
@@ -826,15 +825,18 @@ const ttsPrevSection = window.ttsPrevSection;
       );
     }
 
-    test('concurrent upserts never drop conversations and concurrent remove never resurrects',
+    test(
+        'concurrent upserts never drop conversations and concurrent remove never resurrects',
         () async {
       await AiHistoryStore.upsertEntry(_entry('keep-0', 1000));
       await AiHistoryStore.upsertEntry(_entry('delete-me', 1001));
 
       await Future.wait([
-        AiHistoryStore.upsertEntry(_entry('new-1', 2000, bookId: 7, title: 'Dune')),
+        AiHistoryStore.upsertEntry(
+            _entry('new-1', 2000, bookId: 7, title: 'Dune')),
         AiHistoryStore.removeEntry('delete-me'),
-        AiHistoryStore.upsertEntry(_entry('new-2', 2001, bookId: 9, title: 'Sapiens')),
+        AiHistoryStore.upsertEntry(
+            _entry('new-2', 2001, bookId: 9, title: 'Sapiens')),
       ]);
 
       final items = await AiHistoryStore.readHistory();
@@ -851,7 +853,8 @@ const ttsPrevSection = window.ttsPrevSection;
     });
 
     test('readHistory preserves corrupt file instead of deleting it', () async {
-      final histFile = File(p.join(tempRoot.path, AiHistoryStore.historyFileName));
+      final histFile =
+          File(p.join(tempRoot.path, AiHistoryStore.historyFileName));
       await histFile.writeAsString('{corrupt-json', flush: true);
 
       final items = await AiHistoryStore.readHistory();
@@ -861,7 +864,8 @@ const ttsPrevSection = window.ttsPrevSection;
     });
   });
 
-  group('P1 #9: Zero enabled AI tools falls back to normal text & multimodal chat',
+  group(
+      'P1 #9: Zero enabled AI tools falls back to normal text & multimodal chat',
       () {
     test('text and multimodal image requests reach model when tools is empty',
         () async {
@@ -903,13 +907,15 @@ const ttsPrevSection = window.ttsPrevSection;
       expect(imgChunks.last, equals('Model reply ok'));
       final sentHuman = fakeModel.capturedPrompts.last.last as HumanChatMessage;
       final content = sentHuman.content as ChatMessageContentMultiModal;
-      final imagePart = content.parts.whereType<ChatMessageContentImage>().single;
+      final imagePart =
+          content.parts.whereType<ChatMessageContentImage>().single;
       expect(imagePart.data, equals(pngBase64));
       expect(imagePart.mimeType, equals('image/png'));
     });
   });
 
-  group('P1 #10: BookPlayerServer token, handle isolation, traversal & CORS', () {
+  group('P1 #10: BookPlayerServer token, handle isolation, traversal & CORS',
+      () {
     late Directory tempRoot;
     late HttpClient httpClient;
     HttpOverrides? previousHttpOverrides;
@@ -944,7 +950,8 @@ const ttsPrevSection = window.ttsPrevSection;
       return req.close();
     }
 
-    test('blocks arbitrary paths, bad tokens, traversal, and cross-origin while serving registered files',
+    test(
+        'blocks arbitrary paths, bad tokens, traversal, and cross-origin while serving registered files',
         () async {
       final secretFile = File(p.join(tempRoot.path, 'secret.txt'));
       await secretFile.writeAsString('TOP_SECRET');
@@ -974,7 +981,8 @@ const ttsPrevSection = window.ttsPrevSection;
       expect(body, equals([1, 2, 3, 4]));
 
       // 3. Cross-origin request is blocked (403); same-origin is allowed
-      final evilOriginResp = await _get(reg.url, origin: 'https://evil.example');
+      final evilOriginResp =
+          await _get(reg.url, origin: 'https://evil.example');
       expect(evilOriginResp.statusCode, equals(403));
       final sameOriginResp =
           await _get(reg.url, origin: 'http://127.0.0.1:$port');
@@ -1017,14 +1025,16 @@ const ttsPrevSection = window.ttsPrevSection;
     });
   });
 
-  group('Phase 2 AI Upgrade: tools, prompts, follow-ups, study cards & recovery',
+  group(
+      'Phase 2 AI Upgrade: tools, prompts, follow-ups, study cards & recovery',
       () {
     setUp(() async {
       SharedPreferences.setMockInitialValues({});
       await Prefs().initPrefs();
     });
 
-    test('system prompt omits full tool catalog and includes persona, custom prompt & followups',
+    test(
+        'system prompt omits full tool catalog and includes persona, custom prompt & followups',
         () {
       const registry = LangchainAiRegistry(null);
       final msg = registry.buildAgentSystemMessageForTest(
@@ -1044,7 +1054,8 @@ const ttsPrevSection = window.ttsPrevSection;
       expect(text, contains('<followups>'));
     });
 
-    test('extractFollowUpSuggestions parses blocks cleanly and hides partial streaming tags',
+    test(
+        'extractFollowUpSuggestions parses blocks cleanly and hides partial streaming tags',
         () {
       const raw = '''Here is the main analysis.
 
@@ -1053,17 +1064,20 @@ const ttsPrevSection = window.ttsPrevSection;
 - What counter-arguments exist?
 </followups>''';
       final parsed = parseReasoningContent(raw);
-      expect(parsed.followUpSuggestions, equals([
-        'How does this connect to Chapter 1?',
-        'What counter-arguments exist?',
-      ]));
+      expect(
+          parsed.followUpSuggestions,
+          equals([
+            'How does this connect to Chapter 1?',
+            'What counter-arguments exist?',
+          ]));
       expect(
         parsed.answerTimeline.single.text,
         equals('Here is the main analysis.'),
       );
 
       // Partial tag mid-stream should be hidden cleanly
-      final partial = extractFollowUpSuggestions('Streaming text...\n<followup');
+      final partial =
+          extractFollowUpSuggestions('Streaming text...\n<followup');
       expect(partial.cleanedContent, equals('Streaming text...'));
       expect(partial.suggestions, isEmpty);
     });
@@ -1095,7 +1109,8 @@ const ttsPrevSection = window.ttsPrevSection;
       expect(csv, contains('Chapter_3_Review Physics'));
     });
 
-    test('AiReadingQuoteContext builds clean envelope & history exports clean Markdown',
+    test(
+        'AiReadingQuoteContext builds clean envelope & history exports clean Markdown',
         () {
       const quote = AiReadingQuoteContext(
         bookId: 1,
@@ -1131,7 +1146,8 @@ const ttsPrevSection = window.ttsPrevSection;
       expect(md, isNot(contains('<followups>')));
     });
 
-    test('CancelableLangchainRunner recovers gracefully after a single tool failure',
+    test(
+        'CancelableLangchainRunner recovers gracefully after a single tool failure',
         () async {
       final runner = CancelableLangchainRunner();
       final model = _ToolRecoveryChatModel();

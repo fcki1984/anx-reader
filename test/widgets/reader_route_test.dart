@@ -40,6 +40,46 @@ void main() {
     return tester.element(find.text('Shelf'));
   }
 
+  for (final hasCover in [true, false]) {
+    testWidgets('216 paper remains through EPUB positioning, cover=$hasCover',
+        (tester) async {
+      final context = await shelf(tester);
+      final route = ReaderRoute<void>(
+          paper: const Color(0xff152122),
+          cover:
+              hasCover ? const Hero(tag: 'cover', child: FlutterLogo()) : null,
+          builder: (_) => const Scaffold(body: Text('Visible chapter')));
+      Navigator.of(context).push(route);
+      await tester.pumpAndSettle();
+      final paper = find.byKey(const ValueKey('reader-opening-paper'));
+      expect(tester.widget<ColoredBox>(paper).color, const Color(0xff152122));
+      expect(find.text('Visible chapter'), findsOneWidget);
+      route.revealReader();
+      await tester.pumpAndSettle();
+      expect(paper, findsNothing);
+      expect(find.text('Visible chapter'), findsOneWidget);
+      Navigator.of(context).pop();
+      await tester.pumpAndSettle();
+    });
+  }
+  testWidgets('216 a failed load cannot trap the user behind the cover',
+      (tester) async {
+    final context = await shelf(tester);
+    final route = ReaderRoute<void>(
+        paper: Colors.black,
+        cover: null,
+        builder: (_) => const Text('Load error'));
+    Navigator.of(context).push(route);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 9));
+    expect(find.byKey(const ValueKey('reader-opening-paper')), findsNothing);
+    Navigator.of(context).pop();
+    await tester.pumpAndSettle();
+    route.revealReader();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
   for (final sheet in [false, true]) {
     testWidgets('cross-book reading detaches the old reader, sheet=$sheet',
         (tester) async {
