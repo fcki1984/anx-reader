@@ -8,8 +8,7 @@ import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:anx_reader/service/book_index/vector_jobs.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/service/sync/v2/vector_cloud.dart';
-import 'package:anx_reader/widgets/bookshelf/legacy_sync_permissions.dart'
-    show syncAccountLabel;
+import 'package:anx_reader/page/settings_page/sync.dart' show cloudAccountLabel;
 import 'package:flutter/material.dart';
 import 'embedding_settings.dart';
 
@@ -40,7 +39,7 @@ Future<bool> confirmIndexAction(
       false;
 }
 
-String? get vectorAccount => syncAccountLabel(Prefs());
+String? get vectorAccount => cloudAccountLabel(Prefs());
 
 /// Keep the same destination through the single-book confirmation dialog.
 Future<void> transferBookIndex(

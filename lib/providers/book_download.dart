@@ -3,16 +3,16 @@ import 'dart:io';
 
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/sync/book_files.dart';
-import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// Different logins and replacement editions must not inherit a progress
 /// indicator or an error from a previous request for the same database ID.
-typedef BookDownloadKey = (SyncClientBase?, int, String, String?);
+typedef BookDownloadKey = (CloudSyncClient?, int, String, String?);
 
-BookDownloadKey downloadKey(Book book, SyncClientBase? client) =>
+BookDownloadKey downloadKey(Book book, CloudSyncClient? client) =>
     (client, book.id, book.filePath, book.md5);
 
 enum BookDownloadIssue {

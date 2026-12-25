@@ -64,8 +64,6 @@ const _syncPermissionKeys = {
   'syncAiApiKeys',
 };
 const _syncAccountPrefix = 'localSyncAccount.';
-const _legacyOwner = '${_syncAccountPrefix}legacyOwner';
-const _legacyRecords = '${_syncAccountPrefix}legacyRecords';
 const _removedTranslations = 'localRemovedTranslationServices';
 const String removedProviderKeys = 'localRemovedProviderKeys';
 const String aiDefaultModelPrefix = 'aiDefaultModel_';
@@ -119,7 +117,7 @@ bool _skipPrefsImport(String key) =>
     _prefsImportSkipKeys.contains(key) || _localOnly(key);
 
 // A library ZIP carries reading preferences, never authority to connect,
-// execute or sync. WebDAV has its own opt-in groups and credential rules.
+// execute or sync. Anx Cloud has its own device token and opt-in groups.
 bool _excludeFromLibraryBackup(String key) =>
     _skipPrefsImport(key) ||
     key == 'aiProviders' ||
@@ -133,6 +131,8 @@ bool _excludeFromLibraryBackup(String key) =>
     key.toLowerCase().contains('ocr') && key.toLowerCase().contains('config') ||
     key == 'searchEngines' ||
     const {
+      'anxCloudInfo',
+      'cloudSyncEnabled',
       'webdavInfo',
       'ftpInfo',
       's3Info',
@@ -470,10 +470,8 @@ class Prefs extends ChangeNotifier {
   //   return jsonDecode(webdavInfoJson);
   // }
 
-  // Sync protocol selection
-  String? get syncProtocol {
-    return prefs.getString('syncProtocol');
-  }
+  // Sync protocol selection (Anx Cloud)
+  String? get syncProtocol => SyncProtocol.anxCloud.name;
 
   set syncProtocol(String? protocol) {
     if (protocol != null) {
@@ -490,7 +488,7 @@ class Prefs extends ChangeNotifier {
     return Map<String, dynamic>.from(jsonDecode(syncInfoJson));
   }
 
-  setSyncInfo(SyncProtocol protocol, Map<String, dynamic>? info) {
+  void setSyncInfo(SyncProtocol protocol, Map<String, dynamic>? info) {
     if (info != null) {
       prefs.setString('${protocol.name}Info', jsonEncode(info));
     } else {
@@ -499,29 +497,62 @@ class Prefs extends ChangeNotifier {
     notifyListeners();
   }
 
-  void saveWebdavStatus(bool status) {
-    prefs.setBool('webdavStatus', status);
+  Map<String, dynamic> get cloudSyncConfig =>
+      getSyncInfo(SyncProtocol.anxCloud);
+
+  void saveCloudSyncConfig({
+    required String url,
+    required String deviceId,
+    required String token,
+    String libraryId = '',
+  }) {
+    setSyncInfo(SyncProtocol.anxCloud, {
+      'url': url.trim(),
+      'deviceId': deviceId.trim(),
+      'token': token.trim(),
+      'libraryId': libraryId.trim(),
+    });
+  }
+
+  void clearCloudSyncSession() {
+    prefs.remove('${SyncProtocol.anxCloud.name}Info');
+    prefs.setBool('cloudSyncEnabled', false);
     notifyListeners();
   }
 
-  bool get webdavStatus {
-    return prefs.getBool('webdavStatus') ?? false;
+  void saveCloudSyncEnabled(bool status) {
+    prefs.setBool('cloudSyncEnabled', status);
+    notifyListeners();
   }
 
-  // Keep the opt-in on this device. Password rotation doesn't change accounts.
-  String? webdavAccountId(Map<String, dynamic> config) {
-    final url = config['url'];
-    final username = config['username'];
-    if (url is! String || url.isEmpty || username is! String) return null;
-    final account = sha256.convert(utf8.encode(jsonEncode([url, username])));
-    return account.toString();
+  bool get cloudSyncEnabled {
+    return prefs.getBool('cloudSyncEnabled') ?? false;
   }
 
-  /// Turning sync off does not forget which account owns offline edits.
+  String get cloudServerUrl => cloudSyncConfig['url']?.toString().trim() ?? '';
+
+  /// Stable scope hash identifying one Anx Cloud library destination.
+  String? cloudAccountId(Map<String, dynamic> config) {
+    var rawUrl = config['url']?.toString().trim() ?? '';
+    while (rawUrl.endsWith('/')) {
+      rawUrl = rawUrl.substring(0, rawUrl.length - 1);
+    }
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        (uri.scheme.toLowerCase() != 'https' &&
+            uri.scheme.toLowerCase() != 'http')) {
+      return null;
+    }
+    final libId = config['libraryId']?.toString().trim() ?? '';
+    return sha256.convert(utf8.encode(jsonEncode([rawUrl, libId]))).toString();
+  }
+
+  /// Turning sync off does not forget which Anx Cloud library owns offline edits.
   String? get syncAccountScope {
-    if ((syncProtocol ?? 'webdav') != 'webdav') return null;
     try {
-      return webdavAccountId(getSyncInfo(SyncProtocol.webdav));
+      return cloudAccountId(getSyncInfo(SyncProtocol.anxCloud));
     } on FormatException {
       return null;
     } on TypeError {
@@ -529,85 +560,10 @@ class Prefs extends ChangeNotifier {
     }
   }
 
-  /// Legacy flags have no evidence of ownership. A saved address alone
-  /// doesn't establish which account was active when the flag was set.
-  Set<String> get legacySyncPermissions => prefs.containsKey(_legacyOwner)
-      ? {}
-      : _syncPermissionKeys.where((key) => prefs.get(key) == true).toSet();
-
-  bool get hasLegacySyncRecords =>
-      !prefs.containsKey(_legacyOwner) &&
-      [
-        _legacyRecords,
-        pendingAiHistoryDeletesKey,
-        removedProviderKeys,
-        _removedTranslations,
-        'lastUploadBookDate',
-        'lastUploadBookEtag',
-      ].any(prefs.containsKey);
-
-  /// Some older installations only have a database or recovery file left.
-  Future<void> flagLegacySyncRecords() async {
-    if (legacySyncAccountScope != null || hasLegacySyncRecords) return;
-    await prefs.setBool(_legacyRecords, true);
-    notifyListeners();
-  }
-
-  String? get legacySyncAccountScope => prefs.getString(_legacyOwner);
-
-  /// Confirm ownership once for this installation, including after a restart.
-  /// Only the named account may consult the old records. Explicit new choices
-  /// take precedence even when the user confirms an old grant afterwards.
-  Future<void> resolveLegacySyncPermissions({
-    required String accountScope,
-    required bool adopt,
-  }) async {
-    if (accountScope != syncAccountScope || prefs.containsKey(_legacyOwner)) {
-      throw StateError('WebDAV account or legacy permissions changed');
-    }
-    if (adopt) {
-      // Deletions can continue while the user is deciding. Preserve both
-      // queues when a newer account-specific list already exists.
-      for (final key in [removedProviderKeys, _removedTranslations]) {
-        final newer = syncRecordKey(key, accountScope);
-        if (!prefs.containsKey(newer) || !prefs.containsKey(key)) continue;
-        final ids = {
-          ...?prefs.getStringList(key),
-          ...?prefs.getStringList(newer)
-        };
-        if (!await prefs.setStringList(newer, ids.toList())) {
-          throw StateError('Could not retain previous service deletions');
-        }
-      }
-      if (accountScope != syncAccountScope || prefs.containsKey(_legacyOwner)) {
-        throw StateError('WebDAV account or legacy permissions changed');
-      }
-    }
-    try {
-      if (!await prefs.setString(_legacyOwner, adopt ? accountScope : '')) {
-        throw StateError('Could not save legacy WebDAV account choice');
-      }
-    } catch (_) {
-      // SharedPreferences updates its cache before the platform write.
-      await prefs.remove(_legacyOwner);
-      rethrow;
-    }
-    notifyListeners();
-  }
-
   /// Pass the account captured before an asynchronous operation. An
   /// unconfigured installation has no authority over a configured account.
   String syncRecordKey(String key, String? scope) {
-    final scoped = '$_syncAccountPrefix${scope ?? 'offline'}.$key';
-    final owner = legacySyncAccountScope;
-    if (scope == null) {
-      if (owner == null && !_syncPermissionKeys.contains(key)) return key;
-    } else if (scope == owner &&
-        prefs.containsKey(key) &&
-        !prefs.containsKey(scoped)) {
-      return key;
-    }
-    return scoped;
+    return '$_syncAccountPrefix${scope ?? 'offline'}.$key';
   }
 
   Set<String> get removedAiProviders =>
@@ -678,20 +634,20 @@ class Prefs extends ChangeNotifier {
   }
 
   String? _comicFilesKey(Map<String, dynamic> config) {
-    final account = webdavAccountId(config);
+    final account = cloudAccountId(config);
     return account == null ? null : 'localComicFiles.$account';
   }
 
   String? get comicFileSyncScope {
-    if (!webdavStatus || (syncProtocol ?? 'webdav') != 'webdav') return null;
-    final key = _comicFilesKey(getSyncInfo(SyncProtocol.webdav));
+    if (!cloudSyncEnabled) return null;
+    final key = _comicFilesKey(getSyncInfo(SyncProtocol.anxCloud));
     return key != null && prefs.getBool(key) == true ? key : null;
   }
 
   bool get syncComicFiles => comicFileSyncScope != null;
 
   set syncComicFiles(bool value) {
-    final key = _comicFilesKey(getSyncInfo(SyncProtocol.webdav));
+    final key = _comicFilesKey(getSyncInfo(SyncProtocol.anxCloud));
     if (key == null) return;
     prefs.setBool(key, value);
     notifyListeners();
@@ -1839,11 +1795,7 @@ class Prefs extends ChangeNotifier {
   }
 
   void _clearUploadRecord(String key) {
-    final scope = syncAccountScope;
-    final active = syncRecordKey(key, scope);
-    if (scope != null && scope == legacySyncAccountScope && active != key) {
-      prefs.remove(key);
-    }
+    final active = syncRecordKey(key, syncAccountScope);
     prefs.remove(active);
   }
 

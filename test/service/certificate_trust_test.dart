@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/network/certificate_trust.dart';
 import 'package:anx_reader/service/network/http_proxy_overrides.dart';
-import 'package:anx_reader/service/sync/webdav_client.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -47,7 +47,7 @@ void main() {
       final second = await startServer('other_cert.pem', 'other_key.pem');
       addTearDown(first.server.close);
       addTearDown(second.server.close);
-      final url = 'https://localhost:${first.server.port}/dav';
+      final url = 'https://localhost:${first.server.port}/api/health';
 
       final preview = await CertificateTrustService.preview(url);
       expect(preview.host, 'localhost');
@@ -66,7 +66,8 @@ void main() {
       expect(first.requests.single, 0);
 
       final isolatedClient = HttpClient()
-        ..badCertificateCallback = CertificateTrustService.callback('webdav');
+        ..badCertificateCallback =
+            CertificateTrustService.callback('anx-cloud');
       await expectLater(
         isolatedClient
             .getUrl(Uri.parse(url))
@@ -78,13 +79,14 @@ void main() {
       expect(first.requests.single, 0);
 
       await CertificateTrustService.confirm(
-          serviceId: 'webdav', preview: preview);
-      final webdavClient = HttpClient()
-        ..badCertificateCallback = CertificateTrustService.callback('webdav');
+          serviceId: 'anx-cloud', preview: preview);
+      final cloudClient = HttpClient()
+        ..badCertificateCallback =
+            CertificateTrustService.callback('anx-cloud');
       final response =
-          await (await webdavClient.getUrl(Uri.parse(url))).close();
+          await (await cloudClient.getUrl(Uri.parse(url))).close();
       await response.drain<void>();
-      webdavClient.close(force: true);
+      cloudClient.close(force: true);
       expect(first.requests.single, 1);
       final isolatedServiceClient = HttpClient()
         ..badCertificateCallback =
@@ -106,7 +108,7 @@ void main() {
       await socket.close();
       expect(
           CertificateTrustService.allows(
-              'webdav', cert, 'localhost', first.server.port),
+              'anx-cloud', cert, 'localhost', first.server.port),
           isTrue);
       expect(
           CertificateTrustService.allows(
@@ -114,13 +116,13 @@ void main() {
           isFalse);
       expect(
           CertificateTrustService.allows(
-              'webdav', cert, 'localhost', first.server.port + 1),
+              'anx-cloud', cert, 'localhost', first.server.port + 1),
           isFalse);
 
       final changed = await CertificateTrustService.preview(
-          'https://localhost:${second.server.port}/dav');
+          'https://localhost:${second.server.port}/api/health');
       await CertificateTrustService.confirm(
-          serviceId: 'webdav', preview: changed);
+          serviceId: 'anx-cloud', preview: changed);
       final changedSocket = await SecureSocket.connect(
         'localhost',
         second.server.port,
@@ -130,19 +132,20 @@ void main() {
       await changedSocket.close();
       expect(
           CertificateTrustService.allows(
-              'webdav', changedCert, 'localhost', second.server.port),
+              'anx-cloud', changedCert, 'localhost', second.server.port),
           isTrue);
       expect(
           CertificateTrustService.allows(
-              'webdav', cert, 'localhost', second.server.port),
+              'anx-cloud', cert, 'localhost', second.server.port),
           isFalse);
       expect(CertificateTrustService.entries, hasLength(2));
 
-      await CertificateTrustService.revoke(serviceId: 'webdav', httpsUrl: url);
+      await CertificateTrustService.revoke(
+          serviceId: 'anx-cloud', httpsUrl: url);
       expect(CertificateTrustService.entries, hasLength(1));
       expect(
           CertificateTrustService.allows(
-              'webdav', cert, 'localhost', first.server.port),
+              'anx-cloud', cert, 'localhost', first.server.port),
           isFalse);
       expect(preferences.getString(CertificateTrustService.preferenceKey),
           isNotNull);
@@ -156,7 +159,7 @@ void main() {
         throwsFormatException);
     expect(
         () => CertificateTrustService.confirm(
-              serviceId: 'webdav',
+              serviceId: 'anx-cloud',
               preview: const CertificatePreview(
                 url: 'https://localhost',
                 host: 'different.local',
@@ -175,14 +178,14 @@ void main() {
   test('malformed local entries never become trust', () async {
     await preferences.setString(
       CertificateTrustService.preferenceKey,
-      '{"webdav":{"localhost:443":true,"localhost:8443":"bad"},'
+      '{"anx-cloud":{"localhost:443":true,"localhost:8443":"bad"},'
       '"broken":false}',
     );
     expect(CertificateTrustService.entries, isEmpty);
   });
 
   test(
-      'WebDAV readBytes rejects an untrusted HTTPS redirect and revoke closes clients',
+      'Anx Cloud client rejects an untrusted HTTPS redirect and revoke closes clients',
       () async {
     await HttpOverrides.runZoned(() async {
       final aContext = SecurityContext()
@@ -212,10 +215,7 @@ void main() {
             request.headers.value(HttpHeaders.authorizationHeader);
         authorizationsAtA.add(authorization);
         if (authorization == null) {
-          request.response
-            ..statusCode = HttpStatus.unauthorized
-            ..headers.set(
-                HttpHeaders.wwwAuthenticateHeader, 'Basic realm="fixture"');
+          request.response.statusCode = HttpStatus.unauthorized;
         } else {
           request.response
             ..statusCode = HttpStatus.found
@@ -225,37 +225,36 @@ void main() {
         request.response.close();
       });
 
-      final aUrl = 'https://localhost:${a.port}/dav';
+      final aUrl = 'https://localhost:${a.port}';
       final preview = await CertificateTrustService.preview(aUrl);
       await CertificateTrustService.confirm(
-          serviceId: 'webdav', preview: preview);
-      final webdav = WebdavClient(
-        url: aUrl,
-        username: 'fixture-user',
-        password: 'fixture-password',
+          serviceId: 'anx-cloud', preview: preview);
+      final cloud = CloudSyncClient(
+        baseUrl: aUrl,
+        token: 'fixture-token',
+        deviceId: 'test-device',
       );
-      await expectLater(webdav.readBytes('book.epub'), throwsA(anything));
-      expect(aRequests, 2);
-      expect(authorizationsAtA.first, isNull);
-      expect(authorizationsAtA.last,
-          'Basic ${base64Encode(utf8.encode('fixture-user:fixture-password'))}');
+      await expectLater(cloud.status(), throwsA(anything));
+      expect(aRequests, 1);
+      expect(authorizationsAtA.first, 'Bearer fixture-token');
       expect(bRequests, 0,
           reason: 'untrusted TLS must fail before any redirected HTTP request');
       expect(authorizationAtB, isNull,
           reason: 'credentials must never reach the untrusted redirect target');
 
-      final active = CertificateTrustService.createClient('webdav');
+      final active = CertificateTrustService.createClient('anx-cloud');
       final response = await (await active.getUrl(Uri.parse(aUrl))).close();
       await response.drain<void>();
-      expect(aRequests, 3);
-      await CertificateTrustService.revoke(serviceId: 'webdav', httpsUrl: aUrl);
+      expect(aRequests, 2);
+      await CertificateTrustService.revoke(
+          serviceId: 'anx-cloud', httpsUrl: aUrl);
       await expectLater(
         Future<HttpClientRequest>.sync(() => active.getUrl(Uri.parse(aUrl))),
         throwsA(anything),
         reason: 'revoke closes previously trusted keep-alive clients',
       );
 
-      final afterRevoke = CertificateTrustService.createClient('webdav');
+      final afterRevoke = CertificateTrustService.createClient('anx-cloud');
       await expectLater(
         Future<HttpClientRequest>.sync(
             () => afterRevoke.getUrl(Uri.parse(aUrl))),
@@ -264,7 +263,7 @@ void main() {
       );
       afterRevoke.close(force: true);
       expect(CertificateTrustService.entries, isEmpty);
-      expect(aRequests, 3,
+      expect(aRequests, 2,
           reason: 'neither the closed nor fresh rejected client sends HTTP');
       expect(bRequests, 0);
     },

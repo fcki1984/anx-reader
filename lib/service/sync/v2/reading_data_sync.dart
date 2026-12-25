@@ -2,8 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:anx_reader/service/sync/sync_client_base.dart';
-import 'package:dio/dio.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
@@ -219,43 +218,30 @@ class ReadingDataSync {
   Future<void> sync({
     required String account,
     required ReadingData kind,
-    required SyncClientBase client,
+    required CloudSyncClient client,
     required String device,
-    required List<String> peers,
     required VoidCallback onUploaded,
     required VoidCallback onApplied,
   }) =>
       _exclusive(kind, () async {
         void check() {
           _check(account, kind);
-          if (Prefs().webdavAccountId(client.config) != account) {
-            throw StateError('WebDAV destination changed');
+          if (Prefs().cloudAccountId(client.config) != account) {
+            throw StateError('Cloud destination changed');
           }
-        }
-
-        String path(String id) {
-          if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id)) {
-            throw const FormatException('Invalid sync device');
-          }
-          return 'anx/sync_v2/devices/$id/reading-${kind.name}.json';
         }
 
         check();
         final baseline = await _load(account, kind);
         final incoming = <String, ThoughtVersions>{};
-        _Snapshot? uploaded;
         final clock = HlcClock(nodeId: device);
-        for (final source in [device, ...peers]) {
-          check();
-          final bytes = await client.readBytes(path(source));
-          if (bytes == null) continue;
-          final text = utf8.decode(bytes);
-          final remote = _Snapshot.parse(kind, text);
-          if (source == device) uploaded = remote;
-          for (final e in remote.entries.entries) {
-            incoming[e.key] = incoming[e.key]?.merge(e.value) ?? e.value;
-          }
+
+        final remoteJson = await client.getReadingData(kind.name);
+        final remote = _Snapshot.parse(kind, jsonEncode(remoteJson));
+        for (final e in remote.entries.entries) {
+          incoming[e.key] = incoming[e.key]?.merge(e.value) ?? e.value;
         }
+
         check();
         final local = await store.read(kind);
         final next = _Snapshot();
@@ -281,7 +267,6 @@ class ReadingDataSync {
             if (known == null) {
               known = ThoughtVersions.initial(stamp, value);
             } else if (known.pending) {
-              // Editing the visible copy must not discard the other device's edit.
               final current = ThoughtVersions.initial(
                   baseline.displayed[id]!, baseline.value(id));
               known = known.merge(current.write(stamp, value));
@@ -305,35 +290,16 @@ class ReadingDataSync {
           await store.apply(kind, updates, check, expected: local);
           onApplied();
         }
-        // Commit local revisions before the PUT. Retrying an interrupted PUT
-        // republishes exactly these versions, including any deletion or choice.
         if (!mapEquals(next.displayed, baseline.displayed) ||
             !next.sameRecords(baseline)) {
           await _save(account, kind, next);
         }
-        // Preserve the local order for first import, but do not upload again
-        // just because a device enumerated preferences in a different order.
-        if (next.entries.isNotEmpty && !next.sameRecords(uploaded)) {
-          final text = next.encode(kind);
+        if (next.entries.isNotEmpty && !next.sameRecords(remote)) {
           check();
-          final token = CancelToken();
-          void cancelIfDisabled() {
-            if (!kind.allowed(account) ||
-                Prefs().webdavAccountId(client.config) != account) {
-              token.cancel('Reading data sync disabled');
-            }
-          }
-
-          Prefs().addListener(cancelIfDisabled);
-          try {
-            await client.writeBytesAtomic(
-                path(device), Uint8List.fromList(utf8.encode(text)),
-                cancelToken: token);
-            check();
-            onUploaded();
-          } finally {
-            Prefs().removeListener(cancelIfDisabled);
-          }
+          final payload = jsonDecode(next.encode(kind)) as Map<String, dynamic>;
+          await client.putReadingData(kind.name, payload);
+          check();
+          onUploaded();
         }
       });
 }

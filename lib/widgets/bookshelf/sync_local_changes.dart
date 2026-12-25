@@ -19,7 +19,7 @@ final syncLocalChangesProvider =
   final changes = Listenable.merge([prefs, tracker, monitor.pendingChanges]);
   changes.addListener(ref.invalidateSelf);
   ref.onDispose(() => changes.removeListener(ref.invalidateSelf));
-  if (!prefs.webdavStatus) return const {};
+  if (!prefs.cloudSyncEnabled) return const {};
   final settings = prefs.syncGeneralSettings || prefs.syncAppearanceSettings;
   final enabled = {
     if (settings) SyncV2Module.settings,

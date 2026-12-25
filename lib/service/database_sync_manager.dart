@@ -5,7 +5,6 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/service/sync/v2/sqlite_snapshot_codec.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/dao/database.dart';
-import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -15,113 +14,10 @@ import 'package:path/path.dart';
 import 'package:anx_reader/utils/task_page.dart';
 import 'package:flutter/material.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-// import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// Database safe sync manager
-/// Provides safe database download, validation and recovery mechanisms
+/// Database safe restore & validation manager.
 class DatabaseSyncManager {
-  static const String _tempDbPrefix = 'temp_database_';
   static const String _backupDbPrefix = 'backup_database_';
-  static const int _maxBackupCount = 3;
-
-  /// Safe database download
-  ///
-  /// Process:
-  /// 1. Download to cache temp file
-  /// 2. Validate database integrity
-  /// 3. Backup current database
-  /// 4. Atomic replace database
-  /// 5. Validate replacement result
-  static Future<DatabaseSyncResult> safeDownloadDatabase({
-    required SyncClientBase client,
-    required String remoteDbFileName,
-    bool Function()? isCurrent,
-    void Function(int received, int total)? onProgress,
-  }) async {
-    final databasesPath = await getAnxDataBasesPath();
-    final cacheDir = AnxPlatform.isOhos
-        ? '${await getAnxDataBasesPath()}/cache'
-        : (await getAnxCacheDir()).path;
-    final localDbPath = join(databasesPath, 'app_database.db');
-
-    // Generate temp file name (use timestamp to ensure uniqueness)
-    final timestamp = DateTime.now().millisecondsSinceEpoch;
-    final tempDbName = '$_tempDbPrefix$timestamp.db';
-    final tempDbPath = join(cacheDir, tempDbName);
-
-    try {
-      AnxLog.info('DatabaseSync: Starting safe database download');
-      AnxLog.info('DatabaseSync: Remote file: $remoteDbFileName');
-      AnxLog.info('DatabaseSync: Temp file: $tempDbPath');
-
-      // Step 1: Download to temp file and capture the exact GET response metadata
-      final transferMetadata = await client.downloadFile(
-        'anx/$remoteDbFileName',
-        tempDbPath,
-        onProgress: onProgress,
-      );
-
-      AnxLog.info('DatabaseSync: Download completed, starting validation');
-
-      // Step 2: Validate downloaded database
-      final validationResult =
-          await validateDatabaseFile(tempDbPath, detached: true);
-      if (!validationResult.isValid) {
-        await _cleanupTempFile(tempDbPath);
-        return DatabaseSyncResult.failure(
-          'Database validation failed: ${validationResult.error}',
-          DatabaseSyncFailureType.validationFailed,
-        );
-      }
-
-      AnxLog.info(
-          'DatabaseSync: Validation passed, proceeding with atomic replacement');
-
-      // Step 3: Backup current database to cache (if present)
-      if (isCurrent?.call() == false) {
-        throw StateError('WebDAV session changed');
-      }
-      final backupPath = await _createBackup(localDbPath);
-      if (backupPath != null) {
-        AnxLog.info('DatabaseSync: Created backup');
-      }
-
-      // Step 4 & 5: Stage on same volume, atomically swap, reopen & verify,
-      // automatically rolling back on ANY copy/rename/reopen/validation failure.
-      final replaceResult = await replaceDatabaseSafely(
-        sourceDbPath: tempDbPath,
-        localDbPath: localDbPath,
-        isCurrent: isCurrent,
-        remapLocalTranslations: true,
-        backupPath: backupPath,
-        requireNonEmptyBooks: true,
-        transferMetadata: transferMetadata,
-      );
-      if (!replaceResult.isSuccess) {
-        await _cleanupTempFile(tempDbPath);
-        return replaceResult;
-      }
-
-      // Step 6: Cleanup and maintain backups
-      await _cleanupOldBackups();
-      await _cleanupTempFile(tempDbPath);
-
-      AnxLog.info(
-          'DatabaseSync: Safe database download completed successfully');
-      return DatabaseSyncResult.success(
-        'Database synchronized successfully',
-        transferMetadata: transferMetadata,
-      );
-    } catch (e) {
-      AnxLog.severe('DatabaseSync: Error during safe download: $e');
-      await _cleanupTempFile(tempDbPath);
-
-      return DatabaseSyncResult.failure(
-        'Database sync failed: $e',
-        DatabaseSyncFailureType.downloadFailed,
-      );
-    }
-  }
 
   /// Validate database integrity.
   static Future<DatabaseValidationResult> validateDatabaseFile(
@@ -340,7 +236,6 @@ class DatabaseSyncManager {
     bool Function()? isCurrent,
     String? backupPath,
     bool requireNonEmptyBooks = true,
-    RemoteTransferMetadata? transferMetadata,
     Future<void> Function()? closeDatabase,
     Future<void> Function()? openDatabaseFn,
     Future<void> Function(String from, String to)? copyToStaging,
@@ -396,7 +291,7 @@ class DatabaseSyncManager {
     LocalTranslations? translations;
     try {
       if (isCurrent?.call() == false) {
-        throw StateError('WebDAV session changed');
+        throw StateError('Sync session changed');
       }
       if (remapLocalTranslations) {
         translations =
@@ -409,7 +304,7 @@ class DatabaseSyncManager {
 
       await translations?.detach();
       if (isCurrent?.call() == false) {
-        throw StateError('WebDAV session changed');
+        throw StateError('Sync session changed');
       }
       final liveFile = io.File(localDbPath);
       if (liveFile.existsSync()) {
@@ -430,13 +325,10 @@ class DatabaseSyncManager {
 
       await translations?.remap(await DBHelper().database);
       if (isCurrent?.call() == false) {
-        throw StateError('WebDAV session changed');
+        throw StateError('Sync session changed');
       }
       await _cleanupTempFile(prevPath);
-      return DatabaseSyncResult.success(
-        'Database replaced successfully',
-        transferMetadata: transferMetadata,
-      );
+      return DatabaseSyncResult.success('Database replaced successfully');
     } catch (e, s) {
       AnxLog.severe(
         'DatabaseSync: Replacement/reopen failed ($e), rolling back...\n$s',
@@ -527,28 +419,6 @@ class DatabaseSyncManager {
       final name = basename(file.path);
       return name.startsWith(_backupDbPrefix) && name.endsWith('.db');
     }).toList();
-  }
-
-  /// Cleanup expired backup files
-  static Future<void> _cleanupOldBackups() async {
-    try {
-      final backupFiles = await _backupFiles();
-
-      // Sort by modification time, keep the latest ones
-      backupFiles
-          .sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
-
-      if (backupFiles.length > _maxBackupCount) {
-        final filesToDelete = backupFiles.skip(_maxBackupCount);
-        for (final file in filesToDelete) {
-          await file.delete();
-          await DBHelper.cleanupWalFiles(file.path);
-          AnxLog.info('DatabaseSync: Cleaned up old backup: ${file.path}');
-        }
-      }
-    } catch (e) {
-      AnxLog.warning('DatabaseSync: Failed to cleanup old backups: $e');
-    }
   }
 
   /// Show sync error dialog
@@ -645,25 +515,15 @@ class DatabaseSyncResult {
   final bool isSuccess;
   final String message;
   final DatabaseSyncFailureType? failureType;
-  final RemoteTransferMetadata? transferMetadata;
 
   const DatabaseSyncResult._(
     this.isSuccess,
     this.message,
-    this.failureType, {
-    this.transferMetadata,
-  });
+    this.failureType,
+  );
 
-  factory DatabaseSyncResult.success(
-    String message, {
-    RemoteTransferMetadata? transferMetadata,
-  }) =>
-      DatabaseSyncResult._(
-        true,
-        message,
-        null,
-        transferMetadata: transferMetadata,
-      );
+  factory DatabaseSyncResult.success(String message) =>
+      DatabaseSyncResult._(true, message, null);
 
   factory DatabaseSyncResult.failure(
           String message, DatabaseSyncFailureType type) =>

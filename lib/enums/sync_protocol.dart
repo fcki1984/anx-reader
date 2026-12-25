@@ -1,10 +1,5 @@
 enum SyncProtocol {
-  webdav('WebDAV'),
-  ftp('FTP'),
-  s3('Amazon S3'),
-  googleDrive('Google Drive'),
-  oneDrive('OneDrive'),
-  dropbox('Dropbox');
+  anxCloud('Anx Cloud');
 
   const SyncProtocol(this.displayName);
 

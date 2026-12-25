@@ -40,7 +40,7 @@ import 'package:url_launcher/url_launcher.dart';
 WebViewEnvironment? webViewEnvironment;
 bool webView2Missing = false;
 
-// Neither receiving the launch intent nor checking WebView2 requires WebDAV.
+// Neither receiving the launch intent nor checking WebView2 requires cloud sync.
 StreamSubscription<dynamic>? startHomeServices(
   WidgetRef ref, {
   required AnxPlatformEnum platform,
@@ -49,7 +49,7 @@ StreamSubscription<dynamic>? startHomeServices(
     try {
       final service = ref.read(syncProvider.notifier);
       await service.init();
-      if (!ref.context.mounted || !Prefs().webdavStatus) return;
+      if (!ref.context.mounted || !Prefs().cloudSyncEnabled) return;
       await service.syncData(SyncDirection.both, ref,
           trigger: SyncTrigger.auto);
     } catch (error) {
@@ -72,7 +72,7 @@ StreamSubscription<dynamic>? startHomeServices(
     }
   }
 
-  if (Prefs().webdavStatus) unawaited(sync());
+  if (Prefs().cloudSyncEnabled) unawaited(sync());
   unawaited(prepareLibrary());
   if (platform == AnxPlatformEnum.android ||
       platform == AnxPlatformEnum.ios ||

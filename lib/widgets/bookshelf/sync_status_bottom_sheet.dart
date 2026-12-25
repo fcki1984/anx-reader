@@ -1,4 +1,3 @@
-import 'package:anx_reader/widgets/bookshelf/settings_source_tile.dart';
 import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/service/sync/v2/deletion_review.dart';
 import 'dart:io';
@@ -18,7 +17,6 @@ import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/bookshelf/book_sync_status_icon.dart';
-import 'package:anx_reader/widgets/bookshelf/legacy_sync_permissions.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_diagnostics_sheet.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_download_preview.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_local_changes.dart';
@@ -87,10 +85,8 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     final localDb = File(join(widget.dbPath, 'app_database.db'));
 
     final DateTime? lastUploadTime = Prefs().lastUploadBookDate;
-    final v2 = Prefs().webdavStatus;
+    final v2 = Prefs().cloudSyncEnabled;
     final latest = v2 ? ref.watch(syncV2ReportProvider) : null;
-    // A provider refresh can carry the previous account's value until the
-    // next read completes. Never offer its decisions in the new account.
     final report = latest?.isLoading == true ? null : latest?.asData?.value;
     final removal = v2 ? ref.watch(deletionReviewProvider) : null;
     final pending = v2 ? ref.watch(pendingThoughtsProvider) : null;
@@ -157,12 +153,6 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                                 report?.success != false
                             ? retry
                             : null),
-                  if (v2 && index != 2)
-                    LegacySyncPermissions(onResolved: () {
-                      ref.invalidate(syncV2ReportProvider);
-                      ref.invalidate(syncV2HistoryProvider);
-                    }),
-                  if (v2 && index == 0) const SettingsSourceTile(),
                   if (v2 && index != 2 && issues != null)
                     for (final issue in issues)
                       PreferenceReview(issue: issue, busy: syncState.isSyncing),
@@ -204,15 +194,10 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                         pending?.asData != null &&
                         reading?.isLoading == false &&
                         reading?.asData?.value.isEmpty == true)
-                      ListenableBuilder(
-                          listenable: Prefs(),
-                          builder: (context, _) =>
-                              LegacySyncPermissions.needsReview(Prefs())
-                                  ? const SizedBox.shrink()
-                                  : Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                          vertical: 24),
-                                      child: Text(l10n.syncV2NoPending)))
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Text(l10n.syncV2NoPending),
+                      )
                   ] else if (report != null)
                     SyncReportView(
                       report: report,

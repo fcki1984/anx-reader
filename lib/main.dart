@@ -148,7 +148,7 @@ Future<void> flushReadingBeforeWindowClose() async {
 
 bool shouldSyncOnPause() {
   final prefs = Prefs();
-  return prefs.webdavStatus &&
+  return prefs.cloudSyncEnabled &&
       prefs.autoSync &&
       (SyncDirtyTracker.instance.hasUnsyncedChanges ||
           PdfPersistenceCoordinator.instance.hasUnuploadedLocalCommit ||
@@ -240,6 +240,7 @@ class _MyAppState extends ConsumerState<MyApp>
         state == AppLifecycleState.hidden) {
       if (_wasBackgrounded) return;
       _wasBackgrounded = true;
+      ref.read(syncProvider.notifier).stopEventStream();
       if (shouldSyncOnPause()) {
         ref
             .read(syncProvider.notifier)
@@ -250,10 +251,12 @@ class _MyAppState extends ConsumerState<MyApp>
       if (AnxPlatform.isIOS) {
         Server().start();
       }
-      if (Prefs().webdavStatus) {
-        ref
-            .read(syncProvider.notifier)
-            .syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto);
+      if (Prefs().cloudSyncEnabled) {
+        final notifier = ref.read(syncProvider.notifier);
+        if (Prefs().autoSync) {
+          unawaited(notifier.startEventStream());
+        }
+        notifier.syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto);
       }
     }
   }

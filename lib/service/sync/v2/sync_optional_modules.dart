@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 
@@ -10,10 +9,8 @@ import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
-import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
-import 'package:anx_reader/service/sync/v2/retired_devices.dart';
-import 'package:anx_reader/service/sync/v2/settings_source.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/service/translate/index.dart' show TranslateService;
@@ -114,11 +111,9 @@ class SyncOptionalModules {
   // =========================================================================
 
   static Future<String?> syncAiHistory({
-    required SyncClientBase client,
+    required CloudSyncClient client,
     required SyncMetaStore metaStore,
     required String localDeviceId,
-    required List<String> remoteDeviceIds,
-    Set<String> expectedRemoteDeviceIds = const {},
     void Function()? onUploaded,
     void Function()? onApplied,
     required Map<int, String> localBookIdToKey,
@@ -132,10 +127,8 @@ class SyncOptionalModules {
         readLocalHistory == null ? await AiHistoryStore.readForSync() : null;
     final localEntries = snapshot?.entries ?? await readLocalHistory!();
     final tombstones = await _loadAiTombstones(metaStore);
-    final prevIds = await _loadAiLastIds(metaStore);
     final lastHash = await metaStore.getKv(_kvAiLastHash);
 
-    // Missing cache entries are never evidence of deletion.
     for (final event
         in snapshot?.deletes.entries ?? const <MapEntry<String, int>>[]) {
       if (event.value > (tombstones[event.key] ?? 0)) {
@@ -144,11 +137,8 @@ class SyncOptionalModules {
     }
     final deletedMessages =
         snapshot?.deletedMessages ?? <String, Set<String>>{};
-
     final ordinaryClears = snapshot?.ordinaryClears ?? <String, Set<String>>{};
 
-    // A numeric book ID belongs only to its originating installation.
-    // Once we have a stable key, never fall back to another book's local ID.
     AiChatHistoryEntry mapBook(AiChatHistoryEntry entry,
         {required bool local}) {
       final key =
@@ -170,28 +160,11 @@ class SyncOptionalModules {
       merged[entry.id] = mapped;
     }
 
-    // Keep the only cloud copy of a conversation even when this device has
-    // evicted it locally. Last IDs are a hint to fetch our old snapshot only.
-    final devices = remoteDeviceIds.toSet()..remove(localDeviceId);
-    if (prevIds.any((id) => !merged.containsKey(id)) ||
-        (prevIds.isEmpty && lastHash != null)) {
-      devices.add(localDeviceId);
-    }
     final beforeMerge = Map.of(merged);
-    for (final devId in devices) {
-      final decoded = await _readOptionalFile(
-        client,
-        devId,
-        'ai_history.json',
-        requiredFile: expectedRemoteDeviceIds.contains(devId),
-      );
-      if (decoded == null) continue;
-      final remoteItems = decoded['conversations'];
-      final remoteTombstones = decoded['tombstones'];
-      if (remoteItems is! List ||
-          (remoteTombstones != null && remoteTombstones is! Map)) {
-        throw const FormatException('Invalid AI history snapshot');
-      }
+    final decoded = await client.getAiHistory();
+    final remoteItems = decoded['conversations'];
+    final remoteTombstones = decoded['tombstones'];
+    if (remoteItems is List) {
       if (remoteTombstones is Map) {
         for (final t in remoteTombstones.entries) {
           final ts = (t.value as num?)?.toInt() ?? 0;
@@ -202,19 +175,17 @@ class SyncOptionalModules {
       }
 
       final clears = decoded['ordinaryClears'];
-      if (clears != null) {
-        for (final e in (clears as Map).entries) {
-          (ordinaryClears[e.key] ??= <String>{})
-              .addAll(List<String>.from(e.value));
+      if (clears is Map) {
+        for (final e in clears.entries) {
+          (ordinaryClears[e.key.toString()] ??= <String>{})
+              .addAll(List<String>.from(e.value as List));
         }
       }
       final seen = decoded['deletedMessages'];
       if (seen is Map) {
         for (final entry in seen.entries) {
-          // A different device snapshot may carry the tombstone. Resolve
-          // its presence only after reading all peers, in either order.
-          (deletedMessages[entry.key] ??= <String>{})
-              .addAll(List<String>.from(entry.value));
+          (deletedMessages[entry.key.toString()] ??= <String>{})
+              .addAll(List<String>.from(entry.value as List));
         }
       }
 
@@ -234,14 +205,10 @@ class SyncOptionalModules {
     }
 
     deletedMessages.removeWhere((key, _) => !tombstones.containsKey(key));
-    // A later timestamp does not prove that the deletion was observed.
-    // Review only this device's own transcript, never a stale forwarded copy.
     for (final id in tombstones.keys) {
       deletedMessages.putIfAbsent(id, () => <String>{});
       merged.remove(id);
     }
-    // Resolve only after all peers have contributed edits and branches.
-    // Older clients ignore this optional field and never see a hard delete.
     merged.removeWhere((id, item) =>
         !item.pinned &&
         !item.archived &&
@@ -254,7 +221,6 @@ class SyncOptionalModules {
         return time != 0 ? time : a.id.compareTo(b.id);
       });
 
-    // Keep the legacy messages array, without exporting a device-local ID.
     final sanitizedConversations = sortedMerged.map((entry) {
       return _sanitizeAiEntryForSync(entry).toJson()..remove('bookId');
     }).toList(growable: false);
@@ -280,10 +246,7 @@ class SyncOptionalModules {
     final encoded = jsonEncode(payload);
     final hash = sha256.convert(utf8.encode(encoded)).toString();
     if (hash != lastHash) {
-      await client.writeBytesAtomic(
-        'anx/sync_v2/devices/$localDeviceId/ai_history.json',
-        Uint8List.fromList(utf8.encode(encoded)),
-      );
+      await client.putAiHistory(payload);
       onUploaded?.call();
       await metaStore.setKv(_kvAiLastHash, hash);
     }
@@ -306,25 +269,6 @@ class SyncOptionalModules {
     }
     if (localChanged) onApplied?.call();
     return hash;
-  }
-
-  static Future<Map<String, dynamic>?> _readOptionalFile(
-    SyncClientBase client,
-    String deviceId,
-    String filename, {
-    required bool requiredFile,
-  }) async {
-    final bytes =
-        await client.readBytes('anx/sync_v2/devices/$deviceId/$filename');
-    if (bytes == null) {
-      if (requiredFile) throw StateError('Missing published $filename');
-      return null;
-    }
-    final decoded = jsonDecode(utf8.decode(bytes));
-    if (decoded is! Map<String, dynamic>) {
-      throw FormatException('Invalid $filename');
-    }
-    return decoded;
   }
 
   static AiChatHistoryEntry _mergeConversation(
@@ -626,32 +570,17 @@ class SyncOptionalModules {
     return <String, int>{};
   }
 
-  static Future<Set<String>> _loadAiLastIds(SyncMetaStore metaStore) async {
-    final raw = await metaStore.getKv(_kvAiLastIds);
-    if (raw == null) return <String>{};
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is List) {
-        return decoded.map((e) => e.toString()).toSet();
-      }
-    } catch (_) {}
-    return <String>{};
-  }
-
   // =========================================================================
   // 2. Opt-in Grouped App Settings Sync
   // =========================================================================
 
   static Future<String?> syncSettings({
-    required SyncClientBase client,
+    required CloudSyncClient client,
     required SyncMetaStore metaStore,
     required HlcClock clock,
     required String localDeviceId,
-    required List<String> remoteDeviceIds,
-    Set<String> expectedRemoteDeviceIds = const {},
     void Function()? onUploaded,
     void Function()? onApplied,
-    void Function(int count)? onSourceMissing,
     required bool syncGeneral,
     required bool syncApiKeys,
     required bool syncAppearance,
@@ -664,26 +593,12 @@ class SyncOptionalModules {
     }
 
     if (readLocalPrefsBackup == null) _requireAccount(metaStore);
-    var source = await SettingsSource.read(client, metaStore);
-    await RetiredDevices.checkSource(metaStore, source.device);
-    final active = source.device != null;
-    final owner = source.device == localDeviceId;
-    final groups =
-        sourceGroups(syncGeneral, syncAppearance).difference(source.paused);
-    bool private(String k) =>
-        managedPreference(k) && source.paused.contains(sourceGroup(k));
-    final joiningEpoch = !active &&
-        source.generation.isNotEmpty &&
-        await metaStore.getKv(SettingsSource.appliedEpoch) != source.generation;
     final readBackup =
         readLocalPrefsBackup ?? () => Prefs().buildPrefsBackupMap();
     final applyEntries = applyLocalPrefsEntries ??
         (Map<String, dynamic> entries) => Prefs().applyPrefsBackupMap(entries);
 
-    // Load previously stored per-key HLC + value map.
     final prevMeta = await _loadSettingsMeta(metaStore);
-    // An appearance-only sync must not turn a later first general sync into
-    // an edit of every local default (and vice versa).
     final hadAppearance = prevMeta.keys.any(appearanceSettingKeys.contains);
     final hadGeneral = prevMeta.keys.any((key) => isKeySelectedForSync(
           key,
@@ -692,39 +607,18 @@ class SyncOptionalModules {
           syncAppearance: false,
         ));
 
-    // Fetch remote devices' settings FIRST so a brand-new device joining
-    // settings sync for the first time does not clobber existing cloud
-    // settings with its local factory defaults.
     final remoteEntriesList = <Map<String, dynamic>>[];
-    for (final devId in remoteDeviceIds) {
-      if (devId == localDeviceId || (active && !(syncGeneral && syncApiKeys))) {
-        continue;
-      }
-      final decoded = await _readOptionalFile(
-        client,
-        devId,
-        'settings.json',
-        requiredFile: expectedRemoteDeviceIds.contains(devId),
-      );
-      if (decoded == null) continue;
-      final entries = decoded['entries'];
-      if (entries is! Map<String, dynamic>) {
-        throw const FormatException('Invalid settings snapshot');
-      }
-      // Clients predating this switch can still use their own settings.
-      // Their timestamps cannot reintroduce a controlled preference, even
-      // after the owner has voluntarily returned the account to two-way sync.
-      if (active || (decoded['sourceGeneration'] ?? '') != source.generation) {
-        entries.removeWhere((k, _) => managedPreference(k));
-      }
-      if (access != null)
+    final remoteDoc = await client.getPreferenceGroup('legacy_settings');
+    final remotePayload = remoteDoc['payload'];
+    if (remotePayload is Map && remotePayload['entries'] is Map) {
+      final entries = (remotePayload['entries'] as Map)
+          .map((k, v) => MapEntry(k.toString(), v));
+      if (access != null) {
         entries.removeWhere((k, _) => !access.legacyAllows(k));
-      entries.removeWhere((k, _) => private(k));
-      remoteEntriesList.add(entries);
+      }
+      if (entries.isNotEmpty) remoteEntriesList.add(entries);
     }
 
-    // Prefs backups are flat. Older adapters wrap the typed entries.
-    // Read after the network round trip so edits made while waiting are kept.
     if (readLocalPrefsBackup == null) _requireAccount(metaStore);
     final fullBackup = await readBackup();
     final rawEntries = fullBackup['entries'] is Map
@@ -739,7 +633,6 @@ class SyncOptionalModules {
     final removedProviders = readLocalPrefsBackup == null
         ? Prefs().removedAiProviders
         : const <String>{};
-    // Preserve unmigrated legacy settings until the app has read them.
     final providerSync = access?.enabled(PreferenceGroup.credentials) != true &&
             syncGeneral &&
             syncApiKeys &&
@@ -766,8 +659,6 @@ class SyncOptionalModules {
         };
       }
     }
-    // A previously received choice (including a model not installed here)
-    // overrides the default inferred from the local connection record.
     for (final e in rawEntries.entries) {
       final key = e.key.toString();
       if ((key.startsWith('translateServiceConfig_') &&
@@ -780,7 +671,6 @@ class SyncOptionalModules {
       }
       if (key == 'aiProviders' ||
           (rawEntries.containsKey('aiProviders') && _legacyAiKey(key))) {
-        // Migrated configs may still contain credentials since deleted in the UI.
         continue;
       }
       if (isKeySelectedForSync(
@@ -794,43 +684,17 @@ class SyncOptionalModules {
       }
     }
 
-    if (access != null)
+    if (access != null) {
       localEntries.removeWhere((k, _) => !access.legacyAllows(k));
-    localEntries.removeWhere((k, _) => private(k));
-    if (owner) {
-      final prior = source.revision;
-      source = await source.publish(client, metaStore, localEntries, groups,
-          await metaStore.getOrCreateDeviceName());
-      if (source.revision != prior) onUploaded?.call();
     }
-    final authoritative = SettingsSource.filter(
-        source.values, owner || (!active && !joiningEpoch) ? {} : groups);
-    if (access != null)
-      authoritative.removeWhere((k, _) => !access.legacyAllows(k));
-    if (active && !owner) {
-      final missing = localEntries.keys
-          .where((key) =>
-              managedPreference(key) &&
-              !source.paused.contains(sourceGroup(key)) &&
-              !authoritative.containsKey(key))
-          .length;
-      onSourceMissing?.call(missing);
-    }
-    final merged = <String, _SettingHlcEntry>{};
 
+    final merged = <String, _SettingHlcEntry>{};
     for (final entry in localEntries.entries) {
-      if (active && managedPreference(entry.key)) continue;
-      if (joiningEpoch && managedPreference(entry.key)) continue;
       final prev = prevMeta[entry.key];
       if (prev == null) {
         final firstInGroup = appearanceSettingKeys.contains(entry.key)
             ? !hadAppearance
             : !hadGeneral;
-        // A protected connection may be kept locally even with a matching
-        // remote key. Joining the group must not advertise it as a new edit
-        // and redirect the next device that imports its first credentials.
-        // Upgraded clients can have years of general settings history but
-        // have never synced a provider's default model independently.
         final bootstrap =
             (firstInGroup || entry.key.startsWith(aiDefaultModelPrefix)) &&
                 remoteEntriesList.any((items) => items.containsKey(entry.key));
@@ -850,21 +714,7 @@ class SyncOptionalModules {
       }
     }
 
-    // Merge ONLY keys belonging to the groups THIS device opted into!
-    final toApplyLocally = <String, dynamic>{...authoritative};
-    if (joiningEpoch) {
-      // Bootstrap once at minimum priority. A post-release edit from a
-      // device that already crossed this boundary always wins.
-      for (final e in authoritative.entries) {
-        merged[e.key] =
-            _SettingHlcEntry(value: e.value, hlc: HlcTimestamp.zero);
-      }
-    }
-    // A missing config can mean either a new device or a local deletion.
-    // Only the connection stays deleted. Still apply its selection so the
-    // reader cannot send text to the previously selected service instead.
-    // Provider settings were reconciled by ID above. Whole-list last-write-
-    // wins would discard unrelated providers on the receiving device.
+    final toApplyLocally = <String, dynamic>{};
     final hasLocalAi = rawEntries.containsKey('aiProviders') || hasLegacy;
     final hasModernRemote =
         remoteEntriesList.any((entries) => entries.containsKey('aiProviders'));
@@ -910,7 +760,6 @@ class SyncOptionalModules {
     if (providerSync != null && providerSync.counts.added > 0) {
       toApplyLocally['aiProviders'] = providerSync.localEntry!;
     }
-    await source.checkCurrent(client);
     if (readLocalPrefsBackup == null) _requireAccount(metaStore);
     if (toApplyLocally.isNotEmpty) {
       await applyEntries(toApplyLocally);
@@ -919,16 +768,11 @@ class SyncOptionalModules {
 
     await providerSync?.save(metaStore);
     await _saveSettingsMeta(metaStore, merged);
-    if (joiningEpoch) {
-      await metaStore.setKv(SettingsSource.appliedEpoch, source.generation);
-    }
 
     final sortedKeys = merged.keys.toList()..sort();
     final payload = {
       'schemaVersion': syncV2SchemaVersion,
       'deviceId': localDeviceId,
-      'sourceCapable': true,
-      if (source.generation.isNotEmpty) 'sourceGeneration': source.generation,
       'entries': {
         for (final k in sortedKeys)
           k: {
@@ -942,9 +786,10 @@ class SyncOptionalModules {
     final lastHash = await metaStore.getKv(_kvSettingsLastHash);
 
     if (hash != lastHash) {
-      await client.writeBytesAtomic(
-        'anx/sync_v2/devices/$localDeviceId/settings.json',
-        Uint8List.fromList(utf8.encode(encoded)),
+      await client.putPreferenceGroup(
+        'legacy_settings',
+        payload,
+        clock.current.encode(),
       );
       onUploaded?.call();
       await metaStore.setKv(_kvSettingsLastHash, hash);

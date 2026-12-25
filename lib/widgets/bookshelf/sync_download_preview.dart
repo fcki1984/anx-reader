@@ -45,7 +45,7 @@ Future<void> previewBookDownloads(
   bool current(AsyncValue<SyncStatusModel> state) =>
       !state.isLoading &&
       identical(preview.files, state.asData?.value) &&
-      Prefs().webdavStatus &&
+      Prefs().cloudSyncEnabled &&
       Prefs().syncAccountScope == scope &&
       identical(client, SyncClientFactory.currentClient) &&
       Prefs().syncComicFiles == preview.allowComics;

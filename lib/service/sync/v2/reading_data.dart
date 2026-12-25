@@ -38,7 +38,7 @@ enum ReadingData {
 
   static String? get account {
     final prefs = Prefs();
-    if (!prefs.webdavStatus) return null;
+    if (!prefs.cloudSyncEnabled) return null;
     return prefs.syncAccountScope;
   }
 
@@ -49,7 +49,7 @@ enum ReadingData {
   Future<void> enable(String scope, bool value) async {
     if (account != scope ||
         !await Prefs().setReadingDataSyncEnabled(_key(scope), value)) {
-      throw StateError('WebDAV account unavailable');
+      throw StateError('Cloud sync account unavailable');
     }
   }
 

@@ -110,7 +110,7 @@ class VectorJobs extends ChangeNotifier {
     if (running || (mode == VectorAction.build && _builder.busy))
       throw StateError('Index job busy');
     if (mode != VectorAction.build && cloud == null)
-      throw StateError('Missing WebDAV');
+      throw StateError('Missing Anx Cloud client');
     if (mode != VectorAction.remove &&
         mode != VectorAction.build &&
         model == null) throw StateError('Missing model');

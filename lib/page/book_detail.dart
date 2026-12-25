@@ -174,7 +174,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
 
     if (!mounted) return;
     await ref.read(bookListProvider.notifier).refresh();
-    if (!mounted || !Prefs().webdavStatus || !Prefs().autoSync) return;
+    if (!mounted || !Prefs().cloudSyncEnabled || !Prefs().autoSync) return;
     await ref
         .read(syncProvider.notifier)
         .syncData(SyncDirection.both, ref, trigger: SyncTrigger.auto);

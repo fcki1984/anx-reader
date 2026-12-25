@@ -3,7 +3,6 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/preferences_sync.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_status_bottom_sheet.dart';
-import 'package:anx_reader/widgets/bookshelf/legacy_sync_permissions.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_local_changes.dart';
 import 'package:anx_reader/widgets/book_notes/thought_review.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
@@ -45,7 +44,7 @@ class _SyncButtonState extends ConsumerState<SyncButton>
     final prefs = Prefs();
     final t = L10n.of(context);
     final local = ref.watch(syncLocalChangesProvider);
-    final enabled = prefs.webdavStatus;
+    final enabled = prefs.cloudSyncEnabled;
     final latest = enabled ? ref.watch(syncV2ReportProvider) : null;
     final reading = enabled ? ref.watch(readingConflictsProvider) : null;
     final thoughts = enabled ? ref.watch(pendingThoughtsProvider) : null;
@@ -75,7 +74,6 @@ class _SyncButtonState extends ConsumerState<SyncButton>
             ? thoughts?.asData?.value.length ?? 0
             : 0) +
         (needsDeletionReview ? 1 : 0) +
-        (enabled && LegacySyncPermissions.needsReview(prefs) ? 1 : 0) +
         (states.any((s) => s?.hasError == true) ? 1 : 0) +
         local.keys.where((key) => !failures.contains(key)).length;
     final rotate = isSyncing &&

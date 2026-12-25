@@ -600,7 +600,7 @@ class AiHistoryStore {
   // separate from history until Sync v2 persists its tombstones.
   static void _checkScope(String? scope) {
     if (scope != Prefs().syncAccountScope) {
-      throw StateError('WebDAV account changed during AI history sync');
+      throw StateError('Anx Cloud account changed during AI history sync');
     }
   }
 
@@ -609,8 +609,6 @@ class AiHistoryStore {
 
   static Set<String> _deleteKeys(String? scope) => {
         _deleteKey(scope),
-        if (scope != null && Prefs().legacySyncAccountScope == scope)
-          pendingAiHistoryDeletesKey,
       };
 
   static Map<String, int> _pendingDeletes(String? scope) {

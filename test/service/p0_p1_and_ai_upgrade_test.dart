@@ -14,7 +14,6 @@ import 'package:anx_reader/models/ai_study_card.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/models/font_model.dart';
-import 'package:anx_reader/models/remote_file.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/service/ai/index.dart';
@@ -23,18 +22,12 @@ import 'package:anx_reader/service/ai/langchain_runner.dart';
 import 'package:anx_reader/service/ai/tools/ai_tool_registry.dart';
 import 'package:anx_reader/service/backup/backup_restore_service.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
-import 'package:anx_reader/service/database_sync_manager.dart';
-import 'package:anx_reader/service/sync/sync_client_base.dart';
-import 'package:anx_reader/service/sync/sync_client_factory.dart';
-import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/get_path/macos_migration.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:archive/archive_io.dart';
-import 'package:dio/dio.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langchain_core/chat_models.dart';
 import 'package:langchain_core/language_models.dart';
@@ -46,11 +39,11 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 Future<void> _initTestSqliteEnv(Directory root) async {
   SharedPreferences.setMockInitialValues({
-    'webdavStatus': true,
+    'cloudSyncEnabled': true,
     'autoSync': true,
     'onlySyncWhenWifi': false,
     'syncCompletedToast': false,
-    'syncProtocol': SyncProtocol.webdav.name,
+    'syncProtocol': SyncProtocol.anxCloud.name,
   });
   await Prefs().initPrefs();
   testDocumentsPathOverride = p.join(root.path, 'docs');
@@ -107,137 +100,9 @@ void main() {
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
 
-  // Sync() is a process-wide singleton Notifier; bind once for sync groups.
-  late ProviderContainer sharedSyncContainer;
-  late Sync sharedSyncNotifier;
-
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
-    sharedSyncContainer = ProviderContainer();
-    sharedSyncNotifier = sharedSyncContainer.read(syncProvider.notifier);
-  });
-
-  tearDownAll(() {
-    sharedSyncNotifier.resetSyncCoordinationForTesting();
-    sharedSyncContainer.dispose();
-  });
-
-  group('P0 #1: Sync.syncFiles never deletes newly imported or remote files',
-      () {
-    late Directory tempRoot;
-    late _PausableSyncClient fakeClient;
-
-    setUp(() async {
-      tempRoot = await Directory.systemTemp.createTemp('anx_p0_sync_files_');
-      await _initTestSqliteEnv(tempRoot);
-      PdfPersistenceCoordinator.instance.resetForTesting();
-      fakeClient = _PausableSyncClient(tempDir: tempRoot);
-      SyncClientFactory.setClientForTesting(fakeClient);
-      sharedSyncNotifier.resetSyncCoordinationForTesting();
-      sharedSyncNotifier.testSyncAbortedHandler = () async {};
-    });
-
-    tearDown(() async {
-      // Allow any unawaited SyncStatus.refresh() triggered by syncFiles to
-      // complete before closing SQLite and deleting temp directories.
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      sharedSyncNotifier.resetSyncCoordinationForTesting();
-      SyncClientFactory.resetCurrentClient();
-      PdfPersistenceCoordinator.instance.resetForTesting();
-      await _tearDownTestSqliteEnv(tempRoot);
-    });
-
-    test(
-      'preserves local book imported during remote safeReadDir AND preserves unknown remote books',
-      () async {
-        // Existing active book in DB & on disk
-        await _insertBook(
-          title: 'Existing Book',
-          filePath: 'file/existing.epub',
-          coverPath: 'cover/existing.png',
-        );
-        await File(getBasePath('file/existing.epub'))
-            .writeAsBytes([1, 2, 3], flush: true);
-        await File(getBasePath('cover/existing.png'))
-            .writeAsBytes([4, 5, 6], flush: true);
-
-        // Another device freshly uploaded a book to WebDAV unknown locally
-        fakeClient.seedFile(
-          'anx/data/file/from_other_device.epub',
-          Uint8List.fromList([9, 9, 9]),
-        );
-
-        // Explicitly soft-deleted book with a leftover local file
-        await _insertBook(
-          title: 'Deleted Book',
-          filePath: 'file/deleted_old.epub',
-          coverPath: 'cover/deleted_old.png',
-          isDeleted: true,
-        );
-        await File(getBasePath('file/deleted_old.epub'))
-            .writeAsBytes([7, 7, 7], flush: true);
-
-        // Simulate a concurrent local import finishing while safeReadDir waits
-        final dirPauseStarted = Completer<void>();
-        final dirPauseRelease = Completer<void>();
-        fakeClient.onSafeReadDir = (dirPath) async {
-          if (dirPath == '/anx/data/file' && !dirPauseStarted.isCompleted) {
-            dirPauseStarted.complete();
-            await dirPauseRelease.future;
-          }
-        };
-
-        await sharedSyncNotifier.init();
-
-        final syncFuture = sharedSyncNotifier.syncFiles();
-        await dirPauseStarted.future;
-
-        // While remote listing is in flight, user imports a brand-new book!
-        await File(getBasePath('file/newly_imported.epub'))
-            .writeAsBytes([10, 20, 30], flush: true);
-        await File(getBasePath('cover/newly_imported.png'))
-            .writeAsBytes([40, 50, 60], flush: true);
-        await _insertBook(
-          title: 'Newly Imported Book',
-          filePath: 'file/newly_imported.epub',
-          coverPath: 'cover/newly_imported.png',
-        );
-
-        // Also simulate an in-flight copy not yet inserted into SQLite
-        await File(getBasePath('file/inflight_uncommitted.pdf'))
-            .writeAsBytes([88, 89], flush: true);
-
-        dirPauseRelease.complete();
-        await syncFuture;
-
-        // 1. Newly imported book stays on disk AND gets uploaded
-        expect(
-            File(getBasePath('file/newly_imported.epub')).existsSync(), isTrue);
-        expect(
-          fakeClient.hasFile('anx/data/file/newly_imported.epub'),
-          isTrue,
-        );
-        // 2. Uncommitted in-flight local file is NOT deleted
-        expect(
-          File(getBasePath('file/inflight_uncommitted.pdf')).existsSync(),
-          isTrue,
-        );
-        // 3. Another device's newly uploaded remote file is NOT deleted
-        expect(
-          fakeClient.hasFile('anx/data/file/from_other_device.epub'),
-          isTrue,
-        );
-        expect(fakeClient.removedPaths, isEmpty);
-        // 4. Explicitly soft-deleted local copy is quarantined into recoverable trash
-        expect(
-            File(getBasePath('file/deleted_old.epub')).existsSync(), isFalse);
-        expect(
-          File(getBasePath('.trash/sync/file/deleted_old.epub')).existsSync(),
-          isTrue,
-        );
-      },
-    );
   });
 
   group('P0 #2: Atomic reversible backup restore & Zip Slip protection', () {
@@ -394,157 +259,6 @@ void main() {
       );
       expect(File(p.join(tempRoot.path, 'escaped.txt')).existsSync(), isFalse);
     });
-  });
-
-  group('P1 #3 & #4: ETag transfer tracking & DB download atomic rollback', () {
-    late Directory tempRoot;
-    late _PausableSyncClient fakeClient;
-
-    setUp(() async {
-      tempRoot = await Directory.systemTemp.createTemp('anx_p1_etag_db_');
-      await _initTestSqliteEnv(tempRoot);
-      PdfPersistenceCoordinator.instance.resetForTesting();
-      fakeClient = _PausableSyncClient(tempDir: tempRoot);
-      SyncClientFactory.setClientForTesting(fakeClient);
-      sharedSyncNotifier.resetSyncCoordinationForTesting();
-      sharedSyncNotifier.testSyncAbortedHandler = () async {};
-    });
-
-    tearDown(() async {
-      // Allow any unawaited SyncStatus.refresh() triggered by syncFiles to
-      // complete before closing SQLite and deleting temp directories.
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      sharedSyncNotifier.resetSyncCoordinationForTesting();
-      SyncClientFactory.resetCurrentClient();
-      PdfPersistenceCoordinator.instance.resetForTesting();
-      await _tearDownTestSqliteEnv(tempRoot);
-    });
-
-    test(
-      'download records actual GET response ETag (E1) and never adopts concurrently uploaded E2',
-      () async {
-        await _insertBook(
-          title: 'Local Book',
-          filePath: 'file/a.epub',
-          coverPath: 'cover/a.png',
-          lastReadPosition: 'page-1',
-        );
-        final snapshotE1 = await DBHelper.prepareUploadSnapshot();
-        final bytesE1 = await File(snapshotE1).readAsBytes();
-        await File(snapshotE1).delete();
-
-        final remoteDbKey = 'anx/database$currentDbVersion.db';
-        final futureTime = DateTime.now().add(const Duration(minutes: 5));
-        fakeClient.seedFile(
-          remoteDbKey,
-          bytesE1,
-          eTag: '"E1"',
-          mTime: futureTime,
-        );
-
-        // Right after Device A's GET starts/completes, Device B uploads E2!
-        fakeClient.onAfterDbDownload = () {
-          fakeClient.seedFile(
-            remoteDbKey,
-            bytesE1,
-            eTag: '"E2"',
-            mTime: futureTime.add(const Duration(seconds: 10)),
-          );
-        };
-
-        final result = await DatabaseSyncManager.safeDownloadDatabase(
-            client: fakeClient,
-            remoteDbFileName: 'database$currentDbVersion.db');
-        expect(result.isSuccess, isTrue);
-        expect(result.transferMetadata?.eTag, equals('"E1"'));
-      },
-    );
-
-    test('backup rotation counts databases, keeping their sidecars together',
-        () async {
-      await _insertBook(
-          title: 'Book', filePath: 'file/a.epub', coverPath: 'cover/a.png');
-      final snapshot = File(await DBHelper.prepareUploadSnapshot());
-      final cache = await getAnxCacheDir();
-      const name = 'database$currentDbVersion.db';
-      fakeClient.seedFile('anx/$name', await snapshot.readAsBytes());
-      final previous = <String>[];
-      for (final n in [1, 2, 3]) {
-        final path = p.join(cache.path, 'backup_database_$n.db');
-        previous.add(path);
-        final copy = await snapshot.copy(path);
-        await copy.setLastModified(DateTime(2020, 1, n));
-        await File('$path-wal').writeAsString('wal');
-        await File('$path-shm').writeAsString('shm');
-      }
-      final result = await DatabaseSyncManager.safeDownloadDatabase(
-          client: fakeClient, remoteDbFileName: name);
-      expect(result.isSuccess, isTrue, reason: result.message);
-      final available = await DatabaseSyncManager.getAvailableBackups();
-      expect(available, hasLength(3));
-      expect(available, containsAll(previous.skip(1)));
-      for (final suffix in ['', '-wal', '-shm']) {
-        expect(File('${previous.first}$suffix').existsSync(), isFalse);
-        expect(File('${previous.last}$suffix').existsSync(), isTrue);
-      }
-    });
-
-    test(
-      'replaceDatabaseSafely automatically rolls back when reopen fails',
-      () async {
-        await _insertBook(
-          title: 'Original Safe Book',
-          filePath: 'file/safe.epub',
-          coverPath: 'cover/safe.png',
-        );
-        final localDbPath =
-            p.join(testDocumentsPathOverride!, 'databases', 'app_database.db');
-
-        // Prepare a second valid DB with a different book
-        final incomingPath = p.join(tempRoot.path, 'cache', 'incoming.db');
-        final incomingDb = await databaseFactoryFfi.openDatabase(
-          incomingPath,
-          options: OpenDatabaseOptions(
-            version: currentDbVersion,
-            onCreate: (db, version) async =>
-                DBHelper().onUpgradeDatabase(db, 0, version),
-            singleInstance: false,
-          ),
-        );
-        await incomingDb.insert('tb_books', {
-          'title': 'Incoming Book',
-          'cover_path': 'cover/in.png',
-          'file_path': 'file/in.epub',
-          'last_read_position': 'p9',
-          'reading_percentage': 0.9,
-          'author': 'B',
-          'is_deleted': 0,
-          'description': '',
-          'create_time': DateTime(2026, 1, 2).toIso8601String(),
-          'update_time': DateTime(2026, 1, 2).toIso8601String(),
-        });
-        await incomingDb.close();
-
-        var openCount = 0;
-        final result = await DatabaseSyncManager.replaceDatabaseSafely(
-          sourceDbPath: incomingPath,
-          localDbPath: localDbPath,
-          openDatabaseFn: () async {
-            openCount++;
-            if (openCount == 1) {
-              throw StateError('Simulated SQLite open failure');
-            }
-            await DBHelper().initDB();
-          },
-        );
-
-        expect(result.isSuccess, isFalse);
-        expect(result.failureType, DatabaseSyncFailureType.replacementFailed);
-        final books = await bookDao.selectNotDeleteBooks();
-        expect(books.map((b) => b.title), contains('Original Safe Book'));
-        expect(books.map((b) => b.title), isNot(contains('Incoming Book')));
-      },
-    );
   });
 
   group('P1 #5: macOS migration staging, completion marker & rollback', () {
@@ -705,8 +419,7 @@ void main() {
     test('Node execution of book.js TTS loop terminates without recursion',
         () async {
       final bookJs =
-          await File('/root/anx-reader/assets/foliate-js/src/book.js')
-              .readAsString();
+          await File('assets/foliate-js/src/book.js').readAsString();
       final startIdx = bookJs.indexOf('let narrationGeneration');
       final endIdx = bookJs.indexOf('window.clearSearch');
       expect(startIdx, greaterThan(0));
@@ -1181,159 +894,6 @@ const ttsPrevSection = window.ttsPrevSection;
   });
 }
 
-class _PausableSyncClient extends SyncClientBase {
-  _PausableSyncClient({required this.tempDir});
-
-  final Directory tempDir;
-  final Map<String, Uint8List> _files = {};
-  final Map<String, DateTime> _mTimes = {};
-  final Map<String, String?> _eTags = {};
-  final List<String> removedPaths = [];
-  int _etagCounter = 0;
-
-  Future<void> Function(String path)? onSafeReadDir;
-  void Function()? onAfterDbDownload;
-
-  String _norm(String path) => path.startsWith('/') ? path.substring(1) : path;
-
-  void seedFile(
-    String remotePath,
-    Uint8List bytes, {
-    DateTime? mTime,
-    String? eTag,
-  }) {
-    final key = _norm(remotePath);
-    _files[key] = bytes;
-    _mTimes[key] = mTime ?? DateTime.now();
-    _eTags[key] = eTag ?? '"etag-${++_etagCounter}"';
-  }
-
-  bool hasFile(String remotePath) => _files.containsKey(_norm(remotePath));
-
-  @override
-  Future<void> ping() async {}
-
-  @override
-  Future<void> testFullCapabilities() async {}
-
-  @override
-  Future<void> mkdirAll(String path) async {}
-
-  @override
-  Future<bool> isExist(String path) async => _files.containsKey(_norm(path));
-
-  @override
-  Future<List<RemoteFile>> readDir(String path) async {
-    final prefix = _norm(path);
-    final dirPrefix = prefix.endsWith('/') ? prefix : '$prefix/';
-    final result = <RemoteFile>[];
-    for (final entry in _files.entries) {
-      if (!entry.key.startsWith(dirPrefix)) continue;
-      final rest = entry.key.substring(dirPrefix.length);
-      if (rest.isEmpty || rest.contains('/')) continue;
-      result.add(
-        RemoteFile(
-          path: entry.key,
-          name: rest,
-          isDir: false,
-          size: entry.value.length,
-          eTag: _eTags[entry.key],
-          mTime: _mTimes[entry.key],
-        ),
-      );
-    }
-    return result;
-  }
-
-  @override
-  Future<List<RemoteFile>> safeReadDir(String path) async {
-    if (onSafeReadDir != null) {
-      await onSafeReadDir!(path);
-    }
-    return readDir(path);
-  }
-
-  @override
-  Future<RemoteFile?> readProps(String path) async {
-    final key = _norm(path);
-    final bytes = _files[key];
-    if (bytes == null) return null;
-    return RemoteFile(
-      path: key,
-      name: p.basename(key),
-      isDir: false,
-      size: bytes.length,
-      eTag: _eTags[key],
-      mTime: _mTimes[key],
-    );
-  }
-
-  @override
-  Future<void> remove(String path) async {
-    final key = _norm(path);
-    removedPaths.add(key);
-    _files.remove(key);
-    _mTimes.remove(key);
-    _eTags.remove(key);
-  }
-
-  @override
-  Future<RemoteTransferMetadata?> uploadFile(
-    String localPath,
-    String remotePath, {
-    bool replace = true,
-    String? ifMatchEtag,
-    bool ifNoneMatchAny = false,
-    void Function(int sent, int total)? onProgress,
-    CancelToken? cancelToken,
-  }) async {
-    final key = _norm(remotePath);
-    final bytes = await File(localPath).readAsBytes();
-    _files[key] = bytes;
-    _mTimes[key] = DateTime.now();
-    _eTags[key] = '"etag-${++_etagCounter}"';
-    onProgress?.call(bytes.length, bytes.length);
-    return RemoteTransferMetadata(eTag: _eTags[key], mTime: _mTimes[key]);
-  }
-
-  @override
-  Future<RemoteTransferMetadata?> downloadFile(
-    String remotePath,
-    String localPath, {
-    void Function(int received, int total)? onProgress,
-  }) async {
-    final key = _norm(remotePath);
-    final bytes = _files[key];
-    if (bytes == null) throw StateError('Missing $key');
-    final eTag = _eTags[key];
-    final mTime = _mTimes[key];
-    final f = File(localPath);
-    await f.parent.create(recursive: true);
-    await f.writeAsBytes(bytes, flush: true);
-    if (key.endsWith('.db')) {
-      final hook = onAfterDbDownload;
-      if (hook != null) {
-        onAfterDbDownload = null;
-        hook();
-      }
-    }
-    onProgress?.call(bytes.length, bytes.length);
-    return RemoteTransferMetadata(eTag: eTag, mTime: mTime);
-  }
-
-  @override
-  String get protocolName => 'FakeSync';
-
-  @override
-  Map<String, dynamic> get config => const {};
-
-  @override
-  void updateConfig(Map<String, dynamic> newConfig) {}
-
-  @override
-  bool get isConfigured => true;
-}
-
 class _DummyChatOptions extends ChatModelOptions {
   const _DummyChatOptions({super.tools});
 
@@ -1455,3 +1015,4 @@ class _ToolRecoveryChatModel extends BaseChatModel<_DummyChatOptions> {
   }) async =>
       const [];
 }
+

@@ -2,19 +2,17 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/sync/v2/hlc.dart';
 import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
-import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// Independent local SQLite store (`sync_meta.db`) that holds all Sync v2
+/// Independent local SQLite store (`sync_meta.db`) that holds all sync
 /// metadata (device identity, HLC timestamps, tombstones, per-device reading
-/// time counters, remote device caches, undo notices, and diagnostic logs).
+/// time counters, undo notices, cloud cursor, and diagnostic logs).
 /// The library DB also journals pending time edits and interrupted applies.
 class SyncMetaStore {
   SyncMetaStore({String? dbPathOverride, this.accountScope})
@@ -27,8 +25,6 @@ class SyncMetaStore {
   final String? accountScope;
   Database? _db;
   Future<Database>? _opening;
-  bool _legacyChecked = false;
-  bool _checkedForOldRecords = false;
 
   // Keep the v1 schema and the same database file through library restores.
   // The installation and reading totals belong to the shared local library.
@@ -55,90 +51,6 @@ class SyncMetaStore {
   String get _pattern =>
       accountScope == null ? '$_accountMarker*' : '$_prefix*';
 
-  Future<void> _migrateLegacy(Database db) async {
-    if (_legacyChecked || accountScope == null) return;
-    final prefs = Prefs();
-    if (!_checkedForOldRecords &&
-        prefs.legacySyncAccountScope == null &&
-        !prefs.hasLegacySyncRecords) {
-      final retained = List.filled(_installationKeys.length, '?').join(',');
-      final rows = await db.rawQuery(
-          'SELECT 1 FROM kv WHERE k NOT GLOB ? AND k NOT IN ($retained) '
-          'UNION ALL SELECT 1 FROM entity_meta WHERE entity_type NOT GLOB ? '
-          'UNION ALL SELECT 1 FROM remote_devices WHERE device_id NOT GLOB ? '
-          'LIMIT 1',
-          [
-            '$_accountMarker*',
-            ..._installationKeys,
-            '$_accountMarker*',
-            '$_accountMarker*'
-          ]);
-      if (rows.isNotEmpty ||
-          (_dbPathOverride == null &&
-              await File(p.join(
-                      await getAnxDocumentsPath(), 'ai_history_review.json'))
-                  .exists())) {
-        await prefs.flagLegacySyncRecords();
-      }
-      _checkedForOldRecords = true;
-    }
-    if (prefs.legacySyncAccountScope != accountScope) return;
-    await db.transaction((txn) async {
-      const key = 'sync_account_migrated';
-      final rows = await txn.query('kv', where: 'k = ?', whereArgs: [key]);
-      if (rows.isNotEmpty) return;
-      // A newer upload before confirmation must not drop either set of
-      // acknowledged AI removals. Each ID uses the latest explicit removal.
-      const tombstones = 'opt_ai_tombstones_json';
-      final deletions = await txn.query('kv',
-          where: 'k IN (?, ?)', whereArgs: [tombstones, _key(tombstones)]);
-      if (deletions.length == 2) {
-        final merged = <String, int>{};
-        for (final row in deletions) {
-          // Match the optional AI reader's tolerance for damaged values.
-          // A malformed AI cache must not prevent opening the core library.
-          final raw = row['v'];
-          if (raw is! String) continue;
-          final Object? values;
-          try {
-            values = jsonDecode(raw);
-          } on FormatException {
-            continue;
-          }
-          if (values is! Map) continue;
-          for (final item in values.entries) {
-            final value = item.value;
-            if (value is! num || !value.isFinite) continue;
-            final removedAt = value.toInt();
-            merged[item.key] = max(merged[item.key] ?? 0, removedAt);
-          }
-        }
-        await txn.update('kv', {'v': jsonEncode(merged)},
-            where: 'k = ?', whereArgs: [_key(tombstones)]);
-      }
-      // Preserve metadata already written before confirmation. Transactional
-      // migration also prevents a reset from later reviving an old tombstone.
-      final retained = List.filled(_installationKeys.length, '?').join(',');
-      await txn.rawUpdate(
-          'UPDATE OR IGNORE kv SET k = ? || k WHERE k NOT GLOB ? '
-          'AND k NOT IN ($retained)',
-          [_prefix, '$_accountMarker*', ..._installationKeys]);
-      for (final (table, column) in const [
-        ('entity_meta', 'entity_type'),
-        ('remote_devices', 'device_id'),
-        ('progress_notices', 'book_key'),
-        ('sync_logs', 'level'),
-      ]) {
-        await txn.rawUpdate(
-            'UPDATE OR IGNORE $table SET $column = ? || $column '
-            'WHERE $column NOT GLOB ?',
-            [_prefix, '$_accountMarker*']);
-      }
-      await txn.insert('kv', {'k': key, 'v': accountScope});
-    });
-    _legacyChecked = true;
-  }
-
   // OCR corrections can exceed Android's cursor window. Keep these private
   // conflict copies outside both SQLite and the exported database folder.
   Future<Directory> get readingDataDirectory async {
@@ -150,11 +62,9 @@ class SyncMetaStore {
 
   Future<Database> _open() async {
     final current = _db;
-    final db = current != null && current.isOpen
+    return current != null && current.isOpen
         ? current
         : await (_opening ??= _connect().whenComplete(() => _opening = null));
-    await _migrateLegacy(db);
-    return db;
   }
 
   Future<Database> _connect() async {
@@ -797,6 +707,12 @@ class SyncMetaStore {
     final db = await _open();
     await db.transaction((txn) async {
       const caches = [
+        'cloud_last_seq',
+        'cloud_library_id',
+        'cloud_book_blobs_v1',
+        'cloud_pushed_own_rt_v1',
+        'cloud_pushed_ext_rt_v1',
+        'cloud_pushed_cleared_v1',
         'v2_last_uploaded_state_hash',
         'v2_last_published_manifest',
         'files.checked',

@@ -108,6 +108,7 @@ void main() {
     test('ZIP in both directions keeps the destination decisions ($on)',
         () async {
       const flags = {
+        'cloudSyncEnabled',
         'webdavStatus',
         'autoSync',
         'onlySyncWhenWifi',
@@ -133,6 +134,7 @@ void main() {
         'trustedCertificate.test',
       };
       const strings = {
+        'anxCloudInfo',
         'webdavInfo',
         'ftpInfo',
         's3Info',

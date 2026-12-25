@@ -5,38 +5,36 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/service/book_index/model_install.dart';
 import 'package:anx_reader/service/book_index/passage_store.dart';
-import 'package:anx_reader/service/sync/account_sync_client.dart';
-import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:crypto/crypto.dart';
 
-/// Consent belongs to this device and this destination. Never restore it
-/// from a preferences backup or carry it over to a different WebDAV account.
+/// Consent belongs to this device and this Anx Cloud library. Never restore it
+/// from a preferences backup or carry it over to a different cloud library.
 class VectorSettings {
   static const prefix = 'localVectorCloud.';
   static int _consentChange = 0;
-  static String _account(Map<String, dynamic> config) => sha256
-      .convert(utf8.encode(jsonEncode([config['url'], config['username']])))
-      .toString();
+
+  static String? _account(Map<String, dynamic> config) =>
+      CloudSyncClient.computeAccountScope(config);
 
   static Map<String, dynamic> get _config =>
-      Prefs().getSyncInfo(SyncProtocol.webdav);
+      Prefs().getSyncInfo(SyncProtocol.anxCloud);
+
   static bool get configured =>
-      Prefs().webdavStatus &&
-      SyncClientFactory.getCurrentSyncProtocol() == SyncProtocol.webdav &&
-      ['url', 'username', 'password']
-          .every((k) => (_config[k] as String?)?.isNotEmpty == true);
+      Prefs().cloudSyncEnabled &&
+      _account(_config) != null &&
+      (_config['token'] as String?)?.isNotEmpty == true;
+
   static bool get enabled =>
       configured &&
       Prefs().prefs.getString('${prefix}account') == _account(_config);
+
   static bool get upload => Prefs().prefs.getBool('${prefix}upload') ?? false;
   static bool get download =>
       Prefs().prefs.getBool('${prefix}download') ?? true;
   static bool get wifi => Prefs().prefs.getBool('${prefix}wifi') ?? true;
 
-  // These local flags bypass Prefs' listeners. SharedPreferences updates its
-  // in-memory value synchronously, so stop old requests before awaiting disk.
   static Future<bool> _savePermission(Future<bool> saved) {
     SyncClientFactory.permissionsChanged();
     return saved;
@@ -47,7 +45,6 @@ class VectorSettings {
     final change = ++_consentChange;
     final account = value && configured ? _account(_config) : null;
     await _savePermission(prefs.remove('${prefix}account'));
-    // A later opt-out or account switch must win while the flags are saved.
     bool current() =>
         change == _consentChange && configured && account == _account(_config);
     if (account == null || !current()) return;
@@ -64,7 +61,7 @@ class VectorSettings {
     await _savePermission(Prefs().prefs.setBool('$prefix$key', value));
   }
 
-  static Future<bool> allowed(SyncClientBase client) async {
+  static Future<bool> allowed(CloudSyncClient client) async {
     if (!enabled || _account(client.config) != _account(_config)) return false;
     if (!wifi && !Prefs().onlySyncWhenWifi) return true;
     final networks = await Connectivity().checkConnectivity();
@@ -72,14 +69,14 @@ class VectorSettings {
         networks.contains(ConnectivityResult.ethernet);
   }
 
-  static SyncClientBase client() {
+  static CloudSyncClient client() {
     if (!enabled) throw StateError('Cloud indexes disabled');
     if (SyncClientFactory.currentClient == null) {
       SyncClientFactory.initializeCurrentClient();
     }
     final client = SyncClientFactory.currentClient;
     if (client == null || _account(client.config) != _account(_config)) {
-      throw StateError('WebDAV session changed');
+      throw StateError('Cloud sync session changed');
     }
     return client;
   }
@@ -94,15 +91,17 @@ class CloudIndex {
   String get modelName =>
       LocalModel.values.where((m) => m.key == modelKey).firstOrNull?.title ??
       modelKey;
-  String get path => '${VectorCloud.root}/$id.bin';
-  String get marker => '${VectorCloud.root}/$id.deleted';
+  String get assetName => 'v${VectorArchive.version}_$id.bin';
+  String get markerName => 'v${VectorArchive.version}_$id.deleted';
 
   static final _idPattern =
       RegExp(r'^[a-f0-9]{32}_[A-Za-z0-9][A-Za-z0-9.-]{1,95}$');
+
   factory CloudIndex.forBook(String fingerprint, LocalModel model, int bytes) {
     final id = '${fingerprint}_${model.key}';
-    if (!_idPattern.hasMatch(id))
+    if (!_idPattern.hasMatch(id)) {
       throw const FormatException('Invalid vector key');
+    }
     return CloudIndex._(id, bytes);
   }
 }
@@ -111,49 +110,47 @@ class VectorNetworkBlocked implements Exception {
   const VectorNetworkBlocked();
 }
 
-/// One shared payload per edition and model revision. The catalogue consists
-/// of the directory entries themselves, so devices never overwrite a shared
-/// JSON manifest. An old device can continue to use Sync v2 unchanged.
+/// Stores shared book vector indexes on Anx Cloud via `/api/assets/vector`.
 class VectorCloud {
   VectorCloud(this.client, {this.allowed = VectorSettings.allowed});
-  final SyncClientBase client;
-  final Future<bool> Function(SyncClientBase) allowed;
-  static const root = 'anx/sync_v2/vector_cache/v${VectorArchive.version}';
+
+  final CloudSyncClient client;
+  final Future<bool> Function(CloudSyncClient) allowed;
+  static const assetKind = 'vector';
+
   final files = <String, CloudIndex>{};
   final deleted = <String>{};
+  final _byFingerprint = <String, String>{};
 
-  // Never expose a previous login's task or resume a revoked transfer.
-  bool get currentSession =>
-      client is! AccountSyncClient ||
-      identical(client, SyncClientFactory.currentClient);
+  bool get currentSession => identical(client, SyncClientFactory.currentClient);
 
   Future<void> check() async {
     if (!await allowed(client)) throw const VectorNetworkBlocked();
   }
 
-  final _byFingerprint = <String, String>{};
   String? modelFor(String fingerprint) => _byFingerprint[fingerprint];
 
   Future<void> refresh() async {
     await check();
-    final list = await client.safeReadDir(root);
+    final list = await client.listAssets(assetKind);
     files.clear();
     deleted.clear();
-    for (final file in list) {
-      final name = file.name;
-      if (name == null || file.isDir == true) continue;
-      final ext = name.endsWith('.bin')
+    final prefix = 'v${VectorArchive.version}_';
+    for (final asset in list) {
+      if (!asset.name.startsWith(prefix)) continue;
+      final rest = asset.name.substring(prefix.length);
+      final ext = rest.endsWith('.bin')
           ? '.bin'
-          : name.endsWith('.deleted')
+          : rest.endsWith('.deleted')
               ? '.deleted'
               : null;
       if (ext == null) continue;
-      final id = name.substring(0, name.length - ext.length);
+      final id = rest.substring(0, rest.length - ext.length);
       if (!CloudIndex._idPattern.hasMatch(id)) continue;
       if (ext == '.deleted') {
         deleted.add(id);
       } else {
-        files[id] = CloudIndex._(id, file.size ?? 0);
+        files[id] = CloudIndex._(id, asset.sizeBytes);
       }
     }
     _byFingerprint.clear();
@@ -170,22 +167,17 @@ class VectorCloud {
     if (bytes.length != index.bytes || bytes.length > VectorArchive.maxBytes) {
       throw const FormatException('Invalid vector length');
     }
-    final removed = await client.isExist(index.marker);
-    if (!restore && (removed || await client.isExist(index.path))) return false;
+    final removed = deleted.contains(index.id);
+    if (!restore && (removed || files.containsKey(index.id))) return false;
     await check();
-    await client.writeBytesAtomic(index.path, bytes);
+    await client.uploadAsset(assetKind, index.assetName, bytes);
     if (removed && restore) {
       await check();
-      await client.remove(index.marker);
+      await client.deleteAsset(assetKind, index.markerName);
       deleted.remove(index.id);
-    } else if (await client.isExist(index.marker)) {
-      // A concurrent cleanup won, including when our directory view was old.
-      deleted.add(index.id);
-      await check();
-      if (await client.isExist(index.path)) await client.remove(index.path);
-      return false;
     }
     files[index.id] = index;
+    _byFingerprint[index.fingerprint] = index.modelName;
     return true;
   }
 
@@ -196,26 +188,27 @@ class VectorCloud {
       throw const FormatException('Wrong vector length');
     }
     await check();
-    final data = await client.readBytes(index.path);
-    if (data == null || data.length != expected)
-      throw const FormatException('Incomplete vectors');
+    final data = await client.downloadAsset(assetKind, index.assetName);
+    if (data == null || data.length != expected) {
+      return null;
+    }
     return data;
   }
 
-  /// Marker first. If removing the large file fails, it remains visible to
-  /// cleanup, but can no longer be fetched or republished by automatic sync.
   Future<void> remove(CloudIndex index) async {
     await check();
-    await client.writeBytesAtomic(index.marker, Uint8List.fromList([1]));
-    deleted.add(index.id);
-    await check();
-    if (await client.isExist(index.path)) await client.remove(index.path);
+    await client.uploadAsset(
+      assetKind,
+      index.markerName,
+      Uint8List.fromList(utf8.encode(DateTime.now().toIso8601String())),
+    );
+    await client.deleteAsset(assetKind, index.assetName);
     files.remove(index.id);
+    deleted.add(index.id);
+    _byFingerprint.remove(index.fingerprint);
   }
 }
 
-/// Approximate vector bytes only. No extraction, encoding, or extra network
-/// requests are needed to preview a transfer. The payload is verified later.
 class VectorEstimate {
   VectorEstimate(this.model);
   final LocalModel model;

@@ -119,7 +119,7 @@ class _BookItemState extends ConsumerState<BookItem> {
     final colors = Theme.of(context).colorScheme;
     final l10n = L10n.of(context);
     final canSync =
-        Prefs().webdavStatus && (!book.isComic || Prefs().syncComicFiles);
+        Prefs().cloudSyncEnabled && (!book.isComic || Prefs().syncComicFiles);
     final directory = canSync
         ? ref.watch(syncStatusProvider.select((value) {
             final sync = value.isLoading ? null : value.asData?.value;

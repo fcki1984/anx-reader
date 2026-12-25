@@ -18,6 +18,7 @@ class CloudBookRow {
     required this.format,
     this.fileSha256,
     this.coverSha256,
+    this.fileSizeBytes,
     required this.serverSeq,
     this.totalReadingSeconds = 0,
     this.noteCount = 0,
@@ -29,6 +30,7 @@ class CloudBookRow {
   final String format;
   final String? fileSha256;
   final String? coverSha256;
+  final int? fileSizeBytes;
   final int serverSeq;
   final int totalReadingSeconds;
   final int noteCount;
@@ -40,6 +42,7 @@ class CloudBookRow {
         'format': format,
         'fileSha256': fileSha256,
         'coverSha256': coverSha256,
+        'fileSizeBytes': fileSizeBytes,
         'serverSeq': serverSeq,
         'totalReadingSeconds': totalReadingSeconds,
         'noteCount': noteCount,
@@ -86,7 +89,9 @@ class CloudNoteRow {
 
 class SyncPushOutcome {
   const SyncPushOutcome({
+    required this.prevSeq,
     required this.appliedSeq,
+    required this.libraryId,
     required this.changedBooks,
     required this.changedNotes,
     required this.changedOthers,
@@ -95,7 +100,9 @@ class SyncPushOutcome {
     required this.events,
   });
 
+  final int prevSeq;
   final int appliedSeq;
+  final String libraryId;
   final int changedBooks;
   final int changedNotes;
   final int changedOthers;
@@ -104,12 +111,16 @@ class SyncPushOutcome {
   final List<Map<String, dynamic>> events;
 
   Map<String, dynamic> toJson() => {
+        'prevSeq': prevSeq,
         'appliedSeq': appliedSeq,
+        'libraryId': libraryId,
         'changedBooks': changedBooks,
         'changedNotes': changedNotes,
         'changedOthers': changedOthers,
-        'mergedBooks': mergedBooks.map((b) => b.toJson()).toList(),
-        'mergedNotes': mergedNotes.map((n) => n.toJson()).toList(),
+        if (mergedBooks.isNotEmpty)
+          'mergedBooks': mergedBooks.map((b) => b.toJson()).toList(),
+        if (mergedNotes.isNotEmpty)
+          'mergedNotes': mergedNotes.map((n) => n.toJson()).toList(),
       };
 }
 
@@ -341,8 +352,15 @@ class CloudDatabase {
       );
 
   CloudBookRow? getBook(String bookKey) {
-    final rows =
-        db.select('SELECT * FROM books WHERE book_key = ?', [bookKey]);
+    final rows = db.select(
+      '''
+      SELECT bk.*, b.size_bytes AS file_size_bytes
+      FROM books bk
+      LEFT JOIN blobs b ON b.sha256 = bk.file_sha256
+      WHERE bk.book_key = ?
+      ''',
+      [bookKey],
+    );
     if (rows.isEmpty) return null;
     final r = rows.first;
     final totals = _computeBookReadingTotals(bookKeyFilter: bookKey);
@@ -353,6 +371,7 @@ class CloudDatabase {
       format: r['format'] as String,
       fileSha256: r['file_sha256'] as String?,
       coverSha256: r['cover_sha256'] as String?,
+      fileSizeBytes: r['file_size_bytes'] as int?,
       serverSeq: r['server_seq'] as int,
       totalReadingSeconds: totals[bookKey] ?? 0,
       noteCount: noteStats[bookKey]?.$1 ?? 0,
@@ -372,45 +391,51 @@ class CloudDatabase {
     final where = <String>[];
     final args = <Object?>[];
     if (!includeDeleted) {
-      where.add('is_deleted = 0');
+      where.add('bk.is_deleted = 0');
     } else {
-      where.add('is_deleted = 1');
+      where.add('bk.is_deleted = 1');
     }
     if (groupKey != null && groupKey.isNotEmpty) {
-      where.add('group_key = ?');
+      where.add('bk.group_key = ?');
       args.add(groupKey);
     }
     if (format != null && format.isNotEmpty) {
       if (format == 'comic') {
-        where.add("format = 'cbz'");
+        where.add("bk.format = 'cbz'");
       } else if (format == 'book') {
-        where.add("format != 'cbz'");
+        where.add("bk.format != 'cbz'");
       } else {
-        where.add('format = ?');
+        where.add('bk.format = ?');
         args.add(format);
       }
     }
     if (query != null && query.trim().isNotEmpty) {
       final q = '%${query.trim().toLowerCase()}%';
-      where.add('(LOWER(title) LIKE ? OR LOWER(author) LIKE ?)');
+      where.add('(LOWER(bk.title) LIKE ? OR LOWER(bk.author) LIKE ?)');
       args.addAll([q, q]);
     }
     if (tagKey != null && tagKey.isNotEmpty) {
       where.add(
-        'book_key IN (SELECT book_key FROM book_tags WHERE tag_key = ? AND is_deleted = 0)',
+        'bk.book_key IN (SELECT book_key FROM book_tags WHERE tag_key = ? AND is_deleted = 0)',
       );
       args.add(tagKey);
     }
 
     final orderBy = switch (sort) {
-      'title' => 'LOWER(title) ASC',
-      'added' => 'create_time_iso DESC',
-      'progress' => 'reading_percentage DESC, progress_update_time_iso DESC',
-      _ => 'progress_update_time_iso DESC, create_time_iso DESC',
+      'title' => 'LOWER(bk.title) ASC',
+      'added' => 'bk.create_time_iso DESC',
+      'progress' =>
+        'bk.reading_percentage DESC, bk.progress_update_time_iso DESC',
+      _ => 'bk.progress_update_time_iso DESC, bk.create_time_iso DESC',
     };
 
-    final sql =
-        'SELECT * FROM books ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} ORDER BY $orderBy';
+    final sql = '''
+      SELECT bk.*, b.size_bytes AS file_size_bytes
+      FROM books bk
+      LEFT JOIN blobs b ON b.sha256 = bk.file_sha256
+      ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'}
+      ORDER BY $orderBy
+    ''';
     final rows = db.select(sql, args);
     final totals = _computeBookReadingTotals();
     final noteStats = _noteStatsByBook();
@@ -423,6 +448,7 @@ class CloudDatabase {
           format: r['format'] as String,
           fileSha256: r['file_sha256'] as String?,
           coverSha256: r['cover_sha256'] as String?,
+          fileSizeBytes: r['file_size_bytes'] as int?,
           serverSeq: r['server_seq'] as int,
           totalReadingSeconds: totals[r['book_key'] as String] ?? 0,
           noteCount: noteStats[r['book_key'] as String]?.$1 ?? 0,
@@ -1207,7 +1233,13 @@ class CloudDatabase {
 
     final books = [
       for (final r in db.select(
-        'SELECT * FROM books WHERE server_seq > ? AND server_seq <= ? ORDER BY server_seq ASC',
+        '''
+        SELECT bk.*, b.size_bytes AS file_size_bytes
+        FROM books bk
+        LEFT JOIN blobs b ON b.sha256 = bk.file_sha256
+        WHERE bk.server_seq > ? AND bk.server_seq <= ?
+        ORDER BY bk.server_seq ASC
+        ''',
         [since, toSeq],
       ))
         {
@@ -1215,6 +1247,7 @@ class CloudDatabase {
           'format': r['format'],
           'fileSha256': r['file_sha256'],
           'coverSha256': r['cover_sha256'],
+          'fileSizeBytes': r['file_size_bytes'],
           'serverSeq': r['server_seq'],
         }
     ];
@@ -1341,16 +1374,95 @@ class CloudDatabase {
     ];
   }
 
+  // ---- Blob Binding ----
+
+  /// Binds an uploaded book or cover blob to an existing book row and advances
+  /// `books.server_seq` so other clients discover the blob on their next pull.
+  int? bindBookBlobInTxn({
+    required String bookKey,
+    required String kind,
+    required StoredBlob blob,
+    required String sourceDevice,
+  }) {
+    final rows = db.select(
+      'SELECT file_sha256, cover_sha256 FROM books WHERE book_key = ?',
+      [bookKey],
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.first;
+    if (kind == 'book') {
+      if (row['file_sha256'] == blob.sha256) return null;
+      final seq = _recordChange(
+        entityType: 'book',
+        entityKey: bookKey,
+        sourceDevice: sourceDevice,
+        summary: {
+          'type': 'book.blob',
+          'bookKey': bookKey,
+          'kind': 'book',
+          'sha256': blob.sha256,
+        },
+      );
+      db.execute(
+        '''
+        UPDATE books
+        SET file_sha256 = ?,
+            file_md5 = COALESCE(NULLIF(file_md5, ''), ?),
+            server_seq = ?
+        WHERE book_key = ?
+        ''',
+        [blob.sha256, blob.md5, seq, bookKey],
+      );
+      return seq;
+    }
+    if (kind == 'cover') {
+      if (row['cover_sha256'] == blob.sha256) return null;
+      final seq = _recordChange(
+        entityType: 'book',
+        entityKey: bookKey,
+        sourceDevice: sourceDevice,
+        summary: {
+          'type': 'book.blob',
+          'bookKey': bookKey,
+          'kind': 'cover',
+          'sha256': blob.sha256,
+        },
+      );
+      db.execute(
+        'UPDATE books SET cover_sha256 = ?, server_seq = ? WHERE book_key = ?',
+        [blob.sha256, seq, bookKey],
+      );
+      return seq;
+    }
+    return null;
+  }
+
   // ---- Preferences & Optional Modules ----
 
   Map<String, dynamic> getAllPreferences() {
-    final rows = db.select('SELECT pref_group, payload_json, hlc FROM user_preferences');
+    final rows =
+        db.select('SELECT pref_group, payload_json, hlc FROM user_preferences');
     return {
       for (final r in rows)
         r['pref_group'] as String: {
           'payload': jsonDecode(r['payload_json'] as String),
           'hlc': r['hlc'],
         },
+    };
+  }
+
+  Map<String, dynamic>? getPreferenceGroup(String prefGroup) {
+    final rows = db.select(
+      'SELECT payload_json, hlc, server_seq FROM user_preferences WHERE pref_group = ?',
+      [prefGroup],
+    );
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    return {
+      'group': prefGroup,
+      'payload': jsonDecode(r['payload_json'] as String),
+      'hlc': r['hlc'],
+      'serverSeq': r['server_seq'],
     };
   }
 
@@ -1379,6 +1491,174 @@ class CloudDatabase {
         seq,
       ],
     );
+    return seq;
+  }
+
+  Map<String, dynamic> getAiHistoryBundle() {
+    final sessionRows = db.select(
+      'SELECT payload_json FROM ai_sessions WHERE is_deleted = 0 ORDER BY server_seq DESC',
+    );
+    final conversations = <dynamic>[
+      for (final r in sessionRows) jsonDecode(r['payload_json'] as String),
+    ];
+    final meta = getPreferenceGroup('_ai_history_meta');
+    final metaPayload =
+        (meta?['payload'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return {
+      'schemaVersion': syncV2SchemaVersion,
+      'conversations': conversations,
+      'tombstones': metaPayload['tombstones'] ?? const <String, dynamic>{},
+      if (metaPayload['deletedMessages'] != null)
+        'deletedMessages': metaPayload['deletedMessages'],
+      if (metaPayload['ordinaryClears'] != null)
+        'ordinaryClears': metaPayload['ordinaryClears'],
+    };
+  }
+
+  int putAiHistoryBundleInTxn({
+    required Map<String, dynamic> bundle,
+    required String sourceDevice,
+  }) {
+    final seq = _recordChange(
+      entityType: 'ai_history',
+      entityKey: 'bundle',
+      sourceDevice: sourceDevice,
+    );
+    final hlc = nextServerHlc(nodeId: sourceDevice);
+    final conversations = bundle['conversations'] as List? ?? const [];
+    final tombstones =
+        (bundle['tombstones'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final keepIds = <String>{};
+    for (final raw in conversations) {
+      if (raw is! Map) continue;
+      final map = raw.map((k, v) => MapEntry(k.toString(), v));
+      final id = map['id']?.toString() ?? '';
+      if (id.isEmpty) continue;
+      keepIds.add(id);
+      db.execute(
+        '''
+        INSERT OR REPLACE INTO ai_sessions
+          (session_id, book_key, title, pinned, archived, payload_json, hlc, is_deleted, server_seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+        ''',
+        [
+          id,
+          map['bookKey']?.toString(),
+          map['customTitle']?.toString() ??
+              map['generatedTitle']?.toString() ??
+              map['title']?.toString() ??
+              '',
+          map['pinned'] == true ? 1 : 0,
+          map['archived'] == true ? 1 : 0,
+          jsonEncode(map),
+          hlc.encode(),
+          seq,
+        ],
+      );
+    }
+    for (final id in tombstones.keys) {
+      db.execute(
+        'UPDATE ai_sessions SET is_deleted = 1, server_seq = ? WHERE session_id = ?',
+        [seq, id],
+      );
+    }
+    if (keepIds.isNotEmpty) {
+      // Remove any rows cleared via ordinaryClears that were not kept.
+      final ordinaryClears = bundle['ordinaryClears'] as Map?;
+      if (ordinaryClears != null) {
+        for (final id in ordinaryClears.keys) {
+          if (!keepIds.contains(id.toString())) {
+            db.execute(
+              'DELETE FROM ai_sessions WHERE session_id = ?',
+              [id.toString()],
+            );
+          }
+        }
+      }
+    }
+    upsertPreferenceInTxn(
+      prefGroup: '_ai_history_meta',
+      payload: {
+        'tombstones': tombstones,
+        if (bundle['deletedMessages'] != null)
+          'deletedMessages': bundle['deletedMessages'],
+        if (bundle['ordinaryClears'] != null)
+          'ordinaryClears': bundle['ordinaryClears'],
+      },
+      hlc: hlc,
+      sourceDevice: sourceDevice,
+    );
+    return seq;
+  }
+
+  Map<String, dynamic> getReadingDataRecords(String kind) {
+    final rows = db.select(
+      'SELECT item_key, payload_json FROM reading_data_items WHERE kind = ?',
+      [kind],
+    );
+    final records = <String, dynamic>{};
+    for (final r in rows) {
+      try {
+        records[r['item_key'] as String] =
+            jsonDecode(r['payload_json'] as String);
+      } catch (_) {}
+    }
+    return {
+      'version': 1,
+      'kind': kind,
+      'records': records,
+    };
+  }
+
+  int putReadingDataRecordsInTxn({
+    required String kind,
+    required Map<String, dynamic> incomingRecords,
+    required String sourceDevice,
+  }) {
+    final seq = _recordChange(
+      entityType: 'reading_data',
+      entityKey: kind,
+      sourceDevice: sourceDevice,
+    );
+    final hlc = nextServerHlc(nodeId: sourceDevice);
+    for (final entry in incomingRecords.entries) {
+      final itemKey = entry.key;
+      final incomingRaw = entry.value;
+      if (incomingRaw is! Map) continue;
+      ThoughtVersions merged;
+      try {
+        final incVersions = ThoughtVersions.fromJson(incomingRaw);
+        final existingRows = db.select(
+          'SELECT payload_json FROM reading_data_items WHERE kind = ? AND item_key = ?',
+          [kind, itemKey],
+        );
+        if (existingRows.isNotEmpty) {
+          final existingVersions = ThoughtVersions.fromJson(
+            jsonDecode(existingRows.first['payload_json'] as String) as Map,
+          );
+          merged = existingVersions.merge(incVersions);
+        } else {
+          merged = incVersions;
+        }
+      } catch (_) {
+        continue;
+      }
+      db.execute(
+        '''
+        INSERT OR REPLACE INTO reading_data_items
+          (kind, item_key, payload_json, hlc, is_deleted, server_seq)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ''',
+        [
+          kind,
+          itemKey,
+          jsonEncode(merged.toJson()),
+          hlc.encode(),
+          merged.deleted ? 1 : 0,
+          seq,
+        ],
+      );
+    }
     return seq;
   }
 

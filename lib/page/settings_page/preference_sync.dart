@@ -3,7 +3,7 @@ import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/preferences_sync.dart';
 import 'package:anx_reader/service/sync/v2/preference_groups.dart';
 import 'package:anx_reader/service/sync/v2/reading_data.dart';
-import 'package:anx_reader/widgets/bookshelf/legacy_sync_permissions.dart';
+import 'package:anx_reader/page/settings_page/sync.dart' show cloudAccountLabel;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -170,7 +170,7 @@ class _PreferenceSyncPageState extends ConsumerState<PreferenceSyncPage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
               children: [
-                Text(syncAccountLabel(Prefs()) ?? '',
+                Text(cloudAccountLabel(Prefs()) ?? '',
                     style: theme.textTheme.labelLarge
                         ?.copyWith(color: theme.colorScheme.primary)),
                 const SizedBox(height: 4),

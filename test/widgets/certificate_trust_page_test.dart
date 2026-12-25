@@ -17,11 +17,10 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     Prefs().prefs = await SharedPreferences.getInstance();
     Prefs().prefs.setString(
-        'webdavInfo',
+        'anxCloudInfo',
         jsonEncode({
           'url': 'https://reader.example:8443/path/dav',
-          'username': 'private-user',
-          'password': 'private-password',
+          'token': 'private-token',
         }));
     Prefs().saveAiProviders([
       const AiProvider(
@@ -56,15 +55,14 @@ void main() {
     await pumpPage(tester);
     await tester.tap(find.byType(DropdownButtonFormField<String>));
     await tester.pumpAndSettle();
-    expect(find.text('WebDAV'), findsNWidgets(2));
+    expect(find.text('Anx Cloud'), findsNWidgets(2));
     expect(find.text('AI provider · Local OpenAI'), findsOneWidget);
     expect(find.text('Tavily search'), findsOneWidget);
     expect(find.text('AI provider · Claude'), findsNothing);
-    await tester.tap(find.text('WebDAV').last);
+    await tester.tap(find.text('Anx Cloud').last);
     await tester.pumpAndSettle();
     expect(find.text('https://reader.example:8443'), findsOneWidget);
-    expect(find.textContaining('private-user'), findsNothing);
-    expect(find.textContaining('private-password'), findsNothing);
+    expect(find.textContaining('private-token'), findsNothing);
     expect(find.textContaining('embedded-user'), findsNothing);
     expect(find.textContaining('embedded-pass'), findsNothing);
     expect(find.textContaining('/path/dav'), findsNothing);
@@ -91,7 +89,7 @@ void main() {
   testWidgets('shows saved service and fingerprint with a revoke action',
       (tester) async {
     await CertificateTrustService.confirm(
-      serviceId: 'webdav',
+      serviceId: 'anx-cloud',
       preview: const CertificatePreview(
         url: 'https://reader.example:8443',
         host: 'reader.example',
@@ -101,7 +99,7 @@ void main() {
       ),
     );
     await pumpPage(tester);
-    expect(find.text('WebDAV'), findsNWidgets(2));
+    expect(find.text('Anx Cloud'), findsNWidgets(2));
     expect(find.text('https://reader.example:8443'), findsNWidgets(2));
     expect(find.text('Revoke'), findsOneWidget);
     expect(find.textContaining('0123 4567 89AB CDEF'), findsOneWidget);

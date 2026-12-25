@@ -532,7 +532,7 @@ Future<void> pushToReadingPage(
       reading.finish();
       final persisted = await session.finish();
       if (context.mounted) await shelf.refresh();
-      if (persisted && Prefs().webdavStatus) {
+      if (persisted && Prefs().cloudSyncEnabled) {
         unawaited(Sync()
             .syncData(SyncDirection.upload, null, trigger: SyncTrigger.auto));
       }

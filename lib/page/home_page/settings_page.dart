@@ -85,7 +85,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 "icon": Icons.sync_outlined,
                 "sections": const SyncSetting(),
                 "subtitles": [
-                  L10n.of(context).settingsSyncWebdav,
+                  'Anx Cloud',
                   L10n.of(context).exportAndImport,
                 ],
               },

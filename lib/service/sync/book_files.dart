@@ -1,11 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/models/book.dart';
-import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
@@ -19,7 +18,7 @@ class UnverifiedTextConversion extends FormatException {
 }
 
 /// Library rows store direct children of file/ and cover/. Never use an
-/// absolute path or a parent reference from a remote snapshot for local I/O.
+/// absolute path or a parent reference from a remote record for local I/O.
 String syncFilePath(String path, String folder) {
   final relative = path.replaceAll('\\', '/');
   final name = syncFileName(relative);
@@ -33,26 +32,24 @@ String syncFilePath(String path, String folder) {
   return relative;
 }
 
-/// The factory binds one client to one login. Pin that same session across
-/// the local work between requests, including checks before a rename/delete.
+/// Pins one [CloudSyncClient] session across local file verification and
+/// upload/download operations.
 class SyncFileSession {
   SyncFileSession(this.client);
 
-  final SyncClientBase client;
+  final CloudSyncClient client;
 
   bool get isCurrent =>
-      Prefs().webdavStatus &&
+      Prefs().cloudSyncEnabled &&
       identical(client, SyncClientFactory.currentClient);
 
   void check() {
-    if (!isCurrent) throw StateError('File sync account changed');
+    if (!isCurrent) throw StateError('Cloud sync account changed');
   }
 
-  // This device can verify the exact bytes it released, even for an old
-  // book without an MD5 or an EPUB converted from a TXT source.
   String _digestKey(Book book) {
     final key = jsonEncode([
-      Prefs().webdavAccountId(client.config),
+      CloudSyncClient.computeAccountScope(client.config),
       book.id,
       syncFilePath(book.filePath, 'file'),
       book.md5,
@@ -67,74 +64,37 @@ class SyncFileSession {
     }
   }
 
-  // The key couples a TXT's original MD5 with its stored path. Two imports
-  // of the same text can have different chapters and generated EPUB bytes.
-  String _conversionPath(Book book) {
-    final key = jsonEncode([
-      syncFilePath(book.filePath, 'file'),
-      book.md5!.trim().toLowerCase(),
-    ]);
-    return 'anx/data/txt/${sha256.convert(utf8.encode(key))}.sha256';
-  }
-
-  /// Publish before the conditional book PUT. An interrupted attempt can
-  /// reuse a matching receipt, but must never overwrite a different one.
-  Future<void> publishConversion(Book book, String digest) async {
-    check();
-    final path = _conversionPath(book);
-    await client.mkdirAll('anx/data/txt');
-    try {
-      await client.writeBytes(path, Uint8List.fromList(ascii.encode(digest)),
-          ifNoneMatchAny: true);
-    } on SyncPreconditionFailedException {
-      await _verifyConversion(path, digest);
-    }
-    check();
-  }
-
-  Future<void> _verifyConversion(String path, String digest) async {
-    final saved = await client.readBytes(path);
-    check();
-    if (saved == null || saved.length != 64 || ascii.decode(saved) != digest) {
-      throw const UnverifiedTextConversion();
-    }
-  }
-
-  /// Returns an additional checksum only for a TXT keyed by its source MD5.
-  Future<String?> verifyCopy(Book book, File file,
-      {bool downloaded = false}) async {
+  /// Verifies a local or downloaded book file against its recorded SHA-256 or
+  /// MD5 checksum (including TXT-to-EPUB conversions).
+  Future<String?> verifyCopy(Book book, File file) async {
     final released = Prefs().prefs.getString(_digestKey(book));
     if (released != null) {
-      final actual = await sha256.bind(file.openRead()).first;
-      if (actual.toString() != released) {
+      final actual = (await sha256.bind(file.openRead()).first).toString();
+      if (actual != released) {
         throw const FormatException('Released book checksum mismatch');
       }
-      if (downloaded) return null;
+      return actual;
     }
     final expected = book.md5?.trim().toLowerCase();
     if (expected == null || !RegExp(r'^[a-f0-9]{32}$').hasMatch(expected)) {
-      return null; // Legacy rows may lack a usable digest.
+      return (await sha256.bind(file.openRead()).first).toString();
     }
-    final actual = await md5.bind(file.openRead()).first;
-    if (actual.toString() == expected) return null;
-    // A converter template or name alone cannot identify a TXT edition.
+    final actualMd5 = (await md5.bind(file.openRead()).first).toString();
+    if (actualMd5 == expected) {
+      return (await sha256.bind(file.openRead()).first).toString();
+    }
     final source = book.filePath.toLowerCase().endsWith('.epub')
         ? await _textSource(file.path)
         : null;
     if (source != expected) {
-      if (released != null) return null;
       if (source != null) throw const UnverifiedTextConversion();
       throw const FormatException('Book checksum mismatch');
     }
-    final digest =
-        released ?? (await sha256.bind(file.openRead()).first).toString();
-    if (downloaded) await _verifyConversion(_conversionPath(book), digest);
-    return digest;
+    return (await sha256.bind(file.openRead()).first).toString();
   }
 }
 
-/// A synced path alone does not establish that the current copy belongs to
-/// a deleted edition. TXT imports retain the checksum of their source.
+/// Checks whether a local [file] matches the [book]'s MD5 or TXT source marker.
 Future<bool> matchesLibraryEdition(Book book, File file) async {
   final expected = book.md5?.trim().toLowerCase();
   if (expected == null || !RegExp(r'^[a-f0-9]{32}$').hasMatch(expected)) {
@@ -147,8 +107,7 @@ Future<bool> matchesLibraryEdition(Book book, File file) async {
       await _textSource(file.path) == expected;
 }
 
-/// Show TXT provenance only for a local conversion with a source marker.
-/// A released file or an older template alone cannot establish its origin.
+/// Returns true only for a local TXT-converted EPUB carrying a source marker.
 Future<bool> isConvertedTxt(Book book) async {
   if (!book.filePath.toLowerCase().endsWith('.epub')) return false;
   try {
@@ -159,8 +118,6 @@ Future<bool> isConvertedTxt(Book book) async {
   }
 }
 
-// An old conversion can be recognized for recovery instructions, but an
-// empty source marker is never a successful checksum match.
 Future<String?> _textSource(String path) => Isolate.run(() {
       final input = InputFileStream(path);
       try {

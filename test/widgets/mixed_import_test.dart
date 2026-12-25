@@ -21,8 +21,12 @@ class _OfflineSync extends Notifier<SyncStateModel> implements Sync {
   SyncStateModel build() => Sync.initialState;
 
   @override
-  Future<void> syncData(SyncDirection direction, WidgetRef? ref,
-      {SyncTrigger trigger = SyncTrigger.auto}) async {}
+  Future<void> syncData(
+    SyncDirection direction,
+    WidgetRef? ref, {
+    SyncTrigger trigger = SyncTrigger.auto,
+    bool bypassCooldown = false,
+  }) async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

@@ -16,8 +16,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  const account = {'url': 'https://example.test/books', 'username': 'A'};
-  const other = {'url': 'https://example.test/books', 'username': 'B'};
+  const account = {
+    'url': 'https://example.test/books',
+    'libraryId': 'lib-a',
+    'token': 'tok-a',
+  };
+  const other = {
+    'url': 'https://example.test/books',
+    'libraryId': 'lib-b',
+    'token': 'tok-b',
+  };
   const delay = Duration(seconds: 6);
   final monitor = SyncChangeMonitor.instance;
   late Prefs prefs;
@@ -33,8 +41,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     prefs = Prefs();
     await prefs.initPrefs();
-    prefs.setSyncInfo(SyncProtocol.webdav, account);
-    prefs.saveWebdavStatus(true);
+    prefs.setSyncInfo(SyncProtocol.anxCloud, account);
+    prefs.saveCloudSyncEnabled(true);
     prefs.syncGeneralSettings = true;
     calls = 0;
   });
@@ -51,7 +59,7 @@ void main() {
   }
 
   testWidgets(
-      'book and chat activity stays with the account across password changes and offline sign-in',
+      'book and chat activity stays with the account across token changes and offline sign-in',
       (tester) async {
     watch();
     final tracker = SyncDirtyTracker.instance;
@@ -61,16 +69,16 @@ void main() {
     tracker.markSyncedUpTo(started, clearAiHistory: true);
     expect(tracker.isCoreDirty, isFalse);
     expect(tracker.changedChats.single.title, 'First');
-    prefs.saveWebdavStatus(false);
+    prefs.saveCloudSyncEnabled(false);
     tracker.markCoreDirty(bookId: 9);
-    prefs.setSyncInfo(SyncProtocol.webdav, other);
+    prefs.setSyncInfo(SyncProtocol.anxCloud, other);
     expect(tracker.hasUnsyncedChanges, isFalse);
     expect(tracker.changedBooks, isEmpty);
     expect(tracker.changedChats, isEmpty);
-    prefs.saveWebdavStatus(true);
+    prefs.saveCloudSyncEnabled(true);
     tracker.markCoreDirty(bookId: 11);
     tracker.markSyncedUpTo(tracker.localRevision, clearAiHistory: true);
-    prefs.setSyncInfo(SyncProtocol.webdav, {...account, 'password': 'rotated'});
+    prefs.setSyncInfo(SyncProtocol.anxCloud, {...account, 'token': 'rotated'});
     expect(tracker.changedBooks.keys, [9]);
     expect(tracker.changedChats.single.title, 'First');
     monitor.stop();
@@ -227,19 +235,19 @@ void main() {
 
   testWidgets('a timer and a late success cannot cross accounts',
       (tester) async {
-    prefs.setSyncInfo(SyncProtocol.webdav, other);
+    prefs.setSyncInfo(SyncProtocol.anxCloud, other);
     prefs.syncGeneralSettings = true;
     acknowledge();
-    prefs.setSyncInfo(SyncProtocol.webdav, account);
+    prefs.setSyncInfo(SyncProtocol.anxCloud, account);
     watch();
     prefs.aiCustomSystemPrompt = 'changed under A';
     final uploading = monitor.capture();
-    prefs.setSyncInfo(SyncProtocol.webdav, other);
+    prefs.setSyncInfo(SyncProtocol.anxCloud, other);
     acknowledge(uploading);
     await tester.pump(delay);
     expect(calls, 0);
     expect(monitor.capture().hasChanges, true);
-    prefs.setSyncInfo(SyncProtocol.webdav, account);
+    prefs.setSyncInfo(SyncProtocol.anxCloud, account);
     expect(monitor.capture().hasChanges, true);
     prefs.aiCustomSystemPrompt = 'later edit';
     prefs.autoSync = false;
@@ -247,7 +255,7 @@ void main() {
     expect(calls, 0);
     prefs.autoSync = true;
     prefs.aiCustomSystemPrompt = 'last edit';
-    prefs.saveWebdavStatus(false);
+    prefs.saveCloudSyncEnabled(false);
     await tester.pump(delay);
     expect(calls, 0);
     monitor.stop();
@@ -288,7 +296,7 @@ void main() {
     prefs.aiCustomSystemPrompt = 'another edit';
     monitor.refreshPendingChanges();
     expect(monitor.pendingChanges.value.keys, [SyncV2Module.settings]);
-    prefs.setSyncInfo(SyncProtocol.webdav, other);
+    prefs.setSyncInfo(SyncProtocol.anxCloud, other);
     expect(monitor.pendingChanges.value, isEmpty);
     await tester.pump(delay);
     expect(calls, 0);

@@ -181,7 +181,7 @@ class PreferenceAccess {
     if (account == null ||
         account != Prefs().syncAccountScope ||
         !await Prefs().setReadingDataSyncEnabled(_key(account, name), value))
-      throw StateError('WebDAV account unavailable');
+      throw StateError('Anx Cloud account unavailable');
   }
 
   Future<void> setEnabled(PreferenceGroup g, bool value) {

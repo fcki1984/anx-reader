@@ -1,0 +1,1229 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:anx_reader/service/network/certificate_trust.dart';
+import 'package:anx_reader/service/sync/v2/sync_v2_models.dart';
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
+import 'package:path/path.dart' as p;
+
+/// Thrown when the cloud server rejects a device token (401/403) because the
+/// device was revoked or credentials are no longer valid.
+class CloudAuthRevokedException implements Exception {
+  const CloudAuthRevokedException([this.message = 'Device token revoked']);
+
+  final String message;
+
+  @override
+  String toString() => 'CloudAuthRevokedException: $message';
+}
+
+class CloudLoginResult {
+  const CloudLoginResult({
+    required this.baseUrl,
+    required this.deviceId,
+    required this.token,
+    required this.libraryId,
+  });
+
+  final String baseUrl;
+  final String deviceId;
+  final String token;
+  final String libraryId;
+}
+
+class CloudHealthInfo {
+  const CloudHealthInfo({
+    required this.status,
+    required this.version,
+    required this.configured,
+    required this.libraryId,
+  });
+
+  final String status;
+  final String version;
+  final bool configured;
+  final String libraryId;
+}
+
+class CloudSyncStatus {
+  const CloudSyncStatus({
+    required this.libraryId,
+    required this.latestSeq,
+    required this.serverTimeMs,
+    required this.protocolVersion,
+  });
+
+  final String libraryId;
+  final int latestSeq;
+  final int serverTimeMs;
+  final int protocolVersion;
+}
+
+class CloudBookBlobInfo {
+  const CloudBookBlobInfo({
+    required this.bookKey,
+    this.fileSha256,
+    this.coverSha256,
+    this.fileSizeBytes,
+    this.format,
+  });
+
+  final String bookKey;
+  final String? fileSha256;
+  final String? coverSha256;
+  final int? fileSizeBytes;
+  final String? format;
+
+  bool get hasFile => fileSha256 != null && fileSha256!.isNotEmpty;
+  bool get hasCover => coverSha256 != null && coverSha256!.isNotEmpty;
+
+  Map<String, dynamic> toJson() => {
+        'bookKey': bookKey,
+        if (fileSha256 != null && fileSha256!.isNotEmpty)
+          'fileSha256': fileSha256,
+        if (coverSha256 != null && coverSha256!.isNotEmpty)
+          'coverSha256': coverSha256,
+        if (fileSizeBytes != null) 'fileSizeBytes': fileSizeBytes,
+        if (format != null && format!.isNotEmpty) 'format': format,
+      };
+
+  factory CloudBookBlobInfo.fromJson(Map<String, dynamic> json) =>
+      CloudBookBlobInfo(
+        bookKey: json['bookKey']?.toString() ?? '',
+        fileSha256: json['fileSha256']?.toString(),
+        coverSha256: json['coverSha256']?.toString(),
+        fileSizeBytes: (json['fileSizeBytes'] as num?)?.toInt(),
+        format: json['format']?.toString(),
+      );
+}
+
+class CloudBookListEntry {
+  const CloudBookListEntry({
+    required this.record,
+    required this.blob,
+    required this.serverSeq,
+  });
+
+  final SyncBookRecord record;
+  final CloudBookBlobInfo blob;
+  final int serverSeq;
+}
+
+class CloudPullResponse {
+  const CloudPullResponse({
+    required this.libraryId,
+    required this.since,
+    required this.nextSeq,
+    required this.latestSeq,
+    required this.hasMore,
+    required this.books,
+    required this.bookBlobs,
+    required this.notes,
+    required this.groups,
+    required this.tags,
+    required this.bookTags,
+    required this.themes,
+    required this.readingTimeCounters,
+    required this.readingTimeCleared,
+  });
+
+  final String libraryId;
+  final int since;
+  final int nextSeq;
+  final int latestSeq;
+  final bool hasMore;
+  final List<SyncBookRecord> books;
+  final Map<String, CloudBookBlobInfo> bookBlobs;
+  final List<SyncNoteRecord> notes;
+  final List<SyncGroupRecord> groups;
+  final List<SyncTagRecord> tags;
+  final List<SyncBookTagRecord> bookTags;
+  final List<SyncThemeRecord> themes;
+  final List<ReadingTimeCounterRecord> readingTimeCounters;
+  final List<ReadingTimeClearedRecord> readingTimeCleared;
+
+  bool get isEmpty =>
+      books.isEmpty &&
+      notes.isEmpty &&
+      groups.isEmpty &&
+      tags.isEmpty &&
+      bookTags.isEmpty &&
+      themes.isEmpty &&
+      readingTimeCounters.isEmpty &&
+      readingTimeCleared.isEmpty;
+}
+
+class CloudPushRequest {
+  const CloudPushRequest({
+    required this.idempotencyKey,
+    this.books = const [],
+    this.bookFileSha256s = const {},
+    this.bookCoverSha256s = const {},
+    this.notes = const [],
+    this.groups = const [],
+    this.tags = const [],
+    this.bookTags = const [],
+    this.themes = const [],
+    this.readingTimeCounters = const [],
+    this.readingTimeCleared = const [],
+  });
+
+  final String idempotencyKey;
+  final List<SyncBookRecord> books;
+  final Map<String, String> bookFileSha256s;
+  final Map<String, String> bookCoverSha256s;
+  final List<SyncNoteRecord> notes;
+  final List<SyncGroupRecord> groups;
+  final List<SyncTagRecord> tags;
+  final List<SyncBookTagRecord> bookTags;
+  final List<SyncThemeRecord> themes;
+  final List<ReadingTimeCounterRecord> readingTimeCounters;
+  final List<ReadingTimeClearedRecord> readingTimeCleared;
+
+  bool get isEmpty =>
+      books.isEmpty &&
+      notes.isEmpty &&
+      groups.isEmpty &&
+      tags.isEmpty &&
+      bookTags.isEmpty &&
+      themes.isEmpty &&
+      readingTimeCounters.isEmpty &&
+      readingTimeCleared.isEmpty;
+
+  Map<String, dynamic> toJson() => {
+        'idempotencyKey': idempotencyKey,
+        if (books.isNotEmpty)
+          'books': [
+            for (final b in books)
+              {
+                ...b.toJson(),
+                if (bookFileSha256s[b.bookKey] case final sha?)
+                  'fileSha256': sha,
+                if (bookCoverSha256s[b.bookKey] case final sha?)
+                  'coverSha256': sha,
+              }
+          ],
+        if (notes.isNotEmpty) 'notes': [for (final n in notes) n.toJson()],
+        if (groups.isNotEmpty) 'groups': [for (final g in groups) g.toJson()],
+        if (tags.isNotEmpty) 'tags': [for (final t in tags) t.toJson()],
+        if (bookTags.isNotEmpty)
+          'bookTags': [for (final bt in bookTags) bt.toJson()],
+        if (themes.isNotEmpty) 'themes': [for (final th in themes) th.toJson()],
+        if (readingTimeCounters.isNotEmpty)
+          'readingTimeCounters': [
+            for (final rt in readingTimeCounters) rt.toJson()
+          ],
+        if (readingTimeCleared.isNotEmpty)
+          'readingTimeCleared': [
+            for (final c in readingTimeCleared) c.toJson()
+          ],
+      };
+}
+
+class CloudPushResponse {
+  const CloudPushResponse({
+    required this.prevSeq,
+    required this.appliedSeq,
+    required this.libraryId,
+    required this.changedBooks,
+    required this.changedNotes,
+    required this.changedOthers,
+    required this.mergedBooks,
+    required this.mergedNotes,
+  });
+
+  final int prevSeq;
+  final int appliedSeq;
+  final String libraryId;
+  final int changedBooks;
+  final int changedNotes;
+  final int changedOthers;
+  final List<SyncBookRecord> mergedBooks;
+  final List<SyncNoteRecord> mergedNotes;
+}
+
+class BlobCheckResult {
+  const BlobCheckResult({
+    required this.presentSha256s,
+    required this.md5ToSha256,
+  });
+
+  final Set<String> presentSha256s;
+  final Map<String, String> md5ToSha256;
+}
+
+class CloudAssetInfo {
+  const CloudAssetInfo({
+    required this.name,
+    required this.sha256,
+    required this.sizeBytes,
+    required this.mimeType,
+  });
+
+  final String name;
+  final String sha256;
+  final int sizeBytes;
+  final String mimeType;
+}
+
+class CloudSseEvent {
+  const CloudSseEvent({
+    required this.seq,
+    required this.sourceDevice,
+    required this.sourceName,
+    required this.changes,
+    required this.timestampMs,
+  });
+
+  final int seq;
+  final String sourceDevice;
+  final String sourceName;
+  final List<Map<String, dynamic>> changes;
+  final int timestampMs;
+}
+
+/// Manages a reconnecting Server-Sent Events connection to `/api/events`.
+class CloudSseSubscription {
+  CloudSseSubscription._({
+    required this.client,
+    required this.onEvent,
+    this.onAuthRevoked,
+    required int initialSeq,
+  }) : _lastSeq = initialSeq;
+
+  final CloudSyncClient client;
+  final void Function(CloudSseEvent event) onEvent;
+  final void Function()? onAuthRevoked;
+
+  int _lastSeq;
+  bool _closed = false;
+  HttpClient? _httpClient;
+  Timer? _reconnectTimer;
+  int _backoffIndex = 0;
+
+  static const _backoffsSec = [1, 2, 5, 10, 30];
+
+  void updateCursor(int seq) {
+    if (seq > _lastSeq) _lastSeq = seq;
+  }
+
+  void _start() {
+    if (_closed) return;
+    unawaited(_connect());
+  }
+
+  Future<void> _connect() async {
+    if (_closed) return;
+    _httpClient?.close(force: true);
+    final httpClient = client._createIoHttpClient();
+    _httpClient = httpClient;
+    try {
+      final uri = Uri.parse('${client.baseUrl}/api/events?since=$_lastSeq');
+      final req = await httpClient
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 15));
+      req.headers.set('Authorization', 'Bearer ${client.token}');
+      req.headers.set('Accept', 'text/event-stream');
+      req.headers.set('Cache-Control', 'no-cache');
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      if (_closed) {
+        httpClient.close(force: true);
+        return;
+      }
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        _closed = true;
+        httpClient.close(force: true);
+        onAuthRevoked?.call();
+        return;
+      }
+      if (res.statusCode != 200) {
+        httpClient.close(force: true);
+        _scheduleReconnect();
+        return;
+      }
+      _backoffIndex = 0;
+
+      String? currentEvent;
+      final dataLines = <String>[];
+      await for (final line
+          in res.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (_closed) break;
+        if (line.isEmpty) {
+          if (dataLines.isNotEmpty) {
+            final payload = dataLines.join('\n');
+            _handleFrame(currentEvent ?? 'message', payload);
+          }
+          currentEvent = null;
+          dataLines.clear();
+          continue;
+        }
+        if (line.startsWith(':')) continue;
+        if (line.startsWith('event:')) {
+          currentEvent = line.substring(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.add(line.substring(5).trimLeft());
+        } else if (line.startsWith('id:')) {
+          final parsed = int.tryParse(line.substring(3).trim());
+          if (parsed != null && parsed > _lastSeq) _lastSeq = parsed;
+        }
+      }
+    } catch (_) {
+      // Transient drop; reconnect with backoff below.
+    } finally {
+      if (identical(_httpClient, httpClient)) {
+        httpClient.close(force: true);
+        _httpClient = null;
+      }
+    }
+    if (!_closed) _scheduleReconnect();
+  }
+
+  void _handleFrame(String eventName, String payload) {
+    if (eventName != 'sync' &&
+        eventName != 'change' &&
+        eventName != 'message') {
+      return;
+    }
+    try {
+      final decoded = jsonDecode(payload);
+      if (decoded is! Map) return;
+      final map = decoded.map((k, v) => MapEntry(k.toString(), v));
+      final seq = (map['seq'] as num?)?.toInt() ?? 0;
+      if (seq > _lastSeq) _lastSeq = seq;
+      final sourceDevice = map['sourceDevice']?.toString() ?? '';
+      if (sourceDevice == client.deviceId) return;
+      final rawChanges = map['changes'] as List? ?? const [];
+      final changes = <Map<String, dynamic>>[
+        for (final c in rawChanges)
+          if (c is Map) c.map((k, v) => MapEntry(k.toString(), v)),
+      ];
+      onEvent(CloudSseEvent(
+        seq: seq,
+        sourceDevice: sourceDevice,
+        sourceName: map['sourceName']?.toString() ?? sourceDevice,
+        changes: changes,
+        timestampMs: (map['timestampMs'] as num?)?.toInt() ?? 0,
+      ));
+    } catch (_) {}
+  }
+
+  void _scheduleReconnect() {
+    if (_closed) return;
+    _reconnectTimer?.cancel();
+    final delaySec =
+        _backoffsSec[_backoffIndex.clamp(0, _backoffsSec.length - 1)];
+    if (_backoffIndex < _backoffsSec.length - 1) _backoffIndex++;
+    _reconnectTimer = Timer(Duration(seconds: delaySec), _connect);
+  }
+
+  void close() {
+    _closed = true;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _httpClient?.close(force: true);
+    _httpClient = null;
+  }
+}
+
+/// HTTP & SSE client for the self-hosted Anx Cloud server.
+class CloudSyncClient {
+  CloudSyncClient({
+    required String baseUrl,
+    required this.token,
+    required this.deviceId,
+    this.libraryId = '',
+    this.isCurrent,
+    bool useCertificateTrust = true,
+  })  : baseUrl = normalizeBaseUrl(baseUrl),
+        _useCertificateTrust = useCertificateTrust {
+    _dio = _buildDio(
+      baseUrl: this.baseUrl,
+      token: token,
+      useCertificateTrust: _useCertificateTrust,
+      onBytesSent: (n) => _bytesSent += n,
+      onBytesReceived: (n) => _bytesReceived += n,
+      onRequest: () => _requestCount++,
+    );
+  }
+
+  final String baseUrl;
+  final String token;
+  final String deviceId;
+  final String libraryId;
+  final bool Function()? isCurrent;
+  final bool _useCertificateTrust;
+  late final Dio _dio;
+
+  int _requestCount = 0;
+  int _bytesSent = 0;
+  int _bytesReceived = 0;
+
+  int get requestCount => _requestCount;
+  int get bytesSent => _bytesSent;
+  int get bytesReceived => _bytesReceived;
+  int get totalBytes => _bytesSent + _bytesReceived;
+
+  void resetTrafficMetrics() {
+    _requestCount = 0;
+    _bytesSent = 0;
+    _bytesReceived = 0;
+  }
+
+  String get protocolName => 'Anx Cloud';
+
+  bool get isConfigured => baseUrl.isNotEmpty && token.isNotEmpty;
+
+  Map<String, dynamic> get config => {
+        'url': baseUrl,
+        'deviceId': deviceId,
+        'token': token,
+        'libraryId': libraryId,
+      };
+
+  static String normalizeBaseUrl(String raw) {
+    var trimmed = raw.trim();
+    while (trimmed.endsWith('/')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
+  static bool isValidServerUrl(String raw) {
+    final uri = Uri.tryParse(normalizeBaseUrl(raw));
+    if (uri == null || !uri.hasAuthority || uri.host.isEmpty) return false;
+    final scheme = uri.scheme.toLowerCase();
+    return scheme == 'https' || scheme == 'http';
+  }
+
+  /// Stable scope hash identifying one Anx Cloud library destination.
+  static String? computeAccountScope(Map<String, dynamic> config) {
+    final rawUrl = config['url']?.toString();
+    if (rawUrl == null || !isValidServerUrl(rawUrl)) return null;
+    final normUrl = normalizeBaseUrl(rawUrl);
+    final libId = config['libraryId']?.toString().trim() ?? '';
+    return sha256.convert(utf8.encode(jsonEncode([normUrl, libId]))).toString();
+  }
+
+  static bool isComicTransfer(String path, [String? otherPath]) {
+    bool isCbz(String? value) =>
+        value != null && value.trim().toLowerCase().endsWith('.cbz');
+    return isCbz(path) || isCbz(otherPath);
+  }
+
+  HttpClient _createIoHttpClient() {
+    if (_useCertificateTrust) {
+      try {
+        return CertificateTrustService.createClient('anx-cloud');
+      } catch (_) {
+        // Fallback for unit tests where Prefs is not initialized.
+      }
+    }
+    return HttpClient();
+  }
+
+  static Dio _buildDio({
+    required String baseUrl,
+    String? token,
+    required bool useCertificateTrust,
+    void Function(int)? onBytesSent,
+    void Function(int)? onBytesReceived,
+    void Function()? onRequest,
+  }) {
+    final dio = Dio(BaseOptions(
+      baseUrl: baseUrl,
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 60),
+      sendTimeout: const Duration(seconds: 60),
+      headers: {
+        if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+        'Accept': 'application/json',
+      },
+      validateStatus: (status) => status != null && status < 500,
+    ));
+    dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () {
+        if (useCertificateTrust) {
+          try {
+            return CertificateTrustService.createClient('anx-cloud');
+          } catch (_) {}
+        }
+        return HttpClient();
+      },
+    );
+    dio.interceptors.add(InterceptorsWrapper(
+      onRequest: (options, handler) {
+        onRequest?.call();
+        final data = options.data;
+        if (data is String) {
+          onBytesSent?.call(utf8.encode(data).length);
+        } else if (data is Map || data is List) {
+          onBytesSent?.call(utf8.encode(jsonEncode(data)).length);
+        } else if (data is List<int>) {
+          onBytesSent?.call(data.length);
+        }
+        handler.next(options);
+      },
+      onResponse: (response, handler) {
+        final data = response.data;
+        if (data is String) {
+          onBytesReceived?.call(utf8.encode(data).length);
+        } else if (data is Map || data is List) {
+          onBytesReceived?.call(utf8.encode(jsonEncode(data)).length);
+        } else if (data is List<int>) {
+          onBytesReceived?.call(data.length);
+        }
+        handler.next(response);
+      },
+    ));
+    return dio;
+  }
+
+  void _checkCurrent() {
+    if (isCurrent != null && !isCurrent!()) {
+      throw StateError('Anx Cloud session changed');
+    }
+  }
+
+  Map<String, dynamic> _expectJsonMap(Response<dynamic> response) {
+    final status = response.statusCode ?? 0;
+    if (status == 401 || status == 403) {
+      throw CloudAuthRevokedException(
+        _extractErrorMessage(response.data) ?? 'Unauthorized ($status)',
+      );
+    }
+    if (status < 200 || status >= 300) {
+      throw DioException(
+        requestOptions: response.requestOptions,
+        response: response,
+        type: DioExceptionType.badResponse,
+        error: _extractErrorMessage(response.data) ?? 'HTTP $status',
+      );
+    }
+    final data = response.data;
+    if (data is Map<String, dynamic>) return data;
+    if (data is Map) {
+      return data.map((k, v) => MapEntry(k.toString(), v));
+    }
+    if (data is String && data.isNotEmpty) {
+      final decoded = jsonDecode(data);
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v));
+      }
+    }
+    throw const FormatException('Expected JSON object from Anx Cloud server');
+  }
+
+  static String? _extractErrorMessage(dynamic data) {
+    if (data is Map) {
+      return data['message']?.toString() ?? data['error']?.toString();
+    }
+    return null;
+  }
+
+  // ---- Static Unauthenticated Helpers ----
+
+  static Future<CloudHealthInfo> checkHealth(
+    String url, {
+    bool useCertificateTrust = true,
+  }) async {
+    final norm = normalizeBaseUrl(url);
+    if (!isValidServerUrl(norm)) {
+      throw const FormatException('Invalid Anx Cloud server URL');
+    }
+    final dio = _buildDio(
+      baseUrl: norm,
+      useCertificateTrust: useCertificateTrust,
+    );
+    try {
+      final res = await dio.get<dynamic>('/api/health');
+      if (res.statusCode != 200 || res.data is! Map) {
+        throw DioException(
+          requestOptions: res.requestOptions,
+          response: res,
+          type: DioExceptionType.badResponse,
+        );
+      }
+      final map = (res.data as Map).map((k, v) => MapEntry(k.toString(), v));
+      return CloudHealthInfo(
+        status: map['status']?.toString() ?? '',
+        version: map['version']?.toString() ?? '',
+        configured: map['configured'] == true,
+        libraryId: map['libraryId']?.toString() ?? '',
+      );
+    } finally {
+      dio.close();
+    }
+  }
+
+  /// Exchanges the master password ONCE for a revocable per-device Bearer
+  /// token. The master password is never stored locally.
+  static Future<CloudLoginResult> loginDevice({
+    required String url,
+    required String password,
+    String? deviceId,
+    required String deviceName,
+    required String platform,
+    bool useCertificateTrust = true,
+  }) async {
+    final norm = normalizeBaseUrl(url);
+    if (!isValidServerUrl(norm)) {
+      throw const FormatException('Invalid Anx Cloud server URL');
+    }
+    final dio = _buildDio(
+      baseUrl: norm,
+      useCertificateTrust: useCertificateTrust,
+    );
+    try {
+      final res = await dio.post<dynamic>(
+        '/api/auth/login',
+        data: {
+          'mode': 'device',
+          'password': password,
+          if (deviceId != null && deviceId.trim().isNotEmpty)
+            'deviceId': deviceId.trim(),
+          'deviceName': deviceName,
+          'platform': platform,
+        },
+      );
+      if (res.statusCode == 401 || res.statusCode == 403) {
+        throw CloudAuthRevokedException(
+          _extractErrorMessage(res.data) ?? 'Invalid password',
+        );
+      }
+      if (res.statusCode != 200 || res.data is! Map) {
+        throw DioException(
+          requestOptions: res.requestOptions,
+          response: res,
+          type: DioExceptionType.badResponse,
+          error: _extractErrorMessage(res.data) ?? 'HTTP ${res.statusCode}',
+        );
+      }
+      final map = (res.data as Map).map((k, v) => MapEntry(k.toString(), v));
+      final token = map['token']?.toString() ?? '';
+      final issuedId = map['deviceId']?.toString() ?? '';
+      final libId = map['libraryId']?.toString() ?? '';
+      if (token.isEmpty || issuedId.isEmpty) {
+        throw const FormatException('Server did not issue a device token');
+      }
+      return CloudLoginResult(
+        baseUrl: norm,
+        deviceId: issuedId,
+        token: token,
+        libraryId: libId,
+      );
+    } finally {
+      dio.close();
+    }
+  }
+
+  // ---- Auth & Devices ----
+
+  Future<void> ping() async {
+    await status();
+  }
+
+  Future<Map<String, dynamic>> me() async {
+    _checkCurrent();
+    final res = await _dio.get<dynamic>('/api/auth/me');
+    return _expectJsonMap(res);
+  }
+
+  Future<CloudSyncStatus> status() async {
+    _checkCurrent();
+    final res = await _dio.get<dynamic>('/api/sync/status');
+    final map = _expectJsonMap(res);
+    return CloudSyncStatus(
+      libraryId: map['libraryId']?.toString() ?? '',
+      latestSeq: (map['latestSeq'] as num?)?.toInt() ?? 0,
+      serverTimeMs: (map['serverTimeMs'] as num?)?.toInt() ?? 0,
+      protocolVersion: (map['protocolVersion'] as num?)?.toInt() ?? 1,
+    );
+  }
+
+  Future<List<SyncKnownDeviceInfo>> listDevices() async {
+    _checkCurrent();
+    final res = await _dio.get<dynamic>('/api/devices');
+    final map = _expectJsonMap(res);
+    final currentId = map['currentDeviceId']?.toString() ?? deviceId;
+    final rawList = map['devices'] as List? ?? const [];
+    return [
+      for (final item in rawList)
+        if (item is Map)
+          SyncKnownDeviceInfo(
+            deviceId: item['deviceId']?.toString() ?? '',
+            deviceName: item['deviceName']?.toString() ?? '',
+            platform: item['platform']?.toString() ?? 'unknown',
+            lastSeenIso: item['lastSeenMs'] is num
+                ? DateTime.fromMillisecondsSinceEpoch(
+                    (item['lastSeenMs'] as num).toInt(),
+                  ).toIso8601String()
+                : '',
+            revoked: item['revoked'] == true,
+            isCurrent: item['deviceId']?.toString() == currentId,
+          ),
+    ];
+  }
+
+  Future<void> renameDevice(String targetDeviceId, String newName) async {
+    _checkCurrent();
+    final encoded = Uri.encodeComponent(targetDeviceId);
+    final res = await _dio.patch<dynamic>(
+      '/api/devices/$encoded',
+      data: {'deviceName': newName},
+    );
+    _expectJsonMap(res);
+  }
+
+  Future<void> revokeDevice(String targetDeviceId) async {
+    _checkCurrent();
+    final encoded = Uri.encodeComponent(targetDeviceId);
+    final res = await _dio.delete<dynamic>('/api/devices/$encoded');
+    _expectJsonMap(res);
+  }
+
+  // ---- Incremental Core Sync ----
+
+  Future<CloudPullResponse> pull({required int since, int limit = 500}) async {
+    _checkCurrent();
+    final res = await _dio.get<dynamic>(
+      '/api/sync/pull',
+      queryParameters: {'since': since, 'limit': limit},
+    );
+    final map = _expectJsonMap(res);
+
+    final books = <SyncBookRecord>[];
+    final bookBlobs = <String, CloudBookBlobInfo>{};
+    for (final raw in (map['books'] as List? ?? const [])) {
+      if (raw is! Map) continue;
+      final item = raw.map((k, v) => MapEntry(k.toString(), v));
+      final rec = SyncBookRecord.fromJson(item);
+      books.add(rec);
+      bookBlobs[rec.bookKey] = CloudBookBlobInfo(
+        bookKey: rec.bookKey,
+        fileSha256: item['fileSha256']?.toString(),
+        coverSha256: item['coverSha256']?.toString(),
+        fileSizeBytes: (item['fileSizeBytes'] as num?)?.toInt(),
+        format: item['format']?.toString(),
+      );
+    }
+
+    List<T> decodeList<T>(
+      dynamic raw,
+      T Function(Map<String, dynamic>) fromJson,
+    ) =>
+        [
+          for (final item in (raw as List? ?? const []))
+            if (item is Map)
+              fromJson(item.map((k, v) => MapEntry(k.toString(), v))),
+        ];
+
+    return CloudPullResponse(
+      libraryId: map['libraryId']?.toString() ?? '',
+      since: (map['since'] as num?)?.toInt() ?? since,
+      nextSeq: (map['nextSeq'] as num?)?.toInt() ?? since,
+      latestSeq: (map['latestSeq'] as num?)?.toInt() ?? since,
+      hasMore: map['hasMore'] == true,
+      books: books,
+      bookBlobs: bookBlobs,
+      notes: decodeList(map['notes'], SyncNoteRecord.fromJson),
+      groups: decodeList(map['groups'], SyncGroupRecord.fromJson),
+      tags: decodeList(map['tags'], SyncTagRecord.fromJson),
+      bookTags: decodeList(map['bookTags'], SyncBookTagRecord.fromJson),
+      themes: decodeList(map['themes'], SyncThemeRecord.fromJson),
+      readingTimeCounters: decodeList(
+        map['readingTimeCounters'],
+        ReadingTimeCounterRecord.fromJson,
+      ),
+      readingTimeCleared: decodeList(
+        map['readingTimeCleared'],
+        ReadingTimeClearedRecord.fromJson,
+      ),
+    );
+  }
+
+  Future<CloudPushResponse> push(CloudPushRequest request) async {
+    _checkCurrent();
+    final res = await _dio.post<dynamic>(
+      '/api/sync/push',
+      data: request.toJson(),
+    );
+    final map = _expectJsonMap(res);
+    List<T> decodeList<T>(
+      dynamic raw,
+      T Function(Map<String, dynamic>) fromJson,
+    ) =>
+        [
+          for (final item in (raw as List? ?? const []))
+            if (item is Map)
+              fromJson(item.map((k, v) => MapEntry(k.toString(), v))),
+        ];
+    return CloudPushResponse(
+      prevSeq: (map['prevSeq'] as num?)?.toInt() ?? -1,
+      appliedSeq: (map['appliedSeq'] as num?)?.toInt() ?? 0,
+      libraryId: map['libraryId']?.toString() ?? '',
+      changedBooks: (map['changedBooks'] as num?)?.toInt() ?? 0,
+      changedNotes: (map['changedNotes'] as num?)?.toInt() ?? 0,
+      changedOthers: (map['changedOthers'] as num?)?.toInt() ?? 0,
+      mergedBooks: decodeList(map['mergedBooks'], SyncBookRecord.fromJson),
+      mergedNotes: decodeList(map['mergedNotes'], SyncNoteRecord.fromJson),
+    );
+  }
+
+  Future<List<CloudBookListEntry>> listBooks({
+    bool includeDeleted = false,
+  }) async {
+    _checkCurrent();
+    final res = await _dio.get<dynamic>(
+      '/api/books',
+      queryParameters: includeDeleted ? {'deleted': '1'} : null,
+    );
+    final map = _expectJsonMap(res);
+    final out = <CloudBookListEntry>[];
+    for (final raw in (map['books'] as List? ?? const [])) {
+      if (raw is! Map) continue;
+      final item = raw.map((k, v) => MapEntry(k.toString(), v));
+      final rec = SyncBookRecord.fromJson(item);
+      out.add(CloudBookListEntry(
+        record: rec,
+        blob: CloudBookBlobInfo(
+          bookKey: rec.bookKey,
+          fileSha256: item['fileSha256']?.toString(),
+          coverSha256: item['coverSha256']?.toString(),
+          fileSizeBytes: (item['fileSizeBytes'] as num?)?.toInt(),
+          format: item['format']?.toString(),
+        ),
+        serverSeq: (item['serverSeq'] as num?)?.toInt() ?? 0,
+      ));
+    }
+    return out;
+  }
+
+  // ---- Content-Addressed Blobs ----
+
+  Future<BlobCheckResult> checkBlobs({
+    List<String> sha256s = const [],
+    List<String> md5s = const [],
+  }) async {
+    _checkCurrent();
+    final res = await _dio.post<dynamic>(
+      '/api/blobs/check',
+      data: {
+        if (sha256s.isNotEmpty) 'sha256s': sha256s,
+        if (md5s.isNotEmpty) 'md5s': md5s,
+      },
+    );
+    final map = _expectJsonMap(res);
+    final present = {
+      for (final s in (map['presentSha256s'] as List? ?? const []))
+        s.toString().toLowerCase(),
+    };
+    final byMd5 = <String, String>{};
+    if (map['md5ToSha256'] is Map) {
+      for (final e in (map['md5ToSha256'] as Map).entries) {
+        byMd5[e.key.toString().toLowerCase()] =
+            e.value.toString().toLowerCase();
+      }
+    }
+    return BlobCheckResult(presentSha256s: present, md5ToSha256: byMd5);
+  }
+
+  Future<Map<String, dynamic>> uploadBlob({
+    required String sha256Hex,
+    required File file,
+    required String kind,
+    String? bookKey,
+    String? fileName,
+    ProgressCallback? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    _checkCurrent();
+    final length = await file.length();
+    final safeName = fileName ?? p.basename(file.path);
+    final res = await _dio.put<dynamic>(
+      '/api/blobs/${sha256Hex.toLowerCase()}',
+      queryParameters: {
+        'kind': kind,
+        if (bookKey != null && bookKey.isNotEmpty) 'bookKey': bookKey,
+      },
+      data: file.openRead(),
+      options: Options(
+        headers: {
+          HttpHeaders.contentLengthHeader: length,
+          HttpHeaders.contentTypeHeader: 'application/octet-stream',
+          'X-Filename': Uri.encodeComponent(safeName),
+        },
+        sendTimeout: const Duration(minutes: 10),
+        receiveTimeout: const Duration(minutes: 2),
+      ),
+      onSendProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+    _bytesSent += length;
+    return _expectJsonMap(res);
+  }
+
+  /// Streams a blob to [destPath] via a temp `.part` file, verifies SHA-256,
+  /// and atomically renames into place.
+  Future<void> downloadBlob({
+    required String sha256Hex,
+    required String destPath,
+    ProgressCallback? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    final normSha = sha256Hex.trim().toLowerCase();
+    await _downloadAndVerify(
+      urlPath: '/api/blobs/$normSha',
+      destPath: destPath,
+      expectedSha256: normSha,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+  }
+
+  Future<void> downloadBookFile({
+    required String bookKey,
+    required String destPath,
+    String? expectedSha256,
+    ProgressCallback? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    final encoded = Uri.encodeComponent(bookKey);
+    await _downloadAndVerify(
+      urlPath: '/api/books/$encoded/file',
+      destPath: destPath,
+      expectedSha256: expectedSha256?.trim().toLowerCase(),
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+  }
+
+  Future<void> downloadCover({
+    required String bookKey,
+    required String destPath,
+    String? coverSha256,
+  }) async {
+    if (coverSha256 != null && coverSha256.trim().isNotEmpty) {
+      await downloadBlob(sha256Hex: coverSha256, destPath: destPath);
+      return;
+    }
+    final encoded = Uri.encodeComponent(bookKey);
+    await _downloadAndVerify(
+      urlPath: '/api/books/$encoded/cover',
+      destPath: destPath,
+    );
+  }
+
+  Future<void> _downloadAndVerify({
+    required String urlPath,
+    required String destPath,
+    String? expectedSha256,
+    ProgressCallback? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    _checkCurrent();
+    final destFile = File(destPath);
+    await destFile.parent.create(recursive: true);
+    final partPath = '$destPath.${DateTime.now().microsecondsSinceEpoch}.part';
+    final partFile = File(partPath);
+    try {
+      final res = await _dio.download(
+        urlPath,
+        partPath,
+        onReceiveProgress: onProgress,
+        cancelToken: cancelToken,
+        options: Options(
+          receiveTimeout: const Duration(minutes: 10),
+          validateStatus: (status) => status != null && status < 500,
+        ),
+      );
+      final status = res.statusCode ?? 0;
+      if (status == 401 || status == 403) {
+        throw CloudAuthRevokedException('Unauthorized ($status)');
+      }
+      if (status == 404) {
+        throw PathNotFoundException(
+          urlPath,
+          const OSError('Remote file not found'),
+        );
+      }
+      if (status < 200 || status >= 300) {
+        throw DioException(
+          requestOptions: res.requestOptions,
+          response: res,
+          type: DioExceptionType.badResponse,
+        );
+      }
+      _checkCurrent();
+      final size = await partFile.length();
+      if (size <= 0) {
+        throw const FormatException('Downloaded empty file');
+      }
+      _bytesReceived += size;
+      if (expectedSha256 != null && expectedSha256.isNotEmpty) {
+        final actual = (await sha256.bind(partFile.openRead()).first).toString();
+        if (actual != expectedSha256) {
+          throw FormatException(
+            'Blob SHA-256 mismatch: expected $expectedSha256, got $actual',
+          );
+        }
+      }
+      if (await destFile.exists()) {
+        await destFile.delete();
+      }
+      await partFile.rename(destPath);
+    } finally {
+      if (await partFile.exists()) {
+        try {
+          await partFile.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  // ---- Optional Modules & Assets ----
+
+  Future<Map<String, dynamic>> getAiHistory() async {
+    _checkCurrent();
+    final res = await _dio.get<dynamic>('/api/sync/ai-history');
+    return _expectJsonMap(res);
+  }
+
+  Future<void> putAiHistory(Map<String, dynamic> bundle) async {
+    _checkCurrent();
+    final res = await _dio.put<dynamic>('/api/sync/ai-history', data: bundle);
+    _expectJsonMap(res);
+  }
+
+  Future<Map<String, dynamic>> getReadingData(String kind) async {
+    _checkCurrent();
+    final res = await _dio.get<dynamic>(
+      '/api/sync/reading-data/${Uri.encodeComponent(kind)}',
+    );
+    return _expectJsonMap(res);
+  }
+
+  Future<void> putReadingData(
+    String kind,
+    Map<String, dynamic> payload,
+  ) async {
+    _checkCurrent();
+    final res = await _dio.put<dynamic>(
+      '/api/sync/reading-data/${Uri.encodeComponent(kind)}',
+      data: payload,
+    );
+    _expectJsonMap(res);
+  }
+
+  Future<Map<String, dynamic>> getPreferenceGroup(String group) async {
+    _checkCurrent();
+    final res = await _dio.get<dynamic>(
+      '/api/sync/preferences/${Uri.encodeComponent(group)}',
+    );
+    return _expectJsonMap(res);
+  }
+
+  Future<void> putPreferenceGroup(
+    String group,
+    Map<String, dynamic> payload,
+    String hlc,
+  ) async {
+    _checkCurrent();
+    final res = await _dio.put<dynamic>(
+      '/api/sync/preferences/${Uri.encodeComponent(group)}',
+      data: {'payload': payload, 'hlc': hlc},
+    );
+    _expectJsonMap(res);
+  }
+
+  Future<List<CloudAssetInfo>> listAssets(String kind) async {
+    _checkCurrent();
+    final res = await _dio.get<dynamic>(
+      '/api/assets/${Uri.encodeComponent(kind)}',
+    );
+    final map = _expectJsonMap(res);
+    return [
+      for (final item in (map['items'] as List? ?? const []))
+        if (item is Map)
+          CloudAssetInfo(
+            name: item['name']?.toString() ?? '',
+            sha256: item['sha256']?.toString() ?? '',
+            sizeBytes: (item['sizeBytes'] as num?)?.toInt() ?? 0,
+            mimeType: item['mimeType']?.toString() ?? 'application/octet-stream',
+          ),
+    ];
+  }
+
+  Future<void> uploadAsset(String kind, String name, Uint8List bytes) async {
+    _checkCurrent();
+    final res = await _dio.post<dynamic>(
+      '/api/assets/${Uri.encodeComponent(kind)}',
+      data: Stream<List<int>>.value(bytes),
+      options: Options(
+        headers: {
+          HttpHeaders.contentLengthHeader: bytes.length,
+          HttpHeaders.contentTypeHeader: 'application/octet-stream',
+          'X-Filename': Uri.encodeComponent(name),
+        },
+      ),
+    );
+    _bytesSent += bytes.length;
+    _expectJsonMap(res);
+  }
+
+  Future<Uint8List?> downloadAsset(String kind, String name) async {
+    _checkCurrent();
+    final res = await _dio.get<List<int>>(
+      '/api/assets/${Uri.encodeComponent(kind)}/${Uri.encodeComponent(name)}',
+      options: Options(responseType: ResponseType.bytes),
+    );
+    final status = res.statusCode ?? 0;
+    if (status == 404) return null;
+    if (status == 401 || status == 403) {
+      throw CloudAuthRevokedException('Unauthorized ($status)');
+    }
+    if (status < 200 || status >= 300) {
+      throw DioException(
+        requestOptions: res.requestOptions,
+        response: res,
+        type: DioExceptionType.badResponse,
+      );
+    }
+    final data = res.data;
+    if (data == null) return null;
+    _bytesReceived += data.length;
+    return Uint8List.fromList(data);
+  }
+
+  Future<void> deleteAsset(String kind, String name) async {
+    _checkCurrent();
+    final res = await _dio.delete<dynamic>(
+      '/api/assets/${Uri.encodeComponent(kind)}/${Uri.encodeComponent(name)}',
+    );
+    _expectJsonMap(res);
+  }
+
+  // ---- Real-Time SSE ----
+
+  CloudSseSubscription subscribeEvents({
+    required int since,
+    required void Function(CloudSseEvent event) onEvent,
+    void Function()? onAuthRevoked,
+  }) {
+    final sub = CloudSseSubscription._(
+      client: this,
+      onEvent: onEvent,
+      onAuthRevoked: onAuthRevoked,
+      initialSeq: since,
+    );
+    sub._start();
+    return sub;
+  }
+
+  void close() {
+    _dio.close(force: true);
+  }
+}

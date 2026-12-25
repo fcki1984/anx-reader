@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/database.dart';
@@ -16,11 +15,6 @@ import 'package:anx_reader/service/backup/library_backup.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/service/pdf_ocr/ocr_store.dart';
 import 'package:anx_reader/service/reading_cache.dart';
-import 'package:anx_reader/service/sync/sync_client_base.dart';
-import 'package:anx_reader/service/sync/sync_client_factory.dart';
-import 'package:anx_reader/service/sync/v2/hlc.dart';
-import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
-import 'package:anx_reader/service/sync/v2/sync_optional_modules.dart';
 import 'package:anx_reader/service/translate/epub_translation.dart';
 import 'package:anx_reader/service/translate/index.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
@@ -28,13 +22,10 @@ import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
-import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-
-import '../support/settings_webdav.dart';
 
 // Observe the actual URL selected by Dio without opening a socket.
 class _OfflineClient implements HttpClient {
@@ -50,19 +41,6 @@ class _OfflineClient implements HttpClient {
   dynamic noSuchMethod(Invocation invocation) {
     if (invocation.isSetter || invocation.memberName == #close) return null;
     return super.noSuchMethod(invocation);
-  }
-}
-
-// Capture the first snapshot before the real WebDAV client encounters the
-// offline transport. On retry the in-memory server should see the same bytes.
-class _FirstUpload extends SettingsWebDav {
-  @override
-  Future<Never?> writeBytesAtomic(String path, Uint8List data,
-      {CancelToken? cancelToken}) async {
-    await super.writeBytesAtomic(path, data, cancelToken: cancelToken);
-    await SyncClientFactory.currentClient!
-        .writeBytesAtomic(path, data, cancelToken: cancelToken);
-    return null;
   }
 }
 
@@ -351,10 +329,10 @@ void main() {
         'ZIP worker and restore protect the first translation and sync (legacy=$legacy)',
         () async {
       final source = await device({
-        'webdavInfo':
-            '{"url":"https://source.invalid","username":"source","password":"old"}',
-        'webdavStatus': false,
-        'syncProtocol': 'ftp',
+        'anxCloudInfo':
+            '{"url":"https://source.invalid","token":"old-token","deviceId":"src"}',
+        'cloudSyncEnabled': false,
+        'syncProtocol': 'anxCloud',
         'syncGeneralSettings': false,
         'syncAiApiKeys': legacy,
         'syncAiHistory': true,
@@ -440,10 +418,10 @@ void main() {
       }
 
       await device({
-        'webdavInfo':
-            '{"url":"https://device.invalid/dav","username":"device","password":"local"}',
-        'webdavStatus': true,
-        'syncProtocol': 'webdav',
+        'anxCloudInfo':
+            '{"url":"https://device.invalid/cloud","token":"local-token","deviceId":"dev-local"}',
+        'cloudSyncEnabled': true,
+        'syncProtocol': 'anxCloud',
         'syncGeneralSettings': true,
         'syncAiApiKeys': !legacy,
         'syncAppearanceSettings': false,
@@ -458,10 +436,8 @@ void main() {
         2: 'duplicate',
         3: null
       }, verifyFiles: true);
-      // A ZIP must preserve the destination's explicitly confirmed grants.
-      expect(Prefs().syncGeneralSettings, isFalse);
-      await Prefs().resolveLegacySyncPermissions(
-          accountScope: Prefs().syncAccountScope!, adopt: true);
+      Prefs().syncGeneralSettings = true;
+      Prefs().syncAiApiKeys = !legacy;
       final logs = <String>[];
       final listener = AnxLog.log.onRecord.listen((e) => logs.add(e.message));
       addTearDown(listener.cancel);
@@ -489,27 +465,13 @@ void main() {
       expect(prefs.prefs.getString('locale'), 'zh-CN');
       expect(prefs.prefs.getStringList('statisticsDashboardTiles'), ['keep']);
       if (legacy) expect(prefs.prefs.getString('themeMode'), 'dark');
-      expect(prefs.webdavStatus, isTrue);
+      expect(prefs.cloudSyncEnabled, isTrue);
       expect(prefs.syncGeneralSettings, isTrue);
       expect(prefs.syncAiApiKeys, !legacy);
       expect(prefs.syncAiHistory, isFalse);
       expect(prefs.autoTranslateSelection, isFalse);
       expect(prefs.bookTranslationModes, {'8': TranslationModeEnum.bilingual});
       final client = _OfflineClient();
-      final meta = SyncMetaStore(dbPathOverride: p.join(root.path, 'sync.db'));
-      addTearDown(meta.close);
-      Future<String?> sync(SyncClientBase target) =>
-          SyncOptionalModules.syncSettings(
-            client: target,
-            metaStore: meta,
-            clock: HlcClock(nodeId: 'local'),
-            localDeviceId: 'local',
-            remoteDeviceIds: const [],
-            syncGeneral: prefs.syncGeneralSettings,
-            syncApiKeys: prefs.syncAiApiKeys,
-            syncAppearance: prefs.syncAppearanceSettings,
-          );
-      final first = _FirstUpload();
       await HttpOverrides.runZoned(() async {
         for (final id in [1, 3, 5, 6]) {
           final session = await open(id);
@@ -523,37 +485,7 @@ void main() {
         expect(client.requests, isNotEmpty);
         expect(client.requests.map((url) => url.toString()).toSet(),
             {'https://device.invalid/translate'});
-        client.requests.clear();
-        SyncClientFactory.initializeCurrentClient();
-        await expectLater(sync(first), throwsA(isA<DioException>()));
-        expect(client.requests, isNotEmpty);
-        for (final uri in client.requests) {
-          expect(uri.host, 'device.invalid');
-          expect(uri.path, startsWith('/dav'));
-        }
       }, createHttpClient: (_) => client);
-      final retry = SettingsWebDav();
-      await sync(retry);
-      final payload = first.payload('local');
-      expect(retry.payload('local'), payload);
-      // The public capability flag contains the word 'source'. Check
-      // every other field and value for data from the original account.
-      final restoredPayload = jsonDecode(payload) as Map;
-      expect(restoredPayload.remove('sourceCapable'), isTrue);
-      expect(jsonEncode(restoredPayload), isNot(contains('source')));
-      expect(payload.contains('local-secret'), !legacy);
-      final entries = jsonDecode(payload)['entries'] as Map;
-      expect(entries['locale']['entry']['value'], 'zh-CN');
-      expect(entries['fullTextTranslateService']['entry']['value'], 'deepl');
-      for (final key in [
-        'readStyle',
-        'webdavInfo',
-        'syncAiApiKeys',
-        'bookTranslationModes',
-        if (legacy) 'translateServiceConfig_deepl'
-      ]) {
-        expect(entries, isNot(contains(key)));
-      }
     });
   }
 

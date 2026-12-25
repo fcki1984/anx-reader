@@ -28,6 +28,12 @@ class SyncRoutes {
     r.get('/api/sync/status', _status);
     r.get('/api/sync/pull', _pull);
     r.post('/api/sync/push', _push);
+    r.get('/api/sync/ai-history', _getAiHistory);
+    r.put('/api/sync/ai-history', _putAiHistory);
+    r.get('/api/sync/reading-data/<kind>', _getReadingData);
+    r.put('/api/sync/reading-data/<kind>', _putReadingData);
+    r.get('/api/sync/preferences/<group>', _getPreferenceGroup);
+    r.put('/api/sync/preferences/<group>', _putPreferenceGroup);
     r.post('/api/blobs/check', _checkBlobs);
     r.add('HEAD', '/api/blobs/<sha256>', _headBlob);
     r.get('/api/blobs/<sha256>', _getBlob);
@@ -73,6 +79,7 @@ class SyncRoutes {
         }
       }
 
+      final prevSeq = db.latestSeq;
       var changedBooks = 0;
       var changedNotes = 0;
       var changedOthers = 0;
@@ -127,7 +134,9 @@ class SyncRoutes {
           coverSha256: map['coverSha256']?.toString(),
           formatOverride: map['format']?.toString(),
         );
-        mergedBooks.add(merged);
+        if (jsonEncode(merged.toJson()) != jsonEncode(rec.toJson())) {
+          mergedBooks.add(merged);
+        }
         if (changed) {
           changedBooks++;
           events.add({
@@ -162,7 +171,9 @@ class SyncRoutes {
           rec,
           sourceDevice: principal.deviceId,
         );
-        mergedNotes.add(merged);
+        if (jsonEncode(merged.toJson()) != jsonEncode(rec.toJson())) {
+          mergedNotes.add(merged);
+        }
         if (changed) {
           changedNotes++;
           events.add({
@@ -200,7 +211,9 @@ class SyncRoutes {
       }
 
       final result = SyncPushOutcome(
+        prevSeq: prevSeq,
         appliedSeq: db.latestSeq,
+        libraryId: db.libraryId,
         changedBooks: changedBooks,
         changedNotes: changedNotes,
         changedOthers: changedOthers,
@@ -321,23 +334,39 @@ class SyncRoutes {
       return jsonError(400, 'sha256_mismatch', e.message);
     }
 
+    final principal = requirePrincipal(req);
+    int? boundSeq;
+    final bookKey = req.url.queryParameters['bookKey'];
     await db.writeTxn(() {
       db.registerBlob(stored);
-      final bookKey = req.url.queryParameters['bookKey'];
       if (bookKey != null && bookKey.isNotEmpty) {
-        if (kind == 'book') {
-          db.db.execute(
-            'UPDATE books SET file_sha256 = ?, file_md5 = COALESCE(file_md5, ?) WHERE book_key = ?',
-            [stored.sha256, stored.md5, bookKey],
-          );
-        } else if (kind == 'cover') {
-          db.db.execute(
-            'UPDATE books SET cover_sha256 = ? WHERE book_key = ?',
-            [stored.sha256, bookKey],
-          );
-        }
+        boundSeq = db.bindBookBlobInTxn(
+          bookKey: bookKey,
+          kind: kind,
+          blob: stored,
+          sourceDevice: principal.deviceId,
+        );
       }
     });
+
+    if (boundSeq != null && bookKey != null && bookKey.isNotEmpty) {
+      eventBus.publish(
+        CloudSyncEvent(
+          seq: boundSeq!,
+          sourceDevice: principal.deviceId,
+          sourceName: principal.deviceName,
+          changes: [
+            {
+              'type': 'book.blob',
+              'bookKey': bookKey,
+              'kind': kind,
+              'sha256': stored.sha256,
+            },
+          ],
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    }
 
     return jsonOk(
       {
@@ -348,5 +377,100 @@ class SyncRoutes {
       },
       status: 201,
     );
+  }
+
+  Response _getAiHistory(Request req) => jsonOk(db.getAiHistoryBundle());
+
+  Future<Response> _putAiHistory(Request req) async {
+    final principal = requirePrincipal(req);
+    final Map<String, dynamic> body;
+    try {
+      body = await readJsonBody(req);
+    } catch (_) {
+      return jsonError(400, 'invalid_json', 'Request body must be valid JSON.');
+    }
+    final seq = await db.writeTxn(() => db.putAiHistoryBundleInTxn(
+          bundle: body,
+          sourceDevice: principal.deviceId,
+        ));
+    return jsonOk({'ok': true, 'appliedSeq': seq});
+  }
+
+  Response _getReadingData(Request req, String rawKind) {
+    final kind = decodePathParam(rawKind);
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,40}$').hasMatch(kind)) {
+      return jsonError(400, 'invalid_kind', 'Invalid reading data kind.');
+    }
+    return jsonOk(db.getReadingDataRecords(kind));
+  }
+
+  Future<Response> _putReadingData(Request req, String rawKind) async {
+    final principal = requirePrincipal(req);
+    final kind = decodePathParam(rawKind);
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,40}$').hasMatch(kind)) {
+      return jsonError(400, 'invalid_kind', 'Invalid reading data kind.');
+    }
+    final Map<String, dynamic> body;
+    try {
+      body = await readJsonBody(req);
+    } catch (_) {
+      return jsonError(400, 'invalid_json', 'Request body must be valid JSON.');
+    }
+    final rawRecords = body['records'];
+    if (rawRecords is! Map) {
+      return jsonError(400, 'invalid_payload', 'Expected records map.');
+    }
+    final records = rawRecords.map((k, v) => MapEntry(k.toString(), v));
+    final seq = await db.writeTxn(() => db.putReadingDataRecordsInTxn(
+          kind: kind,
+          incomingRecords: records,
+          sourceDevice: principal.deviceId,
+        ));
+    return jsonOk({'ok': true, 'appliedSeq': seq});
+  }
+
+  Response _getPreferenceGroup(Request req, String rawGroup) {
+    final group = decodePathParam(rawGroup);
+    if (!RegExp(r'^[a-zA-Z0-9_.-]{1,64}$').hasMatch(group) ||
+        group.startsWith('_')) {
+      return jsonError(400, 'invalid_group', 'Invalid preference group.');
+    }
+    final existing = db.getPreferenceGroup(group);
+    if (existing == null) {
+      return jsonOk({'group': group, 'payload': <String, dynamic>{}, 'hlc': ''});
+    }
+    return jsonOk(existing);
+  }
+
+  Future<Response> _putPreferenceGroup(Request req, String rawGroup) async {
+    final principal = requirePrincipal(req);
+    final group = decodePathParam(rawGroup);
+    if (!RegExp(r'^[a-zA-Z0-9_.-]{1,64}$').hasMatch(group) ||
+        group.startsWith('_')) {
+      return jsonError(400, 'invalid_group', 'Invalid preference group.');
+    }
+    final Map<String, dynamic> body;
+    try {
+      body = await readJsonBody(req);
+    } catch (_) {
+      return jsonError(400, 'invalid_json', 'Request body must be valid JSON.');
+    }
+    final rawPayload = body['payload'];
+    final payload = rawPayload is Map
+        ? rawPayload.map((k, v) => MapEntry(k.toString(), v))
+        : body;
+    final incomingHlc = HlcTimestamp.parse(body['hlc']?.toString());
+    final seq = await db.writeTxn(() {
+      final hlc = incomingHlc.isZero
+          ? db.nextServerHlc(nodeId: principal.deviceId)
+          : incomingHlc;
+      return db.upsertPreferenceInTxn(
+        prefGroup: group,
+        payload: payload,
+        hlc: hlc,
+        sourceDevice: principal.deviceId,
+      );
+    });
+    return jsonOk({'ok': true, 'appliedSeq': seq});
   }
 }

@@ -479,7 +479,7 @@ class DBHelper {
         }
     }
 
-    if (oldVersion != 0 && Prefs().webdavStatus) {
+    if (oldVersion != 0 && Prefs().cloudSyncEnabled) {
       upgradedFrom = oldVersion;
     }
   }

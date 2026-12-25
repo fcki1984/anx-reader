@@ -1,50 +1,53 @@
-import 'package:anx_reader/service/sync/v2/sync_v2_report.dart';
-import 'package:anx_reader/widgets/bookshelf/settings_source_tile.dart';
-import 'package:anx_reader/widgets/bookshelf/legacy_sync_permissions.dart';
-import 'package:anx_reader/service/database_sync_manager.dart';
-import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
-import 'package:anx_reader/page/settings_page/reading_sync.dart';
-import 'package:anx_reader/page/settings_page/preference_sync.dart';
-import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:url_launcher/url_launcher.dart';
-
+import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/database.dart';
-import 'package:anx_reader/enums/sync_protocol.dart';
+import 'package:anx_reader/enums/sync_direction.dart';
+import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
+import 'package:anx_reader/page/settings_page/cloud_indexes.dart';
+import 'package:anx_reader/page/settings_page/preference_sync.dart';
+import 'package:anx_reader/page/settings_page/reading_sync.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/backup/backup_file_summary.dart';
 import 'package:anx_reader/service/backup/backup_restore_service.dart';
 import 'package:anx_reader/service/backup/library_backup.dart';
+import 'package:anx_reader/service/database_sync_manager.dart';
+import 'package:anx_reader/service/sync/cloud/cloud_sync_client.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
-import 'package:anx_reader/widgets/bookshelf/sync_diagnostics_sheet.dart';
-import 'package:anx_reader/utils/platform_utils.dart';
-import 'package:anx_reader/utils/save_file_to_download.dart';
-import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
+import 'package:anx_reader/service/sync/v2/reading_data.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
-import 'package:anx_reader/utils/sync_test_helper.dart';
+import 'package:anx_reader/utils/platform_utils.dart';
+import 'package:anx_reader/utils/save_file_to_download.dart';
+import 'package:anx_reader/utils/task_page.dart';
 import 'package:anx_reader/utils/toast/common.dart';
-import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/widgets/bookshelf/sync_diagnostics_sheet.dart';
+import 'package:anx_reader/widgets/settings/settings_section.dart';
+import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/widgets/settings/settings_title.dart';
-import 'package:anx_reader/widgets/settings/webdav_switch.dart';
 import 'package:archive/archive_io.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
-import 'package:anx_reader/utils/task_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as path;
-import 'package:anx_reader/widgets/settings/settings_section.dart';
-import 'package:anx_reader/widgets/settings/settings_tile.dart';
 
 enum _BackupAction { importing, exporting }
 
 final _backupAction = StateProvider<_BackupAction?>((ref) => null);
+
+String? cloudAccountLabel(Prefs prefs) {
+  final url = prefs.cloudServerUrl;
+  if (url.isEmpty) return null;
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.host.isEmpty) return url;
+  return uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+}
 
 class SyncSetting extends ConsumerStatefulWidget {
   const SyncSetting({super.key});
@@ -54,31 +57,57 @@ class SyncSetting extends ConsumerStatefulWidget {
 }
 
 class _SyncSettingState extends ConsumerState<SyncSetting> {
-  Future<void> _migrate(bool useLocal) async {
-    final t = L10n.of(context);
-    if (useLocal &&
-        await showDialog<bool>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                        title: Text(t.syncKeepLocal),
-                        content: Text(t.syncKeepLocalHint),
-                        actions: [
-                          TextButton(
-                              onPressed: () => Navigator.pop(ctx, false),
-                              child: Text(t.commonCancel)),
-                          FilledButton(
-                              onPressed: () => Navigator.pop(ctx, true),
-                              child: Text(t.syncKeepLocal))
-                        ])) !=
-            true) return;
-    if (!mounted) return;
-    try {
-      await ref
-          .read(syncProvider.notifier)
-          .migrateLegacyLibrary(context, useLocal: useLocal);
-    } catch (_) {
-      if (mounted) AnxToast.show(t.commonFailed);
+  Future<void> _toggleCloudSync(bool value) async {
+    if (!value) {
+      Prefs().saveCloudSyncEnabled(false);
+      ref.read(syncProvider.notifier).stopEventStream();
+      SyncClientFactory.initializeCurrentClient();
+      if (mounted) setState(() {});
+      return;
     }
+
+    final config = Prefs().cloudSyncConfig;
+    final hasToken = (config['token']?.toString().isNotEmpty ?? false) &&
+        CloudSyncClient.isValidServerUrl(config['url']?.toString() ?? '');
+    if (!hasToken) {
+      final loggedIn = await showAnxCloudLoginDialog(context, ref);
+      if (loggedIn && mounted) setState(() {});
+      return;
+    }
+
+    Prefs().saveCloudSyncEnabled(true);
+    SyncClientFactory.initializeCurrentClient();
+    if (mounted) setState(() {});
+    await ref.read(syncProvider.notifier).startEventStream();
+    await ref
+        .read(syncProvider.notifier)
+        .syncData(SyncDirection.both, ref, trigger: SyncTrigger.manual);
+  }
+
+  Future<void> _signOutCloud() async {
+    final t = L10n.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Anx Cloud'),
+        content: Text(t.syncRemoveDeviceHint),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(t.commonCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(t.commonConfirm),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    ref.read(syncProvider.notifier).stopEventStream();
+    Prefs().clearCloudSyncSession();
+    SyncClientFactory.resetCurrentClient();
+    setState(() {});
   }
 
   @override
@@ -86,246 +115,221 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
     final t = L10n.of(context);
     final backup = ref.watch(_backupAction);
     final syncing = ref.watch(syncProvider.select((s) => s.isSyncing));
-    final old = Prefs().webdavStatus &&
-        ref
-                .watch(syncV2ReportProvider)
-                .asData
-                ?.value
-                ?.errors[SyncV2Module.library] ==
-            SyncFailure.legacy;
-
+    final enabled = Prefs().cloudSyncEnabled;
+    final serverLabel = cloudAccountLabel(Prefs());
+    final hasToken =
+        (Prefs().cloudSyncConfig['token']?.toString().isNotEmpty ?? false);
     final counts = Prefs().syncAiApiKeys
         ? ref.watch(providerSyncCountsProvider).asData?.value
         : null;
+
     return settingsSections(
       sections: [
         SettingsSection(
-          title: Text(L10n.of(context).settingsSyncWebdav),
+          title: const Text('Anx Cloud'),
           tiles: [
-            webdavSwitch(context, setState, ref),
-            if (old) ...[
-              SettingsTile.navigation(
-                  title: Text(t.syncImportOld),
-                  leading: const Icon(Icons.archive_outlined),
-                  onPressed: (_) => _migrate(false)),
-              SettingsTile.navigation(
-                  title: Text(t.syncKeepLocal),
-                  description: Text(t.syncKeepLocalHint),
-                  onPressed: (_) => _migrate(true)),
-            ],
-            if (Prefs().syncAccountScope != null)
-              CustomSettingsTile(
-                  child:
-                      LegacySyncPermissions(onResolved: () => setState(() {}))),
-            SettingsTile.navigation(
-                title: Text(L10n.of(context).settingsSyncWebdav),
-                leading: const Icon(Icons.cloud),
-                value: Text(syncAccountLabel(Prefs()) ??
-                    L10n.of(context).settingsAdvancedHttpProxyNotConfigured),
-                // enabled: Prefs().webdavStatus,
-                onPressed: (context) async {
-                  await showWebdavDialog(context);
-                  if (mounted) setState(() {});
-                }),
-            CustomSettingsTile(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(40, 0, 20, 10),
-                child: GestureDetector(
-                  onTap: () async {
-                    if (!await launchUrl(
-                        Uri.parse('https://anx.anxcye.com/docs/sync/webdav'),
-                        mode: LaunchMode.externalApplication)) {
-                      if (context.mounted)
-                        AnxToast.show(L10n.of(context).commonFailed);
-                    }
-                  },
-                  child: Text(
-                    L10n.of(context).settingsNarrateClickForHelp,
-                    style: TextStyle(
-                      color: Theme.of(context).primaryColor,
-                      decoration: TextDecoration.underline,
-                      fontSize: 14,
-                    ),
-                  ),
-                ),
+            SettingsTile.switchTile(
+              title: const Text('Anx Cloud'),
+              description: Text(
+                serverLabel ?? t.settingsAdvancedHttpProxyNotConfigured,
               ),
+              leading: const Icon(Icons.cloud_sync_outlined),
+              initialValue: enabled,
+              onToggle: _toggleCloudSync,
             ),
             SettingsTile.navigation(
-                title: Text(L10n.of(context).settingsSyncWebdavSyncNow),
-                leading: const Icon(Icons.sync_alt),
-                enabled: Prefs().webdavStatus && !syncing,
-                description: syncing ? Text(t.webdavSyncing) : null,
-                onPressed: (_) => requestManualSync(ref)),
+              title: Text(hasToken ? serverLabel ?? 'Anx Cloud' : 'Anx Cloud'),
+              description: Text(
+                hasToken
+                    ? 'ID: ${Prefs().cloudSyncConfig['deviceId'] ?? ''}'
+                    : t.settingsAdvancedHttpProxyNotConfigured,
+              ),
+              leading: const Icon(Icons.dns_outlined),
+              onPressed: (context) async {
+                final ok = await showAnxCloudLoginDialog(context, ref);
+                if (ok && mounted) setState(() {});
+              },
+            ),
+            if (hasToken)
+              SettingsTile.navigation(
+                title: Text(t.syncRemoveDevice),
+                leading: const Icon(Icons.logout_outlined),
+                onPressed: (_) => _signOutCloud(),
+              ),
+            SettingsTile.navigation(
+              title: Text(t.settingsSyncWebdavSyncNow),
+              leading: const Icon(Icons.sync_alt),
+              enabled: enabled && !syncing,
+              description: syncing ? Text(t.webdavSyncing) : null,
+              onPressed: (_) => requestManualSync(ref),
+            ),
             SettingsTile.switchTile(
-                title: Text(L10n.of(context).webdavOnlyWifi),
-                leading: const Icon(Icons.wifi),
-                initialValue: Prefs().onlySyncWhenWifi,
-                onToggle: (bool value) {
-                  setState(() {
-                    Prefs().onlySyncWhenWifi = value;
-                  });
-                }),
+              title: Text(t.webdavOnlyWifi),
+              leading: const Icon(Icons.wifi),
+              initialValue: Prefs().onlySyncWhenWifi,
+              onToggle: (bool value) {
+                setState(() => Prefs().onlySyncWhenWifi = value);
+              },
+            ),
             SettingsTile.switchTile(
-                title: Text(L10n.of(context).settingsSyncCompletedToast),
-                description: Text(L10n.of(context).syncCompletionHint),
-                leading: const Icon(Icons.notifications),
-                initialValue: Prefs().syncCompletedToast,
-                onToggle: (bool value) {
-                  setState(() {
-                    Prefs().syncCompletedToast = value;
-                  });
-                }),
+              title: Text(t.settingsSyncCompletedToast),
+              description: Text(t.syncCompletionHint),
+              leading: const Icon(Icons.notifications),
+              initialValue: Prefs().syncCompletedToast,
+              onToggle: (bool value) {
+                setState(() => Prefs().syncCompletedToast = value);
+              },
+            ),
             SettingsTile.switchTile(
-                title: Text(L10n.of(context).settingsSyncAutoSync),
-                description: Text(L10n.of(context).syncAutoHint),
-                leading: const Icon(Icons.sync),
-                initialValue: Prefs().autoSync,
-                enabled: Prefs().webdavStatus,
-                onToggle: (bool value) {
-                  setState(() {
-                    Prefs().autoSync = value;
-                  });
-                }),
+              title: Text(t.settingsSyncAutoSync),
+              description: Text(t.syncAutoHint),
+              leading: const Icon(Icons.sync),
+              initialValue: Prefs().autoSync,
+              enabled: enabled,
+              onToggle: (bool value) {
+                setState(() => Prefs().autoSync = value);
+                if (value && enabled) {
+                  ref.read(syncProvider.notifier).startEventStream();
+                } else {
+                  ref.read(syncProvider.notifier).stopEventStream();
+                }
+              },
+            ),
             SettingsTile.switchTile(
-              title: Text(L10n.of(context).syncComicFilesTitle),
-              description: Text(L10n.of(context).syncComicFilesHint),
+              title: Text(t.syncComicFilesTitle),
+              description: Text(t.syncComicFilesHint),
               leading: const Icon(Icons.collections_bookmark_outlined),
               initialValue: Prefs().syncComicFiles,
-              enabled: Prefs().webdavStatus,
+              enabled: enabled,
               onToggle: (value) =>
                   setState(() => Prefs().syncComicFiles = value),
             ),
             SettingsTile.navigation(
-                title: Text(L10n.of(context).restoreBackup),
-                leading: const Icon(Icons.restore),
-                enabled: backup == null,
-                onPressed: (_) => ref
-                    .read(syncProvider.notifier)
-                    .showBackupManagementDialog(context))
+              title: Text(t.restoreBackup),
+              leading: const Icon(Icons.restore),
+              enabled: backup == null,
+              onPressed: (_) => ref
+                  .read(syncProvider.notifier)
+                  .showBackupManagementDialog(context),
+            ),
           ],
         ),
         SettingsSection(
-          title: Text(L10n.of(context).syncV2SectionTitle),
+          title: Text(t.syncV2SectionTitle),
           tiles: [
             SettingsTile.navigation(
-              title: Text(L10n.of(context).syncPreferenceTitle),
-              description: Text(L10n.of(context).syncPreferenceAbout),
+              title: Text(t.syncPreferenceTitle),
+              description: Text(t.syncPreferenceAbout),
               leading: const Icon(Icons.tune),
               enabled: ReadingData.account != null,
               onPressed: (context) => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => const PreferenceSyncPage())),
+                MaterialPageRoute<void>(
+                  builder: (_) => const PreferenceSyncPage(),
+                ),
+              ),
             ),
-            const CustomSettingsTile(child: SettingsSourceTile()),
             SettingsTile.navigation(
-                title: Text(t.syncCheckFiles),
-                leading: const Icon(Icons.fact_check_outlined),
-                enabled: Prefs().webdavStatus,
-                onPressed: (_) =>
-                    ref.read(syncProvider.notifier).checkLibraryFiles()),
+              title: Text(t.syncCheckFiles),
+              leading: const Icon(Icons.fact_check_outlined),
+              enabled: enabled,
+              onPressed: (_) =>
+                  ref.read(syncProvider.notifier).checkLibraryFiles(),
+            ),
             SettingsTile.switchTile(
-              title: Text(L10n.of(context).syncV2AiHistoryTitle),
-              description: Text(L10n.of(context).syncV2AiHistorySubtitle),
+              title: Text(t.syncV2AiHistoryTitle),
+              description: Text(t.syncV2AiHistorySubtitle),
               leading: const Icon(Icons.auto_awesome_outlined),
               initialValue: Prefs().syncAiHistory,
-              enabled: Prefs().webdavStatus,
+              enabled: enabled,
               onToggle: (bool value) {
-                setState(() {
-                  Prefs().syncAiHistory = value;
-                });
+                setState(() => Prefs().syncAiHistory = value);
               },
             ),
             SettingsTile.navigation(
-              title: Text(L10n.of(context).vectorCloud),
+              title: Text(t.vectorCloud),
               leading: const Icon(Icons.cloud_sync_outlined),
               onPressed: (context) => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => const CloudIndexesPage())),
+                MaterialPageRoute<void>(
+                  builder: (_) => const CloudIndexesPage(),
+                ),
+              ),
             ),
             SettingsTile.switchTile(
-              title: Text(L10n.of(context).syncV2GeneralSettingsTitle),
-              description: Text(L10n.of(context).syncV2GeneralSettingsSubtitle),
+              title: Text(t.syncV2GeneralSettingsTitle),
+              description: Text(t.syncV2GeneralSettingsSubtitle),
               leading: const Icon(Icons.tune),
               initialValue: Prefs().syncGeneralSettings,
-              enabled: Prefs().webdavStatus,
+              enabled: enabled,
               onToggle: (bool value) {
                 setState(() {
                   Prefs().syncGeneralSettings = value;
-                  if (!value) {
-                    Prefs().syncAiApiKeys = false;
-                  }
+                  if (!value) Prefs().syncAiApiKeys = false;
                 });
               },
             ),
             SettingsTile.switchTile(
-              title: Text(L10n.of(context).syncV2IncludeApiKeysTitle),
+              title: Text(t.syncV2IncludeApiKeysTitle),
               description: Text([
-                L10n.of(context).syncV2IncludeApiKeysSubtitle,
+                t.syncV2IncludeApiKeysSubtitle,
                 if (counts != null)
-                  L10n.of(context)
-                      .syncProviderCounts(counts.remote, counts.added),
+                  t.syncProviderCounts(counts.remote, counts.added),
               ].join('\n')),
               leading: const Icon(Icons.key_outlined),
               initialValue: Prefs().syncAiApiKeys,
-              enabled: Prefs().webdavStatus && Prefs().syncGeneralSettings,
+              enabled: enabled && Prefs().syncGeneralSettings,
               onToggle: (bool value) {
-                setState(() {
-                  Prefs().syncAiApiKeys = value;
-                });
+                setState(() => Prefs().syncAiApiKeys = value);
               },
             ),
             SettingsTile.switchTile(
-              title: Text(L10n.of(context).syncV2AppearanceSettingsTitle),
-              description:
-                  Text(L10n.of(context).syncV2AppearanceSettingsSubtitle),
+              title: Text(t.syncV2AppearanceSettingsTitle),
+              description: Text(t.syncV2AppearanceSettingsSubtitle),
               leading: const Icon(Icons.format_size),
               initialValue: Prefs().syncAppearanceSettings,
-              enabled: Prefs().webdavStatus,
+              enabled: enabled,
               onToggle: (bool value) {
-                setState(() {
-                  Prefs().syncAppearanceSettings = value;
-                });
+                setState(() => Prefs().syncAppearanceSettings = value);
               },
             ),
             SettingsTile.navigation(
-              title: Text(L10n.of(context).syncReadingData),
-              description: Text(L10n.of(context).syncReadingAbout),
+              title: Text(t.syncReadingData),
+              description: Text(t.syncReadingAbout),
               leading: const Icon(Icons.library_books_outlined),
               enabled: ReadingData.account != null,
               onPressed: (context) => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                      builder: (_) => const ReadingSyncPage())),
+                MaterialPageRoute<void>(
+                  builder: (_) => const ReadingSyncPage(),
+                ),
+              ),
             ),
             SettingsTile.navigation(
               title: Text(t.syncDeviceList),
               description: Text(t.syncV2DiagnosticsTitle),
               leading: const Icon(Icons.monitor_heart_outlined),
-              enabled: Prefs().webdavStatus,
-              onPressed: (context) {
-                showSyncDiagnosticsSheet(context, ref);
-              },
+              enabled: enabled,
+              onPressed: (context) => showSyncDiagnosticsSheet(context, ref),
             ),
           ],
         ),
         SettingsSection(
-          title: Text(L10n.of(context).exportAndImport),
+          title: Text(t.exportAndImport),
           tiles: [
             SettingsTile.navigation(
-                title: Text(L10n.of(context).exportAndImportExport),
-                leading: const Icon(Icons.cloud_upload),
-                enabled: backup == null,
-                description: backup == _BackupAction.exporting
-                    ? Text(t.exporting)
-                    : null,
-                onPressed: (_) => _backup(_BackupAction.exporting)),
+              title: Text(t.exportAndImportExport),
+              leading: const Icon(Icons.cloud_upload),
+              enabled: backup == null,
+              description:
+                  backup == _BackupAction.exporting ? Text(t.exporting) : null,
+              onPressed: (_) => _backup(_BackupAction.exporting),
+            ),
             SettingsTile.navigation(
-                title: Text(L10n.of(context).exportAndImportImport),
-                leading: const Icon(Icons.cloud_download),
-                enabled: backup == null,
-                description: backup == _BackupAction.importing
-                    ? Text(t.importing)
-                    : null,
-                onPressed: (_) => _backup(_BackupAction.importing)),
+              title: Text(t.exportAndImportImport),
+              leading: const Icon(Icons.cloud_download),
+              enabled: backup == null,
+              description:
+                  backup == _BackupAction.importing ? Text(t.importing) : null,
+              onPressed: (_) => _backup(_BackupAction.importing),
+            ),
           ],
         ),
       ],
@@ -446,8 +450,214 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
   }
 }
 
-// If Back dismissed the dialog, finish the outstanding file operation
-// without opening a new picker/confirmation or closing a newer route.
+/// Interactive Anx Cloud sign-in dialog. Exchanges server URL + master password
+/// once for a revocable per-device Bearer token and discards the password.
+Future<bool> showAnxCloudLoginDialog(
+  BuildContext context,
+  WidgetRef ref,
+) async {
+  final t = L10n.of(context);
+  final existing = Prefs().cloudSyncConfig;
+  final urlController =
+      TextEditingController(text: existing['url']?.toString() ?? '');
+  final passwordController = TextEditingController();
+  final deviceNameController = TextEditingController(
+    text: await ref.read(syncProvider.notifier).getLocalDeviceName(),
+  );
+  if (!context.mounted) return false;
+
+  String? statusText;
+  var statusOk = false;
+  var busy = false;
+
+  final loggedIn = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDialogState) {
+        Future<void> testServer() async {
+          final url = urlController.text.trim();
+          if (!CloudSyncClient.isValidServerUrl(url)) {
+            setDialogState(() {
+              statusOk = false;
+              statusText = 'Please enter a valid http(s):// server URL.';
+            });
+            return;
+          }
+          setDialogState(() {
+            busy = true;
+            statusText = null;
+          });
+          try {
+            final info = await CloudSyncClient.checkHealth(url);
+            if (!ctx.mounted) return;
+            setDialogState(() {
+              statusOk = info.status == 'ok';
+              statusText = info.configured
+                  ? 'Anx Cloud v${info.version} (${info.libraryId.substring(0, info.libraryId.length.clamp(0, 8))})'
+                  : 'Server reachable, but password not initialized yet.';
+            });
+          } catch (e) {
+            if (!ctx.mounted) return;
+            setDialogState(() {
+              statusOk = false;
+              statusText = e.toString();
+            });
+          } finally {
+            if (ctx.mounted) setDialogState(() => busy = false);
+          }
+        }
+
+        Future<void> connect() async {
+          final url = urlController.text.trim();
+          final password = passwordController.text;
+          final devName = deviceNameController.text.trim();
+          if (!CloudSyncClient.isValidServerUrl(url)) {
+            setDialogState(() {
+              statusOk = false;
+              statusText = 'Please enter a valid http(s):// server URL.';
+            });
+            return;
+          }
+          if (password.isEmpty) {
+            setDialogState(() {
+              statusOk = false;
+              statusText = t.settingsSyncWebdavPassword;
+            });
+            return;
+          }
+          setDialogState(() {
+            busy = true;
+            statusText = null;
+          });
+          try {
+            final notifier = ref.read(syncProvider.notifier);
+            final existingId = await notifier.getLocalDeviceId();
+            final res = await CloudSyncClient.loginDevice(
+              url: url,
+              password: password,
+              deviceId: existingId,
+              deviceName: devName.isEmpty ? AnxPlatform.type.name : devName,
+              platform: AnxPlatform.type.name,
+            );
+            passwordController.clear();
+            if (devName.isNotEmpty) {
+              await notifier.setLocalDeviceName(devName);
+            }
+            Prefs().saveCloudSyncConfig(
+              url: res.baseUrl,
+              deviceId: res.deviceId,
+              token: res.token,
+              libraryId: res.libraryId,
+            );
+            Prefs().saveCloudSyncEnabled(true);
+            SyncClientFactory.initializeCurrentClient();
+            if (ctx.mounted) Navigator.pop(ctx, true);
+          } catch (e) {
+            if (!ctx.mounted) return;
+            setDialogState(() {
+              statusOk = false;
+              statusText = e is CloudAuthRevokedException
+                  ? t.syncV2ErrorAccess
+                  : e.toString();
+            });
+          } finally {
+            if (ctx.mounted) setDialogState(() => busy = false);
+          }
+        }
+
+        return AlertDialog(
+          title: const Text('Anx Cloud'),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: urlController,
+                enabled: !busy,
+                keyboardType: TextInputType.url,
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  labelText: t.settingsSyncWebdavUrl,
+                  hintText: 'https://read.example.com',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: deviceNameController,
+                enabled: !busy,
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  labelText: t.syncV2DeviceNameTitle,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: passwordController,
+                enabled: !busy,
+                obscureText: true,
+                onSubmitted: (_) => connect(),
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  labelText: t.settingsSyncWebdavPassword,
+                ),
+              ),
+              if (statusText != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  statusText!,
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                        color: statusOk
+                            ? Theme.of(ctx).colorScheme.primary
+                            : Theme.of(ctx).colorScheme.error,
+                      ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: busy ? null : testServer,
+              icon: const Icon(Icons.wifi_find),
+              label: Text(t.settingsSyncWebdavTestConnection),
+            ),
+            TextButton(
+              onPressed: busy ? null : () => Navigator.pop(ctx, false),
+              child: Text(t.commonCancel),
+            ),
+            FilledButton(
+              onPressed: busy ? null : connect,
+              child: busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(t.commonSave),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  urlController.dispose();
+  passwordController.dispose();
+  deviceNameController.dispose();
+
+  if (loggedIn == true) {
+    final notifier = ref.read(syncProvider.notifier);
+    await notifier.startEventStream();
+    await notifier.syncData(
+      SyncDirection.both,
+      null,
+      trigger: SyncTrigger.manual,
+    );
+    return true;
+  }
+  return false;
+}
+
 Future<bool> runBackupStep(
     BuildContext context, String title, Future<void> Function() work) async {
   final navigator = Navigator.of(context, rootNavigator: true);
@@ -475,8 +685,6 @@ Future<bool> runBackupStep(
   }
 }
 
-/// Resolve paths where the device preferences and plugins are available.
-/// The worker only needs these specific files, never another Prefs instance.
 Future<String> createLibraryBackup(Directory job) async {
   final prefs = File(path.join(job.path, libraryPreferencesFile));
   await prefs
@@ -547,85 +755,5 @@ Future<void> extractZipFile(Map<String, String> params) async {
   await extractZipSafely(
     zipFilePath: zipFilePath,
     destinationPath: destinationPath,
-  );
-}
-
-Future<void> showWebdavDialog(BuildContext context) async {
-  final title = L10n.of(context).settingsSyncWebdav;
-  // final prefs = Prefs().saveWebdavInfo;
-  final webdavInfo = Prefs().getSyncInfo(SyncProtocol.webdav);
-  final webdavUrlController = TextEditingController(text: webdavInfo['url']);
-  final webdavUsernameController =
-      TextEditingController(text: webdavInfo['username']);
-  final webdavPasswordController =
-      TextEditingController(text: webdavInfo['password']);
-  Widget buildTextField(String labelText, TextEditingController controller) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: TextField(
-        obscureText: labelText == L10n.of(context).settingsSyncWebdavPassword
-            ? true
-            : false,
-        controller: controller,
-        decoration: InputDecoration(
-          border: const OutlineInputBorder(),
-          labelText: labelText,
-        ),
-      ),
-    );
-  }
-
-  await showDialog<void>(
-    context: context,
-    builder: (context) {
-      return SimpleDialog(
-        title: Text(title),
-        contentPadding: const EdgeInsets.all(20),
-        children: [
-          buildTextField(
-              L10n.of(context).settingsSyncWebdavUrl, webdavUrlController),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Text(
-              L10n.of(context).settingsSyncWebdavUrlHint,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
-          buildTextField(L10n.of(context).settingsSyncWebdavUsername,
-              webdavUsernameController),
-          buildTextField(L10n.of(context).settingsSyncWebdavPassword,
-              webdavPasswordController),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              TextButton.icon(
-                onPressed: () => SyncTestHelper.handleFullTestConnection(
-                  context,
-                  protocol: SyncProtocol.webdav,
-                  config: {
-                    'url': webdavUrlController.text.trim(),
-                    'username': webdavUsernameController.text,
-                    'password': webdavPasswordController.text,
-                  },
-                ),
-                icon: const Icon(Icons.wifi_find),
-                label: Text(L10n.of(context).settingsSyncWebdavTestConnection),
-              ),
-              TextButton(
-                onPressed: () {
-                  webdavInfo['url'] = webdavUrlController.text.trim();
-                  webdavInfo['username'] = webdavUsernameController.text;
-                  webdavInfo['password'] = webdavPasswordController.text;
-                  Prefs().setSyncInfo(SyncProtocol.webdav, webdavInfo);
-                  SyncClientFactory.initializeCurrentClient();
-                  Navigator.pop(context);
-                },
-                child: Text(L10n.of(context).commonSave),
-              ),
-            ],
-          ),
-        ],
-      );
-    },
   );
 }

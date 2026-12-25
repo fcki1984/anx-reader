@@ -12,50 +12,10 @@ class _HistoryReviews {
 
   static Future<_HistoryReviews> read(String? scope) async {
     final root = await getAnxDocumentsPath();
-    final legacy = File(p.join(root, 'ai_history_review.json'));
-    final owner = Prefs().legacySyncAccountScope;
-    if (scope == null && owner == null) return _readFile(legacy);
-    if (owner == null &&
-        !Prefs().hasLegacySyncRecords &&
-        await legacy.exists()) {
-      await Prefs().flagLegacySyncRecords();
+    if (scope == null) {
+      return _readFile(File(p.join(root, 'ai_history_review.json')));
     }
-    final file =
-        File(p.join(root, 'ai_history_review.${scope ?? 'offline'}.json'));
-    if (scope != null && scope == owner && await legacy.exists()) {
-      // A user may already have edited this account while deciding which
-      // account should resume the older queue. Keep both sets of messages.
-      if (!await file.exists()) {
-        await legacy.rename(file.path);
-      } else {
-        final older = await _readFile(legacy);
-        final current = await _readFile(file);
-        for (final entry in older.deleted.entries) {
-          (current.deleted[entry.key] ??= {}).addAll(entry.value);
-        }
-        for (final entry in older.ordinaryClears.entries) {
-          (current.ordinaryClears[entry.key] ??= {}).addAll(entry.value);
-        }
-        current.resolved.addAll(older.resolved);
-        for (final entry in older.pending.entries) {
-          final id = entry.value.id;
-          final scopedId = current._reviewId(id);
-          final existing = current.pending[entry.key];
-          if (current.resolved.contains(id) ||
-              current.resolved.contains(scopedId) ||
-              existing?.id == scopedId ||
-              existing?.id == id) {
-            continue;
-          }
-          // Both files can contain a different reply to the same deleted
-          // conversation. Preserve the earlier one for a separate decision.
-          current.pending[existing == null ? entry.key : id] = entry.value;
-        }
-        await current.save();
-        await legacy.delete();
-        return current;
-      }
-    }
+    final file = File(p.join(root, 'ai_history_review.$scope.json'));
     return _readFile(file);
   }
 

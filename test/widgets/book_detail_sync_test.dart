@@ -57,8 +57,12 @@ class _Sync extends Notifier<SyncStateModel> implements Sync {
   @override
   SyncStateModel build() => Sync.initialState;
   @override
-  Future<void> syncData(SyncDirection direction, WidgetRef? ref,
-      {SyncTrigger trigger = SyncTrigger.auto}) async {
+  Future<void> syncData(
+    SyncDirection direction,
+    WidgetRef? ref, {
+    SyncTrigger trigger = SyncTrigger.auto,
+    bool bypassCooldown = false,
+  }) async {
     calls.add((direction, trigger));
   }
 
@@ -83,7 +87,7 @@ void main() {
   late Directory root;
   late Book book;
   setUp(() async {
-    SharedPreferences.setMockInitialValues({'webdavStatus': true});
+    SharedPreferences.setMockInitialValues({'cloudSyncEnabled': true});
     await Prefs().initPrefs();
     root = await Directory.systemTemp.createTemp('book-detail-');
     testDocumentsPathOverride = root.path;

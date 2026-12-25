@@ -479,9 +479,15 @@ class LibraryRoutes {
     );
   }
 
+  static const _allowedAssetKinds = {'font', 'bgimg', 'vector'};
+
   Response _listAssets(Request req, String kind) {
-    if (kind != 'font' && kind != 'bgimg') {
-      return jsonError(400, 'invalid_kind', 'Supported asset kinds: font, bgimg');
+    if (!_allowedAssetKinds.contains(kind)) {
+      return jsonError(
+        400,
+        'invalid_kind',
+        'Supported asset kinds: font, bgimg, vector',
+      );
     }
     final rows = db.db.select(
       '''
@@ -509,8 +515,12 @@ class LibraryRoutes {
   }
 
   Future<Response> _uploadAsset(Request req, String kind) async {
-    if (kind != 'font' && kind != 'bgimg') {
-      return jsonError(400, 'invalid_kind', 'Supported asset kinds: font, bgimg');
+    if (!_allowedAssetKinds.contains(kind)) {
+      return jsonError(
+        400,
+        'invalid_kind',
+        'Supported asset kinds: font, bgimg, vector',
+      );
     }
     final rawName = req.headers['x-filename'];
     if (rawName == null || rawName.trim().isEmpty) {

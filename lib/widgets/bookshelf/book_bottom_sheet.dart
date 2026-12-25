@@ -276,7 +276,7 @@ class BookBottomSheet extends ConsumerWidget {
 
       await shelf.refresh();
       if (context.mounted) Navigator.pop(context);
-      if (Prefs().webdavStatus && Prefs().autoSync) {
+      if (Prefs().cloudSyncEnabled && Prefs().autoSync) {
         await sync.syncData(SyncDirection.both, null);
       }
     }
@@ -302,7 +302,7 @@ class BookBottomSheet extends ConsumerWidget {
           "onTap": () => handleReplace(context)
         },
       if (local &&
-          Prefs().webdavStatus &&
+          Prefs().cloudSyncEnabled &&
           (!book.isComic || Prefs().syncComicFiles))
         {
           "icon": Icons.cloud_upload_outlined,

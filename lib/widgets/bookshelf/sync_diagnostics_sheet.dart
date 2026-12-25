@@ -1,5 +1,3 @@
-import 'package:anx_reader/service/sync/v2/retired_devices.dart';
-import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/sync.dart';
@@ -36,7 +34,6 @@ class _SyncDiagnosticsSheet extends ConsumerStatefulWidget {
 }
 
 class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
-  Map<String, String> _removed = {};
   String _deviceId = '';
   String _deviceName = '';
   List<SyncKnownDeviceInfo> _devices = const [];
@@ -63,16 +60,13 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
       final devName = await notifier.getLocalDeviceName();
       if (!current()) return;
       final devices = await notifier.listKnownDevices();
-      final removed = await notifier.removedDevices();
       if (!current()) return;
       final logs = await notifier.listSyncLogs(limit: 40);
       if (!current()) return;
       setState(() {
         _deviceId = devId;
         _deviceName = devName;
-        _removed = removed;
-        _devices =
-            devices.where((d) => !removed.containsKey(d.deviceId)).toList();
+        _devices = devices;
         _logs = logs;
         _loading = false;
         _failed = false;
@@ -86,41 +80,34 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
     }
   }
 
-  Future<void> _changeDevice(String id, String name,
-      {required bool remove}) async {
+  Future<void> _revokeDevice(SyncKnownDeviceInfo device) async {
     final t = L10n.of(context);
-    final account = Prefs().syncAccountScope;
-    final action = remove ? t.syncRemoveDevice : t.syncRestoreDevice;
     final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-                scrollable: true,
-                title: Text(action),
-                content: Text(
-                    '$name · $id\n\n${remove ? t.syncRemoveDeviceHint : t.syncRestoreDeviceHint}'),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: Text(t.commonCancel)),
-                  FilledButton(
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: Text(action)),
-                ]));
-    if (!mounted || confirm != true || account != Prefs().syncAccountScope)
-      return;
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(t.syncRemoveDevice),
+        content: Text(
+          '${device.deviceName} · ${device.deviceId}\n\n${t.syncRemoveDeviceHint}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(t.commonCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(t.syncRemoveDevice),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirm != true) return;
     try {
-      await ref
-          .read(syncProvider.notifier)
-          .setDeviceRemoved(id, remove: remove);
-    } catch (error) {
-      if (mounted) {
-        AnxToast.show(switch (error) {
-          TransferSourceFirst() => t.syncTransferFirst,
-          UnsupportedError() => t.syncConnectionUnavailable,
-          SyncPreconditionFailedException() => t.syncV2ErrorConflict,
-          _ => t.syncV2Failed,
-        });
-      }
+      await ref.read(syncProvider.notifier).revokeDevice(device.deviceId);
+      if (mounted) AnxToast.show(t.commonSuccess);
+    } catch (_) {
+      if (mounted) AnxToast.show(t.syncV2Failed);
     }
     if (mounted) await _reload();
   }
@@ -211,6 +198,10 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
     ref.watch(syncProvider.select((state) => state.isSyncing));
     final sync = ref.read(syncProvider.notifier);
 
+    final activeDevices =
+        _devices.where((d) => !d.revoked && d.deviceId != _deviceId).toList();
+    final revokedDevices = _devices.where((d) => d.revoked).toList();
+
     return DraggableScrollableSheet(
       expand: false,
       initialChildSize: 0.72,
@@ -219,11 +210,12 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
       builder: (context, scrollController) {
         if (_loading) {
           return Center(
-              child: MediaQuery.disableAnimationsOf(context)
-                  ? Icon(Icons.hourglass_top,
-                      semanticLabel: MaterialLocalizations.of(context)
-                          .refreshIndicatorSemanticLabel)
-                  : const CircularProgressIndicator());
+            child: MediaQuery.disableAnimationsOf(context)
+                ? Icon(Icons.hourglass_top,
+                    semanticLabel: MaterialLocalizations.of(context)
+                        .refreshIndicatorSemanticLabel)
+                : const CircularProgressIndicator(),
+          );
         }
         if (_failed) {
           return Center(
@@ -276,7 +268,7 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
                   ?.copyWith(fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 6),
-            if (_devices.isEmpty)
+            if (activeDevices.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Text(
@@ -287,7 +279,7 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
                 ),
               )
             else
-              ..._devices.map(
+              ...activeDevices.map(
                 (d) => Card(
                   margin: const EdgeInsets.only(bottom: 6),
                   child: ListTile(
@@ -296,26 +288,24 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
                     title: Text('${d.deviceName} (${d.platform})'),
                     subtitle: Text('${d.deviceId} • ${d.lastSeenIso}'),
                     trailing: IconButton(
-                        tooltip: l10n.syncRemoveDevice,
-                        icon: const Icon(Icons.link_off),
-                        onPressed: sync.canRunDiagnosticAction
-                            ? () => _changeDevice(d.deviceId, d.deviceName,
-                                remove: true)
-                            : null),
+                      tooltip: l10n.syncRemoveDevice,
+                      icon: const Icon(Icons.link_off),
+                      onPressed: sync.canRunDiagnosticAction
+                          ? () => _revokeDevice(d)
+                          : null,
+                    ),
                   ),
                 ),
               ),
-            if (_removed.isNotEmpty) ...[
+            if (revokedDevices.isNotEmpty) ...[
+              const SizedBox(height: 8),
               Text(l10n.syncRemovedDevices, style: theme.textTheme.titleSmall),
-              for (final d in _removed.entries)
+              for (final d in revokedDevices)
                 ListTile(
-                    title: Text(d.value),
-                    subtitle: Text(d.key),
-                    trailing: TextButton(
-                        onPressed: sync.canRunDiagnosticAction
-                            ? () => _changeDevice(d.key, d.value, remove: false)
-                            : null,
-                        child: Text(l10n.syncRestoreDevice))),
+                  dense: true,
+                  title: Text('${d.deviceName} (${d.platform})'),
+                  subtitle: Text(d.deviceId),
+                ),
             ],
             const SizedBox(height: 16),
             Wrap(
@@ -348,17 +338,11 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
               )
             else
               ..._logs.map((entry) {
-                final Color badgeColor;
-                switch (entry.level) {
-                  case 'error':
-                    badgeColor = theme.colorScheme.error;
-                    break;
-                  case 'warning':
-                    badgeColor = theme.colorScheme.tertiary;
-                    break;
-                  default:
-                    badgeColor = theme.colorScheme.primary;
-                }
+                final Color badgeColor = switch (entry.level) {
+                  'error' => theme.colorScheme.error,
+                  'warning' => theme.colorScheme.tertiary,
+                  _ => theme.colorScheme.primary,
+                };
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Container(

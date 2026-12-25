@@ -49,11 +49,11 @@ class _CertificateTrustPageState extends State<CertificateTrustPage> {
 
   List<_TrustService> _loadServices() {
     final services = <_TrustService>[];
-    final webdavUrl = Prefs().getSyncInfo(SyncProtocol.webdav)['url'];
+    final cloudUrl = Prefs().getSyncInfo(SyncProtocol.anxCloud)['url'];
     services.add(_TrustService(
-      id: 'webdav',
-      label: L10n.of(context).certificateTrustWebdav,
-      url: _httpsOrigin(webdavUrl?.toString()),
+      id: 'anx-cloud',
+      label: 'Anx Cloud',
+      url: _httpsOrigin(cloudUrl?.toString()),
     ));
     for (final AiProvider provider in loadAiProviders()) {
       // Only providers whose clients install this service-scoped callback are
@@ -129,7 +129,7 @@ class _CertificateTrustPageState extends State<CertificateTrustPage> {
         preview: preview,
       );
       CertificateTrustService.closeClients(serviceId);
-      if (serviceId == 'webdav') {
+      if (serviceId == 'anx-cloud') {
         SyncClientFactory.initializeCurrentClient();
       }
       if (!mounted) return;
@@ -150,7 +150,7 @@ class _CertificateTrustPageState extends State<CertificateTrustPage> {
         httpsUrl: entry.httpsUrl,
       );
       // Close keep-alive sockets accepted before this revocation took effect.
-      if (entry.serviceId == 'webdav') {
+      if (entry.serviceId == 'anx-cloud') {
         SyncClientFactory.initializeCurrentClient();
       }
       if (mounted) setState(() {});
@@ -174,8 +174,8 @@ class _CertificateTrustPageState extends State<CertificateTrustPage> {
     if (serviceId.startsWith('ai-provider:')) {
       return L10n.of(context).certificateTrustAi;
     }
-    return serviceId == 'webdav'
-        ? L10n.of(context).certificateTrustWebdav
+    return serviceId == 'anx-cloud'
+        ? 'Anx Cloud'
         : L10n.of(context).certificateTrustTavily;
   }
 

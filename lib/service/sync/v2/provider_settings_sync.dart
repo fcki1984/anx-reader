@@ -42,9 +42,7 @@ class ProviderSettingsSync {
       SyncMetaStore store) async {
     final raw = await store.getKv(_historyKey);
     return ProviderCredentialHistory._(
-        raw == null ? null : jsonDecode(raw),
-        store.accountScope == null ||
-            store.accountScope == Prefs().legacySyncAccountScope);
+        raw == null ? null : jsonDecode(raw), store.accountScope == null);
   }
 
   /// Older installations store each default in the credentials record.
@@ -130,15 +128,10 @@ class ProviderSettingsSync {
         }
       }
     }
-    // Older builds may have removed a provider without recording its ID.
-    // Infer these once on adoption. Later an empty local list can equally
-    // mean another account removed the same ID from this shared installation.
     final legacyRemoved = <String>{
       ...?(history?['legacyRemoved'] as List?)?.cast<String>(),
     };
-    if (store.accountScope == null ||
-        (store.accountScope == Prefs().legacySyncAccountScope &&
-            history?['legacyRemoved'] == null)) {
+    if (store.accountScope == null) {
       if (raw == null && local?['value'] == '[]' && known.isEmpty) {
         legacyRemoved.addAll(candidates.keys);
       }

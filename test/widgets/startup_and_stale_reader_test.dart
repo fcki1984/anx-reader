@@ -101,8 +101,12 @@ class _Sync extends Notifier<SyncStateModel> implements Sync {
   Future<void> init() => started.future;
 
   @override
-  Future<void> syncData(SyncDirection direction, WidgetRef? ref,
-      {SyncTrigger trigger = SyncTrigger.auto}) async {
+  Future<void> syncData(
+    SyncDirection direction,
+    WidgetRef? ref, {
+    SyncTrigger trigger = SyncTrigger.auto,
+    bool bypassCooldown = false,
+  }) async {
     calls.add(direction);
     if (direction == SyncDirection.both) await finished.future;
   }
@@ -167,7 +171,7 @@ void main() {
   late StreamSubscription<dynamic>? subscription;
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({'webdavStatus': true});
+    SharedPreferences.setMockInitialValues({'cloudSyncEnabled': true});
     await Prefs().initPrefs();
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;

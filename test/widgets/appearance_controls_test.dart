@@ -170,7 +170,7 @@ void main() {
       await tap(tester, find.text(t.onboardingDone));
       expect(done, isTrue);
       expect(Prefs().themeColor.toARGB32(), Colors.purple.toARGB32());
-      expect(Prefs().webdavStatus, isFalse);
+      expect(Prefs().cloudSyncEnabled, isFalse);
       expect(tester.takeException(), isNull);
     });
   }
