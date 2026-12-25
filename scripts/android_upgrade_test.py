@@ -77,6 +77,7 @@ def main(old, new, version):
 
     # Test the direct upgrade separately from the preview chain. Each
     # fixture starts from a clean install on this disposable emulator.
+    upgrade_path("stable2016", "stable2016.apk", [(new, version)], previous="2.0.16")
     upgrade_path("stable2015", "stable2015.apk", [(new, version)], previous="2.0.15")
     upgrade_path("stable2014", "stable2014.apk", [(new, version)], previous="2.0.14")
     upgrade_path("stable2013", "stable2013.apk", [(new, version)], previous="2.0.13")
@@ -110,7 +111,8 @@ def upgrade_path(name, old, upgrades, previous="1.19.5"):
     wait_screen(f"{name}-saved", "Switch to cover view",
                 retry_after_update="Switch to list view")
     # The bundled version in reading.16 omitted the preview suffix.
-    for apk, version in upgrades:
+    final_version = upgrades[-1][1]
+    for index, (apk, version) in enumerate(upgrades):
         adb("shell", "am", "force-stop", PACKAGE)
         old_build = installed_build()
         adb("install", "-r", apk)
@@ -119,6 +121,16 @@ def upgrade_path(name, old, upgrades, previous="1.19.5"):
             raise RuntimeError(f"{name} did not upgrade from {old_build} to {new_build}")
         print(f"Android {name} versionCode: {old_build} -> {new_build}")
         start()
+        if index == len(upgrades) - 1:
+            # 2.0.17+ keeps the shelf reachable and shows an inline update banner.
+            banner_label = f"What's New · {version}"
+            shelf = wait_screen(
+                f"{name}-{version}-banner",
+                "Switch to cover view",
+                "Import books",
+                banner_label,
+            )
+            tap(shelf[banner_label])
         notes = wait_screen(
             f"{name}-{version}-notes", f"Updated from {previous}",
             f"Welcome to {version}", "OK",
@@ -132,8 +144,8 @@ def upgrade_path(name, old, upgrades, previous="1.19.5"):
     adb("shell", "am", "force-stop", PACKAGE)
     start()
     home = wait_screen(f"{name}-reopen", "Switch to cover view", "Import books")
-    if "OK" in home or "Skip" in home:
-        raise RuntimeError("Upgrade screen reappeared on second launch")
+    if "OK" in home or "Skip" in home or f"What's New · {final_version}" in home:
+        raise RuntimeError("Upgrade notice reappeared on second launch")
     print(f"Android signed upgrade: PASS {name} from {old} to {previous}, saved shelf and relaunch")
 
 

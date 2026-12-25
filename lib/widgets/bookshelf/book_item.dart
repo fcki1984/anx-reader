@@ -28,6 +28,14 @@ import 'package:path/path.dart' as p;
 
 enum BookLayout { cover, list, resume }
 
+String shelfHeroTag(Book book, BookLayout layout) =>
+    'shelf-${layout.name}-${book.id}';
+
+// Only the single resume card needs an exact label before its first frame.
+// Reuse that check while the shelf has the same book and no sync directory.
+final _resumeFile = Provider.autoDispose
+    .family<bool, Book>((_, book) => File(book.fileFullPath).existsSync());
+
 SliverGridDelegateWithFixedCrossAxisCount shelfGridDelegate(
   BuildContext context,
   double width, {
@@ -91,12 +99,17 @@ class _BookItemState extends ConsumerState<BookItem> {
     }
   }
 
-  String get _heroTag => 'shelf-${widget.layout.name}-${widget.book.id}';
+  String get _heroTag => shelfHeroTag(widget.book, widget.layout);
 
   void _showActions() {
+    final book = widget.book;
+    final tag = _heroTag;
     showModalBottomSheet(
       context: context,
-      builder: (_) => BookBottomSheet(book: widget.book),
+      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
+      builder: (_) => BookBottomSheet(book: book, heroTag: tag),
     );
   }
 
@@ -107,11 +120,34 @@ class _BookItemState extends ConsumerState<BookItem> {
     final l10n = L10n.of(context);
     final canSync =
         Prefs().webdavStatus && (!book.isComic || Prefs().syncComicFiles);
-    final directory = canSync ? ref.watch(syncStatusProvider) : null;
-    final sync = directory?.isLoading == true ? null : directory?.asData?.value;
+    final directory = canSync
+        ? ref.watch(syncStatusProvider.select((value) {
+            final sync = value.isLoading ? null : value.asData?.value;
+            final status = switch (sync) {
+              final s? when s.downloading.contains(book.id) =>
+                BookSyncStatusEnum.downloading,
+              final s? when s.uploading.contains(book.id) =>
+                BookSyncStatusEnum.uploading,
+              final s? when !s.directoryKnown => BookSyncStatusEnum.checking,
+              final s? when s.localOnly.contains(book.id) =>
+                BookSyncStatusEnum.localOnly,
+              final s? when s.remoteOnly.contains(book.id) =>
+                BookSyncStatusEnum.remoteOnly,
+              final s? when s.both.contains(book.id) => BookSyncStatusEnum.both,
+              final s? when s.nonExistent.contains(book.id) =>
+                BookSyncStatusEnum.nonExistent,
+              _ => BookSyncStatusEnum.checking,
+            };
+            return (
+              status: status,
+              bytes: sync?.remoteDetails[book.id]?.bytes,
+              unknown: value.hasError || sync?.directoryKnown == false,
+              client: SyncClientFactory.currentClient,
+            );
+          }))
+        : null;
     final download = canSync
-        ? ref.watch(bookDownloadProvider(
-            downloadKey(book, SyncClientFactory.currentClient)))
+        ? ref.watch(bookDownloadProvider(downloadKey(book, directory?.client)))
         : null;
     final failed = download?.issue != null;
     final message =
@@ -125,22 +161,9 @@ class _BookItemState extends ConsumerState<BookItem> {
             : widget.layout == BookLayout.cover
                 ? l10n.shelfComicPage(comic.page)
                 : l10n.shelfComicPages(comic.page, comic.total);
-    final status = switch (sync) {
-      _ when download != null && !failed => BookSyncStatusEnum.downloading,
-      final s? when s.downloading.contains(book.id) =>
-        BookSyncStatusEnum.downloading,
-      final s? when s.uploading.contains(book.id) =>
-        BookSyncStatusEnum.uploading,
-      final s? when !s.directoryKnown => BookSyncStatusEnum.checking,
-      final s? when s.localOnly.contains(book.id) =>
-        BookSyncStatusEnum.localOnly,
-      final s? when s.remoteOnly.contains(book.id) =>
-        BookSyncStatusEnum.remoteOnly,
-      final s? when s.both.contains(book.id) => BookSyncStatusEnum.both,
-      final s? when s.nonExistent.contains(book.id) =>
-        BookSyncStatusEnum.nonExistent,
-      _ => BookSyncStatusEnum.checking,
-    };
+    final status = download != null && !failed
+        ? BookSyncStatusEnum.downloading
+        : directory?.status ?? BookSyncStatusEnum.checking;
     final isDownloading = status == BookSyncStatusEnum.downloading;
     final percent = '${shelfPercent(book)}%';
     final format =
@@ -209,7 +232,7 @@ class _BookItemState extends ConsumerState<BookItem> {
             height: 1.4,
             color: colors.primary,
             fontWeight: FontWeight.w500));
-    final bytes = sync?.remoteDetails[book.id]?.bytes;
+    final bytes = directory?.bytes;
     final explanation = message?.explanation ??
         switch (status) {
           BookSyncStatusEnum.localOnly => l10n.bookCardLocal,
@@ -221,10 +244,9 @@ class _BookItemState extends ConsumerState<BookItem> {
           BookSyncStatusEnum.nonExistent => l10n.bookCardAbsent,
           BookSyncStatusEnum.downloading => l10n.bookSyncStatusDownloadingTitle,
           BookSyncStatusEnum.uploading => l10n.bookSyncStatusUploadingTitle,
-          BookSyncStatusEnum.checking =>
-            directory?.hasError == true || sync?.directoryKnown == false
-                ? l10n.syncDirectoryUnknown
-                : l10n.syncDirectoryLoading,
+          BookSyncStatusEnum.checking => directory?.unknown == true
+              ? l10n.syncDirectoryUnknown
+              : l10n.syncDirectoryLoading,
         };
     final syncIcon = canSync
         ? BookSyncStatusIcon(
@@ -334,7 +356,13 @@ class _BookItemState extends ConsumerState<BookItem> {
               comic: book.isComic,
               canDownload: !book.isComic || Prefs().syncComicFiles,
               downloading: isDownloading,
-              local: File(book.fileFullPath).existsSync(),
+              local: switch (status) {
+                BookSyncStatusEnum.remoteOnly ||
+                BookSyncStatusEnum.nonExistent =>
+                  false,
+                BookSyncStatusEnum.checking => ref.watch(_resumeFile(book)),
+                _ => true,
+              },
             ),
         },
       ),

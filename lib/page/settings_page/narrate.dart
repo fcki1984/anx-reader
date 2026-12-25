@@ -14,7 +14,6 @@ import 'package:anx_reader/widgets/settings/service_config_form.dart';
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class NarrateSettings extends ConsumerStatefulWidget {
@@ -24,19 +23,16 @@ class NarrateSettings extends ConsumerStatefulWidget {
   ConsumerState<NarrateSettings> createState() => _NarrateSettingsState();
 }
 
-class _NarrateSettingsState extends ConsumerState<NarrateSettings>
-    with SingleTickerProviderStateMixin {
+class _NarrateSettingsState extends ConsumerState<NarrateSettings> {
   String? selectedVoiceModel;
   Map<String, List<TtsVoice>> groupedVoices = {};
   Set<String> expandedGroups = {};
   final ScrollController _scrollController = ScrollController();
-  String? _highlightedModel;
-  late AnimationController _highlightAnimationController;
-  late Animation<Color?> _highlightAnimation;
+  final _selectedVoiceKey = GlobalKey();
+  int _highlight = 0;
   TtsVoice? _currentModelDetails;
   String? _currentModelLanguageGroup;
 
-  final Map<String, GlobalKey> _languageKeys = {};
   final TextEditingController _testTextController = TextEditingController();
   bool _showVoiceList = false;
   bool _invalidAddress = false;
@@ -65,9 +61,11 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
       AnxLog.severe('TTS Test Speak Error: ${e.runtimeType}');
       if (mounted) {
         final errorColor = Theme.of(context).colorScheme.error;
-        SmartDialog.show(
-          useSystem: true,
-          animationType: SmartAnimationType.centerFade_otherSlide,
+        showDialog<void>(
+          context: context,
+          animationStyle: MediaQuery.disableAnimationsOf(context)
+              ? AnimationStyle.noAnimation
+              : null,
           builder: (dialogContext) => AlertDialog(
             title: Row(
               children: [
@@ -81,7 +79,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
                 : L10n.of(dialogContext).onlineTtsRetrySentence),
             actions: [
               TextButton(
-                onPressed: () => SmartDialog.dismiss(),
+                onPressed: () => Navigator.pop(dialogContext),
                 child: Text(L10n.of(dialogContext).commonOk),
               ),
             ],
@@ -105,11 +103,6 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
   void initState() {
     super.initState();
 
-    _highlightAnimationController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1500),
-    );
-
     final serviceId = Prefs().ttsService;
     selectedVoiceModel =
         tts_svc.getTtsService(serviceId).provider.getSelectedVoice();
@@ -117,78 +110,39 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-
-    _highlightAnimation = ColorTween(
-      begin: Theme.of(context).colorScheme.primaryContainer.withAlpha(100),
-      end: Colors.transparent,
-    ).animate(_highlightAnimationController)
-      ..addStatusListener((status) {
-        if (status == AnimationStatus.completed) {
-          setState(() {
-            _highlightedModel = null;
-          });
-        }
-      });
-  }
-
-  @override
   void dispose() {
     _scrollController.dispose();
-    _highlightAnimationController.dispose();
     _testTextController.dispose();
     super.dispose();
   }
 
   void _updateCurrentModelDetails(List<TtsVoice> voices) {
-    if (selectedVoiceModel != null) {
-      for (var voice in voices) {
-        if (voice.shortName == selectedVoiceModel) {
-          _currentModelDetails = voice;
-          break;
-        }
-      }
-
-      for (var entry in groupedVoices.entries) {
-        for (var voice in entry.value) {
-          if (voice.shortName == selectedVoiceModel) {
-            _currentModelLanguageGroup = entry.key;
-            break;
-          }
-        }
-        if (_currentModelLanguageGroup != null) break;
-      }
-    }
+    _currentModelDetails =
+        voices.where((v) => v.shortName == selectedVoiceModel).firstOrNull;
+    final voice = _currentModelDetails;
+    _currentModelLanguageGroup =
+        voice == null ? null : _getLanguageNameFromLocale(voice.locale);
   }
 
   void _scrollToSelectedModel() {
-    if (selectedVoiceModel == null || _currentModelLanguageGroup == null) {
-      return;
-    }
-
-    if (!expandedGroups.contains(_currentModelLanguageGroup)) {
-      setState(() {
-        expandedGroups.add(_currentModelLanguageGroup!);
-      });
-    }
-
+    final language = _currentModelLanguageGroup;
+    if (language == null) return;
+    setState(() {
+      expandedGroups.add(language);
+      _highlight++;
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final key = _languageKeys[_currentModelLanguageGroup];
-      if (key?.currentContext != null) {
-        Scrollable.ensureVisible(
-          key!.currentContext!,
-          duration: const Duration(milliseconds: 500),
-          curve: Curves.easeInOut,
-          alignment: 0.1, // Align near top
-        );
-      }
-
-      setState(() {
-        _highlightedModel = selectedVoiceModel;
-      });
-      _highlightAnimationController.reset();
-      _highlightAnimationController.forward();
+      if (!mounted) return;
+      final row = _selectedVoiceKey.currentContext;
+      if (row == null) return;
+      Scrollable.ensureVisible(
+        row,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+        alignment: .25,
+      );
     });
   }
 
@@ -664,16 +618,11 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
       String languageName = language.key;
       List<TtsVoice> voicesInLanguage = language.value;
 
-      // Assign key for auto-scroll
-      final GlobalKey key =
-          _languageKeys.putIfAbsent(languageName, () => GlobalKey());
-
       voiceModelList.add(
         Column(
           children: [
             FilledContainer(
               radius: 5,
-              key: key,
               child: Material(
                 type: MaterialType.transparency,
                 child: ListTile(
@@ -702,8 +651,7 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
                 String gender = voice.gender;
                 String displayName = friendlyName;
 
-                bool isHighlighted = _highlightedModel == shortName;
-                bool isSelected = selectedVoiceModel == shortName;
+                bool isSelected = identical(voice, _currentModelDetails);
                 String localizationedGender = gender.toLowerCase() == 'female'
                     ? L10n.of(context).settingsNarrateVoiceModelFemale
                     : gender.toLowerCase() == 'male'
@@ -715,61 +663,67 @@ class _NarrateSettingsState extends ConsumerState<NarrateSettings>
                     ? '$localizationedGender · ${voice.locale} · $description'
                     : '$localizationedGender · ${voice.locale}';
 
-                return AnimatedBuilder(
-                  animation: _highlightAnimation,
-                  builder: (context, child) {
-                    return Container(
-                      color: isHighlighted
-                          ? _highlightAnimation.value
-                          : Colors.transparent,
-                      child: child,
-                    );
-                  },
-                  child: ExpansionTile(
-                    leading: CircleAvatar(
-                      backgroundColor:
-                          Theme.of(context).colorScheme.primaryContainer,
-                      child: Icon(
-                        _getGenderIcon(gender),
-                        color: Theme.of(context).colorScheme.onPrimaryContainer,
-                      ),
+                final tile = ExpansionTile(
+                  key: isSelected ? _selectedVoiceKey : null,
+                  leading: CircleAvatar(
+                    backgroundColor:
+                        Theme.of(context).colorScheme.primaryContainer,
+                    child: Icon(
+                      _getGenderIcon(gender),
+                      color: Theme.of(context).colorScheme.onPrimaryContainer,
                     ),
-                    title: Text(
-                      displayName,
-                      style: TextStyle(
-                        fontWeight:
-                            isSelected ? FontWeight.bold : FontWeight.normal,
-                      ),
-                    ),
-                    subtitle: Text(subtitle),
-                    trailing: isSelected
-                        ? Icon(Icons.check,
-                            color: Theme.of(context).primaryColor)
-                        : null,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          AnxButton.icon(
-                            type: AnxButtonType.text,
-                            isLoading: _modelLoadingStates[shortName] ?? false,
-                            icon: Icon(Icons.play_arrow),
-                            label: Text(L10n.of(context).commonTest),
-                            onPressed: () =>
-                                _testSpeak(_testTextController.text, shortName),
-                          ),
-                          AnxButton(
-                            type: AnxButtonType.outlined,
-                            child:
-                                Text(L10n.of(context).settingsNarrateUseVoice),
-                            onPressed: () {
-                              _selectVoiceModel(shortName);
-                            },
-                          )
-                        ],
-                      )
-                    ],
                   ),
+                  title: Text(
+                    displayName,
+                    style: TextStyle(
+                      fontWeight:
+                          isSelected ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                  subtitle: Text(subtitle),
+                  trailing: isSelected
+                      ? Icon(Icons.check, color: Theme.of(context).primaryColor)
+                      : null,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        AnxButton.icon(
+                          type: AnxButtonType.text,
+                          isLoading: _modelLoadingStates[shortName] ?? false,
+                          icon: Icon(Icons.play_arrow),
+                          label: Text(L10n.of(context).commonTest),
+                          onPressed: () =>
+                              _testSpeak(_testTextController.text, shortName),
+                        ),
+                        AnxButton(
+                          type: AnxButtonType.outlined,
+                          child: Text(L10n.of(context).settingsNarrateUseVoice),
+                          onPressed: () {
+                            _selectVoiceModel(shortName);
+                          },
+                        )
+                      ],
+                    )
+                  ],
+                );
+                if (!isSelected ||
+                    _highlight == 0 ||
+                    MediaQuery.disableAnimationsOf(context)) {
+                  return tile;
+                }
+                return TweenAnimationBuilder<Color?>(
+                  key: ValueKey(_highlight),
+                  tween: ColorTween(
+                    begin: Theme.of(context).colorScheme.primaryContainer,
+                    end: Colors.transparent,
+                  ),
+                  duration: const Duration(milliseconds: 800),
+                  builder: (context, color, child) => Material(
+                      color: color ?? Colors.transparent,
+                      animationDuration: Duration.zero,
+                      child: child!),
+                  child: tile,
                 );
               }),
             if (language != sortedEntries.last)

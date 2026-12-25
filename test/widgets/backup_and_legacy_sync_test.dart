@@ -6,7 +6,13 @@ import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
-import 'package:anx_reader/page/settings_page/sync.dart' show SyncSetting;
+import 'package:anx_reader/models/book.dart';
+import 'package:anx_reader/models/book_note.dart';
+import 'package:anx_reader/service/notes/export_notes.dart';
+import 'package:anx_reader/service/notes/import_notes.dart';
+import 'package:flutter/services.dart';
+import 'package:anx_reader/page/settings_page/sync.dart'
+    show SyncSetting, runBackupStep;
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/sync_connection_tester.dart';
@@ -20,6 +26,7 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_diagnostics_sheet.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/widgets/settings/webdav_switch.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,7 +69,7 @@ void main() {
                   TextButton(
                     onPressed: () => ref
                         .read(syncProvider.notifier)
-                        .showBackupManagementDialog(),
+                        .showBackupManagementDialog(context),
                     child: const Text('Backups'),
                   ),
                   StatefulBuilder(
@@ -96,6 +103,277 @@ void main() {
       await root.delete(recursive: true);
     });
   }
+
+  testWidgets('leaving during the backup lookup does not open a dialog on Home',
+      (tester) async {
+    final cache = Directory.systemTemp.createTempSync('anx-backup-exit-');
+    testCacheDirOverride = cache;
+    addTearDown(() {
+      testCacheDirOverride = null;
+      cache.deleteSync(recursive: true);
+    });
+    final t = await openSettings(tester);
+    tester
+        .widget<TextButton>(find.widgetWithText(TextButton, 'Backups'))
+        .onPressed!();
+    navigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Home'), findsOneWidget);
+    expect(find.text(t.databaseBackupManagement), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'backup picker ignores duplicate taps, releases on cancel and retries after failure',
+      (tester) async {
+    final picker = _BackupPicker();
+    FilePicker.platform = picker;
+    final t = await openSettings(tester);
+    navigatorKey.currentState!.push(MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: SyncSetting())));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text(t.exportAndImportImport), 400);
+    final tile = find.widgetWithText(SettingsTile, t.exportAndImportImport);
+    void start() =>
+        tester.widget<SettingsTile>(tile).onPressed!(tester.element(tile));
+    start();
+    start();
+    expect(picker.requests, 1);
+    picker.result.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    picker.result = Completer<FilePickerResult?>();
+    start();
+    picker.result.completeError(StateError('picker failed'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('picker failed'), findsOneWidget);
+    picker.result = Completer<FilePickerResult?>();
+    start();
+    expect(picker.requests, 3);
+    navigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    picker.result.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Backups'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'backup progress follows reduced motion while the task stays active',
+      (tester) async {
+    final t = await openSettings(tester);
+    final owner = tester.element(find.text('Backups'));
+    final platform = tester.binding.platformDispatcher;
+    addTearDown(platform.clearAccessibilityFeaturesTestValue);
+    final work = Completer<void>();
+    final ready = runBackupStep(owner, t.importing, () => work.future);
+    await tester.pump();
+    for (final reduced in [false, true, false]) {
+      platform.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(disableAnimations: reduced);
+      await tester.pump();
+      expect(find.text(t.importing), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator),
+          reduced ? findsNothing : findsOneWidget);
+    }
+    work.complete();
+    await tester.pumpAndSettle();
+    expect(await ready, isTrue);
+    expect(find.text('Backups'), findsOneWidget);
+  });
+
+  testWidgets('backup completion closes only its own progress and honors Back',
+      (tester) async {
+    final t = await openSettings(tester);
+    final owner = tester.element(find.text('Backups'));
+    final navigator = Navigator.of(owner);
+    for (final leave in ['normal', 'back', 'covered']) {
+      final work = Completer<void>();
+      final ready = runBackupStep(owner, t.exporting, () => work.future);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.text(t.exporting), findsOneWidget);
+      if (leave == 'back') {
+        await tester.binding.handlePopRoute();
+      }
+      if (leave != 'normal') {
+        showDialog<void>(
+          context: owner,
+          builder: (_) => const AlertDialog(title: Text('New dialog')),
+        );
+      }
+      work.complete();
+      await tester.pumpAndSettle();
+      expect(await ready, leave == 'normal');
+      expect(find.text(t.exporting), findsNothing);
+      if (leave != 'normal') {
+        expect(find.text('New dialog'), findsOneWidget);
+        navigator.pop();
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Backups'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets(
+      'manual sync runs once after leaving, then accepts one offline retry',
+      (tester) async {
+    useLocalSyncStore();
+    final client = _PingClient();
+    Prefs().setSyncInfo(SyncProtocol.webdav, client.config);
+    Prefs().saveWebdavStatus(true);
+    Prefs().onlySyncWhenWifi = false;
+    Prefs().syncCompletedToast = false;
+    SyncClientFactory.setClientForTesting(client);
+    final t = await openSettings(tester);
+    final sync = container.read(syncProvider.notifier);
+    for (var attempt = 1; attempt <= 2; attempt++) {
+      navigatorKey.currentState!.push(MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: SyncSetting())));
+      await tester.pumpAndSettle();
+      final tile =
+          find.widgetWithText(SettingsTile, t.settingsSyncWebdavSyncNow);
+      final start = tester.widget<SettingsTile>(tile).onPressed!;
+      final context = tester.element(tile);
+      final delayed = Completer<void>();
+      client.firstPing = delayed.future;
+      late Future<void> task;
+      await tester.runAsync(() async {
+        task = start(context);
+        await start(context);
+        for (var i = 0; client.requests < attempt && i < 80; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      });
+      expect(client.requests, attempt);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        delayed.completeError(StateError('offline'));
+        await task;
+        await sync.waitUntilSyncQueueIdleForTesting();
+      });
+      await tester.pump();
+      expect(find.text(t.syncV2Failed), findsOneWidget);
+      expect(find.text('Backups'), findsOneWidget);
+      expect(client.requests, attempt);
+      expect(container.read(syncProvider).isSyncing, isFalse);
+      AnxToast.fToast.removeQueuedCustomToasts();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets(
+      'a failed backup lookup is distinct from an empty list and can retry',
+      (tester) async {
+    final cache = Directory.systemTemp.createTempSync('anx-backup-list-');
+    testCacheDirOverride = Directory(p.join(cache.path, 'missing'));
+    addTearDown(() {
+      testCacheDirOverride = null;
+      cache.deleteSync(recursive: true);
+    });
+    final t = await openSettings(tester);
+    await tester.tap(find.text('Backups'));
+    await tester.pumpAndSettle();
+    expect(find.text(t.commonFailed), findsOneWidget);
+    expect(find.text(t.noBackupsAvailable), findsNothing);
+    AnxToast.fToast.removeQueuedCustomToasts();
+    testCacheDirOverride = cache;
+    await tester.tap(find.text('Backups'));
+    await tester.pumpAndSettle();
+    expect(find.text(t.noBackupsAvailable), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a pending notes picker cannot reopen the import on another page',
+      (tester) async {
+    final picker = _BackupPicker();
+    FilePicker.platform = picker;
+    final t = await openSettings(tester);
+    final owner = tester.element(find.text('Backups'));
+    final book = Book.mock();
+    final task = importNotesJsonForBook(owner, book);
+    await importNotesJsonForBook(owner, book);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(t.commonConfirm));
+    await tester.pumpAndSettle();
+    expect(picker.requests, 1);
+    navigatorKey.currentState!.push(MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('Reading'))));
+    await tester.pumpAndSettle();
+    picker.result.complete(FilePickerResult([
+      PlatformFile(
+          name: 'notes.json', size: 2, bytes: Uint8List.fromList([123, 125]))
+    ]));
+    expect(await task, isNull);
+    await tester.pumpAndSettle();
+    expect(find.text('Reading'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text(t.notesJsonImportInvalid), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a hidden home tab cannot open a delayed backup dialog',
+      (tester) async {
+    final cache = Directory.systemTemp.createTempSync('anx-backup-tab-');
+    testCacheDirOverride = cache;
+    addTearDown(() {
+      testCacheDirOverride = null;
+      cache.deleteSync(recursive: true);
+    });
+    final t = await openSettings(tester);
+    final route = MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(
+            body: TickerMode(enabled: false, child: Text('Hidden settings'))));
+    navigatorKey.currentState!.push(route);
+    await tester.pumpAndSettle();
+    final owner = tester.element(find.text('Hidden settings'));
+    expect(ModalRoute.of(owner)?.isCurrent, isTrue);
+    final task =
+        container.read(syncProvider.notifier).showBackupManagementDialog(owner);
+    await tester.pumpAndSettle();
+    expect(find.text(t.databaseBackupManagement), findsNothing);
+    await task;
+  });
+
+  testWidgets('failed notes export reports once and releases the next request',
+      (tester) async {
+    final t = await openSettings(tester);
+    final book = Book.mock();
+    final notes = [
+      BookNote(
+          bookId: book.id,
+          chapter: 'One',
+          cfi: 'a',
+          content: 'Test',
+          type: 'highlight',
+          color: 'abcdef',
+          updateTime: DateTime(2026))
+    ];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var writes = 0;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method != 'Clipboard.setData') return null;
+      if (++writes == 1) throw PlatformException(code: 'clipboard-unavailable');
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await Future.wait([
+      for (var i = 0; i < 2; i++) exportNotes(book, notes, ExportType.copy)
+    ]);
+    await tester.pumpAndSettle();
+    expect(writes, 1);
+    expect(find.textContaining(t.commonFailed), findsOneWidget);
+    await exportNotes(book, notes, ExportType.copy);
+    await tester.pumpAndSettle();
+    expect(writes, 2);
+    expect(find.text(t.notesPageCopied), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('WebDAV switch starts v2 without offering whole database uploads',
       (tester) async {
@@ -497,5 +775,29 @@ class _PingClient extends WebdavClient {
     firstPing = null;
     if (answer != null) return answer;
     throw StateError('offline');
+  }
+}
+
+class _BackupPicker extends FilePicker {
+  int requests = 0;
+  var result = Completer<FilePickerResult?>();
+
+  @override
+  Future<FilePickerResult?> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    bool allowCompression = true,
+    int compressionQuality = 30,
+    bool allowMultiple = false,
+    bool withData = false,
+    bool withReadStream = false,
+    bool lockParentWindow = false,
+    bool readSequential = false,
+  }) {
+    requests++;
+    return result.future;
   }
 }

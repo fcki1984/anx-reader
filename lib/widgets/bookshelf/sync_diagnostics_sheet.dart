@@ -42,6 +42,8 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
   List<SyncKnownDeviceInfo> _devices = const [];
   List<SyncDiagnosticEntry> _logs = const [];
   bool _loading = true;
+  bool _failed = false;
+  int _load = 0;
 
   @override
   void initState() {
@@ -52,23 +54,36 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
   Future<void> _reload() async {
     final notifier = ref.read(syncProvider.notifier);
     final account = Prefs().syncAccountScope;
-    final devId = await notifier.getLocalDeviceId();
-    final devName = await notifier.getLocalDeviceName();
-    if (!mounted || account != Prefs().syncAccountScope) return;
-    final devices = await notifier.listKnownDevices();
-    final removed = await notifier.removedDevices();
-    if (!mounted || account != Prefs().syncAccountScope) return;
-    final logs = await notifier.listSyncLogs(limit: 40);
-    if (!mounted || account != Prefs().syncAccountScope) return;
-    setState(() {
-      _deviceId = devId;
-      _deviceName = devName;
-      _removed = removed;
-      _devices =
-          devices.where((d) => !removed.containsKey(d.deviceId)).toList();
-      _logs = logs;
-      _loading = false;
-    });
+    final load = ++_load;
+    bool current() =>
+        mounted && load == _load && account == Prefs().syncAccountScope;
+    if (_failed) setState(() => _loading = true);
+    try {
+      final devId = await notifier.getLocalDeviceId();
+      final devName = await notifier.getLocalDeviceName();
+      if (!current()) return;
+      final devices = await notifier.listKnownDevices();
+      final removed = await notifier.removedDevices();
+      if (!current()) return;
+      final logs = await notifier.listSyncLogs(limit: 40);
+      if (!current()) return;
+      setState(() {
+        _deviceId = devId;
+        _deviceName = devName;
+        _removed = removed;
+        _devices =
+            devices.where((d) => !removed.containsKey(d.deviceId)).toList();
+        _logs = logs;
+        _loading = false;
+        _failed = false;
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _loading = false;
+        _failed = true;
+      });
+    }
   }
 
   Future<void> _changeDevice(String id, String name,
@@ -112,13 +127,14 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
 
   Future<void> _editDeviceName() async {
     final l10n = L10n.of(context);
-    final controller = TextEditingController(text: _deviceName);
+    var name = _deviceName;
     final saved = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(l10n.syncV2DeviceNameTitle),
-        content: TextField(
-          controller: controller,
+        content: TextFormField(
+          initialValue: _deviceName,
+          onChanged: (value) => name = value,
           autofocus: true,
           decoration: const InputDecoration(border: OutlineInputBorder()),
         ),
@@ -128,16 +144,19 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
             child: Text(l10n.commonCancel),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            onPressed: () => Navigator.pop(ctx, name.trim()),
             child: Text(l10n.commonSave),
           ),
         ],
       ),
     );
-    controller.dispose();
     if (mounted && saved != null && saved.isNotEmpty) {
-      await ref.read(syncProvider.notifier).setLocalDeviceName(saved);
-      if (mounted) await _reload();
+      try {
+        await ref.read(syncProvider.notifier).setLocalDeviceName(saved);
+        if (mounted) await _reload();
+      } catch (_) {
+        if (mounted) AnxToast.show(l10n.commonFailed);
+      }
     }
   }
 
@@ -199,7 +218,21 @@ class _SyncDiagnosticsSheetState extends ConsumerState<_SyncDiagnosticsSheet> {
       minChildSize: 0.45,
       builder: (context, scrollController) {
         if (_loading) {
-          return const Center(child: CircularProgressIndicator());
+          return Center(
+              child: MediaQuery.disableAnimationsOf(context)
+                  ? Icon(Icons.hourglass_top,
+                      semanticLabel: MaterialLocalizations.of(context)
+                          .refreshIndicatorSemanticLabel)
+                  : const CircularProgressIndicator());
+        }
+        if (_failed) {
+          return Center(
+            child: TextButton.icon(
+              onPressed: _reload,
+              icon: const Icon(Icons.refresh),
+              label: Text('${l10n.syncV2ReadError} · ${l10n.commonRetry}'),
+            ),
+          );
         }
         return ListView(
           controller: scrollController,

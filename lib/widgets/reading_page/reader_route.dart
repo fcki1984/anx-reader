@@ -3,6 +3,7 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 bool animateBookOpening(BuildContext context) =>
@@ -25,6 +26,11 @@ extension ReaderHandoff on ReaderRoute<ReaderDestination> {
   }
 }
 
+PageRoute<void> readerDetailsRoute(WidgetBuilder builder) =>
+    defaultTargetPlatform == TargetPlatform.android
+        ? MaterialPageRoute<void>(builder: builder)
+        : CupertinoPageRoute<void>(builder: builder);
+
 /// Only a lightweight cover participates in the transition. Mounting a
 /// platform view during a Hero flight can move or recreate the native view.
 class ReaderRoute<T> extends CupertinoPageRoute<T> {
@@ -32,9 +38,34 @@ class ReaderRoute<T> extends CupertinoPageRoute<T> {
     required super.builder,
     required this.cover,
     this.paper,
-  });
+  }) : super(
+            allowSnapshotting: defaultTargetPlatform != TargetPlatform.android);
 
-  // Only EPUB signals restored content. PDF and comic have their own loaders.
+  @override
+  DelegatedTransitionBuilder? get delegatedTransition =>
+      defaultTargetPlatform == TargetPlatform.android
+          ? const PredictiveBackPageTransitionsBuilder().delegatedTransition
+          : super.delegatedTransition;
+
+  @override
+  Widget buildTransitions(BuildContext context, Animation<double> animation,
+      Animation<double> secondaryAnimation, Widget child) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      return super
+          .buildTransitions(context, animation, secondaryAnimation, child);
+    }
+    return Theme.of(context).pageTransitionsTheme.buildTransitions<T>(
+        this, context, animation, secondaryAnimation, child);
+  }
+
+  // The reader owns readiness. A late frame can only reveal its own route.
+  static void markReady(BuildContext context) {
+    if (!context.mounted) return;
+    // Do not subscribe the page (or its zoom viewport) to route changes.
+    context.findAncestorWidgetOfExactType<_ReaderOpening>()?.onReady();
+  }
+
   final Color? paper;
   final _ready = Completer<void>();
   void revealReader() {
@@ -61,7 +92,7 @@ class ReaderRoute<T> extends CupertinoPageRoute<T> {
         cover: cover,
         reader: reader,
         paper: paper,
-        ready: _ready.future);
+        ready: _ready.future, onReady: revealReader);
   }
 }
 
@@ -71,13 +102,14 @@ class _ReaderOpening extends StatefulWidget {
     required this.cover,
     required this.reader,
     required this.paper,
-    required this.ready,
+    required this.ready, required this.onReady,
   });
 
   final Animation<double> animation;
   final Widget? cover;
   final Color? paper;
   final Future<void> ready;
+  final VoidCallback onReady;
   final Widget reader;
 
   @override

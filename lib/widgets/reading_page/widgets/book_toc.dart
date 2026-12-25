@@ -168,7 +168,7 @@ class _BookTocState extends ConsumerState<BookToc>
         }
         _pendingScrollKey = null;
         _pendingScrollAnimated = false;
-        if (!animated) {
+        if (!animated || MediaQuery.disableAnimationsOf(context)) {
           _itemScrollController.jumpTo(index: index);
           return;
         }
@@ -285,10 +285,14 @@ class _BookTocState extends ConsumerState<BookToc>
         return;
       }
       _pendingScrollKey = null;
-      final duration = _pendingScrollAnimated
-          ? const Duration(milliseconds: 250)
-          : const Duration(milliseconds: 1);
+      final animate =
+          _pendingScrollAnimated && !MediaQuery.disableAnimationsOf(context);
       _pendingScrollAnimated = false;
+      if (!animate) {
+        _itemScrollController.jumpTo(index: index);
+        return;
+      }
+      const duration = Duration(milliseconds: 250);
       _itemScrollController.scrollTo(
         index: index,
         duration: duration,

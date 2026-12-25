@@ -54,14 +54,25 @@ class AsyncSkeletonWrapper<T> extends StatelessWidget {
     return asyncValue.when(
       data: (data) => builder(data, true),
       loading: () {
+        final reduced = MediaQuery.disableAnimationsOf(context);
+        final effect = reduced
+            ? SoldColorEffect(
+                color: Theme.of(context).colorScheme.outlineVariant)
+            : null;
+        final fallback = Center(
+            child: reduced
+                ? Icon(Icons.hourglass_top,
+                    semanticLabel: MaterialLocalizations.of(context)
+                        .refreshIndicatorSemanticLabel)
+                : const CircularProgressIndicator());
         if (!enabled) {
-          return const Center(child: CircularProgressIndicator());
+          return fallback;
         }
 
         // Use custom skeleton if provided
         if (skeleton != null) {
           return Skeletonizer(
-            enabled: true,
+            effect: effect,
             child: skeleton!,
           );
         }
@@ -70,12 +81,12 @@ class AsyncSkeletonWrapper<T> extends StatelessWidget {
         try {
           final mockData = mock ?? _createDefaultMock<T>();
           return Skeletonizer(
-            enabled: true,
+            effect: effect,
             child: builder(mockData, false),
           );
         } catch (e) {
           // Fallback to circular progress if mock generation fails
-          return const Center(child: CircularProgressIndicator());
+          return fallback;
         }
       },
       error: (error, stackTrace) {
@@ -116,7 +127,7 @@ class AsyncSkeletonWrapper<T> extends StatelessWidget {
   }
 }
 
-/// Combines multiple AsyncValues into a single AsyncValue<List>.
+/// Combines multiple AsyncValues into a single `AsyncValue<List>`.
 ///
 /// This helper function simplifies handling multiple providers:
 /// - If ANY provider is loading, returns AsyncValue.loading()

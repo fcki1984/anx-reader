@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/ai/chat_loading.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/ai_routing.dart';
@@ -7,7 +8,6 @@ import 'package:anx_reader/widgets/markdown/styled_markdown.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:skeletonizer/skeletonizer.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:anx_reader/widgets/ai/tool_step_tile.dart';
 import 'package:anx_reader/widgets/ai/tool_tiles/create_book_note_step_tile.dart';
@@ -67,11 +67,7 @@ class AiStreamState extends ConsumerState<AiStream> {
 
         if (!snapshot.hasData) {
           return SizedBox(
-              width: 300,
-              height: 60,
-              child: Skeletonizer.zone(
-                child: Bone.multiText(),
-              ));
+              width: 300, height: 60, child: const ChatLoading(text: true));
         }
 
         final l10n = L10n.of(context);
@@ -95,7 +91,7 @@ class AiStreamState extends ConsumerState<AiStream> {
               if (answerWidgets.isNotEmpty)
                 ...answerWidgets
               else if (!isCompleted)
-                Skeletonizer.zone(child: Bone.multiText())
+                const ChatLoading(text: true)
               else
                 const SizedBox.shrink(),
               if (widget.canCopy)
@@ -173,6 +169,9 @@ class AiStreamState extends ConsumerState<AiStream> {
     return Theme(
       data: theme.copyWith(dividerColor: Colors.transparent),
       child: ExpansionTile(
+        expansionAnimationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
         initiallyExpanded: false,
         dense: true,
         visualDensity: VisualDensity.compact,

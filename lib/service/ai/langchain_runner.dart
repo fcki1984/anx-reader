@@ -36,6 +36,12 @@ class CancelableLangchainRunner {
     return snapshot;
   }
 
+  void _recordCall(AiMessageUsage reported) {
+    if (reported.isEmpty) return;
+    lastInputTokens = reported.inputTokens;
+    _usage = _usage.plus(reported);
+  }
+
   int _cancelRevision = 0;
   int get cancelRevision => _cancelRevision;
 
@@ -59,9 +65,11 @@ class CancelableLangchainRunner {
     StreamSubscription<ChatResult>? subscription;
     void stop() {
       if (_cancelStream == stop) _cancelStream = null;
+      _recordCall(callUsage);
+      callUsage = const AiMessageUsage();
       final active = subscription;
       subscription = null;
-      unawaited(active?.cancel());
+      unawaited(_cancelSubscription(active));
       unawaited(_closeModel(model));
       if (!controller.isClosed) unawaited(controller.close());
     }
@@ -124,10 +132,6 @@ class CancelableLangchainRunner {
             }
           },
           onDone: () {
-            if (!callUsage.isEmpty) {
-              lastInputTokens = callUsage.inputTokens;
-              _usage = _usage.plus(callUsage);
-            }
             subscription = null;
             stop();
           },
@@ -289,6 +293,7 @@ class CancelableLangchainRunner {
               }
             },
             onError: (Object error, StackTrace stack) {
+              _recordCall(callUsage);
               streamFailed = true;
               if (!controller.isClosed && !cancelled.isCompleted) {
                 controller.addError(error, stack);
@@ -308,11 +313,8 @@ class CancelableLangchainRunner {
 
           // Cancelling a subscription does not fire its onDone callback.
           await Future.any([completer.future, cancelled.future]);
+          if (!streamFailed) _recordCall(callUsage);
           if (cancelled.isCompleted) return;
-          if (!callUsage.isEmpty) {
-            lastInputTokens = callUsage.inputTokens;
-            _usage = _usage.plus(callUsage);
-          }
 
           if (aggregated == null) {
             throw StateError('Model returned no output');
@@ -423,7 +425,7 @@ class CancelableLangchainRunner {
         }
       } finally {
         if (_cancelAgent == stop) _cancelAgent = null;
-        final cleanup = subscription?.cancel();
+        final cleanup = _cancelSubscription(subscription);
         await _closeModel(model);
         await cleanup;
         if (!controller.isClosed) {
@@ -550,6 +552,17 @@ class CancelableLangchainRunner {
       reasoningContent: message.reasoningContent,
       toolCalls: enrichedToolCalls,
     );
+  }
+
+  // Terminating an HTTP stream can itself surface an incomplete SSE frame.
+  // The initiating stop or stream error has already determined the outcome.
+  Future<void> _cancelSubscription(
+      StreamSubscription<ChatResult>? active) async {
+    try {
+      await active?.cancel();
+    } catch (_) {
+      // Keep late transport cleanup errors out of the next conversation.
+    }
   }
 
   Future<void> _closeModel(BaseChatModel model) async {

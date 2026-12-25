@@ -27,7 +27,7 @@ Widget settingsTitle({
       }
       Navigator.push(
         context,
-        settingsRoute(subPage),
+        settingsRoute(subPage, context: context),
       );
     },
   );

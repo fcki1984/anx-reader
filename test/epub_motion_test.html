@@ -1,0 +1,293 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{margin:0} iframe{display:block;border:0;width:380px;height:610px}</style>
+<body>LOADING</body>
+<script type="module">
+const check = (condition, message) => { if (!condition) throw Error(message) }
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+async function until(test, message) {
+  for (let i = 0; i < 160; i++) { if (test()) return; await wait(50) }
+  throw Error(message)
+}
+
+// Exercise the production bridge with a small two-chapter EPUB. Add ?bundle
+// to force the packaged loader even on recent Chromium versions.
+function epub(dir) {
+  const section = name => '<html xmlns="http://www.w3.org/1999/xhtml" dir="' + dir +
+    '"><head/><body>' + Array.from({length: 100}, (_, i) =>
+      '<p>' + name + i + '. Follow the path from the river to the village.</p>').join('') + '</body></html>'
+  const files = {
+    mimetype: 'application/epub+zip',
+    'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    'book.opf': '<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="' + dir + '"><itemref idref="a"/><itemref idref="b"/></spine></package>',
+    'a.xhtml': section('First'), 'b.xhtml': section('Second')
+  }
+  const header = (size, magic) => { const d = new DataView(new ArrayBuffer(size)); d.setUint32(0, magic, true); return d }
+  const body = [], directory = []
+  for (const [name, text] of Object.entries(files)) {
+    const bytes = new TextEncoder().encode(text); let crc = -1
+    for (const byte of bytes) { crc ^= byte; for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0) }
+    const local = header(30, 0x04034b50), record = header(46, 0x02014b50)
+    local.setUint16(4, 20, true); local.setUint32(14, ~crc, true); local.setUint32(18, bytes.length, true); local.setUint32(22, bytes.length, true); local.setUint16(26, name.length, true)
+    new Uint8Array(record.buffer).set(new Uint8Array(local.buffer, 4), 6); record.setUint32(42, new Blob(body).size, true)
+    body.push(local, name, bytes); directory.push(record, name)
+  }
+  const end = header(22, 0x06054b50); end.setUint16(8, directory.length / 2, true); end.setUint16(10, directory.length / 2, true)
+  end.setUint32(12, new Blob(directory).size, true); end.setUint32(16, new Blob(body).size, true)
+  return URL.createObjectURL(new Blob([...body, ...directory, end], {type:'application/epub+zip'}))
+}
+
+const bundle = new URLSearchParams(location.search).has('bundle')
+async function load(url, initialCfi = '') {
+  const readerUrl = new URL('../assets/foliate-js/index.html', location.href)
+  const style = {fontSize:1.2,fontName:'system',fontPath:'',fontWeight:400,letterSpacing:0,spacing:1.6,paragraphSpacing:1,textIndent:0,fontColor:'#111111ff',backgroundColor:'#ffffffff',topMargin:20,bottomMargin:20,sideMargin:10,justify:false,hyphenate:false,pageTurnStyle:'slide',maxColumnCount:1,columnThreshold:720,writingMode:'horizontal-tb',textAlign:'left',backgroundImage:'none',bgimgBlur:0,bgimgOpacity:1,bgimgFit:'cover',allowScript:false,customCSS:'',customCSSEnabled:false,useBookStyles:false,headingFontSize:1,codeHighlightTheme:'off'}
+  const params = {importing:false,url,initialCfi,style,readingRules:{convertChineseMode:'none',bionicReadingMode:false,replaceText:false}}
+  const query = new URLSearchParams(Object.entries(params).map(([k,v])=>[k,JSON.stringify(v)]))
+  let html = await fetch(readerUrl).then(r => r.text())
+  if (bundle) html = html.replace('./src/book.js', './dist/bundle.js')
+  const frame = document.createElement('iframe')
+  document.body.append(frame)
+  const win = frame.contentWindow
+  win.document.open()
+  win.history.replaceState(null, '', readerUrl.href + '?' + query)
+  Object.defineProperty(win.navigator, 'userAgent', {value: 'Android Chrome/138.0'})
+  const events = []
+  win.flutter_inappwebview = { callHandler: async (name, data) => events.push({name, data}) }
+  win.document.write(html)
+  win.document.close()
+  await until(() => events.some(e => e.name === 'onLoadEnd'), 'reader startup')
+  const view = win.reader.view, r = view.renderer
+  check(view.lastLocation?.cfi && r.pages > 6, 'missing initial readable page')
+  return { win, view, r, events, frame }
+}
+
+function finger(r, rtl = false) {
+  return (type, x, y = 310) => {
+    const doc = r.getContents()[0].doc
+    const touch = new Touch({ target: doc.body, identifier: 1,
+      screenX: rtl ? r.size - x : x, screenY: y, clientY: y })
+    doc.body.dispatchEvent(new TouchEvent('touch' + type, { bubbles: true, cancelable: true,
+      touches: type === 'start' || type === 'move' ? [touch] : [], changedTouches: [touch] }))
+  }
+}
+
+// Drive only the reader's rAF. Capture intermediate positions as well as CFI.
+async function trace({ win, r, view }, rtl) {
+  const fire = finger(r, rtl)
+  const cfi = view.lastLocation.cfi
+  const raf = win.requestAnimationFrame, cancel = win.cancelAnimationFrame
+  let id = 0, clock = 0
+  const frames = new Map()
+  win.requestAnimationFrame = fn => { frames.set(++id, fn); return id }
+  win.cancelAnimationFrame = id => frames.delete(id)
+  const tick = async ms => {
+    clock += ms
+    const pending = [...frames.values()]
+    frames.clear()
+    pending.forEach(fn => fn(clock))
+    await Promise.resolve()
+  }
+  try {
+    for (const step of [8, 16, 43]) {
+      const first = r.next()
+      await tick(0)
+      for (let i = 0; i < 3; i++) await tick(step)
+      const before = r.start
+      check(before > r.size * 2 && before < r.size * 3, 'no partial slide')
+      const reverse = r.prev()
+      let previous = before
+      for (let i = 0; i <= 40; i++) {
+        await tick(i === 2 ? step * 3 : step)
+        check(r.start <= previous && r.start >= r.size * 2, 'slide continued after reversal')
+        previous = r.start
+      }
+      await Promise.all([first, reverse])
+      check(view.lastLocation.cfi === cfi && r.page === 2, 'reversal lost original text')
+      r.next()
+      await tick(0)
+      await tick(68)
+      const caught = r.start
+      fire('start', 120)
+      await tick(200)
+      check(r.start === caught, 'hold must stop at visible position')
+      fire('move', 160)
+      check(Math.abs(r.start - caught + 40) <= 1, 'takeover jumped')
+      fire('cancel', 160)
+      await tick(200)
+      check(r.start === 2 * r.size && view.lastLocation.cfi === cfi, 'stale frame after cancel')
+    }
+  } finally {
+    win.requestAnimationFrame = raf
+    win.cancelAnimationFrame = cancel
+  }
+}
+
+async function turns(ctx, rtl) {
+  const { win, view, r } = ctx
+  await win.nextPage()
+  const origin = view.lastLocation.cfi
+  check(r.page === 2, 'expected second page')
+  const fire = finger(r, rtl)
+  await trace(ctx, rtl)
+  for (const pageTurnStyle of ['slide', 'curl', 'noAnimation']) {
+    win.changeStyle({ pageTurnStyle })
+    fire('start', 190)
+    fire('end', 190)
+    await r.snap(0, 0, {startPage: 2})
+    check(r.page === 2 && view.lastLocation.cfi === origin, 'stationary tap changed page')
+    const key = key => r.getContents()[0].doc.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    key('ArrowRight')
+    await wait(45)
+    key('ArrowLeft')
+    await wait(440)
+    check(r.page === 2 && view.lastLocation.cfi === origin, pageTurnStyle + ' key reversal')
+    const first = win.nextPage()
+    await wait(45)
+    await Promise.all([first, win.nextPage()])
+    check(r.page === 4, pageTurnStyle + ' rapid commands')
+    await Promise.all([win.prevPage(), win.prevPage()])
+    check(r.page === 2 && view.lastLocation.cfi === origin, 'return to original CFI')
+    fire('start', 350)
+    fire('move', 194)
+    fire('move', 325)
+    fire('end', 325)
+    await wait(230)
+    check(r.page === 2 && view.lastLocation.cfi === origin, 'reverse flick skipped starting page')
+    for (let i = 0; i < 2; i++) {
+      fire('start', 350)
+      fire('move', 110)
+      fire('end', 110)
+    }
+    await until(() => view.lastLocation.chapterLocation.current === 4, pageTurnStyle + ' second swipe')
+    await win.goToCfi(origin)
+    check(r.page === 2 && view.lastLocation.cfi === origin, 'restore CFI after swipes')
+  }
+  return origin
+}
+
+async function styleAndGestures({ win, view, r, events }) {
+  const fire = finger(r)
+  const count = name => events.filter(e => e.name === name).length
+  const doc = r.getContents()[0].doc
+  const node = doc.querySelector('p').firstChild
+  const select = n => doc.getSelection().setBaseAndExtent(node, 0, node, n)
+  const pointer = name => doc.dispatchEvent(new PointerEvent(name, {pointerType: 'touch'}))
+  await r.goTo({index: 0})
+  pointer('pointerdown')
+  select(5)
+  pointer('contextmenu')
+  check(!count('onSelectionEnd'), 'early long press')
+  pointer('pointerup')
+  check(count('onSelectionEnd') === 1, 'known release should bypass fallback')
+  pointer('pointerdown')
+  select(6)
+  pointer('contextmenu')
+  pointer('pointercancel')
+  select(11)
+  await wait(660)
+  check(count('onSelectionEnd') === 1, 'menu opened while handles moved')
+  pointer('contextmenu')
+  check(count('onSelectionEnd') === 2, 'native selection release')
+  doc.getSelection().removeAllRanges()
+  await wait(30)
+  const pull = distance => {
+    fire('start', 135, 120)
+    fire('move', 135, 120 + distance)
+    fire('end', 135, 120 + distance)
+  }
+  pull(30)
+  pull(90)
+  await wait(340)
+  check(events.find(e => e.name === 'handleBookmark')?.data.remove === false
+    && win.document.querySelector('#bookmark-icon')?.style.opacity === '1', 'stale bookmark removal')
+  const render = r.render.bind(r)
+  let renders = 0
+  r.render = () => { renders++; render() }
+  const geometry = {topMargin: 30, bottomMargin: 34, sideMargin: 8, maxColumnCount: 2, columnThreshold: 635}
+  win.changeStyle(geometry)
+  win.changeStyle(geometry)
+  check(renders === 1, 'expected one geometry render, got ' + renders)
+  win.changeStyle({ pageTurnStyle: 'curl', reduceMotion: true })
+  check(!r.hasAttribute('animated') && !r.hasAttribute('curl'), 'motion attributes still set')
+  check(win.getComputedStyle(win.document.querySelector('#footnote-dialog')).backdropFilter === 'none',
+    'footnote blur still enabled')
+  await r.next()
+  check(r.page === 2 && !win.document.querySelector('canvas'), 'reduced turn')
+  win.changeStyle({ reduceMotion: false })
+  check(r.hasAttribute('animated') && r.hasAttribute('curl'), 'motion failed to resume')
+  win.changeStyle({ pageTurnStyle: 'slide' })
+  const turning = r.next()
+  await wait(35)
+  win.changeStyle({ reduceMotion: true })
+  await turning
+  check(r.page === 3, 'lost destination when motion disabled')
+}
+
+async function chapters({ win, view, r, events }) {
+  await r.goTo({ index: 0, anchor: 1 })
+  const first = r.getContents()[0], cfi = view.lastLocation.cfi
+  const chapter = r.sections[1], load = chapter.load
+  let reject
+  chapter.load = () => new Promise((_, fail) => { reject = fail })
+  const next = r.next()
+  await wait(80)
+  check(r.page === r.pages - 2 && first.doc.defaultView.frameElement.isConnected
+    && view.lastLocation.cfi === cfi, 'pending chapter replaced readable page')
+  reject(Error('fixture chapter unavailable'))
+  await next
+  check(r.getContents()[0].index === 0 && view.lastLocation.cfi === cfi, 'failure lost old page')
+  chapter.load = load
+  await r.next()
+  check(r.getContents()[0].index === 1 && r.page === 1, 'chapter retry')
+  await r.prev()
+  check(r.getContents()[0].index === 0 && view.lastLocation.cfi === cfi, 'reverse chapter CFI')
+  const relocated = () => events.filter(e => e.name === 'onRelocated').pop().data
+  const seek = win.goToPercent
+  check((await Promise.all([seek(.1, 1), seek(.7, 2), seek(.82, 3)])).join() === 'false,false,true',
+    'obsolete seeks ran')
+  check(relocated().seekId === 3 && relocated().cfi === view.lastLocation.cfi, 'late seek won')
+  check(await seek(.82, 4) && relocated().seekId === 4, 'same-page seek was lost')
+  check(!await seek(NaN, 5), 'invalid seek succeeded')
+  await r.prev()
+  check(relocated().seekId === 5 && relocated().cfi === view.lastLocation.cfi, 'failed seek blocked turns')
+}
+
+try {
+  for (const rtl of [false, true]) {
+    const url = epub(rtl ? 'rtl' : 'ltr')
+    const ctx = await load(url)
+    const origin = await turns(ctx, rtl)
+    ctx.frame.remove()
+    const reopened = await load(url, origin)
+    const { r, view, win, frame } = reopened
+    check(r.page === 2 && view.lastLocation.cfi === origin, 'reopen lost text')
+    if (!rtl) {
+      await styleAndGestures(reopened)
+      await chapters(reopened)
+      frame.style.cssText = 'width:800px;height:370px'
+      await wait(140)
+      check(r.shadowRoot.querySelector('#top').classList.contains('spread'), 'missing landscape spread')
+      await r.goTo({index: 0})
+      await r.next()
+      check(r.page === 2 && win.ttsHere(), 'spread narration')
+      win.ttsStop()
+      win.changeStyle({ writingMode: 'vertical-rl', maxColumnCount: 1 })
+      await wait(150)
+      await r.goTo({index: 0})
+      const fire = finger(r)
+      fire('start', 120, 330)
+      fire('move', 120, 60)
+      fire('end', 120, 60)
+      check(r.vertical && r.page === 2 && view.lastLocation.range.toString(), 'vertical drag')
+    }
+    frame.remove()
+    URL.revokeObjectURL(url)
+  }
+  document.body.innerText = 'PASS EPUB turns, chapter recovery, seeks, selection, bookmarks and motion ' +
+    (bundle ? 'bundle' : 'source')
+} catch (error) {
+  document.body.innerText = 'FAIL ' + error.stack
+}
+</script>

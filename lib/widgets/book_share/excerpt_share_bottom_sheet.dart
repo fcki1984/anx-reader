@@ -18,7 +18,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 
 class ExcerptShareBottomSheet extends ConsumerStatefulWidget {
@@ -107,9 +106,12 @@ class _ExcerptShareBottomSheetState
       RenderRepaintBoundary boundary =
           _cardKey.currentContext!.findRenderObject() as RenderRepaintBoundary;
       ui.Image image = await boundary.toImage(pixelRatio: 3.0);
-      ByteData? byteData =
-          await image.toByteData(format: ui.ImageByteFormat.png);
-      return byteData?.buffer.asUint8List();
+      try {
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        return bytes?.buffer.asUint8List();
+      } finally {
+        image.dispose();
+      }
     } catch (e) {
       AnxToast.show('Capture card error');
       AnxLog.severe('Capture card error: $e');
@@ -119,23 +121,21 @@ class _ExcerptShareBottomSheetState
 
   Future<void> _shareAsImage() async {
     final imageData = await _captureCard();
-    if (imageData == null) {
-      SmartDialog.dismiss();
-      return;
-    }
+    if (imageData == null || !mounted) return;
 
     final tempDir = (await getAnxTempDir()).path;
     final file = File('$tempDir/anx_excerpt_share.png');
     await file.writeAsBytes(imageData);
 
-    await shareFile(file: file);
+    if (mounted && ModalRoute.isCurrentOf(context) == true) {
+      await shareFile(file: file);
+    }
   }
 
   Future<void> _saveAsImage() async {
-    showLoading();
-    final imageData = await _captureCard();
-    SmartDialog.dismiss();
-    if (imageData == null) return;
+    final close = showLoading();
+    final imageData = await _captureCard().whenComplete(close);
+    if (imageData == null || !mounted || ModalRoute.isCurrentOf(context) != true) return;
 
     final fileName = 'AnxReader_${widget.bookTitle.replaceAll(' ', '_')}';
     await SaveImg.downloadImg(imageData, 'png', fileName);

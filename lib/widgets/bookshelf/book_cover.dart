@@ -23,11 +23,13 @@ class BookCover extends StatelessWidget {
   Widget build(BuildContext context) {
     final double effectiveRadius = radius ?? 8;
     final BorderRadius borderRadius = BorderRadius.circular(effectiveRadius);
-    final File file = File(book.coverFullPath);
 
     Widget child;
 
-    if (file.existsSync()) {
+    // Let FileImage load once through the image cache. Missing files use
+    // the same fallback as corrupt covers, without a synchronous stat.
+    if (book.coverPath.isNotEmpty) {
+      final file = File(book.coverFullPath);
       child = LayoutBuilder(builder: (context, size) {
         final dpr = MediaQuery.devicePixelRatioOf(context);
         // Share thumbnail sizes while a desktop window or a Hero resizes.

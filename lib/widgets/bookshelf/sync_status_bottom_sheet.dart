@@ -10,9 +10,7 @@ import 'package:anx_reader/providers/preferences_sync.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/book_sync_status.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
-import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/sync_state_model.dart';
 import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/providers/sync_status.dart';
@@ -28,6 +26,8 @@ import 'package:anx_reader/service/sync/v2/sync_change_monitor.dart';
 import 'package:anx_reader/widgets/linear_proportion_bar.dart';
 import 'package:anx_reader/widgets/bookshelf/sync_report_view.dart';
 import 'package:anx_reader/widgets/bookshelf/reading_review.dart';
+import 'package:anx_reader/widgets/common/refresh_overlay.dart';
+import 'package:anx_reader/utils/task_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -36,12 +36,25 @@ import 'package:path/path.dart' show join;
 
 Future<void> showSyncStatusBottomSheet(BuildContext context) async {
   SyncChangeMonitor.instance.refreshPendingChanges();
-  final dbPath = await getAnxDataBasesPath();
-  showModalBottomSheet(
+  final String dbPath;
+  try {
+    dbPath = await getAnxDataBasesPath();
+  } catch (_) {
+    if (context.mounted && taskPageVisible(context)) {
+      AnxToast.show(L10n.of(context).syncV2ReadError);
+    }
+    return;
+  }
+  if (!context.mounted || !taskPageVisible(context)) return;
+  await showModalBottomSheet<void>(
     useSafeArea: true,
-    context: navigatorKey.currentContext!,
+    useRootNavigator: true,
+    context: context,
     showDragHandle: true,
     isScrollControlled: true,
+    sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) => SyncStatusBottomSheet(dbPath: dbPath),
   );
 }
@@ -94,9 +107,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
       l10n.syncV2PendingTab,
       l10n.syncV2History
     ];
-    void retry() => ref
-        .read(syncProvider.notifier)
-        .syncData(SyncDirection.both, ref, trigger: SyncTrigger.manual);
+    void retry() => requestManualSync(ref);
     final lastSyncError = ref.read(syncProvider.notifier).lastSyncError;
 
     return SafeArea(
@@ -180,7 +191,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                   else if (latest?.hasError == true)
                     Text(l10n.syncV2ReadError)
                   else if (latest?.isLoading == true && report == null)
-                    const LinearProgressIndicator()
+                    const RefreshProgress()
                   else if (index == 1 &&
                       (report == null || report.success)) ...[
                     if (localChanges.isEmpty &&
@@ -263,7 +274,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
                     const SizedBox(height: 16),
                     if (status.isLoading) ...[
                       Text(l10n.syncDirectoryLoading),
-                      const LinearProgressIndicator(),
+                      const RefreshProgress(),
                     ] else if (preview == null || files == null) ...[
                       Text(l10n.syncDirectoryUnknown),
                       Align(
@@ -363,7 +374,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
     if (syncState.direction == SyncDirection.both) {
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(l10n.webdavSyncing, style: theme.textTheme.titleMedium),
-        const LinearProgressIndicator(),
+        const RefreshProgress(),
       ]);
     }
     final syncDirection = syncState.direction == SyncDirection.upload
@@ -552,9 +563,7 @@ class _SyncStatusBottomSheetState extends ConsumerState<SyncStatusBottomSheet> {
               if (isSyncing) {
                 AnxToast.show(l10n.webdavSyncing);
               } else {
-                ref.read(syncProvider.notifier).syncData(
-                    SyncDirection.both, ref,
-                    trigger: SyncTrigger.manual);
+                requestManualSync(ref);
               }
             },
           ),

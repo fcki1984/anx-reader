@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/writing_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
@@ -44,15 +46,36 @@ class _BookStyleSlidersState extends State<BookStyleSliders> {
   final _defaults = BookStyle();
   // Keep the undo action inside the panel, including when it is in a dialog.
   final _undo = <_Control, double>{};
+  bool _dragging = false;
+  BookStyle? _draft;
+
+  double _round(double v) => (v * 10).round() / 10;
+
+  @override
+  void dispose() {
+    final pending = _draft;
+    final onChanged = widget.onChanged;
+    if (_dragging && pending != null) {
+      _dragging = false;
+      _draft = null;
+      scheduleMicrotask(() {
+        Prefs().saveBookStyleToPrefs(pending);
+        onChanged(pending);
+      });
+    }
+    super.dispose();
+  }
 
   void _save(BookStyle style) {
+    _dragging = false;
+    _draft = null;
     Prefs().saveBookStyleToPrefs(style);
     widget.onChanged(style);
     setState(() {});
   }
 
   void _reset(Iterable<_Control> controls) {
-    final style = Prefs().bookStyle;
+    final style = _draft ?? Prefs().bookStyle;
     _undo.clear();
     for (final control in controls) {
       final original = control.read(style);
@@ -65,7 +88,7 @@ class _BookStyleSlidersState extends State<BookStyleSliders> {
   }
 
   void _restore() {
-    final style = Prefs().bookStyle;
+    final style = _draft ?? Prefs().bookStyle;
     for (final entry in _undo.entries) {
       final control = entry.key;
       if (control.read(style) == control.read(_defaults)) {
@@ -82,7 +105,11 @@ class _BookStyleSlidersState extends State<BookStyleSliders> {
     final vertical = Prefs().writingMode == WritingModeEnum.verticalRl;
     final enabled =
         widget.group == StyleGroup.margins || !Prefs().useBookStyles;
-    final style = Prefs().bookStyle;
+    if (!enabled && (_dragging || _draft != null)) {
+      _dragging = false;
+      _draft = null;
+    }
+    final style = _draft ?? Prefs().bookStyle;
     final (title, controls) = switch (widget.group) {
       StyleGroup.sizeSpacing => (
           l10n.readingSharedSizeSpacing,
@@ -178,11 +205,31 @@ class _BookStyleSlidersState extends State<BookStyleSliders> {
                 label: control.display(value),
                 semanticFormatterCallback: control.display,
                 value: value,
+                onChangeStart: enabled
+                    ? (_) {
+                        _dragging = true;
+                        _draft = Prefs().bookStyle.copyWith();
+                      }
+                    : null,
                 onChanged: enabled
                     ? (v) {
-                        final current = Prefs().bookStyle;
+                        final current = (_draft ?? Prefs().bookStyle).copyWith();
                         // The slider computes 1.8 as 1.799999... on some steps.
-                        control.write(current, (v * 10).round() / 10);
+                        control.write(current, _round(v));
+                        _undo.removeWhere((entry, _) =>
+                            entry.read(current) != entry.read(_defaults));
+                        if (_dragging) {
+                          setState(() => _draft = current);
+                          widget.onChanged(current);
+                        } else {
+                          _save(current);
+                        }
+                      }
+                    : null,
+                onChangeEnd: enabled
+                    ? (v) {
+                        final current = (_draft ?? Prefs().bookStyle).copyWith();
+                        control.write(current, _round(v));
                         _undo.removeWhere((entry, _) =>
                             entry.read(current) != entry.read(_defaults));
                         _save(current);

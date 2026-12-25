@@ -130,6 +130,9 @@ class ReaderTranslationButton extends StatelessWidget {
     final l = L10n.of(context);
     await showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       useSafeArea: true,
       isScrollControlled: true,
       enableDrag: false,

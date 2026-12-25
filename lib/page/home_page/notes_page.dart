@@ -11,6 +11,7 @@ import 'package:anx_reader/widgets/book_notes/book_note_tile.dart';
 import 'package:anx_reader/widgets/book_notes/pdf_region_note_thumbnail.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/tips/notes_tips.dart';
+import 'package:anx_reader/widgets/common/refresh_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -36,17 +37,31 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   NotesContentFilter _filter = NotesContentFilter.all;
   int _revision = 0;
   LibraryNote? _selected;
+  bool _displayBooks = false;
+  bool _displayByTitle = false;
+  bool _replacing = false;
+  bool _visible = false;
+  bool _dirty = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible = TickerMode.valuesOf(context).enabled;
+    if (_visible && _dirty) {
+      _refresh(keepPosition: true);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _changes = bookNoteDao.changesFor(null).listen((id) {
-      if (_selected != null && (id == 0 || _selected!.book.id == id)) {
-        ref.invalidate(bookNotesControllerProvider(_selected!.book));
+    _changes = bookNoteDao.changesFor(null).listen((_) {
+      if (!_visible) {
+        _dirty = true;
+        return;
       }
-      _refresh(keepPosition: true, delay: 100);
+      setState(() => _refresh(keepPosition: true, delay: 100));
     });
-    _refresh();
   }
 
   @override
@@ -60,20 +75,22 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   void _refresh({int delay = 0, bool keepPosition = false}) {
     _timer?.cancel();
     final rev = ++_revision;
-    _failed = false;
-    _loading = true;
-    if (!keepPosition) {
-      _items.clear();
-      _selected = null;
-    }
-    _timer =
-        Timer(Duration(milliseconds: delay), () => _load(rev, replace: true));
+    _dirty = _failed = false;
+    _replacing = _loading = true;
+    _timer = Timer(Duration(milliseconds: delay), () {
+      if (!_visible) {
+        _dirty = true;
+        return;
+      }
+      _load(rev, replace: true, keepPosition: keepPosition);
+    });
   }
 
-  Future<void> _load(int revision, {bool replace = false}) async {
+  Future<void> _load(int revision,
+      {bool replace = false, bool keepPosition = false}) async {
     if (!replace && _loading) return;
     _loading = true;
-    final limit = replace && _items.length > NotesLibrary.pageSize
+    final limit = keepPosition && _items.length > NotesLibrary.pageSize
         ? _items.length
         : NotesLibrary.pageSize;
     try {
@@ -86,9 +103,14 @@ class _NotesPageState extends ConsumerState<NotesPage> {
           limit: limit + 1);
       if (!mounted || revision != _revision) return;
       setState(() {
-        _failed = _loading = false;
+        _failed = _loading = _replacing = false;
         _more = rows.length > limit;
-        if (replace) _items.clear();
+        if (replace) {
+          _displayBooks = _books;
+          _displayByTitle = _byTitle;
+          if (!keepPosition || !_books) _selected = null;
+          _items.clear();
+        }
         _items.addAll(rows.take(limit));
         if (_books && replace) {
           _selected = _items
@@ -110,14 +132,15 @@ class _NotesPageState extends ConsumerState<NotesPage> {
   Widget build(BuildContext context) => SafeArea(
       bottom: false,
       child: LayoutBuilder(builder: (context, bounds) {
-        final split = bounds.maxWidth >= 760 && _books;
+        final split = bounds.maxWidth >= 760 && _displayBooks;
         final current = _selected;
         final content = _list(context, split);
-        if (!split)
+        if (!split) {
           return Center(
               child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 720),
                   child: content));
+        }
         return Row(children: [
           SizedBox(
               width: (bounds.maxWidth * .38).clamp(335, 440).toDouble(),
@@ -126,11 +149,13 @@ class _NotesPageState extends ConsumerState<NotesPage> {
           Expanded(
               child: current == null
                   ? const SizedBox.shrink()
-                  : BookNotesPage(
-                      key: ValueKey(current.book.id),
-                      book: current.book,
-                      numberOfNotes: current.entries,
-                      isMobile: false)),
+                  : AbsorbPointer(
+                      absorbing: _replacing,
+                      child: ExcludeFocus(
+                        excluding: _replacing,
+                        child: _BookPreview(selection: current),
+                      ),
+                    )),
         ]);
       }));
 
@@ -210,98 +235,110 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                   ?.copyWith(color: colors.onSurfaceVariant)),
         ),
       Expanded(
-          child: _items.isEmpty && !_loading && !_failed
-              ? (_search.text.trim().isEmpty &&
-                      _filter == NotesContentFilter.all
-                  ? const SingleChildScrollView(child: NotesTips())
-                  : Center(child: Text(t.notesNoMatch)))
-              : ListView.builder(
-                  key: const PageStorageKey('home-notes'),
-                  controller: widget.controller,
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: const EdgeInsets.fromLTRB(15, 0, 15, 106),
-                  itemCount:
-                      _items.length + (_more || _loading || _failed ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    if (index == _items.length) {
-                      if (_failed)
-                        return Center(
-                            child: TextButton(
-                                onPressed: () => setState(
-                                    () => _refresh(keepPosition: true)),
-                                child: Text(t.commonRetry)));
-                      if (!_loading) {
-                        final rev = _revision;
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (mounted &&
-                              rev == _revision &&
-                              !_failed &&
-                              _more &&
-                              _items.length == index) _load(rev);
-                        });
-                      }
-                      return const Center(
-                          child: Padding(
-                              padding: EdgeInsets.all(14),
-                              child: CircularProgressIndicator()));
-                    }
-                    final row = _items[index];
-                    if (_books) return _book(row, split);
-                    final day = row.latest.toLocal();
-                    final header = !_byTitle &&
-                        (index == 0 ||
-                            !DateUtils.isSameDay(
-                                day, _items[index - 1].latest.toLocal()));
-                    final today = DateTime.now();
-                    final label = DateUtils.isSameDay(today, day)
-                        ? t.notesToday
-                        : DateUtils.isSameDay(
-                                DateTime(
-                                    today.year, today.month, today.day - 1),
-                                day)
-                            ? t.notesYesterday
-                            : DateFormat.yMMMd(Localizations.localeOf(context)
-                                    .toLanguageTag())
-                                .format(day);
-                    final post = row.post!;
-                    void source() => pushToReadingPage(ref, context, row.book,
-                        cfi: post.cfi);
-                    final region = row.book.isPdf
-                        ? PdfLocator.decodeRegionAnchor(post.cfi)
-                        : null;
-                    return Column(children: [
-                      if (header)
-                        Padding(
-                            padding: const EdgeInsets.only(top: 6, bottom: 9),
-                            child: Row(children: [
-                              Text(label,
-                                  style: theme.textTheme.labelMedium?.copyWith(
-                                      color: colors.onSurfaceVariant)),
-                              const SizedBox(width: 12),
-                              const Expanded(child: Divider())
-                            ])),
-                      BookNoteTile(
-                          key: ValueKey(post.id),
-                          note: post,
-                          bookTitle: row.book.title,
-                          activity: row.latest,
-                          posts: post.isThought ? row.entries : null,
-                          preview: region == null
-                              ? null
-                              : PdfRegionNoteThumbnail(
-                                  book: row.book,
-                                  region: region,
-                                  accentColor: colors.primary),
-                          onBook: () => _openBook(row),
-                          onSource: post.isThought ? source : null,
-                          onTap: post.isThought
-                              ? () => openNoteDiscussion(
-                                  context, row.book, post,
-                                  reveal: true)
-                              : source),
-                    ]);
-                  })),
+          child: RefreshOverlay(
+              loading: _replacing && _loading,
+              onRetry: _failed && _replacing
+                  ? () => setState(() => _refresh(keepPosition: true))
+                  : null,
+              child: _items.isEmpty && !_loading && !_failed
+                  ? (_search.text.trim().isEmpty &&
+                          _filter == NotesContentFilter.all
+                      ? const SingleChildScrollView(child: NotesTips())
+                      : Center(child: Text(t.notesNoMatch)))
+                  : ListView.builder(
+                      key: const PageStorageKey('home-notes'),
+                      controller: widget.controller,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.fromLTRB(15, 0, 15, 106),
+                      itemCount: _items.length + (!_replacing && _more ? 1 : 0),
+                      itemBuilder: (context, index) {
+                        if (index == _items.length) {
+                          if (_failed) {
+                            return Center(
+                                child: TextButton(
+                                    onPressed: () => setState(
+                                        () => _refresh(keepPosition: true)),
+                                    child: Text(t.commonRetry)));
+                          }
+                          if (!_loading) {
+                            final rev = _revision;
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (mounted &&
+                                  rev == _revision &&
+                                  !_failed &&
+                                  _more &&
+                                  _visible &&
+                                  _items.length == index) {
+                                _load(rev);
+                              }
+                            });
+                          }
+                          return const Center(
+                              child: Padding(
+                                  padding: EdgeInsets.all(14),
+                                  child: RefreshProgress()));
+                        }
+                        final row = _items[index];
+                        if (_displayBooks) return _book(row, split);
+                        final day = row.latest.toLocal();
+                        final header = !_displayByTitle &&
+                            (index == 0 ||
+                                !DateUtils.isSameDay(
+                                    day, _items[index - 1].latest.toLocal()));
+                        final today = DateTime.now();
+                        final label = DateUtils.isSameDay(today, day)
+                            ? t.notesToday
+                            : DateUtils.isSameDay(
+                                    DateTime(
+                                        today.year, today.month, today.day - 1),
+                                    day)
+                                ? t.notesYesterday
+                                : DateFormat.yMMMd(
+                                        Localizations.localeOf(context)
+                                            .toLanguageTag())
+                                    .format(day);
+                        final post = row.post!;
+                        void source() =>
+                            pushToReadingPage(ref, context, row.book,
+                                cfi: post.cfi);
+                        final region = row.book.isPdf
+                            ? PdfLocator.decodeRegionAnchor(post.cfi)
+                            : null;
+                        return Column(children: [
+                          if (header)
+                            Padding(
+                                padding:
+                                    const EdgeInsets.only(top: 6, bottom: 9),
+                                child: Row(children: [
+                                  Text(label,
+                                      style: theme.textTheme.labelMedium
+                                          ?.copyWith(
+                                              color: colors.onSurfaceVariant)),
+                                  const SizedBox(width: 12),
+                                  const Expanded(child: Divider())
+                                ])),
+                          BookNoteTile(
+                              key: ValueKey(post.id),
+                              note: post,
+                              bookTitle: row.book.title,
+                              activity: row.latest,
+                              posts: post.isThought ? row.entries : null,
+                              preview: region == null
+                                  ? null
+                                  : PdfRegionNoteThumbnail(
+                                      book: row.book,
+                                      region: region,
+                                      accentColor: colors.primary),
+                              onBook: () => _openBook(row),
+                              onSource: post.isThought ? source : null,
+                              onTap: post.isThought
+                                  ? () => openNoteDiscussion(
+                                      context, row.book, post,
+                                      reveal: true)
+                                  : source),
+                        ]);
+                      }))),
     ]);
   }
 
@@ -351,5 +388,39 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                       ])),
                   const Icon(Icons.chevron_right, size: 19),
                 ]))));
+  }
+}
+
+/// Keep the entire old page (including its title) until the new book is ready.
+class _BookPreview extends ConsumerStatefulWidget {
+  const _BookPreview({required this.selection});
+  final LibraryNote selection;
+
+  @override
+  ConsumerState<_BookPreview> createState() => _BookPreviewState();
+}
+
+class _BookPreviewState extends ConsumerState<_BookPreview> {
+  LibraryNote? _displayed;
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = bookNotesControllerProvider(widget.selection.book);
+    final notes = ref.watch(provider);
+    if (notes.hasValue && !notes.isLoading && !notes.hasError) {
+      _displayed = widget.selection;
+    }
+    final row = _displayed;
+    return RefreshOverlay(
+      loading: notes.isLoading,
+      onRetry: notes.hasError ? () => ref.invalidate(provider) : null,
+      child: row == null
+          ? const SizedBox.expand()
+          : BookNotesPage(
+              key: ValueKey(row.book.id),
+              book: row.book,
+              numberOfNotes: row.entries,
+              isMobile: false),
+    );
   }
 }

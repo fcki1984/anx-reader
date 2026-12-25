@@ -73,7 +73,7 @@ class PdfBottomPageIndicator extends StatelessWidget {
     return Positioned(
       left: 16,
       right: 16,
-      bottom: MediaQuery.of(context).padding.bottom + 6,
+      bottom: MediaQuery.paddingOf(context).bottom + 6,
       child: IgnorePointer(
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -115,6 +115,7 @@ class PdfBottomPageIndicator extends StatelessWidget {
 class PdfHistoryCapsule extends StatelessWidget {
   const PdfHistoryCapsule({
     super.key,
+    this.visible = true,
     required this.canGoBack,
     required this.canGoForward,
     required this.onBack,
@@ -122,6 +123,7 @@ class PdfHistoryCapsule extends StatelessWidget {
     required this.onDismiss,
   });
 
+  final bool visible;
   final bool canGoBack;
   final bool canGoForward;
   final VoidCallback onBack;
@@ -132,37 +134,97 @@ class PdfHistoryCapsule extends StatelessWidget {
   Widget build(BuildContext context) {
     return Positioned(
       left: 16,
-      bottom: MediaQuery.of(context).padding.bottom + 32,
-      child: Material(
-        elevation: 3,
-        borderRadius: BorderRadius.circular(24),
-        color: Theme.of(context)
-            .colorScheme
-            .surfaceContainerHigh
-            .withValues(alpha: 0.92),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (canGoBack)
-              IconButton(
-                icon: const Icon(Icons.arrow_back, size: 18),
-                visualDensity: VisualDensity.compact,
-                onPressed: onBack,
-              ),
-            if (canGoForward)
-              IconButton(
-                icon: const Icon(Icons.arrow_forward, size: 18),
-                visualDensity: VisualDensity.compact,
-                onPressed: onForward,
-              ),
-            IconButton(
-              icon: const Icon(Icons.close, size: 16),
-              visualDensity: VisualDensity.compact,
-              onPressed: onDismiss,
-            ),
-          ],
-        ),
-      ),
+      bottom: MediaQuery.paddingOf(context).bottom + 32,
+      child: IgnorePointer(
+          ignoring: !visible,
+          child: AnimatedOpacity(
+              opacity: visible ? 1 : 0,
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 140),
+              child: Material(
+                elevation: 3,
+                borderRadius: BorderRadius.circular(24),
+                color: Theme.of(context)
+                    .colorScheme
+                    .surfaceContainerHigh
+                    .withValues(alpha: 0.92),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (canGoBack)
+                      IconButton(
+                        icon: const Icon(Icons.arrow_back, size: 18),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onBack,
+                      ),
+                    if (canGoForward)
+                      IconButton(
+                        icon: const Icon(Icons.arrow_forward, size: 18),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onForward,
+                      ),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 16),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: onDismiss,
+                    ),
+                  ],
+                ),
+              ))),
+    );
+  }
+}
+
+/// Keep both toolbars above a fixed document viewport. Moving their actual
+/// hit regions also lets the reader take over as soon as the scrim closes.
+class PdfReaderChrome extends StatelessWidget {
+  const PdfReaderChrome(
+      {super.key,
+      required this.visible,
+      required this.onDismiss,
+      required this.top,
+      required this.bottom});
+  final bool visible;
+  final VoidCallback onDismiss;
+  final Widget top;
+  final Widget bottom;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: visible ? 1 : 0),
+      duration: reduced ? Duration.zero : const Duration(milliseconds: 170),
+      curve: Curves.easeOutCubic,
+      builder: (context, progress, _) {
+        final amount = reduced ? (visible ? 1.0 : 0.0) : progress;
+        return Offstage(
+          offstage: amount == 0,
+          child: IgnorePointer(
+            ignoring: !visible,
+            child: Stack(children: [
+              Positioned.fill(
+                  child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onDismiss,
+                child: ColoredBox(
+                    color: Colors.black.withAlpha((30 * amount).round())),
+              )),
+              Column(children: [
+                FractionalTranslation(
+                    translation: Offset(0, amount - 1), child: top),
+                Expanded(
+                    child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: FractionalTranslation(
+                            translation: Offset(0, 1 - amount),
+                            child: bottom))),
+              ]),
+            ]),
+          ),
+        );
+      },
     );
   }
 }
@@ -214,7 +276,7 @@ class PdfTopAppBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final isWide = MediaQuery.of(context).size.width >= 720;
+    final isWide = MediaQuery.sizeOf(context).width >= 720;
 
     return AppBar(
       title: Text(title, overflow: TextOverflow.ellipsis),
@@ -260,10 +322,10 @@ class PdfTopAppBar extends StatelessWidget {
           onPressed: isDocumentReady ? onStartRegionCapture : null,
         ),
         IconButton(
-            tooltip: l10n.readerFind,
-            icon: const Icon(Icons.search),
-            onPressed: isDocumentReady ? onFindInBook : null,
-          ),
+          tooltip: l10n.readerFind,
+          icon: const Icon(Icons.search),
+          onPressed: isDocumentReady ? onFindInBook : null,
+        ),
         if (EnvVar.enableAIFeature) ...[
           IconButton(
             tooltip: l10n.aiChat,
@@ -285,45 +347,48 @@ class PdfTopAppBar extends StatelessWidget {
           ),
         ),
         PopupMenuButton<String>(
-            icon: const Icon(EvaIcons.more_vertical),
-            onSelected: (value) {
-              switch (value) {
-                case 'index':
-                  if (isDocumentReady && indexBook != null) {
-                    showReaderIndex(context, indexBook!);
-                  }
-                case 'ocr':
-                  if (isDocumentReady) onRecognizeText?.call();
-                case 'thumbnails':
-                  if (isDocumentReady) onOpenThumbnails();
-                case 'rotate':
-                  if (isDocumentReady) onRotateClockwise();
-                case 'copy':
-                  if (isDocumentReady) onCopyChapterContent();
-                case 'details':
-                  onOpenBookDetails();
-              }
-            },
-            itemBuilder: (ctx) => [
-              if (indexBook != null)
-                PopupMenuItem(
-                  value: 'index',
-                  enabled: isDocumentReady,
-                  child: ReaderIndex(book: indexBook!),
+          popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+              ? AnimationStyle.noAnimation
+              : null,
+          icon: const Icon(EvaIcons.more_vertical),
+          onSelected: (value) {
+            switch (value) {
+              case 'index':
+                if (isDocumentReady && indexBook != null) {
+                  showReaderIndex(context, indexBook!);
+                }
+              case 'ocr':
+                if (isDocumentReady) onRecognizeText?.call();
+              case 'thumbnails':
+                if (isDocumentReady) onOpenThumbnails();
+              case 'rotate':
+                if (isDocumentReady) onRotateClockwise();
+              case 'copy':
+                if (isDocumentReady) onCopyChapterContent();
+              case 'details':
+                onOpenBookDetails();
+            }
+          },
+          itemBuilder: (ctx) => [
+            if (indexBook != null)
+              PopupMenuItem(
+                value: 'index',
+                enabled: isDocumentReady,
+                child: ReaderIndex(book: indexBook!),
+              ),
+            if (onRecognizeText != null)
+              PopupMenuItem(
+                value: 'ocr',
+                enabled: isDocumentReady,
+                child: Row(
+                  children: [
+                    const Icon(Icons.document_scanner_outlined, size: 18),
+                    const SizedBox(width: 10),
+                    Flexible(child: Text(l10n.pdfOcrTitle)),
+                  ],
                 ),
-              if (onRecognizeText != null)
-                PopupMenuItem(
-                  value: 'ocr',
-                  enabled: isDocumentReady,
-                  child: Row(
-                    children: [
-                      const Icon(Icons.document_scanner_outlined, size: 18),
-                      const SizedBox(width: 10),
-                      Flexible(child: Text(l10n.pdfOcrTitle)),
-                    ],
-                  ),
-                ),
-              if (!isWide) ...[
+              ),
+            if (!isWide) ...[
               PopupMenuItem(
                 value: 'thumbnails',
                 enabled: isDocumentReady,
@@ -357,19 +422,19 @@ class PdfTopAppBar extends StatelessWidget {
                   ],
                 ),
               ),
-              ],
-              PopupMenuItem(
-                value: 'details',
-                child: Row(
-                  children: [
-                    const Icon(Icons.info_outline, size: 18),
-                    const SizedBox(width: 10),
-                    Text(l10n.readingPageBookDetails),
-                  ],
-                ),
-              ),
             ],
-          ),
+            PopupMenuItem(
+              value: 'details',
+              child: Row(
+                children: [
+                  const Icon(Icons.info_outline, size: 18),
+                  const SizedBox(width: 10),
+                  Text(l10n.readingPageBookDetails),
+                ],
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }

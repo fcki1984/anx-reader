@@ -14,76 +14,67 @@ import 'package:anx_reader/service/notes/notes_json.dart';
 
 enum ExportType { copy, md, txt, csv, json }
 
+final _activeExports = <(int, ExportType)>{};
+
 Future<void> exportNotes(
   Book book,
   List<BookNote> notesList,
   ExportType exportType, {
   bool mergeChapterHeadings = false,
 }) async {
-  if (notesList.isEmpty) {
-    return;
-  }
-
-  final l = L10n.of(navigatorKey.currentContext!);
+  final context = navigatorKey.currentContext;
+  final key = (book.id, exportType);
+  if (notesList.isEmpty || context == null) return;
+  final l = L10n.of(context);
+  if (!_activeExports.add(key)) return;
   String plainText() => _groupNotesByChapter(notesList, mergeChapterHeadings)
       .map((group) => _formatPlainGroup(group, l))
       .join('\n\n');
 
-  switch (exportType) {
-    case ExportType.copy:
-      var notes = '${book.title}\n\t${book.author}\n\n';
-      notes += plainText();
-
+  try {
+    if (exportType == ExportType.copy) {
+      final notes = '${book.title}\n\t${book.author}\n\n${plainText()}';
       await Clipboard.setData(ClipboardData(text: notes));
-      AnxToast.show(l.notesPageCopied);
-      break;
-
-    case ExportType.md:
-      final notes = formatNotesMarkdown(book, notesList, l,
-          mergeChapterHeadings: mergeChapterHeadings);
-
-      String? filePath = await saveFileToDownload(
-          bytes: convertStringToUint8List(notes),
-          fileName: '${book.title.replaceAll('\n', ' ')}.md',
-          mimeType: 'text/markdown');
-
-      if (filePath != null) {
-        AnxToast.show('${l.notesPageExportedTo} $filePath');
-      }
-      break;
-
-    case ExportType.txt:
-      var notes = plainText();
-      String? filePath = await saveFileToDownload(
-          bytes: convertStringToUint8List(notes),
-          fileName: '${book.title}.txt',
-          mimeType: 'text/plain');
-      if (filePath != null) {
-        AnxToast.show('${l.notesPageExportedTo} $filePath');
-      }
-      break;
-
-    case ExportType.csv:
-      final string = formatNotesCsv(book, notesList);
-      String? filePath = await saveFileToDownload(
-          bytes: Uint8List.fromList(gbk.encode(string)),
-          fileName: '${book.title}.csv',
-          mimeType: 'text/csv');
-      if (filePath != null) {
-        AnxToast.show('${l.notesPageExportedTo} $filePath');
-      }
-      break;
-
-    case ExportType.json:
-      final payload = buildNotesJsonExport(book, notesList);
-      String? filePath = await saveFileToDownload(
-          bytes: convertStringToUint8List(payload.encodePretty()),
-          fileName: '${book.title.replaceAll('\n', ' ')}.notes.json',
-          mimeType: 'application/json');
-      if (filePath != null) {
-        AnxToast.show('${l.notesPageExportedTo} $filePath');
-      }
-      break;
+      if (context.mounted) AnxToast.show(l.notesPageCopied);
+      return;
+    }
+    final title = book.title.replaceAll('\n', ' ');
+    final (fileName, mimeType, bytes) = switch (exportType) {
+      ExportType.md => (
+          '$title.md',
+          'text/markdown',
+          convertStringToUint8List(formatNotesMarkdown(book, notesList, l,
+              mergeChapterHeadings: mergeChapterHeadings))
+        ),
+      ExportType.txt => (
+          '${book.title}.txt',
+          'text/plain',
+          convertStringToUint8List(plainText())
+        ),
+      ExportType.csv => (
+          '${book.title}.csv',
+          'text/csv',
+          Uint8List.fromList(gbk.encode(formatNotesCsv(book, notesList)))
+        ),
+      ExportType.json => (
+          '$title.notes.json',
+          'application/json',
+          convertStringToUint8List(
+              buildNotesJsonExport(book, notesList).encodePretty())
+        ),
+      ExportType.copy => throw StateError('Expected file export'),
+    };
+    final filePath = await saveFileToDownload(
+        bytes: bytes, fileName: fileName, mimeType: mimeType);
+    if (context.mounted && filePath != null) {
+      AnxToast.show('${l.notesPageExportedTo} $filePath');
+    }
+  } catch (_) {
+    if (context.mounted) {
+      AnxToast.show('${l.notesPageExport} · ${l.commonFailed}');
+    }
+  } finally {
+    _activeExports.remove(key);
   }
 }
 

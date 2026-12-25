@@ -347,6 +347,10 @@ jobs:
             https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.15-5c02fb2/Anx-Reader-android-2.0.15-x86_64.apk \
             --output stable2015.apk
           echo '699c69f130578714f6dc002dc2f8e0ba01925f202fdeba7db9a6d2d6864c5057  stable2015.apk' | sha256sum --check
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.16-11b2614/Anx-Reader-android-2.0.16-x86_64.apk \
+            --output stable2016.apk
+          echo 'f8a68bf5b605c8e29188d31e2352e60030f64bdf19d1f94d846d607a2380cbf3  stable2016.apk' | sha256sum --check
 
       - name: Enable KVM group permissions
         run: |
@@ -478,6 +482,11 @@ jobs:
           flutter test --no-pub -r expanded test/service/sync_v2_and_font_fix_test.dart --plain-name 'H10 H11 undo'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter test --no-pub -r expanded test/service/storage_move_test.dart test/service/window_geometry_test.dart test/service/library_upgrade_import_test.dart test/service/preference_sync_test.dart test/service/settings_source_preferences_test.dart test/service/book_settings_codec_test.dart test/service/chat_cleanup_sync_test.dart test/widgets/preference_sync_page_test.dart test/widgets/storage_settings_test.dart
+
+      - name: Check 2.0.17 continuous interaction, motion and background tasks on Windows
+        shell: pwsh
+        run: |
+          flutter test --no-pub -r expanded test/service/chat_stream_usage_test.dart test/providers/storage_info_test.dart test/widgets/book_style_sliders_test.dart test/widgets/book_toc_title_filter_test.dart test/widgets/chat_motion_test.dart test/widgets/epub_battery_test.dart test/widgets/epub_controls_test.dart test/widgets/home_motion_test.dart test/widgets/home_navigation_test.dart test/widgets/notes_library_test.dart test/widgets/pdf_motion_test.dart test/widgets/reader_motion_test.dart test/widgets/reading_statistics_test.dart test/widgets/shelf_motion_test.dart test/widgets/statistics_motion_test.dart
 
       - name: Verify PDFium native library packaged in Windows build
         shell: pwsh

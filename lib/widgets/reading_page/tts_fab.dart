@@ -38,10 +38,20 @@ class _TtsFabState extends State<TtsFab> with SingleTickerProviderStateMixin {
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _animationController.value = _isExpanded ? 1 : 0;
+    }
+  }
+
   void _toggleExpanded() {
     setState(() {
       _isExpanded = !_isExpanded;
-      if (_isExpanded) {
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _animationController.value = _isExpanded ? 1 : 0;
+      } else if (_isExpanded) {
         _animationController.forward();
       } else {
         _animationController.reverse();
@@ -50,16 +60,14 @@ class _TtsFabState extends State<TtsFab> with SingleTickerProviderStateMixin {
   }
 
   void _collapse() {
-    if (_isExpanded) {
-      setState(() {
-        _isExpanded = false;
-        _animationController.reverse();
-      });
-    }
+    if (mounted && _isExpanded) _toggleExpanded();
   }
 
   @override
   Widget build(BuildContext context) {
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 200);
     return ValueListenableBuilder<TtsStateEnum>(
       valueListenable: TtsHandler().ttsStateNotifier,
       builder: (context, ttsState, _) {
@@ -70,12 +78,16 @@ class _TtsFabState extends State<TtsFab> with SingleTickerProviderStateMixin {
         // Collapse when TTS stops, but keep widget alive so State is preserved
         // during brief stopped transitions (e.g. between sentences).
         if (ttsState == TtsStateEnum.stopped) {
-          WidgetsBinding.instance.addPostFrameCallback((_) => _collapse());
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (TtsHandler().ttsStateNotifier.value == TtsStateEnum.stopped) {
+              _collapse();
+            }
+          });
         }
 
         return AnimatedOpacity(
           opacity: ttsActive ? 1.0 : 0.0,
-          duration: const Duration(milliseconds: 200),
+          duration: duration,
           child: IgnorePointer(
             ignoring: !ttsActive,
             child: PointerInterceptor(
@@ -151,7 +163,7 @@ class _TtsFabState extends State<TtsFab> with SingleTickerProviderStateMixin {
                     onPressed: _toggleExpanded,
                     elevation: 4,
                     child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 200),
+                      duration: duration,
                       child: _isExpanded
                           ? const Icon(
                               Icons.close,

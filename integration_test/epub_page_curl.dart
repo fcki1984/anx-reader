@@ -11,6 +11,9 @@ import 'package:flutter_test/flutter_test.dart';
 /// WebView. Only the test APK receives fixtures. The reader serves its own JS.
 void registerPageCurlTest() {
   _registerFixture(
+      'motion and turns', const String.fromEnvironment('EPUB_MOTION_TEST'),
+      ownBridge: true);
+  _registerFixture(
       'page turns', const String.fromEnvironment('EPUB_CURL_TEST'));
   _registerFixture('translation annotations',
       const String.fromEnvironment('EPUB_ANNOTATION_TEST'),

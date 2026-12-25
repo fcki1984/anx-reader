@@ -7,6 +7,7 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/page/book_player/comic/comic_images.dart';
 import 'package:anx_reader/page/book_player/comic/comic_reading_page.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -76,7 +77,8 @@ void main() {
 
   Future<void> tap(WidgetTester t, Offset position) async {
     await t.tapAt(position);
-    await t.pump(const Duration(milliseconds: 340));
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pump(const Duration(milliseconds: 140));
     await t.pump();
   }
 
@@ -780,5 +782,400 @@ void main() {
     final large = ComicImages.targetSize(4900, 6300);
     expect(large.width! * large.height!, lessThanOrEqualTo(4000000));
     expect(ComicImages.targetSize(100, 30000).height, 8192);
+  });
+
+  testWidgets(
+      'edge feedback is immediate but only a confirmed single tap turns',
+      (t) async {
+    await open(t, page: 2);
+    const edge = Offset(375, 300);
+    final feedback = find.byKey(const ValueKey('comic-pending-turn'));
+    final viewer = find.byType(InteractiveViewer);
+    double scale() => t
+        .widget<InteractiveViewer>(viewer)
+        .transformationController!
+        .value
+        .getMaxScaleOnAxis();
+    await t.tapAt(edge);
+    await t.pump();
+    expect(t.getRect(feedback).right, 400);
+    await t.pump(const Duration(milliseconds: 250));
+    expect(events.length, 1);
+    await t.tapAt(edge);
+    await t.pumpAndSettle();
+    expect(feedback, findsNothing);
+    expect(scale(), 2);
+    final image = find.byType(RawImage);
+    final before = t.getTopLeft(image).dx;
+    await t.drag(viewer, const Offset(130, 0));
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(image).dx, greaterThan(before));
+    expect(events.length, 1);
+    await t.tapAt(edge);
+    await t.pump(const Duration(milliseconds: 80));
+    await t.tapAt(edge);
+    await t.pumpAndSettle();
+    expect(scale(), 1);
+    await t.tapAt(edge);
+    await t.pump(const Duration(milliseconds: 70));
+    final drag = await t.startGesture(const Offset(150, 300));
+    await drag.moveBy(const Offset(50, 0));
+    await t.pump(const Duration(milliseconds: 340));
+    expect(feedback, findsNothing);
+    expect(events.length, 1);
+    await drag.cancel();
+    await t.pumpAndSettle();
+    await t.tapAt(edge);
+    await t.pump(const Duration(milliseconds: 299));
+    expect(feedback, findsOneWidget);
+    expect(events.length, 1);
+    await t.pump(const Duration(milliseconds: 1));
+    expect(feedback, findsNothing);
+    await waitFor(t, () => events.length == 2);
+    expect(events.last.$1, 3);
+  });
+
+  testWidgets('a new finger can take over a turn at the displayed offset',
+      (t) async {
+    await open(t, page: 2);
+    final image = t.widget<RawImage>(find.byType(RawImage)).image;
+    final page = find
+        .byWidgetPredicate((w) => w is RawImage && identical(w.image, image));
+    for (final ms in [8, 16]) {
+      final gesture = await t.startGesture(const Offset(325, 300));
+      await gesture.moveBy(const Offset(-105, 0));
+      await t.pump();
+      await gesture.up();
+      await t.pump();
+      await t.pump(Duration(milliseconds: 3 * ms));
+      final x = t.getTopLeft(page).dx;
+      expect(x, inExclusiveRange(-400, -105));
+      final next = await t.startGesture(const Offset(50, 300));
+      await t.pump(Duration(milliseconds: ms));
+      expect(t.getTopLeft(page).dx, x);
+      await next.moveBy(Offset(-x, 0));
+      await t.pump(Duration(milliseconds: ms));
+      await next.up();
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(page).dx, closeTo(0, .001));
+      expect(events.length, 1);
+    }
+  });
+
+  testWidgets('RTL drag previews the other split half without saving it early',
+      (t) async {
+    writeSpread(alone: true);
+    await Prefs().prefs.setString('comicDefaultMode', 'rtl');
+    await Prefs().prefs.setString('comicDefaultLayout', 'split');
+    await open(t);
+    await expectHalf(t, right: true);
+    final gesture = await t.startGesture(const Offset(90, 300));
+    await gesture.moveBy(const Offset(155, 0));
+    await t.pump();
+    expect(find.byType(RawImage), findsNWidgets(2));
+    expect(
+        t
+            .widgetList<RawImage>(find.byType(RawImage))
+            .map((image) => image.image)
+            .toSet()
+            .length,
+        1);
+    bool saved() => Prefs()
+        .prefs
+        .getKeys()
+        .any((key) => key.startsWith('localReadingCache.comicSecondHalf.'));
+    expect(saved(), isFalse);
+    await gesture.up();
+    await expectHalf(t, right: false);
+    expect(saved(), isTrue);
+    expect(events, [(1, 1, 0.0)]);
+  });
+
+  testWidgets('RTL pair drag previews both decoded scans in reading order',
+      (t) async {
+    numberedVolume(widePage: 8);
+    await Prefs().prefs.setString('comicDefaultMode', 'rtl');
+    await Prefs().prefs.setString('comicDefaultLayout', 'pair');
+    await open(t, page: 3);
+    final gesture = await t.startGesture(const Offset(100, 300));
+    await gesture.moveBy(const Offset(160, 0));
+    await t.pump();
+    await waitFor(t, () => find.byType(RawImage).evaluate().length == 4);
+    final scans = t
+        .widgetList<RawImage>(find.byType(RawImage))
+        .map((e) => e.image!)
+        .toList();
+    expect(events.last.$1, 3);
+    await gesture.up();
+    await waitFor(t, () => events.last.$1 == 4);
+    expect(t.widgetList<RawImage>(find.byType(RawImage)).map((e) => e.image),
+        scans.skip(2));
+    final colors = await t.runAsync(() async => [
+          for (final scan in scans.skip(2))
+            (await scan.toByteData())!.getUint8((55 * scan.width + 21) * 4),
+        ]);
+    expect(colors, [18, 80]);
+  });
+
+  testWidgets('changing reduced motion settles bars and keeps direct page drag',
+      (t) async {
+    final platform = t.binding.platformDispatcher;
+    addTearDown(platform.clearAccessibilityFeaturesTestValue);
+    void reduce(bool value) {
+      platform.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(disableAnimations: value);
+    }
+
+    await open(t, page: 2);
+    final image = t.getRect(find.byType(RawImage));
+    const center = Offset(200, 320);
+    final settings = find.byIcon(Icons.tune);
+    await t.tapAt(center);
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pump(const Duration(milliseconds: 32));
+    final partial = t.getCenter(settings).dy;
+    expect(partial, lessThan(28));
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 16));
+    expect(t.getCenter(settings).dy, lessThan(partial));
+    expect(t.getRect(find.byType(RawImage)), image);
+    reduce(true);
+    await t.pump();
+    expect(settings, findsNothing);
+    await t.tapAt(center);
+    await t.pump(const Duration(milliseconds: 200));
+    expect(t.getCenter(settings).dy, 28);
+    await t.tapAt(center);
+    await t.pump(const Duration(milliseconds: 200));
+    expect(settings, findsNothing);
+    final finger = await t.startGesture(center);
+    await finger.moveBy(const Offset(-100, 0));
+    await t.pump();
+    expect(t.getTopLeft(find.byType(RawImage).first).dx, -100);
+    await finger.cancel();
+    await t.pump();
+    expect(t.getRect(find.byType(RawImage)), image);
+    reduce(false);
+    await t.pump();
+    await t.tapAt(center);
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pump(const Duration(milliseconds: 16));
+    expect(t.getCenter(settings).dy, lessThan(28));
+    await t.pumpAndSettle();
+    expect(t.getCenter(settings).dy, 28);
+    expect(events.length, 1);
+
+    final turn = await t.startGesture(center);
+    await turn.moveBy(const Offset(-160, 0));
+    await t.pump();
+    await waitFor(t, () => find.byType(RawImage).evaluate().length == 2);
+    await turn.up();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 24));
+    expect(t.getTopLeft(find.byType(RawImage).first).dx, lessThan(-160));
+    reduce(true);
+    await t.pump();
+    await t.pump();
+    expect(t.getRect(find.byType(RawImage)), image);
+    expect(events, [(2, 6, 0.0), (3, 6, 0.0)]);
+  });
+
+  testWidgets('edge tap followed by a pinch at 70 ms never commits the tap',
+      (t) async {
+    await open(t, page: 2);
+    final image = t.widget<RawImage>(find.byType(RawImage)).image;
+    await t.tapAt(const Offset(370, 320));
+    await t.pump(const Duration(milliseconds: 70));
+    final a = await t.startGesture(const Offset(150, 290), pointer: 5);
+    final b = await t.startGesture(const Offset(240, 390), pointer: 6);
+    await t.pump(const Duration(milliseconds: 30));
+    for (var i = 0; i < 5; i++) {
+      await a.moveBy(const Offset(-10, -10));
+      await b.moveBy(const Offset(10, 10));
+      await t.pump(const Duration(milliseconds: 20));
+    }
+    expect(
+        t
+            .widget<InteractiveViewer>(find.byType(InteractiveViewer))
+            .transformationController!
+            .value
+            .getMaxScaleOnAxis(),
+        greaterThan(1));
+    await t.pump(const Duration(milliseconds: 220));
+    await a.up();
+    await b.up();
+    await waitFor(
+        t, () => find.byType(InteractiveViewer).evaluate().isNotEmpty);
+    await t.pumpAndSettle();
+    expect(events, [(2, 6, 0.0)]);
+    expect(t.widget<RawImage>(find.byType(RawImage)).image, same(image));
+  });
+
+  testWidgets('drag exposes the neighbour, returns or cancels without writing',
+      (t) async {
+    await open(t, page: 2, fraction: .3);
+    final image = t.widget<RawImage>(find.byType(RawImage)).image;
+    Finder current() => find
+        .byWidgetPredicate((w) => w is RawImage && identical(w.image, image));
+    final start = t.getRect(current());
+    for (final ms in [8, 16]) {
+      final gesture = await t.startGesture(const Offset(330, 300));
+      await gesture.moveBy(const Offset(-70, 0));
+      await t.pump(Duration(milliseconds: ms));
+      expect(t.getRect(current()), start.shift(const Offset(-70, 0)));
+      await gesture.moveBy(const Offset(-120, 0));
+      await t.pump(Duration(milliseconds: ms * 3));
+      await waitFor(t, () => find.byType(RawImage).evaluate().length == 2);
+      expect(t.getRect(current()), start.shift(const Offset(-190, 0)));
+      expect(t.getTopLeft(find.byType(RawImage).last).dx, 210);
+      if (ms == 8) {
+        await gesture.moveBy(const Offset(180, 0));
+        await t.pump(Duration(milliseconds: ms));
+        expect(t.getRect(current()), start.shift(const Offset(-10, 0)));
+        await gesture.up();
+      } else {
+        await gesture.cancel();
+      }
+      await t.pumpAndSettle();
+      expect(t.getRect(current()), start);
+      expect(find.byType(RawImage), findsOneWidget);
+      expect(events, [(2, 6, .3)]);
+    }
+  });
+
+  Future<NavigatorState> shelf(WidgetTester t) async {
+    await t.pumpWidget(MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        home: const SizedBox()));
+    await t.pumpAndSettle();
+    return t.state<NavigatorState>(find.byType(Navigator));
+  }
+
+  ReaderRoute<void> route({int page = 1, Widget? cover, Book? volume}) =>
+      ReaderRoute<void>(
+          cover: cover,
+          paper: const Color(0xff121715),
+          builder: (_) => ComicReadingPage(
+              book: volume ?? book,
+              initialPage: page,
+              onProgress: (page, total, fraction) =>
+                  events.add((page, total, fraction))));
+
+  testWidgets(
+      'opening paper stays until a scan or an actionable error is ready',
+      (t) async {
+    final nav = await shelf(t);
+    final paper = find.byKey(const ValueKey('reader-opening-paper'));
+    for (final mode in ['ltr', 'strip', 'broken', 'unreadable']) {
+      if (mode == 'unreadable') File(book.fileFullPath).writeAsBytesSync([1]);
+      await Prefs().prefs.setString('comicDefaultMode', mode);
+      events.clear();
+      nav.push(route(
+          page: mode == 'broken' ? 4 : 2,
+          cover: mode == 'strip' ? null : const FlutterLogo()));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 16));
+      expect(paper, findsOneWidget, reason: mode);
+      await waitFor(t, () => paper.evaluate().isEmpty);
+      if (mode == 'unreadable' || mode == 'broken') {
+        expect(
+            find.text(mode == 'broken' ? 'Skip page' : 'Retry').hitTestable(),
+            findsOneWidget);
+        expect(events, isEmpty);
+      } else {
+        expect(find.byType(RawImage), findsWidgets);
+        expect(events.single.$1, 2);
+      }
+      nav.pop();
+      await t.pumpAndSettle();
+    }
+  });
+
+  testWidgets(
+      'leaving during decode cannot reveal or restore bars over a new comic',
+      (t) async {
+    final nav = await shelf(t);
+    final bars = <bool>[];
+    t.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemChrome.setEnabledSystemUIOverlays') {
+        bars.add((call.arguments as List).isNotEmpty);
+      }
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+    nav.push(route(cover: const FlutterLogo()));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 220));
+    expect(find.byType(ComicReadingPage), findsOneWidget);
+    expect(events, isEmpty);
+    nav.pop();
+    nav.push(route(page: 2, volume: book.copyWith(id: 3)));
+    await t.pump();
+    await waitFor(t, () => events.isNotEmpty);
+    await t.pumpAndSettle();
+    expect(bars.last, isFalse);
+    expect(events, [(2, 6, 0.0)]);
+    expect(find.byType(ComicReadingPage), findsOneWidget);
+    nav.pop();
+    await t.pumpAndSettle();
+    expect(bars.last, isTrue);
+  });
+
+  testWidgets('ordinary and predictive back dismiss only the comic toolbar',
+      (t) async {
+    final nav = await shelf(t);
+    nav.push(route());
+    await waitFor(t, () => events.isNotEmpty);
+    await t.pumpAndSettle();
+    final center = t.getCenter(find.byType(InteractiveViewer));
+    await tap(t, center);
+    final settings = find.byIcon(Icons.tune);
+    await t.tap(settings);
+    await t.pumpAndSettle();
+    expect(find.byType(ComicSettings), findsOneWidget);
+    await nav.maybePop();
+    await t.pumpAndSettle();
+    expect(find.byType(ComicSettings), findsNothing);
+    expect(settings, findsOneWidget);
+    await nav.maybePop();
+    await t.pumpAndSettle();
+    expect(settings, findsNothing);
+    expect(find.byType(ComicReadingPage), findsOneWidget);
+    await tap(t, center);
+    final channel = SystemChannels.backGesture;
+    Future<dynamic> gesture(String name, [double? progress]) async {
+      final result =
+          await t.binding.defaultBinaryMessenger.handlePlatformMessage(
+              channel.name,
+              channel.codec.encodeMethodCall(MethodCall(
+                  name,
+                  progress == null
+                      ? null
+                      : {
+                          'touchOffset': [1.0, 200.0],
+                          'progress': progress,
+                          'swipeEdge': 0
+                        })),
+              null);
+      await t.pumpAndSettle();
+      return channel.codec.decodeEnvelope(result!);
+    }
+
+    for (final cancel in [true, false]) {
+      expect(await gesture('startBackGesture', 0), isFalse);
+      await gesture('updateBackGestureProgress', .6);
+      expect(settings, findsOneWidget);
+      await gesture(cancel ? 'cancelBackGesture' : 'commitBackGesture');
+      expect(settings, cancel ? findsOneWidget : findsNothing);
+      expect(find.byType(ComicReadingPage), findsOneWidget);
+    }
+    await nav.maybePop();
+    await t.pumpAndSettle();
+    expect(find.byType(ComicReadingPage), findsNothing);
+    expect(events, [(1, 6, 0.0)]);
   });
 }

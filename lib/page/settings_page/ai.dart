@@ -25,7 +25,6 @@ import 'package:anx_reader/widgets/settings/settings_title.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 
 class AISettings extends ConsumerStatefulWidget {
@@ -283,15 +282,17 @@ class _AISettingsState extends ConsumerState<AISettings> {
         if (mounted) setState(() {});
       });
 
-  void _showCustomSystemPromptDialog(BuildContext context) {
+  Future<void> _showCustomSystemPromptDialog(BuildContext context) async {
     final l10n = L10n.of(context);
-    final controller =
-        TextEditingController(text: Prefs().aiCustomSystemPrompt);
-    SmartDialog.show(
+    var draft = Prefs().aiCustomSystemPrompt;
+    final value = await showDialog<String>(
+      context: context,
+      animationStyle: MediaQuery.disableAnimationsOf(context) ? AnimationStyle.noAnimation : null,
       builder: (ctx) => AlertDialog(
         title: Text(l10n.aiCustomSystemPrompt),
-        content: TextField(
-          controller: controller,
+        content: TextFormField(
+          initialValue: draft,
+          onChanged: (value) => draft = value,
           maxLines: 7,
           minLines: 3,
           decoration: InputDecoration(
@@ -301,26 +302,20 @@ class _AISettingsState extends ConsumerState<AISettings> {
         ),
         actions: [
           TextButton(
-            onPressed: () {
-              Prefs().aiCustomSystemPrompt = '';
-              setState(() {});
-              SmartDialog.dismiss();
-            },
+            onPressed: () => Navigator.pop(ctx, ''),
             child: Text(l10n.commonReset),
           ),
           TextButton(
-            onPressed: () {
-              Prefs().aiCustomSystemPrompt = controller.text.trim();
-              setState(() {});
-              SmartDialog.dismiss();
-              AnxToast.show(l10n.commonSaveSuccess);
-            },
+            onPressed: () => Navigator.pop(ctx, draft.trim()),
             child: Text(l10n.commonSave),
           ),
         ],
       ),
-      onDismiss: () => controller.dispose(),
     );
+    if (!mounted || value == null) return;
+    Prefs().aiCustomSystemPrompt = value;
+    setState(() {});
+    if (value.isNotEmpty) AnxToast.show(l10n.commonSaveSuccess);
   }
 
   // AI chat display mode configuration

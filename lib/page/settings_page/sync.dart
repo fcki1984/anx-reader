@@ -12,9 +12,7 @@ import 'dart:io';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'package:anx_reader/dao/database.dart';
-import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_protocol.dart';
-import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/providers/sync.dart';
@@ -37,12 +35,16 @@ import 'package:anx_reader/widgets/settings/webdav_switch.dart';
 import 'package:archive/archive_io.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:anx_reader/utils/task_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:path/path.dart' as path;
 import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
+
+enum _BackupAction { importing, exporting }
+
+final _backupAction = StateProvider<_BackupAction?>((ref) => null);
 
 class SyncSetting extends ConsumerStatefulWidget {
   const SyncSetting({super.key});
@@ -73,7 +75,7 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
     try {
       await ref
           .read(syncProvider.notifier)
-          .migrateLegacyLibrary(useLocal: useLocal);
+          .migrateLegacyLibrary(context, useLocal: useLocal);
     } catch (_) {
       if (mounted) AnxToast.show(t.commonFailed);
     }
@@ -82,6 +84,8 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
   @override
   Widget build(BuildContext context) {
     final t = L10n.of(context);
+    final backup = ref.watch(_backupAction);
+    final syncing = ref.watch(syncProvider.select((s) => s.isSyncing));
     final old = Prefs().webdavStatus &&
         ref
                 .watch(syncV2ReportProvider)
@@ -149,14 +153,9 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
             SettingsTile.navigation(
                 title: Text(L10n.of(context).settingsSyncWebdavSyncNow),
                 leading: const Icon(Icons.sync_alt),
-                enabled: Prefs().webdavStatus,
-                onPressed: (context) {
-                  ref.read(syncProvider.notifier).syncData(
-                        SyncDirection.both,
-                        ref,
-                        trigger: SyncTrigger.manual,
-                      );
-                }),
+                enabled: Prefs().webdavStatus && !syncing,
+                description: syncing ? Text(t.webdavSyncing) : null,
+                onPressed: (_) => requestManualSync(ref)),
             SettingsTile.switchTile(
                 title: Text(L10n.of(context).webdavOnlyWifi),
                 leading: const Icon(Icons.wifi),
@@ -199,9 +198,10 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
             SettingsTile.navigation(
                 title: Text(L10n.of(context).restoreBackup),
                 leading: const Icon(Icons.restore),
-                onPressed: (context) {
-                  ref.read(syncProvider.notifier).showBackupManagementDialog();
-                })
+                enabled: backup == null,
+                onPressed: (_) => ref
+                    .read(syncProvider.notifier)
+                    .showBackupManagementDialog(context))
           ],
         ),
         SettingsSection(
@@ -313,151 +313,113 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
             SettingsTile.navigation(
                 title: Text(L10n.of(context).exportAndImportExport),
                 leading: const Icon(Icons.cloud_upload),
-                onPressed: (context) {
-                  exportData(context);
-                }),
+                enabled: backup == null,
+                description: backup == _BackupAction.exporting
+                    ? Text(t.exporting)
+                    : null,
+                onPressed: (_) => _backup(_BackupAction.exporting)),
             SettingsTile.navigation(
                 title: Text(L10n.of(context).exportAndImportImport),
                 leading: const Icon(Icons.cloud_download),
-                onPressed: (context) {
-                  importData();
-                }),
+                enabled: backup == null,
+                description: backup == _BackupAction.importing
+                    ? Text(t.importing)
+                    : null,
+                onPressed: (_) => _backup(_BackupAction.importing)),
           ],
         ),
       ],
     );
   }
 
-  void _showDataDialog(String title) {
-    Future.microtask(() {
-      SmartDialog.show(
-        builder: (BuildContext context) => SimpleDialog(
-          title: Center(child: Text(title)),
-          children: const [
-            Center(
-              child: CircularProgressIndicator(),
-            ),
-          ],
-        ),
-      );
-    });
-  }
-
-  Future<void> exportData(BuildContext context) async {
-    AnxLog.info('exportData: start');
-    if (!mounted) return;
-
+  Future<void> _backup(_BackupAction action) async {
+    if (!mounted || !taskPageVisible(context)) return;
+    final active = ref.read(_backupAction.notifier);
+    if (active.state != null) return;
+    active.state = action;
+    final t = L10n.of(context);
     Directory? job;
-    var packing = false;
     try {
-      final summary = await BackupFileSummary.read(
-          await DBHelper().database, await getAnxDocumentDir());
-      if (!context.mounted) return;
-      final l10n = L10n.of(context);
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(l10n.exportAndImportExport),
-          scrollable: true,
-          content:
-              Text('${l10n.backupExportScope}\n\n${summary.describe(l10n)}'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(l10n.commonCancel),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(l10n.exportAndImportExport),
-            ),
-          ],
-        ),
-      );
-      if (!mounted || confirmed != true) return;
-      _showDataDialog(l10n.exporting);
-      packing = true;
-      job = await (await getAnxTempDir()).createTemp('anx-export-');
-      final zipPath = await createLibraryBackup(job);
-      await SmartDialog.dismiss();
-      packing = false;
-      final now = DateTime.now();
-      final filePath = await saveFileToDownload(
-          sourceFilePath: zipPath,
-          fileName:
-              'AnxReader-Backup-${now.year}-${now.month}-${now.day}-v3.zip',
-          mimeType: 'application/zip');
-      final t = L10n.of(navigatorKey.currentContext!);
-      AnxToast.show(filePath == null ? t.commonCanceled : t.exportTo(filePath));
-    } catch (e) {
-      AnxLog.warning('Backup export failed (${e.runtimeType})');
-      AnxToast.show(L10n.of(navigatorKey.currentContext!).backupExportFailed);
-    } finally {
-      if (packing) await SmartDialog.dismiss();
-      if (job != null && await job.exists()) await job.delete(recursive: true);
-    }
-  }
-
-  Future<void> importData() async {
-    AnxLog.info('importData: start');
-    if (!mounted) return;
-
-    FilePickerResult? result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['zip'],
-    );
-
-    if (result == null) {
-      return;
-    }
-
-    String? filePath = result.files.single.path;
-    if (filePath == null) {
-      AnxLog.info('importData: cannot get file path');
-      AnxToast.show(
-          L10n.of(navigatorKey.currentContext!).importCannotGetFilePath);
-      return;
-    }
-
-    File zipFile = File(filePath);
-    if (!await zipFile.exists()) {
-      AnxLog.info('importData: zip file not found');
-      AnxToast.show(
-          L10n.of(navigatorKey.currentContext!).importCannotGetFilePath);
-      return;
-    }
-    _showDataDialog(L10n.of(navigatorKey.currentContext!).importing);
-
-    Directory cacheDir = await getAnxTempDir();
-    var showingProgress = true;
-    String extractPath = path.join(
-      cacheDir.path,
-      'anx_reader_import_${DateTime.now().millisecondsSinceEpoch}',
-    );
-
-    try {
-      await Directory(extractPath).create(recursive: true);
-
-      await compute(extractZipFile, {
-        'zipFilePath': zipFile.path,
-        'destinationPath': extractPath,
-      });
-
-      await SmartDialog.dismiss();
-      showingProgress = false;
-      if (!await DatabaseSyncManager.confirmRestore(
-          path.join(extractPath, 'databases', 'app_database.db'),
-          full: true)) {
+      if (action == _BackupAction.exporting) {
+        final summary = await BackupFileSummary.read(
+            await DBHelper().database, await getAnxDocumentDir());
+        if (!mounted || !taskPageVisible(context)) return;
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(t.exportAndImportExport),
+            scrollable: true,
+            content: Text('${t.backupExportScope}\n\n${summary.describe(t)}'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(t.commonCancel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(t.exportAndImportExport),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || !taskPageVisible(context) || confirmed != true) return;
+        late String zipPath;
+        final ready = await runBackupStep(context, t.exporting, () async {
+          job = await (await getAnxTempDir()).createTemp('anx-export-');
+          zipPath = await createLibraryBackup(job!);
+        });
+        if (!ready || !mounted || !taskPageVisible(context)) return;
+        final now = DateTime.now();
+        final filePath = await saveFileToDownload(
+            sourceFilePath: zipPath,
+            fileName:
+                'AnxReader-Backup-${now.year}-${now.month}-${now.day}-v3.zip',
+            mimeType: 'application/zip');
+        if (navigatorKey.currentContext != null) {
+          AnxToast.show(
+              filePath == null ? t.commonCanceled : t.exportTo(filePath));
+        }
         return;
       }
-      _showDataDialog(L10n.of(navigatorKey.currentContext!).importing);
-      showingProgress = true;
-      int? skipped;
-      await Sync().restoreLibrary(() async {
-        skipped = await restoreLibraryBackup(Directory(extractPath));
-      });
 
-      AnxLog.info('importData: import success');
-      final t = L10n.of(navigatorKey.currentContext!);
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['zip'],
+      );
+      if (!mounted ||
+          !taskPageVisible(context) ||
+          result == null ||
+          result.files.isEmpty) {
+        return;
+      }
+      final filePath = result.files.single.path;
+      if (filePath == null || !await File(filePath).exists()) {
+        if (mounted && taskPageVisible(context)) {
+          AnxToast.show(t.importCannotGetFilePath);
+        }
+        return;
+      }
+      if (!mounted || !taskPageVisible(context)) return;
+      final ready = await runBackupStep(context, t.importing, () async {
+        job = await (await getAnxTempDir()).createTemp('anx-import-');
+        await compute(extractZipFile, {
+          'zipFilePath': filePath,
+          'destinationPath': job!.path,
+        });
+      });
+      if (!ready || !mounted || !taskPageVisible(context)) return;
+      final confirmed = await DatabaseSyncManager.confirmRestore(
+          context, path.join(job!.path, 'databases', 'app_database.db'),
+          full: true);
+      if (!mounted || !confirmed || !taskPageVisible(context)) return;
+      int? skipped;
+      await runBackupStep(
+          context,
+          t.importing,
+          () => Sync().restoreLibrary(() async {
+                skipped = await restoreLibraryBackup(job!);
+              }));
+      if (navigatorKey.currentContext == null) return;
       final message = switch (skipped) {
         null => t.importUnreadablePreferences,
         0 => t.importSuccessRestartApp,
@@ -465,15 +427,50 @@ class _SyncSettingState extends ConsumerState<SyncSetting> {
       };
       AnxToast.show(message, duration: skipped == 0 ? 2000 : 5000);
     } catch (e) {
-      AnxLog.severe('importData: error while unzipping or restoring files: $e');
-      AnxToast.show(
-          L10n.of(navigatorKey.currentContext!).importFailed(e.toString()));
-    } finally {
-      if (showingProgress) SmartDialog.dismiss();
-      final extractDir = Directory(extractPath);
-      if (await extractDir.exists()) {
-        await extractDir.delete(recursive: true);
+      AnxLog.warning('Backup ${action.name} failed (${e.runtimeType})');
+      if (navigatorKey.currentContext != null) {
+        AnxToast.show(action == _BackupAction.exporting
+            ? t.backupExportFailed
+            : t.importFailed(e.toString()));
       }
+    } finally {
+      try {
+        await job?.delete(recursive: true);
+      } on FileSystemException catch (error) {
+        AnxLog.warning(
+            'Cannot clear backup staging directory (${error.runtimeType})');
+      } finally {
+        if (active.mounted) active.state = null;
+      }
+    }
+  }
+}
+
+// If Back dismissed the dialog, finish the outstanding file operation
+// without opening a new picker/confirmation or closing a newer route.
+Future<bool> runBackupStep(
+    BuildContext context, String title, Future<void> Function() work) async {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final progress = DialogRoute<void>(
+    context: context,
+    animationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
+    builder: (context) => SimpleDialog(
+      title: Center(child: Text(title)),
+      children: [
+        if (!MediaQuery.disableAnimationsOf(context))
+          const Center(child: CircularProgressIndicator()),
+      ],
+    ),
+  );
+  navigator.push(progress);
+  try {
+    await work();
+    return progress.isCurrent;
+  } finally {
+    if (navigator.mounted && progress.isActive) {
+      navigator.removeRoute(progress);
     }
   }
 }

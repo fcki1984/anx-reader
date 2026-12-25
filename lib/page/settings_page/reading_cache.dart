@@ -1,4 +1,3 @@
-import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/providers/storage_info.dart';
@@ -24,7 +23,7 @@ class ReadingCacheTile extends AbstractSettingsTile {
         final page = ReadingCachePage(audioFirst: audioFirst);
         Navigator.push<void>(
             context,
-            Prefs().eInkMode
+            MediaQuery.disableAnimationsOf(context)
                 ? PageRouteBuilder<void>(
                     transitionDuration: Duration.zero,
                     reverseTransitionDuration: Duration.zero,
@@ -44,42 +43,44 @@ class ReadingCachePage extends ConsumerStatefulWidget {
   ConsumerState<ReadingCachePage> createState() => _ReadingCacheState();
 }
 
-class _ReadingCacheState extends ConsumerState<ReadingCachePage> {
-  final cache = ReadingCache.instance;
-  Map<String, String> titles = {};
-  List<MapEntry<String, ReadingCacheUsage>> books = [];
-  bool busy = true;
-  bool failed = false;
+typedef _CacheSnapshot = ({
+  List<MapEntry<String, ReadingCacheUsage>> books,
+  Map<String, String> titles,
+});
 
+final _usage = AsyncNotifierProvider.autoDispose<_CacheUsage, _CacheSnapshot>(
+    _CacheUsage.new);
+
+class _CacheUsage extends AutoDisposeAsyncNotifier<_CacheSnapshot> {
   @override
-  void initState() {
-    super.initState();
-    _refresh();
+  Future<_CacheSnapshot> build() async {
+    final books = (await ReadingCache.instance.usage()).entries.toList();
+    final titles = <String, String>{
+      if (books.isNotEmpty)
+        for (final book in await bookDao.selectNotDeleteBooks())
+          cacheBookHash(book): book.title,
+    };
+    return (books: books, titles: titles);
   }
 
-  Future<void> _refresh([Future<void> Function()? change]) async {
-    setState(() {
-      busy = true;
-      failed = false;
-    });
+  Future<void> change(Future<void> Function() apply) async {
+    if (state.isLoading) return;
+    final link = ref.keepAlive();
+    state = const AsyncLoading();
     try {
-      if (change != null) {
-        await change();
-        if (mounted) ref.invalidate(storageInfoProvider);
-      }
-      books = (await cache.usage()).entries.toList();
-      if (books.isNotEmpty && titles.isEmpty) {
-        titles = {
-          for (final book in await bookDao.selectNotDeleteBooks())
-            cacheBookHash(book): book.title,
-        };
-      }
-    } catch (_) {
-      failed = true;
+      state = await AsyncValue.guard(() async {
+        await apply();
+        ref.invalidate(storageInfoProvider);
+        return build();
+      });
     } finally {
-      if (mounted) setState(() => busy = false);
+      link.close();
     }
   }
+}
+
+class _ReadingCacheState extends ConsumerState<ReadingCachePage> {
+  final cache = ReadingCache.instance;
 
   String _size(int bytes) {
     if (bytes < 1024) return '$bytes B';
@@ -110,7 +111,9 @@ class _ReadingCacheState extends ConsumerState<ReadingCachePage> {
         : {...available};
     final confirmed = await showDialog<bool>(
       context: context,
-      animationStyle: Prefs().eInkMode ? AnimationStyle.noAnimation : null,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (context) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
           scrollable: true,
@@ -151,7 +154,7 @@ class _ReadingCacheState extends ConsumerState<ReadingCachePage> {
       ),
     );
     if (!mounted || confirmed != true) return;
-    await _refresh(() => cache.clear(
+    await ref.read(_usage.notifier).change(() => cache.clear(
         book: book, kind: selected.length == 1 ? selected.single : null));
   }
 
@@ -161,7 +164,9 @@ class _ReadingCacheState extends ConsumerState<ReadingCachePage> {
       final l = L10n.of(context);
       final yes = await showDialog<bool>(
           context: context,
-          animationStyle: Prefs().eInkMode ? AnimationStyle.noAnimation : null,
+          animationStyle: MediaQuery.disableAnimationsOf(context)
+              ? AnimationStyle.noAnimation
+              : null,
           builder: (context) => AlertDialog(
                   scrollable: true,
                   title: Text(l.readingCacheReduce),
@@ -177,7 +182,7 @@ class _ReadingCacheState extends ConsumerState<ReadingCachePage> {
                   ]));
       if (!mounted || yes != true) return;
     }
-    await _refresh(() => cache.setLimit(kind, value));
+    await ref.read(_usage.notifier).change(() => cache.setLimit(kind, value));
   }
 
   String _limit(ReadingCacheKind kind, int value) {
@@ -251,6 +256,9 @@ class _ReadingCacheState extends ConsumerState<ReadingCachePage> {
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
+    final usage = ref.watch(_usage);
+    final books = usage.asData?.value.books ??
+        const <MapEntry<String, ReadingCacheUsage>>[];
     final total = (
       audioBytes: books.fold<int>(0, (n, b) => n + b.value.audioBytes),
       translations: books.fold<int>(0, (n, b) => n + b.value.translations),
@@ -258,12 +266,17 @@ class _ReadingCacheState extends ConsumerState<ReadingCachePage> {
     return Scaffold(
       appBar: AppBar(title: Text(l.readingCacheTitle)),
       body: SafeArea(
-        child: busy
-            ? const Center(child: CircularProgressIndicator.adaptive())
-            : failed
+        child: usage.isLoading
+            ? Center(
+                child: MediaQuery.disableAnimationsOf(context)
+                    ? Icon(Icons.hourglass_top,
+                        semanticLabel: MaterialLocalizations.of(context)
+                            .refreshIndicatorSemanticLabel)
+                    : const CircularProgressIndicator.adaptive())
+            : usage.hasError
                 ? Center(
                     child: TextButton.icon(
-                        onPressed: _refresh,
+                        onPressed: () => ref.invalidate(_usage),
                         icon: const Icon(Icons.refresh),
                         label: Text('${l.commonError} · ${l.commonRetry}')))
                 : Center(
@@ -301,7 +314,7 @@ class _ReadingCacheState extends ConsumerState<ReadingCachePage> {
                               );
                             }
                             final entry = books[i - 1];
-                            final name = titles[entry.key] ??
+                            final name = usage.requireValue.titles[entry.key] ??
                                 '${l.readingCacheOther} $i';
                             return ListTile(
                                 contentPadding: EdgeInsets.zero,

@@ -14,6 +14,7 @@ import 'package:anx_reader/widgets/book_notes/book_note_tile.dart';
 import 'package:anx_reader/widgets/book_notes/pdf_region_note_thumbnail.dart';
 import 'package:anx_reader/widgets/book_share/excerpt_share_service.dart';
 import 'package:anx_reader/widgets/hint/hint_banner.dart';
+import 'package:anx_reader/widgets/common/refresh_overlay.dart';
 import 'package:anx_reader/widgets/tips/notes_tips.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -37,17 +38,15 @@ class BookNotesList extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final notesAsync = ref.watch(bookNotesControllerProvider(book));
-    return notesAsync.when(
-      data: (state) => _buildContent(context, ref, state),
-      loading: () => const Padding(
-        padding: EdgeInsets.symmetric(vertical: 40),
-        child: Center(child: CircularProgressIndicator()),
-      ),
-      error: (error, stack) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: Text('Error: $error'),
-      ),
+    final provider = bookNotesControllerProvider(book);
+    final notesAsync = ref.watch(provider);
+    final state = notesAsync.valueOrNull;
+    return RefreshOverlay(
+      loading: notesAsync.isLoading,
+      onRetry: notesAsync.hasError ? () => ref.invalidate(provider) : null,
+      child: state == null
+          ? const SizedBox(height: 100, width: double.infinity)
+          : _buildContent(context, ref, state),
     );
   }
 
@@ -385,11 +384,13 @@ class BookNotesList extends ConsumerWidget {
                   )),
               loading: () => const SizedBox(
                 height: 160,
-                child: Center(child: CircularProgressIndicator()),
+                child: Center(child: RefreshProgress()),
               ),
-              error: (error, stack) => Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text('Error: $error'),
+              error: (error, stack) => TextButton.icon(
+                onPressed: () =>
+                    ref.invalidate(bookNotesControllerProvider(book)),
+                icon: const Icon(Icons.error_outline),
+                label: Text(L10n.of(context).commonRetry),
               ),
             );
           },

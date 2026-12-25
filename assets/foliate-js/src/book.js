@@ -517,55 +517,47 @@ const setSelectionHandler = (view, doc, index) => {
       handleSelection(view, doc, index);
     });
   } else { // Android
-    let hasNativeSelectionStarted = false;
-    let longPressSettleTimer;
-
+    let nativeSelection = false
+    let pending, timer, awaitingRelease
+    const reset = () => {
+      clearTimeout(timer)
+      pending = null
+      awaitingRelease = false
+    }
+    const finish = () => {
+      const current = getSelectionRange(doc.getSelection())
+      const expand = pending && current && rangesEqual(pending, current)
+      reset()
+      if (!current || !doc.defaultView?.frameElement?.isConnected) return
+      if (expand) expandAndroidCjkSelection(doc)
+      if (!shouldSkipPointerUp()) handleSelection(view, doc, index)
+    }
     doc.addEventListener('pointerdown', () => {
-      hasNativeSelectionStarted = false;
-    });
-
-    // When the native selection handles appear, the browser loses control of the pointer
-    // This event signals that the user has started dragging handles
-    doc.addEventListener('pointercancel', () => {
-      hasNativeSelectionStarted = true;
-    });
-
+      nativeSelection = false
+      reset()
+    })
+    doc.addEventListener('pointercancel', () => { nativeSelection = true })
+    // A real release can finish immediately. A canceled pointer alone
+    // means the OS took over the handles, not that the drag has ended.
+    doc.addEventListener('pointerup', () => { if (awaitingRelease) finish() })
+    doc.addEventListener('touchend', e => {
+      if (!e.touches.length && awaitingRelease) finish()
+    })
+    doc.addEventListener('selectionchange', () => {
+      const current = getSelectionRange(doc.getSelection())
+      if (pending && (!current || !rangesEqual(pending, current))) {
+        pending = null
+        clearTimeout(timer)
+      }
+    })
     doc.addEventListener('contextmenu', e => {
-      // Allow mouse context menu (if any)
-      if (e.pointerType === 'mouse') {
-        handleSelection(view, doc, index);
-        return;
-      }
-
-      // If we haven't lost pointer control yet (no pointercancel),
-      // this is the "early" long-press event during drag start.
-      // We block it to prevent the custom menu from interfering with the drag.
-      if (!hasNativeSelectionStarted) {
-        e.preventDefault();
-        // A long-press released without dragging gets no second contextmenu, and the
-        // touch is cancelled so there is no pointerup either. Open the menu once the
-        // selection has stayed unchanged for a moment; a drag changes it and is
-        // handled by the release event below instead.
-        const pressed = getSelectionRange(doc.getSelection())?.cloneRange();
-        clearTimeout(longPressSettleTimer);
-        longPressSettleTimer = setTimeout(() => {
-          const current = getSelectionRange(doc.getSelection());
-          if (!pressed || !current || !rangesEqual(pressed, current)) return;
-          // Expand single-CJK long-press to a word once before the menu.
-          // Do not re-expand on later selectionchange / handle drags.
-          expandAndroidCjkSelection(doc);
-          if (shouldSkipPointerUp()) return;
-          handleSelection(view, doc, index);
-        }, 600);
-        return;
-      }
-
-      // If we have entered native selection mode (pointercancel happened),
-      // this contextmenu event is likely triggered by the system or user interaction
-      // after the selection phase (e.g. on release). We handle it.
-      if (shouldSkipPointerUp()) return;
-      handleSelection(view, doc, index);
-    });
+      if (e.pointerType === 'mouse' || nativeSelection) return finish()
+      e.preventDefault()
+      reset()
+      awaitingRelease = true
+      pending = getSelectionRange(doc.getSelection())?.cloneRange()
+      if (pending) timer = setTimeout(finish, 600)
+    })
   }
 }
 const isZip = async file => {
@@ -1115,7 +1107,7 @@ const replaceFootnote = (view) => {
   renderer.setStyles(getCSS(footNoteStyle))
   // set background color of dialog
   // if #rrggbbaa, replace aa to ee
-  footnoteDialog.style.backgroundColor = style.backgroundColor.slice(0, 7) + '33'
+  applyFootnoteStyle()
 }
 class Reader {
   annotations = new Map()
@@ -1124,7 +1116,8 @@ class Reader {
   #doc
   #index
   #originalContent
-  #bookMarkExists = false
+  #removeBookmarkTimer
+  #resetPullTimer
   #upTriggered = false
   #bookmarkInfo = {
     exists: false,
@@ -1166,10 +1159,9 @@ class Reader {
     this.view.addEventListener('doctouchstart', this.#onTouchStart.bind(this))
     this.view.addEventListener('doctouchmove', this.#onTouchMove.bind(this))
     this.view.addEventListener('doctouchend', this.#onTouchEnd.bind(this))
+    this.view.addEventListener('doctouchcancel', () => this.#resetPull())
 
     setStyle()
-    if (!cfi)
-      this.view.renderer.next()
     this.setView(this.view)
     const targetResolved = await this.view.init({ lastLocation: cfi, expectedText })
     document.documentElement.style.backgroundColor = 'grey'
@@ -1406,6 +1398,10 @@ class Reader {
   }
 
   #onRelocate({ detail }) {
+    this.reportLocation(detail)
+  }
+
+  reportLocation(detail = this.view.lastLocation) {
     const { cfi, fraction, location, tocItem, pageItem, chapterLocation } = detail
     const loc = pageItem
       ? `Page ${pageItem.label}`
@@ -1525,21 +1521,21 @@ class Reader {
   #onTouchStart = ({ detail: e }) => {
     if (this.#ignoreTouch()) return;
 
-    this.#bookMarkExists = !!document.getElementById('bookmark-icon');
+    clearTimeout(this.#resetPullTimer)
+    this.view.renderer.style.transition = ''
     this.#upTriggered = false;
 
     // Check if touch started from the top 10% of the screen
     // If so, disable bookmark gesture to avoid conflict with system control center
-    const touch = e.touch;
     const screenHeight = window.innerHeight;
-    const startY = touch?.screenY ?? touch?.clientY ?? 0;
+    const startY = e.touchState.startTouch.y;
     this.#ignoreBookmarkGesture = startY < screenHeight * 0.1;
   }
 
   #onTouchMove = ({ detail: e }) => {
     if (this.#ignoreTouch()) return;
 
-    const mainView = this.view.shadowRoot.children[0]
+    const mainView = this.view.renderer
     if (e.touchState.direction === 'vertical') {
       const deltaY = e.touchState.delta.y;
 
@@ -1560,6 +1556,7 @@ class Reader {
 
   #onTouchEnd = ({ detail: e }) => {
     if (this.#ignoreTouch()) {
+      if (!this.view.renderer.scrolled) return
       if (e.touchState.direction === 'vertical') {
         const renderer = this.view.renderer;
         const scrollTop = renderer.shadowRoot.querySelector('#container').scrollTop;
@@ -1576,37 +1573,26 @@ class Reader {
       }
     }
 
-    const mainView = this.view.shadowRoot.children[0]
-    if (e.touchState.direction === 'vertical') {
-      const deltaY = e.touchState.delta.y;
+    if (e.touchState.direction !== 'vertical') return
+    const commit = e.touchState.delta.y > 60 && !this.#ignoreBookmarkGesture
+    this.#resetPull(commit)
+    if (commit) this.handleBookmark(this.#bookmarkInfo.exists)
+  }
 
-      if (deltaY < -60) {
-        // console.log('UP');
-      } else if (deltaY > 60) {
-        // Only handle bookmark if touch did not start from top 10% of screen
-        if (!this.#ignoreBookmarkGesture) {
-          if (this.#bookMarkExists) {
-            this.#hideBookmarkIcon();
-            this.handleBookmark(true);
-          } else {
-            this.#showBookmarkIcon(deltaY);
-            this.handleBookmark(false);
-          }
-        }
-      } else {
-        this.#hideBookmarkIcon();
-      }
-
-      mainView.style.transition = 'transform 0.3s ease-out';
-      mainView.style.transform = 'translateY(0px)';
-
-      setTimeout(() => {
-        mainView.style.transition = '';
-      }, 300);
-    }
+  #resetPull = (toggle = false) => {
+    const mainView = this.view.renderer
+    if (!mainView.style.transform) return
+    if (this.#bookmarkInfo.exists !== toggle) this.#showBookmarkIcon(60)
+    else this.#hideBookmarkIcon()
+    clearTimeout(this.#resetPullTimer)
+    mainView.style.transition = style.reduceMotion ? '' : 'transform 0.3s ease-out'
+    mainView.style.transform = ''
+    if (!style.reduceMotion)
+      this.#resetPullTimer = setTimeout(() => { mainView.style.transition = '' }, 300)
   }
 
   #showBookmarkIcon = (deltaY) => {
+    clearTimeout(this.#removeBookmarkTimer)
     let bookmarkIcon = document.getElementById('bookmark-icon');
 
     const bookMarkSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 24"><g data-name="Layer 2"><g data-name="bookmark"><rect width="8" height="24" opacity="0"/><path d="M2 21a1 1 0 0 1-.49-.13A1 1 0 0 1 1 20V5.33A2.28 2.28 0 0 1 3.2 3h1.6A2.28 2.28 0 0 1 7 5.33V20a1 1 0 0 1-.5.86 1 1 0 0 1-1 0L4 19.07l-1.5 1.79A1 1 0 0 1 2 21z" fill="#215a8f"/></g></g></svg>`
@@ -1623,29 +1609,25 @@ class Reader {
         right: 20px;
         font-size: 24px;
         opacity: 0;
-        transition: opacity 0.2s ease;
         z-index: 1000;
         pointer-events: none;
       `;
       document.body.appendChild(bookmarkIcon);
     }
 
+    bookmarkIcon.style.transition = style.reduceMotion ? '' : 'opacity 0.2s ease'
     const opacity = Math.min(deltaY / 60, 1);
     bookmarkIcon.style.opacity = opacity;
   }
 
   #hideBookmarkIcon = () => {
     const bookmarkIcon = document.getElementById('bookmark-icon');
-    if (bookmarkIcon) {
-      bookmarkIcon.style.transition = 'opacity 0.3s ease-out';
-      bookmarkIcon.style.opacity = '0';
-
-      setTimeout(() => {
-        if (bookmarkIcon && bookmarkIcon.parentNode) {
-          bookmarkIcon.parentNode.removeChild(bookmarkIcon);
-        }
-      }, 300);
-    }
+    clearTimeout(this.#removeBookmarkTimer)
+    if (!bookmarkIcon) return
+    if (style.reduceMotion) return bookmarkIcon.remove()
+    bookmarkIcon.style.transition = 'opacity 0.3s ease-out'
+    bookmarkIcon.style.opacity = '0'
+    this.#removeBookmarkTimer = setTimeout(() => bookmarkIcon.remove(), 300)
   }
 
   handleBookmark = (remove) => {
@@ -1716,6 +1698,9 @@ const open = async (file, cfi, expectedText) => {
   
   if (!importing) {
     const renderer = reader.view.renderer
+    // Let the first laid-out chapter reach a paint opportunity before
+    // Flutter removes the cover. No second next() while init() is loading.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     callFlutter('onLoadEnd', {
       initialTarget: cfi ? targetResolved : null,
       fixedLayout: reader.view.isFixedLayout,
@@ -1738,44 +1723,44 @@ const callFlutter = (name, data) => {
 // selected font definition, never publisher styles or the book's layout.
 const overlayFont = document.createElement('style')
 
-const setStyle = (oldStyle) => {
-  const turn = {
-    scroll: false,
-    animated: true
+const applyFootnoteStyle = () => {
+  footnoteDialog.style.backgroundColor = style.reduceMotion
+    ? style.backgroundColor : style.backgroundColor.slice(0, 7) + '33'
+  footnoteDialog.style.backdropFilter = style.reduceMotion ? 'none' : ''
+  footnoteDialog.style.webkitBackdropFilter = style.reduceMotion ? 'none' : ''
+}
+
+const setStyle = oldStyle => {
+  const renderer = reader.view.renderer
+  if (renderer.batchStyles) renderer.batchStyles(() => applyStyle(oldStyle))
+  else applyStyle(oldStyle)
+}
+
+const applyStyle = oldStyle => {
+  const scroll = style.pageTurnStyle === 'scroll'
+  const animate = !style.reduceMotion && style.pageTurnStyle !== 'noAnimation'
+  const renderer = reader.view.renderer
+  if (animate) renderer.setAttribute('animated', 'true')
+  else renderer.removeAttribute('animated')
+  if (animate && style.pageTurnStyle === 'curl') renderer.setAttribute('curl', '')
+  else renderer.removeAttribute('curl')
+  applyFootnoteStyle()
+  if (style.reduceMotion) {
+    renderer.style.transition = ''
+    const icon = document.getElementById('bookmark-icon')
+    if (icon) icon.style.transition = ''
   }
-
-  switch (style.pageTurnStyle) {
-    case 'curl':
-    case 'slide':
-      turn.scroll = false
-      turn.animated = true
-      break
-    case 'scroll':
-      turn.scroll = true
-      turn.animated = true
-      break
-    case "noAnimation":
-      turn.scroll = false
-      turn.animated = false
-      break
-  }
-
-  if (style.pageTurnStyle === 'curl') reader.view.renderer.setAttribute('curl', '')
-  else reader.view.renderer.removeAttribute('curl')
-  reader.view.renderer.setAttribute('flow', turn.scroll ? 'scrolled' : 'paginated')
-  reader.view.renderer.setAttribute('top-margin', `${style.topMargin}px`)
-  reader.view.renderer.setAttribute('bottom-margin', `${style.bottomMargin}px`)
-  reader.view.renderer.setAttribute('gap', `${style.sideMargin}%`)
-  reader.view.renderer.setAttribute('background-color', style.backgroundColor)
-  reader.view.renderer.setAttribute('max-column-count', style.maxColumnCount)
-  reader.view.renderer.setAttribute('column-threshold', `${style.columnThreshold}px`)
-  reader.view.renderer.setAttribute('bgimg-url', style.backgroundImage)
-  reader.view.renderer.setAttribute('bgimg-blur', style.bgimgBlur ?? 0)
-  reader.view.renderer.setAttribute('bgimg-opacity', style.bgimgOpacity ?? 1)
-  reader.view.renderer.setAttribute('bgimg-fit', style.bgimgFit ?? 'cover')
-
-  turn.animated ? reader.view.renderer.setAttribute('animated', 'true')
-    : reader.view.renderer.removeAttribute('animated')
+  renderer.setAttribute('flow', scroll ? 'scrolled' : 'paginated')
+  renderer.setAttribute('top-margin', `${style.topMargin}px`)
+  renderer.setAttribute('bottom-margin', `${style.bottomMargin}px`)
+  renderer.setAttribute('gap', `${style.sideMargin}%`)
+  renderer.setAttribute('background-color', style.backgroundColor)
+  renderer.setAttribute('max-column-count', style.maxColumnCount)
+  renderer.setAttribute('column-threshold', `${style.columnThreshold}px`)
+  renderer.setAttribute('bgimg-url', style.backgroundImage)
+  renderer.setAttribute('bgimg-blur', style.bgimgBlur ?? 0)
+  renderer.setAttribute('bgimg-opacity', style.bgimgOpacity ?? 1)
+  renderer.setAttribute('bgimg-fit', style.bgimgFit ?? 'cover')
 
   const newStyle = {
     fontSize: style.fontSize,
@@ -1793,7 +1778,7 @@ const setStyle = (oldStyle) => {
     hyphenate: style.hyphenate,
     writingMode: style.writingMode,
     backgroundImage: style.backgroundImage,
-    flow: turn.scroll,
+    flow: scroll,
     customCSS: style.customCSS,
     customCSSEnabled: style.customCSSEnabled,
     useBookStyles: style.useBookStyles,
@@ -1810,6 +1795,7 @@ const setStyle = (oldStyle) => {
   // Actively trigger font loading on active chapter documents so switching
   // to a local imported font paints immediately without waiting for relayout.
   if (
+    (!oldStyle || oldStyle.fontName !== style.fontName || oldStyle.fontPath !== style.fontPath) &&
     style.fontName &&
     style.fontName !== 'book' &&
     style.fontName !== 'system' &&
@@ -1823,7 +1809,7 @@ const setStyle = (oldStyle) => {
     } catch (_) {}
   }
 
-  if (!style.useBookStyles && style.fontColor) {
+  if (!style.useBookStyles && style.fontColor && (oldStyle?.fontColor !== style.fontColor || oldStyle?.useBookStyles)) {
     fixHeadingColor(style.fontColor)
   }
 
@@ -1834,6 +1820,7 @@ const setStyle = (oldStyle) => {
   }
 }
 
+let activeSeekId, lastReportedLocation
 const onRelocated = (currentInfo) => {
   const chapterTitle = currentInfo.tocItem?.label
   const chapterHref = currentInfo.tocItem?.href
@@ -1844,7 +1831,9 @@ const onRelocated = (currentInfo) => {
   const cfi = currentInfo.cfi
   const percentage = currentInfo.fraction
 
+  lastReportedLocation = reader.view.lastLocation
   callFlutter('onRelocated', {
+    seekId: activeSeekId,
     chapterTitle,
     chapterHref,
     chapterTotalPages,
@@ -1922,7 +1911,28 @@ window.goToCfiVerified = async (cfi, match) => {
 
 window.showBookPassage = (cfi, text) => reader.view.showBookPassage(cfi, text)
 
-window.goToPercent = percent => reader.view.goToFraction(percent)
+// Let a running seek finish, coalesce queued slider releases, and tag all
+// later relocations so Flutter can discard callbacks already in transit.
+let latestSeek = 0, seekQueue = Promise.resolve()
+window.goToPercent = (percent, seekId) => {
+  const request = ++latestSeek
+  seekQueue = seekQueue.then(async () => {
+    if (request !== latestSeek) return false
+    activeSeekId = seekId
+    lastReportedLocation = null
+    try {
+      if (!Number.isFinite(percent) || !await reader.view.goToFraction(percent)) return false
+      if (request !== latestSeek) return false
+      // An unchanged page normally suppresses duplicate relocate events.
+      if (lastReportedLocation !== reader.view.lastLocation) reader.reportLocation()
+      return true
+    } catch (error) {
+      console.warn('Could not seek to reading position', error)
+      return false
+    }
+  })
+  return seekQueue
+}
 
 window.nextPage = () => reader.view.next()
 

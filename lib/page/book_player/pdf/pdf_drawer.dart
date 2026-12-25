@@ -90,6 +90,7 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
       text: ref.read(tocSearchProvider).query ?? '',
     );
     widget.searchSession.addListener(_onSearchChanged);
+    if (widget.focusSearchToken > 0) _searchFocusNode.requestFocus();
   }
 
   @override
@@ -520,7 +521,7 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
               ? null
               : () async {
                   await widget.onGoToHref(item.href);
-                  widget.onCloseDrawer();
+                  if (mounted) widget.onCloseDrawer();
                 },
           child: Padding(
             padding: EdgeInsets.only(
@@ -629,7 +630,7 @@ class _PdfDrawerState extends ConsumerState<PdfDrawer>
                   );
                   if (page != null) {
                     await widget.onGoToPage(page);
-                    widget.onCloseDrawer();
+                    if (mounted) widget.onCloseDrawer();
                   }
                 },
                 onDelete: (id) {

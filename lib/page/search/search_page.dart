@@ -11,7 +11,7 @@ import 'package:anx_reader/providers/search.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
 import 'library_results.dart';
 import 'package:anx_reader/service/book.dart';
-import 'package:anx_reader/utils/error_handler.dart';
+import 'package:anx_reader/widgets/common/refresh_overlay.dart';
 import 'package:anx_reader/widgets/book_notes/book_note_tile.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
@@ -27,7 +27,12 @@ class SearchPage extends ConsumerStatefulWidget {
   ConsumerState<SearchPage> createState() => _SearchPageState();
 }
 
-class _SearchPageState extends ConsumerState<SearchPage> {
+class _SearchPageState extends ConsumerState<SearchPage>
+    with TickerProviderStateMixin {
+  TabController? _tabs;
+  final _canSubmit = ValueNotifier(false);
+  LibrarySearchScope _displayScope = LibrarySearchScope.all;
+  String _displayQuery = '';
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
   Timer? _debounce;
@@ -56,7 +61,25 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     });
   }
 
-  void _switch(int tab) {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.comics) return;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : kTabScrollDuration;
+    if (_tabs?.animationDuration == duration) return;
+    _tabs?.dispose();
+    _tabs = TabController(
+      length: 2,
+      vsync: this,
+      animationDuration: duration,
+      initialIndex: _fullText ? 1 : 0,
+    )..addListener(_switch);
+  }
+
+  void _switch() {
+    final tab = _tabs!.index;
     if (_fullText == (tab == 1)) return;
     _debounce?.cancel();
     _job?.stop();
@@ -71,9 +94,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     super.initState();
     _controller = TextEditingController();
     _focusNode = FocusNode();
-    _controller.addListener(() {
-      setState(() {});
-    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ref.read(searchQueryProvider.notifier).state = '';
@@ -84,13 +104,18 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   @override
   void dispose() {
     _cancelSearch();
+    _tabs?.dispose();
+    _canSubmit.dispose();
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
   }
 
   void _onQueryChanged(String value) {
+    _canSubmit.value = value.trim().isNotEmpty;
+    final hadResults = _job != null;
     _cancelSearch();
+    if (hadResults) setState(() {});
     if (_fullText) return;
     _debounce = Timer(const Duration(milliseconds: 300), () {
       ref.read(searchQueryProvider.notifier).state = value;
@@ -98,8 +123,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   void _clearQuery() {
-    _cancelSearch();
     _controller.clear();
+    _canSubmit.value = false;
+    setState(_cancelSearch);
     ref.read(searchQueryProvider.notifier).state = '';
   }
 
@@ -131,120 +157,153 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           ? null
           : TabBar(
               tabs: [Tab(text: l.libraryMetadata), Tab(text: l.libraryText)],
-              onTap: _switch,
+              controller: _tabs,
             ),
       forceMaterialTransparency: true,
       titleSpacing: 0,
       title: Padding(
         padding: const EdgeInsets.only(right: 8.0),
-        child: TextField(
-          controller: _controller,
-          focusNode: _focusNode,
-          decoration: InputDecoration(
-            hintText: widget.comics
-                ? l.shelfComicSearch
-                : _fullText
-                    ? l.libraryQuery
-                    : l.searchBooksOrNotes,
-            hintMaxLines: 1,
-            prefixIcon: const Icon(Icons.search),
-            suffixIcon: _controller.text.isEmpty
-                ? null
-                : IconButton(
-                    icon: const Icon(Icons.clear),
-                    onPressed: _clearQuery,
+        child: ValueListenableBuilder(
+            valueListenable: _controller,
+            builder: (context, value, _) => TextField(
+                  controller: _controller,
+                  focusNode: _focusNode,
+                  decoration: InputDecoration(
+                    hintText: widget.comics
+                        ? l.shelfComicSearch
+                        : _fullText
+                            ? l.libraryQuery
+                            : l.searchBooksOrNotes,
+                    hintMaxLines: 1,
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: value.text.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: _clearQuery,
+                          ),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(32)),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12),
                   ),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(32)),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-          ),
-          textInputAction: TextInputAction.search,
-          onChanged: _onQueryChanged,
-          onSubmitted: (_) => _submit(),
-        ),
+                  textInputAction: TextInputAction.search,
+                  onChanged: _onQueryChanged,
+                  onSubmitted: (_) => _submit(),
+                )),
       ),
     );
 
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-          appBar: appBar,
-          body: _fullText
-              ? LibraryResults(
-                  job: _job,
-                  semantic: _semantic,
-                  onSemantic: (value) => setState(() {
-                    _cancelSearch();
-                    _semantic = value;
-                  }),
-                  onSubmit: _controller.text.trim().isEmpty ? null : _submit,
-                  onStop: () => setState(() => _job?.stop()),
-                )
-              : Column(children: [
-                  Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    child: Wrap(spacing: 6, children: [
-                      for (final option in LibrarySearchScope.values)
-                        if (!widget.comics ||
-                            option != LibrarySearchScope.notes)
-                          ChoiceChip(
-                            label: Text(switch (option) {
-                              LibrarySearchScope.all => l.bookshelfAll,
-                              LibrarySearchScope.title => l.bookshelfTitle,
-                              LibrarySearchScope.author => l.bookshelfAuthor,
-                              LibrarySearchScope.notes => l.navBarNotes,
-                            }),
-                            showCheckmark: false,
-                            selected: scope == option,
-                            onSelected: (_) => ref
-                                .read(librarySearchScopeProvider.notifier)
-                                .state = option,
-                          ),
-                    ]),
-                  ),
-                  Expanded(
-                      child: asyncResult.when(
-                    data: (result) {
-                      if (query.trim().isEmpty) {
-                        return Center(
-                          child: Text(
-                            L10n.of(context).startTypingToSearch,
-                          ),
-                        );
+    if (asyncResult.asData != null && !asyncResult.isLoading) {
+      _displayScope = scope;
+      _displayQuery = query.trim();
+    }
+    final metadata = Column(children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Wrap(spacing: 6, children: [
+          for (final option in LibrarySearchScope.values)
+            if (!widget.comics || option != LibrarySearchScope.notes)
+              ChoiceChip(
+                label: Text(switch (option) {
+                  LibrarySearchScope.all => l.bookshelfAll,
+                  LibrarySearchScope.title => l.bookshelfTitle,
+                  LibrarySearchScope.author => l.bookshelfAuthor,
+                  LibrarySearchScope.notes => l.navBarNotes,
+                }),
+                showCheckmark: false,
+                selected: scope == option,
+                onSelected: (_) => ref
+                    .read(librarySearchScopeProvider.notifier)
+                    .state = option,
+              ),
+        ]),
+      ),
+      Expanded(
+        child: ValueListenableBuilder(
+          valueListenable: _controller,
+          builder: (context, input, child) {
+            // Keep the result subtree intact, including while debouncing.
+            final loading = asyncResult.isLoading ||
+                (!_fullText && input.text.trim() != query.trim());
+            return RefreshOverlay(
+              loading: loading,
+              onRetry: asyncResult.hasError && !loading
+                  ? () {
+                      if (widget.comics) {
+                        ref.invalidate(bookListProvider);
+                      } else {
+                        ref.invalidate(searchResultProvider);
                       }
-                      return SingleChildScrollView(
-                        child: Padding(
-                          padding: const EdgeInsets.all(16.0),
-                          child: Column(
-                            spacing: 24,
-                            children: [
-                              if (scope != LibrarySearchScope.notes)
-                                _SearchResult(
-                                    title:
-                                        widget.comics ? l.shelfComics : l.books,
-                                    empty: result.books.isEmpty,
-                                    child:
-                                        _SearchBookResult(books: result.books)),
-                              if (!widget.comics &&
-                                  (scope == LibrarySearchScope.notes ||
-                                      scope == LibrarySearchScope.all))
-                                _SearchResult(
-                                    title: L10n.of(context).notes,
-                                    empty: result.noteGroups.isEmpty,
-                                    child: _SearchNoteResult(
-                                        group: result.noteGroups)),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                    loading: () =>
-                        const Center(child: CircularProgressIndicator()),
-                    error: (error, stack) {
-                      return errorHandler(error);
-                    },
-                  )),
-                ])),
+                    }
+                  : null,
+              child: child!,
+            );
+          },
+          child: asyncResult.when(
+            skipLoadingOnReload: true,
+            skipError: true,
+            data: (result) {
+              if (_displayQuery.isEmpty || query.trim().isEmpty) {
+                return Center(
+                  child: Text(
+                    L10n.of(context).startTypingToSearch,
+                  ),
+                );
+              }
+              return SingleChildScrollView(
+                key: const PageStorageKey('metadata'),
+                child: Padding(
+                  padding: const EdgeInsets.all(16.0),
+                  child: Column(
+                    spacing: 24,
+                    children: [
+                      if (_displayScope != LibrarySearchScope.notes)
+                        _SearchResult(
+                            title: widget.comics ? l.shelfComics : l.books,
+                            empty: result.books.isEmpty,
+                            child: _SearchBookResult(books: result.books)),
+                      if (!widget.comics &&
+                          (_displayScope == LibrarySearchScope.notes ||
+                              _displayScope == LibrarySearchScope.all))
+                        _SearchResult(
+                            title: L10n.of(context).notes,
+                            empty: result.noteGroups.isEmpty,
+                            child: _SearchNoteResult(group: result.noteGroups)),
+                    ],
+                  ),
+                ),
+              );
+            },
+            loading: () => const SizedBox.expand(),
+            error: (_, __) => const SizedBox.expand(),
+          ),
+        ),
+      ),
+    ]);
+
+    return Scaffold(
+      appBar: appBar,
+      body: widget.comics
+          ? metadata
+          : TabBarView(
+              controller: _tabs,
+              children: [
+                metadata,
+                ValueListenableBuilder(
+                  valueListenable: _canSubmit,
+                  builder: (context, enabled, _) => LibraryResults(
+                    job: _job,
+                    semantic: _semantic,
+                    onSemantic: (value) => setState(() {
+                      _cancelSearch();
+                      _semantic = value;
+                    }),
+                    onSubmit: enabled ? _submit : null,
+                    onStop: () => setState(() => _job?.stop()),
+                  ),
+                ),
+              ],
+            ),
     );
   }
 }
@@ -319,7 +378,6 @@ class _SearchBookResult extends ConsumerWidget {
           return BookItem(book: book);
         },
         itemCount: books.length,
-        physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.only(bottom: 8),
       ),
     );

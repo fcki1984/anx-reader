@@ -75,8 +75,8 @@ void registerComicTrimTests() {
                 })));
         await wait(() => page == session.initial.page);
         await t.tapAt(t.getCenter(find.byType(ComicReadingPage)));
-        await t.pump(const Duration(milliseconds: 420));
-        await wait(() => find.byIcon(Icons.tune).evaluate().isNotEmpty);
+        await wait(
+            () => find.byIcon(Icons.tune).hitTestable().evaluate().isNotEmpty);
       }
 
       final expected = pair ? [6, 7] : [6];

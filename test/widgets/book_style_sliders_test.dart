@@ -1,12 +1,20 @@
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/writing_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/main.dart' show navigatorKey;
+import 'package:anx_reader/main.dart' show AppAppearance, navigatorKey;
 import 'package:anx_reader/models/book_style.dart';
+import 'package:anx_reader/models/font_model.dart';
+import 'package:anx_reader/utils/font_parser.dart';
+import 'package:anx_reader/utils/get_path/get_base_path.dart';
+import 'package:anx_reader/widgets/reading_page/book_style_sliders.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/style_settings.dart';
 import 'package:anx_reader/widgets/reading_page/style_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart' as provider;
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -183,5 +191,218 @@ void main() {
             .every((s) => s.onChanged == null),
         isTrue);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'dragging a slider previews immediately and commits preferences once on release',
+      (tester) async {
+    final previews = <double>[];
+    var prefNotifications = 0;
+    void onPref() => prefNotifications++;
+    Prefs().addListener(onPref);
+    addTearDown(() => Prefs().removeListener(onPref));
+
+    await mount(
+      tester,
+      BookStyleSliders(
+        group: StyleGroup.sizeSpacing,
+        onChanged: (style) => previews.add(style.fontSize),
+      ),
+    );
+    final slider = find.byType(Slider).first;
+    final rect = tester.getRect(slider);
+    final startFont = Prefs().bookStyle.fontSize;
+
+    final gesture = await tester.startGesture(rect.center);
+    await tester.pump();
+    await gesture.moveTo(Offset(rect.left + rect.width * 0.25, rect.center.dy));
+    await tester.pump();
+    await gesture.moveTo(Offset(rect.left + rect.width * 0.80, rect.center.dy));
+    await tester.pump();
+
+    expect(previews.length, greaterThanOrEqualTo(2));
+    expect(previews.last, isNot(startFont));
+    expect(
+      tester.widget<Slider>(slider).value,
+      closeTo(previews.last, 0.001),
+    );
+    expect(prefNotifications, 0);
+    expect(Prefs().bookStyle.fontSize, startFont);
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(prefNotifications, 1);
+    expect(Prefs().bookStyle.fontSize, closeTo(previews.last, 0.001));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'AppAppearance ignores 20 local preference edits and rebuilds on real appearance changes',
+      (tester) async {
+    var builds = 0;
+    bool? lastReduced;
+    final systemReduced = ValueNotifier<bool>(false);
+    addTearDown(systemReduced.dispose);
+
+    await tester.pumpWidget(
+      provider.ChangeNotifierProvider<Prefs>.value(
+        value: Prefs(),
+        child: ValueListenableBuilder<bool>(
+          valueListenable: systemReduced,
+          builder: (_, reduced, __) => MediaQuery(
+            data: MediaQueryData(disableAnimations: reduced),
+            child: AppAppearance(
+              builder: (_, prefs, effectiveReduced) {
+                builds++;
+                lastReduced = effectiveReduced;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(builds, 1);
+    expect(lastReduced, isFalse);
+
+    for (var i = 0; i < 20; i++) {
+      await Prefs().saveBookStyleToPrefs(
+        Prefs().bookStyle.copyWith(fontSize: 1.0 + (i % 10) * 0.1),
+      );
+      await tester.pump();
+    }
+    expect(builds, 1);
+
+    await Prefs().saveLocaleToPrefs('zh-CN');
+    await tester.pump();
+    expect(builds, 2);
+
+    await Prefs().saveThemeModeToPrefs('dark');
+    await tester.pump();
+    expect(builds, 3);
+
+    await Prefs().saveThemeToPrefs(Colors.teal.toARGB32());
+    await tester.pump();
+    expect(builds, 4);
+
+    Prefs().trueDarkMode = true;
+    await tester.pump();
+    expect(builds, 5);
+
+    Prefs().eInkMode = true;
+    await tester.pump();
+    expect(builds, 6);
+    expect(lastReduced, isTrue);
+
+    Prefs().eInkMode = false;
+    await tester.pump();
+    expect(builds, 7);
+    expect(lastReduced, isFalse);
+
+    systemReduced.value = true;
+    await tester.pump();
+    expect(builds, 8);
+    expect(lastReduced, isTrue);
+  });
+
+  testWidgets('font metadata parser caches SFNT names across StyleWidget rebuilds',
+      (tester) async {
+    Uint8List buildSfnt({required String en, required String zh}) {
+      List<int> utf16be(String text) => [
+            for (final unit in text.codeUnits) ...[
+              (unit >> 8) & 0xFF,
+              unit & 0xFF,
+            ]
+          ];
+      final enBytes = utf16be(en);
+      final zhBytes = utf16be(zh);
+      final nameHeader = ByteData(6 + 2 * 12);
+      nameHeader.setUint16(0, 0);
+      nameHeader.setUint16(2, 2);
+      nameHeader.setUint16(4, 6 + 2 * 12);
+      // Record 0: Windows English (1033)
+      nameHeader.setUint16(6, 3);
+      nameHeader.setUint16(8, 1);
+      nameHeader.setUint16(10, 1033);
+      nameHeader.setUint16(12, 1);
+      nameHeader.setUint16(14, enBytes.length);
+      nameHeader.setUint16(16, 0);
+      // Record 1: Windows Chinese (2052)
+      nameHeader.setUint16(18, 3);
+      nameHeader.setUint16(20, 1);
+      nameHeader.setUint16(22, 2052);
+      nameHeader.setUint16(24, 1);
+      nameHeader.setUint16(26, zhBytes.length);
+      nameHeader.setUint16(28, enBytes.length);
+
+      final nameTable = Uint8List.fromList([
+        ...nameHeader.buffer.asUint8List(),
+        ...enBytes,
+        ...zhBytes,
+      ]);
+      const nameOffset = 12 + 16;
+      final sfntHeader = ByteData(nameOffset);
+      sfntHeader.setUint32(0, 0x00010000);
+      sfntHeader.setUint16(4, 1);
+      // Table directory entry for 'name'
+      sfntHeader.setUint8(12, 0x6E);
+      sfntHeader.setUint8(13, 0x61);
+      sfntHeader.setUint8(14, 0x6D);
+      sfntHeader.setUint8(15, 0x65);
+      sfntHeader.setUint32(20, nameOffset);
+      sfntHeader.setUint32(24, nameTable.length);
+
+      return Uint8List.fromList([
+        ...sfntHeader.buffer.asUint8List(),
+        ...nameTable,
+        // Trailing dummy glyph bytes that should never be needed.
+        ...List<int>.filled(4096, 0),
+      ]);
+    }
+
+    clearFontNameCache();
+    final dir = Directory.systemTemp.createTempSync('anx-font-cache-');
+    final previousDocPath = documentPath;
+    documentPath = dir.path;
+    addTearDown(() {
+      documentPath = previousDocPath;
+      clearFontNameCache();
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    final sep = Platform.pathSeparator;
+    final fontDir = Directory('${dir.path}${sep}font')
+      ..createSync(recursive: true);
+    final fontFile = File('${fontDir.path}${sep}sample.ttf')
+      ..writeAsBytesSync(buildSfnt(en: 'Sample Serif', zh: '样例宋体'));
+
+    await Prefs().saveLocaleToPrefs('en');
+    expect(getFontNameFromFile(fontFile), 'Sample Serif');
+    expect(fontNameParseCount, 1);
+    expect(getFontNameFromFile(fontFile), 'Sample Serif');
+    expect(fontNameParseCount, 1);
+
+    for (var i = 0; i < 4; i++) {
+      await mount(tester, quickPanel());
+    }
+    expect(fontNameParseCount, 1);
+    final fontMenu = tester.widget<DropdownMenu<FontModel>>(
+      find.byType(DropdownMenu<FontModel>),
+    );
+    expect(
+      fontMenu.dropdownMenuEntries.any((entry) => entry.label == 'Sample Serif'),
+      isTrue,
+    );
+
+    await Prefs().saveLocaleToPrefs('zh');
+    expect(getFontNameFromFile(fontFile), '样例宋体');
+    expect(fontNameParseCount, 2);
+    expect(getFontNameFromFile(fontFile), '样例宋体');
+    expect(fontNameParseCount, 2);
+
+    // Changing file contents invalidates cache by size/mtime.
+    fontFile.writeAsBytesSync(buildSfnt(en: 'Updated Serif', zh: '新版宋体'));
+    expect(getFontNameFromFile(fontFile), '新版宋体');
+    expect(fontNameParseCount, 3);
   });
 }

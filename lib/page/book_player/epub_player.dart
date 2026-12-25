@@ -6,7 +6,6 @@ import 'package:anx_reader/widgets/book_notes/thought_sheet.dart';
 import 'package:anx_reader/models/ai_reading_context.dart';
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui';
 import 'package:anx_reader/utils/toast/common.dart';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
@@ -116,6 +115,14 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   bool get ready => _pageReady;
   bool focusedReading = false;
   bool _footnoteOpen = false;
+
+  VoidCallback? get dismissOverlay {
+    if (_footnoteOpen) {
+      return () => webViewController.execute('window.closeFootNote()');
+    }
+    return focusedReading ? toggleReadingFocus : null;
+  }
+
   int _displayRevision = 0;
   bool _bookScripts = false;
   bool get bookScripts => _bookScripts && !widget.reference;
@@ -140,6 +147,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     focusedReading = false;
     _footnoteOpen = false;
     _displayRevision++;
+    _initialUrl = null;
+    _pendingStyle.clear();
+    _sentStyle.clear();
+    _resetSeek();
   }
 
   bool _ruleError = false;
@@ -232,7 +243,9 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   }
 
   void showSelection(Widget Function(Rect) builder) {
-    if (mounted) setState(() => _selection = builder);
+    if (!mounted) return;
+    setState(() => _selection = builder);
+    widget.updateParent();
   }
 
   bool showHistory = false;
@@ -241,7 +254,11 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   late Book book;
   String? backgroundColor;
   String? textColor;
-  Timer? styleTimer;
+  String? _initialUrl;
+  bool _reduceMotion = false;
+  final _pendingStyle = <String, Object?>{};
+  final _sentStyle = <String, Object?>{};
+  int? _styleFrame;
   String bookmarkCfi = '';
   bool bookmarkExists = false;
   WritingModeEnum writingMode = WritingModeEnum.horizontalTb;
@@ -419,10 +436,44 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       ''');
   }
 
+  int _seekId = 0;
+  int _confirmedSeekId = 0;
+  Completer<void>? _relocation;
+
+  void _resetSeek() {
+    _relocation?.complete();
+    _relocation = null;
+    _seekId = 0;
+    _confirmedSeekId = 0;
+  }
+
   Future<void> goToPercentage(double value) async {
-    await webViewController.execute('''
-      goToPercent($value); 
-      ''');
+    if (!_pageReady) throw StateError('Reader is not ready');
+    final id = ++_seekId;
+    _relocation?.complete();
+    final relocated = _relocation = Completer<void>();
+    final controller = webViewController;
+    try {
+      // The script result and the page-start location use separate channels.
+      // Neither is guaranteed to reach Flutter first.
+      await Future.wait<void>([
+        controller
+            .callAsyncJavaScript(
+                functionBody: 'return await window.goToPercent($value, $id);')
+            .then<void>((result) {
+          if (result.value != true) throw StateError('Seek rejected');
+        }),
+        relocated.future,
+      ], eagerError: true)
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {
+      if (mounted && controller == webViewController && id == _seekId) rethrow;
+    } finally {
+      if (_relocation == relocated) {
+        _relocation = null;
+        relocated.complete();
+      }
+    }
   }
 
   // Moving focus to the search WebView can clear the native selection.
@@ -451,59 +502,68 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     if (_pageReady) changeBgimgEffect();
   }
 
-  void changeStyle(BookStyle? bookStyle) {
-    styleTimer?.cancel();
-    styleTimer = Timer(const Duration(milliseconds: 300), () {
-      if (!mounted) return;
-      final bgimgUrl = Prefs().bgimg.getEffectiveUrl(
-          isDarkMode: isDarkMode, autoAdjust: Prefs().autoAdjustReadingTheme);
-      BookStyle style = bookStyle ?? Prefs().bookStyle;
-      webViewController.execute('''
-      changeStyle({
-        fontSize: ${style.fontSize},
-        spacing: ${style.lineHeight},
-        fontWeight: ${style.fontWeight},
-        paragraphSpacing: ${style.paragraphSpacing},
-        topMargin: ${style.topMargin},
-        bottomMargin: ${style.bottomMargin},
-        sideMargin: ${style.sideMargin},
-        letterSpacing: ${style.letterSpacing},
-        textIndent: ${style.indent},
-        maxColumnCount: ${style.maxColumnCount},
-        columnThreshold: ${style.columnThreshold},
-        writingMode: '${Prefs().writingMode.code}',
-        textAlign: '${Prefs().textAlignment.code}',
-        backgroundImage: ${jsonEncode(bgimgUrl)},
-        bgimgBlur: ${Prefs().bgimg.blur},
-        bgimgOpacity: ${Prefs().bgimg.opacity},
-        bgimgFit: '${Prefs().bgimgFit.code}',
-        customCSS: ${encodeEpubJsValue(Prefs().customCSS)},
-        customCSSEnabled: ${Prefs().customCSSEnabled},
-        useBookStyles: ${Prefs().useBookStyles},
-        headingFontSize: ${style.headingFontSize},
-        codeHighlightTheme: '${Prefs().codeHighlightTheme.code}',
-      })
-      ''');
+  void _queueStyle(Map<String, Object?> changes) {
+    if (!mounted) return;
+    _pendingStyle.addAll(changes);
+    if (!_pageReady || _styleFrame != null) return;
+    _styleFrame = WidgetsBinding.instance.scheduleFrameCallback((_) {
+      _styleFrame = null;
+      if (!mounted || !_pageReady) return;
+      _pendingStyle.removeWhere((key, value) =>
+          _sentStyle.containsKey(key) && _sentStyle[key] == value);
+      if (_pendingStyle.isEmpty) return;
+      final payload = jsonEncode(_pendingStyle);
+      _sentStyle.addAll(_pendingStyle);
+      _pendingStyle.clear();
+      webViewController.execute('changeStyle($payload)');
     });
+  }
+
+  void changeStyle(BookStyle? bookStyle) {
+    final style = bookStyle ?? Prefs().bookStyle;
+    _queueStyle({
+      'fontSize': style.fontSize,
+      'spacing': style.lineHeight,
+      'fontWeight': style.fontWeight,
+      'paragraphSpacing': style.paragraphSpacing,
+      'topMargin': style.topMargin,
+      'bottomMargin': style.bottomMargin,
+      'sideMargin': style.sideMargin,
+      'letterSpacing': style.letterSpacing,
+      'textIndent': style.indent,
+      'maxColumnCount': style.maxColumnCount,
+      'columnThreshold': style.columnThreshold,
+      'writingMode': Prefs().writingMode.code,
+      'textAlign': Prefs().textAlignment.code,
+      ..._backgroundStyle(),
+      'customCSS': Prefs().customCSS,
+      'customCSSEnabled': Prefs().customCSSEnabled,
+      'useBookStyles': Prefs().useBookStyles,
+      'headingFontSize': style.headingFontSize,
+      'codeHighlightTheme': Prefs().codeHighlightTheme.code,
+    });
+  }
+
+  Map<String, Object?> _backgroundStyle() {
+    final bgimg = Prefs().bgimg;
+    return {
+      'backgroundImage': bgimg.getEffectiveUrl(
+        isDarkMode: isDarkMode,
+        autoAdjust: Prefs().autoAdjustReadingTheme,
+      ),
+      'bgimgBlur': bgimg.blur,
+      'bgimgOpacity': bgimg.opacity,
+      'bgimgFit': Prefs().bgimgFit.code,
+    };
   }
 
   void changeBgimgEffect() {
     if (!mounted) return;
-    final bgimg = Prefs().bgimg;
-    final bgimgUrl = bgimg.getEffectiveUrl(
-      isDarkMode: isDarkMode,
-      autoAdjust: Prefs().autoAdjustReadingTheme,
-    );
-    webViewController.execute('''
-      changeStyle({
-        backgroundImage: ${jsonEncode(bgimgUrl)},
-        backgroundColor: '#${convertDartColorToJs(backgroundColor!)}',
-        fontColor: '#${convertDartColorToJs(textColor!)}',
-        bgimgBlur: ${bgimg.blur},
-        bgimgOpacity: ${bgimg.opacity},
-        bgimgFit: '${Prefs().bgimgFit.code}',
-      })
-    ''');
+    _queueStyle({
+      ..._backgroundStyle(),
+      'backgroundColor': '#${convertDartColorToJs(backgroundColor!)}',
+      'fontColor': '#${convertDartColorToJs(textColor!)}',
+    });
   }
 
   void changeReadingRules(ReadingRules readingRules) {
@@ -515,21 +575,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     ''');
   }
 
-  void changeFont(FontModel font) {
-    final payload = jsonEncode({
-      'fontName': font.name,
-      'fontPath': font.path,
-    });
-    webViewController.execute('changeStyle($payload)');
-  }
+  void changeFont(FontModel font) => _queueStyle({
+        'fontName': font.name,
+        'fontPath': font.path,
+      });
 
-  void changePageTurnStyle(PageTurn pageTurnStyle) {
-    webViewController.execute('''
-      changeStyle({
-        pageTurnStyle: '${pageTurnStyle.name}',
-      })
-    ''');
-  }
+  void changePageTurnStyle(PageTurn pageTurnStyle) =>
+      _queueStyle({'pageTurnStyle': pageTurnStyle.name});
 
   void goToHref(String href) {
     if (customNavigation && href.startsWith('epubcfi(')) {
@@ -1052,6 +1104,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
           }
           _applyTranslationMode();
           _pageReady = true;
+          if (!widget.reference) _registerChapterContentBridge();
+          if (_pendingStyle.isNotEmpty) _queueStyle(const {});
           unawaited(refreshThoughts());
           widget.onLoadEnd();
           if (!widget.reference) widget.updateParent();
@@ -1062,6 +1116,15 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         callback: (args) {
           if (!mounted || controller != webViewController) return;
           Map<String, dynamic> location = args[0];
+          final incomingSeekId = (location['seekId'] as num?)?.toInt() ?? 0;
+          if (_relocation != null) {
+            if (incomingSeekId != _seekId) return;
+          } else if (incomingSeekId < _confirmedSeekId) {
+            return;
+          }
+          if (incomingSeekId > _confirmedSeekId) {
+            _confirmedSeekId = incomingSeekId;
+          }
           final nextCfi = location['cfi'] as String?;
           final value = double.tryParse(location['percentage'].toString());
           if (!mounted ||
@@ -1071,6 +1134,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
               !value.isFinite) {
             return;
           }
+          _relocation?.complete();
+          _relocation = null;
           final nextPercentage = value.clamp(0.0, 1.0);
           if (cfi == nextCfi &&
               percentage == nextPercentage &&
@@ -1281,6 +1346,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       callback: (_) {
         if (!mounted || controller != webViewController) return;
         setState(() => _footnoteOpen = true);
+        widget.updateParent();
       },
     );
     controller.addJavaScriptHandler(
@@ -1289,6 +1355,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         if (!mounted || controller != webViewController) return;
         setState(() => _footnoteOpen = false);
         removeOverlay();
+        widget.updateParent();
       },
     );
     controller.addJavaScriptHandler(
@@ -1402,18 +1469,22 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
 
   Future<void> onWebViewCreated(EpubWebViewController controller) async {
     if (AnxPlatform.isAndroid) {
-      await InAppWebViewController.setWebContentsDebuggingEnabled(kDebugMode);
+      unawaited(
+          InAppWebViewController.setWebContentsDebuggingEnabled(kDebugMode));
     }
+    if (!mounted) return;
     _pageReady = false;
     webViewController = controller;
     setHandler(controller);
-    if (!widget.reference) _registerChapterContentBridge();
   }
 
   void removeOverlay() {
     _selectionClearLocked = false;
     selectionRevision++;
-    if (mounted && hasSelection) setState(() => _selection = null);
+    if (mounted && hasSelection) {
+      setState(() => _selection = null);
+      widget.updateParent();
+    }
   }
 
   @override
@@ -1444,13 +1515,20 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion != reduced) {
+      _reduceMotion = reduced;
+      if (_initialUrl != null || _pageReady) {
+        _queueStyle({'reduceMotion': reduced});
+      }
+    }
     final dark = Theme.of(context).brightness == Brightness.dark;
     final colors = Prefs().effectiveReadTheme(dark, widget.initialThemes);
     if (backgroundColor == colors.backgroundColor &&
         textColor == colors.textColor) return;
     backgroundColor = colors.backgroundColor;
     textColor = colors.textColor;
-    if (_pageReady) changeBgimgEffect();
+    if (_initialUrl != null || _pageReady) changeBgimgEffect();
   }
 
   Future<void> saveReadingProgress({bool cacheChapter = true}) async {
@@ -1492,7 +1570,9 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     Server().unregisterBookHandle(_registeredBookHandle?.handle);
     _registeredBookHandle = null;
     pageInput.dispose();
-    styleTimer?.cancel();
+    if (_styleFrame != null)
+      WidgetsBinding.instance.cancelFrameCallbackWithId(_styleFrame!);
+    _resetSeek();
     saveReadingProgress();
     _selection = null;
     _pageReady = false;
@@ -1565,32 +1645,43 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
       alignment: Alignment.bottomCenter,
       child: Padding(
         padding: const EdgeInsets.only(bottom: 40),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(32),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 10.0, sigmaY: 10.0),
-            child: Container(
-              height: 32,
-              decoration: BoxDecoration(
-                color: Theme.of(context)
-                    .colorScheme
-                    .surfaceContainer
-                    .withAlpha(123),
-                borderRadius: BorderRadius.circular(32),
-                border: Border.all(
-                  color: Theme.of(context).colorScheme.outline,
-                  width: 0.5,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: buttons,
-              ),
+        child: Container(
+          height: 32,
+          decoration: BoxDecoration(
+            color:
+                Theme.of(context).colorScheme.surfaceContainer.withAlpha(240),
+            borderRadius: BorderRadius.circular(32),
+            border: Border.all(
+              color: Theme.of(context).colorScheme.outline,
+              width: 0.5,
             ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: buttons,
           ),
         ),
       ),
     );
+  }
+
+  Future<int>? _battery;
+  DateTime? _batteryRead;
+  int? _lastBatteryLevel;
+  @visibleForTesting
+  DateTime Function() batteryClock = DateTime.now;
+
+  Future<int> _batteryLevel() {
+    final now = batteryClock();
+    if (_batteryRead == null ||
+        now.difference(_batteryRead!).abs() >= const Duration(minutes: 1)) {
+      _batteryRead = now;
+      _battery = Battery().batteryLevel.then((value) {
+        _lastBatteryLevel = value;
+        return value;
+      });
+    }
+    return _battery!;
   }
 
   Widget readingInfoWidget() {
@@ -1601,7 +1692,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
     final readingInfoColor = Color(int.parse('0x$textColor')).withAlpha(150);
     final iconColor = Color(int.parse('0x$textColor'));
 
-    late final batteryLevel = Battery().batteryLevel;
+    late final batteryLevel = _batteryLevel();
 
     Widget getWidget(ReadingInfoEnum readingInfoEnum, TextStyle textStyle) {
       final batteryTextStyle = TextStyle(
@@ -1627,6 +1718,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
 
       late final batteryWidget = FutureBuilder(
           future: batteryLevel,
+          initialData: _lastBatteryLevel,
           builder: (context, snapshot) {
             if (snapshot.hasData) {
               return Stack(
@@ -1645,7 +1737,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
                 ],
               );
             } else {
-              return const SizedBox();
+              return SizedBox.square(dimension: batteryIconSize);
             }
           });
 
@@ -1731,13 +1823,14 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
 
   Widget buildWebviewWithIOSWorkaround(
       BuildContext context, String url, String initialCfi) {
-    final generatedUrl = generateUrl(
+    final generatedUrl = _initialUrl ??= generateUrl(
       url,
       initialCfi,
       initialTargetText:
           _displayRevision == 0 ? widget.initialTargetText : null,
       replaceText: _rules.any((r) => !r.translation),
       allowBookScripts: bookScripts,
+      reduceMotion: _reduceMotion,
       backgroundColor: backgroundColor,
       textColor: textColor,
       isDarkMode: Theme.of(context).brightness == Brightness.dark,
@@ -1781,36 +1874,35 @@ class EpubPlayerState extends ConsumerState<EpubPlayer> {
         ? cfi
         : widget.cfi ?? widget.book.lastReadPosition;
 
-    return PopScope(
-        canPop: !_footnoteOpen && !focusedReading,
-        onPopInvokedWithResult: (didPop, _) {
-          if (didPop || hasSelection) return;
-          if (_footnoteOpen) {
-            unawaited(webViewController.execute('window.closeFootNote()'));
-          } else if (focusedReading) {
-            unawaited(toggleReadingFocus());
-          }
-        },
-        child: Listener(
-          onPointerSignal: pageInput.onSignal,
-          child: Scaffold(
-            resizeToAvoidBottomInset: false,
-            body: Stack(
-              children: [
-                KeyedSubtree(
-                    key: ValueKey(_displayRevision),
-                    child: buildWebviewWithIOSWorkaround(
-                        context, url, initialCfi)),
-                readingInfoWidget(),
-                if (!focusedReading && showHistory) _buildHistoryCapsule(),
-                if (_selection case final builder?)
-                  Positioned.fill(
-                      child: LayoutBuilder(
-                          builder: (_, constraints) =>
-                              builder(Offset.zero & constraints.biggest))),
-              ],
+    final historyVisible = !focusedReading && showHistory;
+    return Listener(
+      onPointerSignal: pageInput.onSignal,
+      child: Scaffold(
+        resizeToAvoidBottomInset: false,
+        body: Stack(
+          children: [
+            KeyedSubtree(
+                key: ValueKey(_displayRevision),
+                child: buildWebviewWithIOSWorkaround(context, url, initialCfi)),
+            readingInfoWidget(),
+            IgnorePointer(
+              ignoring: !historyVisible,
+              child: AnimatedOpacity(
+                opacity: historyVisible ? 1 : 0,
+                duration: _reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 150),
+                child: _buildHistoryCapsule(),
+              ),
             ),
-          ),
-        ));
+            if (_selection case final builder?)
+              Positioned.fill(
+                  child: LayoutBuilder(
+                      builder: (_, constraints) =>
+                          builder(Offset.zero & constraints.biggest))),
+          ],
+        ),
+      ),
+    );
   }
 }

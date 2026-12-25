@@ -81,7 +81,17 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
         return;
       }
 
-      final pixelRatio = math.min(2.5, MediaQuery.of(context).devicePixelRatio);
+      final page = widget.currentPage;
+      final size = boundary.size;
+      final regionAnchor = widget.resolveRegionAnchor?.call(rect);
+      bool current() =>
+          mounted &&
+          page == widget.currentPage &&
+          boundary.attached &&
+          size == boundary.size &&
+          rect == _selectionRect &&
+          ModalRoute.isCurrentOf(context) == true;
+      final pixelRatio = math.min(2.5, MediaQuery.devicePixelRatioOf(context));
       final fullImage = await boundary.toImage(pixelRatio: pixelRatio);
       Uint8List? pngBytes;
       try {
@@ -126,15 +136,15 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
         fullImage.dispose();
       }
 
+      if (!current()) return;
       if (pngBytes == null || pngBytes.isEmpty) {
         if (mounted) AnxToast.show(L10n.of(context).commonFailed);
         return;
       }
 
-      final regionAnchor = widget.resolveRegionAnchor?.call(rect);
       final extractedText =
           (await widget.extractTextInViewportRect(rect)).trim();
-      if (!mounted) return;
+      if (!current()) return;
 
       await _showCapturePreviewSheet(
         pngBytes: pngBytes,
@@ -166,6 +176,9 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
       await showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
+        sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setSheetState) {
             final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
@@ -174,7 +187,11 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
             Future<void> runOcr() async {
               final result = await recognizePdfRegion(ctx, pngBytes,
                   allowCopy: widget.allowCopyText);
-              if (!ctx.mounted || result == null) return;
+              if (!ctx.mounted ||
+                  result == null ||
+                  ModalRoute.isCurrentOf(ctx) != true) {
+                return;
+              }
               setSheetState(() {
                 hasOcrPanel = true;
                 ocrController.text = result;
@@ -362,7 +379,8 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
                                   regionAnchor: regionAnchor,
                                   imageBytes: pngBytes,
                                 );
-                                if (ctx.mounted) {
+                                if (ctx.mounted &&
+                                    ModalRoute.isCurrentOf(ctx) == true) {
                                   AnxToast.show(l10n.pdfRegionNoteSaved);
                                   Navigator.of(ctx).pop();
                                   widget.onClose();
@@ -408,12 +426,14 @@ class _PdfRegionCaptureOverlayState extends State<PdfRegionCaptureOverlay> {
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onPanStart: (details) {
+              if (_capturing) return;
               setState(() {
                 _dragStart = details.localPosition;
                 _dragCurrent = details.localPosition;
               });
             },
             onPanUpdate: (details) {
+              if (_capturing) return;
               setState(() {
                 _dragCurrent = details.localPosition;
               });

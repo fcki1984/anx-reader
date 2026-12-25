@@ -1,4 +1,5 @@
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:flutter/services.dart';
 import 'package:haptic_feedback/haptic_feedback.dart';
 import 'package:vibration/vibration.dart';
 import 'package:vibration/vibration_presets.dart';
@@ -15,6 +16,12 @@ class VibrationService {
     if (_shouldSuppressFeedback()) {
       return;
     }
+
+    // UI interactions use the platform touch-feedback preference. Never
+    // substitute a vibrator pattern when the system has disabled feedback.
+    if (type == VibrationType.selection) return HapticFeedback.selectionClick();
+    if (type == VibrationType.medium) return HapticFeedback.mediumImpact();
+    if (type == VibrationType.rigid) return HapticFeedback.lightImpact();
 
     if (_hapticsTypeMap.containsKey(type)) {
       await _playHaptics(
@@ -144,7 +151,7 @@ class VibrationService {
     final canUseHaptics = await _safeCanUseHaptics();
     if (canUseHaptics) {
       try {
-        await Haptics.vibrate(type, usage: HapticsUsage.media);
+        await Haptics.vibrate(type, usage: HapticsUsage.touch);
         return;
       } catch (_) {
         // Fall through to vibration fallback.
@@ -241,11 +248,8 @@ class VibrationService {
     VibrationType.warning: HapticsType.warning,
     VibrationType.error: HapticsType.error,
     VibrationType.light: HapticsType.light,
-    VibrationType.medium: HapticsType.medium,
     VibrationType.heavy: HapticsType.heavy,
-    VibrationType.rigid: HapticsType.rigid,
     VibrationType.soft: HapticsType.soft,
-    VibrationType.selection: HapticsType.selection,
   };
 
   static const Map<VibrationType, VibrationPreset> _hapticsFallbackPreset = {
@@ -253,11 +257,8 @@ class VibrationService {
     VibrationType.warning: VibrationPreset.zigZagAlert,
     VibrationType.error: VibrationPreset.emergencyAlert,
     VibrationType.light: VibrationPreset.singleShortBuzz,
-    VibrationType.medium: VibrationPreset.doubleBuzz,
     VibrationType.heavy: VibrationPreset.longAlarmBuzz,
-    VibrationType.rigid: VibrationPreset.pulseWave,
     VibrationType.soft: VibrationPreset.softPulse,
-    VibrationType.selection: VibrationPreset.rapidTapFeedback,
   };
 
   static const Map<VibrationType, VibrationPreset> _presetMap = {

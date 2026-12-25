@@ -45,7 +45,6 @@ import 'package:anx_reader/utils/get_path/databases_path.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:path/path.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/toast/common.dart';
@@ -53,6 +52,7 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
+import 'package:anx_reader/utils/task_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -86,6 +86,29 @@ final syncV2HistoryProvider =
   (ref, account) => SyncV2Report.history(Sync()._storeFor(account)),
 );
 
+// Only coalesce repeated button taps. The sync queue still accepts work
+// from other sources (including edits made during an ongoing transfer).
+final _manualSyncPending = StateProvider<bool>((ref) => false);
+
+Future<void> requestManualSync(WidgetRef ref) async {
+  final pending = ref.read(_manualSyncPending.notifier);
+  if (pending.state || ref.read(syncProvider).isSyncing) return;
+  pending.state = true;
+  try {
+    await ref
+        .read(syncProvider.notifier)
+        .syncData(SyncDirection.both, null, trigger: SyncTrigger.manual);
+  } catch (error) {
+    AnxLog.warning('Manual sync failed (${error.runtimeType})');
+    final context = navigatorKey.currentContext;
+    if (context != null && context.mounted) {
+      AnxToast.show(L10n.of(context).syncV2Failed);
+    }
+  } finally {
+    if (pending.mounted) pending.state = false;
+  }
+}
+
 @Riverpod(keepAlive: true)
 class Sync extends _$Sync {
   static final Sync _instance = Sync._internal();
@@ -116,7 +139,6 @@ class Sync extends _$Sync {
   // Direction-preserving queue for sync requests arriving while a sync or
   // standalone file transfer is active (never rewrites manual direction).
   final SyncRequestQueue _syncQueue = SyncRequestQueue();
-  WidgetRef? _pendingFollowUpRef;
   bool _syncInFlight = false;
   int _activeStandaloneFileTransfers = 0;
   bool get busyWithLibrary =>
@@ -144,7 +166,6 @@ class Sync extends _$Sync {
   void resetSyncCoordinationForTesting() {
     SyncChangeMonitor.instance.resetForTesting();
     _syncQueue.clear();
-    _pendingFollowUpRef = null;
     _syncInFlight = false;
     _activeStandaloneFileTransfers = 0;
     _lastAutoV2SyncAt = null;
@@ -302,7 +323,8 @@ class Sync extends _$Sync {
     }
   }
 
-  Future<void> migrateLegacyLibrary({required bool useLocal}) async {
+  Future<void> migrateLegacyLibrary(BuildContext context,
+      {required bool useLocal}) async {
     final client = _syncClient;
     final store = _metaStore;
     bool current() =>
@@ -321,7 +343,7 @@ class Sync extends _$Sync {
       final accepted = await LegacyLibrary.migrate(client, store,
           current: current,
           useLocal: useLocal,
-          preview: (path) => DatabaseSyncManager.confirmRestore(path),
+          preview: (path) => DatabaseSyncManager.confirmRestore(context, path),
           restore: (path) async {
             final dbPath = join(await getAnxDataBasesPath(), 'app_database.db');
             if (!current()) throw StateError('Sync account changed');
@@ -486,17 +508,13 @@ class Sync extends _$Sync {
       _notifyIdleIfDone();
       return;
     }
-    final followUpRef = _pendingFollowUpRef;
-    if (_syncQueue.isEmpty) {
-      _pendingFollowUpRef = null;
-    }
     AnxLog.info(
       'Sync: running queued sync (${next.direction}, ${next.trigger})',
     );
     unawaited(
       syncData(
         next.direction,
-        followUpRef,
+        null,
         trigger: next.trigger,
       ),
     );
@@ -510,7 +528,6 @@ class Sync extends _$Sync {
       if (account == current) return;
       account = current;
       _syncQueue.clear();
-      _pendingFollowUpRef = null;
       _lastAutoV2SyncAt = null;
       _lastFileSyncScope = null;
       _lastSyncV2Result = null;
@@ -595,9 +612,6 @@ class Sync extends _$Sync {
         enqueuedAtRevision:
             PdfPersistenceCoordinator.instance.committedLocalRevision,
       );
-      if (ref != null) {
-        _pendingFollowUpRef = ref;
-      }
       AnxLog.info(
         'Sync busy (sync=$_syncInFlight, fileTransfers=$_activeStandaloneFileTransfers), queued ($direction, $trigger)',
       );
@@ -1560,12 +1574,13 @@ class Sync extends _$Sync {
   }
 
   /// Show database backup management dialog
-  Future<void> showBackupManagementDialog() async {
+  Future<void> showBackupManagementDialog(BuildContext owner) async {
     try {
       final backups = await getAvailableBackups();
-
+      if (!owner.mounted || !taskPageVisible(owner)) return;
+      var restoring = false;
       await showDialog<void>(
-        context: navigatorKey.currentContext!,
+        context: owner,
         builder: (context) => AlertDialog(
           title: Text(L10n.of(context).databaseBackupManagement),
           scrollable: true,
@@ -1597,7 +1612,13 @@ class Sync extends _$Sync {
                           title: Text(timestamp),
                           trailing: ElevatedButton(
                             onPressed: () async {
-                              await _restoreFromBackup(backup);
+                              if (restoring) return;
+                              restoring = true;
+                              try {
+                                await _restoreFromBackup(context, backup);
+                              } finally {
+                                restoring = false;
+                              }
                             },
                             child: Text(L10n.of(context).restore),
                           ),
@@ -1618,17 +1639,22 @@ class Sync extends _$Sync {
       );
     } catch (e) {
       AnxLog.severe('Failed to show backup management dialog: $e');
-      AnxToast.show(L10n.of(navigatorKey.currentContext!).commonFailed);
+      if (owner.mounted && taskPageVisible(owner)) {
+        AnxToast.show(L10n.of(owner).commonFailed);
+      }
     }
   }
 
   /// Restore database from specified backup
-  Future<void> _restoreFromBackup(String backupPath) async {
+  Future<void> _restoreFromBackup(BuildContext owner, String backupPath) async {
     try {
       final databasePath = await getAnxDataBasesPath();
       final localDbPath = join(databasePath, 'app_database.db');
 
-      if (!await DatabaseSyncManager.confirmRestore(backupPath)) return;
+      if (!owner.mounted ||
+          !await DatabaseSyncManager.confirmRestore(owner, backupPath)) {
+        return;
+      }
       await restoreLibrary(() async {
         final result = await DatabaseSyncManager.replaceDatabaseSafely(
             sourceDbPath: backupPath,
@@ -1662,15 +1688,19 @@ class Sync extends _$Sync {
       await testSyncAbortedHandler!();
       return;
     }
-    await SmartDialog.show(
+    final context = navigatorKey.currentContext;
+    if (context == null) return;
+    await showDialog<void>(
+      context: context,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (context) => AlertDialog(
         title: Text(L10n.of(context).webdavSyncAborted),
         content: Text(L10n.of(context).webdavSyncAbortedContent),
         actions: [
           TextButton(
-            onPressed: () {
-              SmartDialog.dismiss();
-            },
+            onPressed: () => Navigator.pop(context),
             child: Text(L10n.of(context).commonOk),
           ),
         ],

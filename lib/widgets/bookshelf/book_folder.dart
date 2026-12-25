@@ -9,6 +9,7 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
 import 'package:anx_reader/widgets/bookshelf/book_item.dart';
 import 'package:anx_reader/widgets/bookshelf/book_opened_folder.dart';
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:provider/provider.dart';
@@ -96,7 +97,7 @@ class _DraggableBook extends StatefulWidget {
 
 class _DraggableBookState extends State<_DraggableBook> {
   EdgeDraggingAutoScroller? _scroller;
-  PersistentBottomSheetController? _sheet;
+  Offset? _press;
 
   @override
   void dispose() {
@@ -107,31 +108,59 @@ class _DraggableBookState extends State<_DraggableBook> {
   @override
   Widget build(BuildContext context) {
     final book = widget.book;
-    return LongPressDraggable<Book>(
-      data: book,
-      delay: const Duration(milliseconds: 300),
-      maxSimultaneousDrags: 1,
-      dragAnchorStrategy: pointerDragAnchorStrategy,
-      feedback: Transform.translate(
-        offset: const Offset(-36, -86),
-        child: BookCover(book: book, width: 72, height: 108),
-      ),
-      onDragStarted: () {
-        _scroller = EdgeDraggingAutoScroller(Scrollable.of(context),
-            velocityScalar: 12);
-        _sheet = Scaffold.of(context).showBottomSheet(
-          (_) => BookBottomSheet(book: book),
-        );
-      },
-      onDragUpdate: (details) => _scroller?.startAutoScrollIfNecessary(
-        Rect.fromCenter(center: details.globalPosition, width: 20, height: 64),
-      ),
-      onDragEnd: (details) {
-        _scroller?.stopAutoScroll();
-        if (details.wasAccepted) _sheet?.close();
-      },
-      child: BookItem(book: book, layout: widget.layout, draggable: true),
-    );
+    // Draggable reports a pointer cancellation and a drop outside a target
+    // identically. Only an uninterrupted press may open the actions sheet.
+    final layout = widget.layout;
+    final item = BookItem(book: book, layout: layout, draggable: true);
+    return Listener(
+        onPointerCancel: (_) => _press = null,
+        child: LongPressDraggable<Book>(
+          data: book,
+          delay: const Duration(milliseconds: 300),
+          maxSimultaneousDrags: 1,
+          dragAnchorStrategy: (_, __, position) {
+            _press = position;
+            return Offset.zero;
+          },
+          feedback: Transform.translate(
+            offset: const Offset(-36, -120),
+            child: BookCover(book: book, width: 72, height: 108),
+          ),
+          onDragStarted: () {
+            _scroller = EdgeDraggingAutoScroller(Scrollable.of(context),
+                velocityScalar: 12);
+          },
+          onDragUpdate: (details) {
+            final press = _press;
+            if (press != null &&
+                (details.globalPosition - press).distance > kTouchSlop) {
+              _press = null;
+            }
+            if (_press == null) {
+              _scroller?.startAutoScrollIfNecessary(
+                Rect.fromCenter(
+                    center: details.globalPosition, width: 20, height: 64),
+              );
+            }
+          },
+          onDragEnd: (details) {
+            _scroller?.stopAutoScroll();
+            if (details.wasAccepted ||
+                _press == null ||
+                widget.book.id != book.id) {
+              return;
+            }
+            Scaffold.of(context).showBottomSheet(
+              (_) => BookBottomSheet(
+                  book: book, heroTag: shelfHeroTag(book, layout)),
+              sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+                  ? AnimationStyle.noAnimation
+                  : null,
+            );
+          },
+          childWhenDragging: Opacity(opacity: .45, child: item),
+          child: item,
+        ));
   }
 }
 
@@ -202,6 +231,9 @@ class _FolderPreview extends ConsumerWidget {
     return InkWell(
       onTap: () => showDialog(
         context: context,
+        animationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
         builder: (_) =>
             BookOpenedFolder(books: books, groupName: name, list: list),
       ),

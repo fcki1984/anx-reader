@@ -431,11 +431,61 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
     fi
     echo "Android narration sent $command to Anx Reader media session"
   }
+  # The normal CI suite disables Android animation. Check the real keyboard
+  # channel on disposable API 34/36 AVDs before restoring their prior settings.
+  motion=false
+  back_gesture=false
+  sdk_int="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+  echo "Android integration scope: sdk=${sdk_int}, only_tts=${ONLY_TTS}"
+  if [[ "${GITHUB_ACTIONS:-}" == true && "$DEVICE_ID" == emulator-* ]] &&
+      [[ "$sdk_int" =~ ^(34|36)$ ]]; then
+    motion=true
+    if [[ "$sdk_int" == "36" ]]; then back_gesture=true; fi
+    ime_settings=(global:animator_duration_scale global:transition_animation_scale
+                  global:window_animation_scale secure:show_ime_with_hard_keyboard)
+    declare -A ime_before
+    nav_mode_before="$(adb shell settings get secure navigation_mode | tr -d '\r' || true)"
+    restore_ime_settings() {
+      local setting namespace name old
+      for setting in "${ime_settings[@]}"; do
+        namespace="${setting%:*}"
+        name="${setting#*:}"
+        old="${ime_before[$setting]}"
+        if [[ "$old" == null ]]; then
+          adb shell settings delete "$namespace" "$name" </dev/null
+        else
+          adb shell settings put "$namespace" "$name" "$old" </dev/null
+        fi
+      done
+      if [[ "$back_gesture" == true && "$nav_mode_before" != "2" ]]; then
+        if [[ "$nav_mode_before" == "0" ]]; then
+          adb shell cmd overlay enable-exclusive com.android.internal.systemui.navbar.threebutton </dev/null || true
+        else
+          adb shell cmd overlay disable com.android.internal.systemui.navbar.gestural </dev/null || true
+        fi
+      fi
+    }
+    for setting in "${ime_settings[@]}"; do
+      ime_before[$setting]="$(adb shell settings get "${setting%:*}" "${setting#*:}" | tr -d '\r')"
+    done
+    trap 'kill "$LOG_PID" 2>/dev/null || true; restore_ime_settings' EXIT
+    for setting in "${ime_settings[@]}"; do
+      adb shell settings put "${setting%:*}" "${setting#*:}" 1
+    done
+    if [[ "$back_gesture" == true ]]; then
+      adb shell cmd overlay enable-exclusive com.android.internal.systemui.navbar.gestural </dev/null || true
+      sleep 1
+      echo "API 36 navigation_mode=$(adb shell settings get secure navigation_mode | tr -d '\r' || true)"
+    fi
+  fi
   flutter test integration_test/pdf_e2e_test.dart -r expanded -d "${DEVICE_ID:-emulator-5554}" \
     --dart-define="TEST_MODEL_DOWNLOAD=${TEST_MODEL_DOWNLOAD:-false}" \
+    --dart-define="TEST_READER_MOTION=$motion" \
+    --dart-define="TEST_BACK_GESTURE=$back_gesture" \
     --dart-define="TEST_MARKDOWN_ADB=true" \
     --dart-define="TEST_ONLY_TTS=$ONLY_TTS" \
     --dart-define="TEST_TTS_BACKGROUND=true" \
+    --dart-define="EPUB_MOTION_TEST=$(epub_fixture test/epub_motion_test.html)" \
     --dart-define="EPUB_CURL_TEST=$(epub_fixture test/epub_page_curl_test.html)" \
     --dart-define="EPUB_PASSAGE_TEST=$(epub_fixture test/epub_passage_test.html)" \
     --dart-define="EPUB_OUTLINE_TEST=$(epub_fixture test/epub_outline_test.html)" \
@@ -446,7 +496,30 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
     --dart-define="EPUB_SENTENCE_TEST=$(epub_fixture test/epub_sentence_test.html)" |
     while IFS= read -r line; do
       printf '%s\n' "$line"
-      if [[ "$line" == *ANX_TTS_RELEASED* ]]; then
+      if [[ "$motion" == true && "$line" == *ANX_PANEL_HIDE_IME* ]]; then
+        adb shell input keyevent KEYCODE_BACK </dev/null
+      elif [[ "$motion" == true && "$line" == *ANX_PANEL_REVERSE_IME* ]]; then
+        adb shell input keyevent KEYCODE_BACK </dev/null
+      elif [[ "$back_gesture" == true && "$line" =~ ANX_BACK_SWIPE[[:space:]]+([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+([a-z]+) ]]; then
+        x1="${BASH_REMATCH[1]}"
+        y1="${BASH_REMATCH[2]}"
+        x2="${BASH_REMATCH[3]}"
+        y2="${BASH_REMATCH[4]}"
+        stage="${BASH_REMATCH[5]}"
+        echo "=== API 36 top window before back ($stage) ==="
+        adb shell dumpsys window windows </dev/null | grep -E 'mCurrentFocus=|mFocusedApp=' || true
+        nav_mode="$(adb shell settings get secure navigation_mode </dev/null | tr -d '\r' || true)"
+        if [[ "$nav_mode" != "2" ]]; then
+          echo "::error::API 36 navigation_mode=$nav_mode (expected gestural mode 2 for predictive back check)"
+          exit 1
+        fi
+        adb shell input swipe "$x1" "$y1" "$x2" "$y2" 240 </dev/null
+        echo "API 36 sent real edge back swipe ($x1,$y1 -> $x2,$y2) for $stage"
+        sleep 0.5
+        adb logcat -d -t 200 -s CoreBackPreview WindowOnBackDispatcher </dev/null | tail -10 || true
+      elif [[ "$motion" == true && "$line" == *ANX_PANEL_IME_DONE* ]]; then
+        restore_ime_settings
+      elif [[ "$line" == *ANX_TTS_RELEASED* ]]; then
         check_narration_focus released
       elif [[ "$line" == *ANX_TTS_LONG_LOCK* ]]; then
         adb shell input keyevent KEYCODE_SLEEP </dev/null

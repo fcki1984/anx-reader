@@ -1,6 +1,6 @@
 import 'package:anx_reader/utils/toast/common.dart';
 import 'dart:io';
-import 'dart:ui';
+import 'dart:ui' show ImageFilter;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
@@ -36,9 +36,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as path;
 
 class BookDetail extends ConsumerStatefulWidget {
-  const BookDetail({super.key, required this.book});
+  const BookDetail({super.key, required this.book, this.heroTag});
 
   final Book book;
+  final String? heroTag;
 
   @override
   ConsumerState<BookDetail> createState() => _BookDetailState();
@@ -182,6 +183,11 @@ class _BookDetailState extends ConsumerState<BookDetail> {
   @override
   Widget build(BuildContext context) {
     final times = ref.watch(bookDetailTimesProvider(widget.book.id));
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final loading = reduced
+        ? const Icon(Icons.hourglass_top)
+        : const CircularProgressIndicator();
+    final cover = BookCover(book: widget.book, height: 230, width: 160);
     Widget buildBackground() {
       var bg = ShaderMask(
         shaderCallback: (rect) {
@@ -205,13 +211,14 @@ class _BookDetailState extends ConsumerState<BookDetail> {
           width: MediaQuery.of(context).size.width,
         ),
       );
-      return Transform.scale(
+      return RepaintBoundary(
+          child: Transform.scale(
         scale: 1.1,
         child: ImageFiltered(
           imageFilter: ImageFilter.blur(sigmaX: 10.0, sigmaY: 10.0),
           child: bg,
         ),
-      );
+      ));
     }
 
     Widget buildBookBaseDetail(double width) {
@@ -308,21 +315,24 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                 child: Container(
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(10),
-                    boxShadow: [
-                      // Set the shadow
-                      BoxShadow(
-                        color: Colors.grey.withAlpha(128),
-                        spreadRadius: 6,
-                        blurRadius: 30,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
+                    boxShadow: reduced
+                        ? null
+                        : [
+                            // Set the shadow
+                            BoxShadow(
+                              color: Colors.grey.withAlpha(128),
+                              spreadRadius: 6,
+                              blurRadius: 30,
+                              offset: const Offset(0, 3),
+                            ),
+                          ],
                   ),
-                  child: Hero(
-                    tag: widget.book.coverFullPath,
-                    child:
-                        BookCover(book: widget.book, height: 230, width: 160),
-                  ),
+                  child: reduced
+                      ? cover
+                      : Hero(
+                          tag: widget.heroTag ?? widget.book.coverFullPath,
+                          child: cover,
+                        ),
                 ),
               ),
             ),
@@ -558,9 +568,9 @@ class _BookDetailState extends ConsumerState<BookDetail> {
             );
           },
           error: (_, __) => const Icon(Icons.error_outline),
-          loading: () => const Padding(
-            padding: EdgeInsets.only(left: 20, right: 20),
-            child: CircularProgressIndicator(),
+          loading: () => Padding(
+            padding: const EdgeInsets.only(left: 20, right: 20),
+            child: loading,
           ),
         );
       }
@@ -858,7 +868,7 @@ class _BookDetailState extends ConsumerState<BookDetail> {
             );
           },
           error: (_, __) => const Icon(Icons.error_outline),
-          loading: () => const CircularProgressIndicator(),
+          loading: () => loading,
         );
       }
 
@@ -912,14 +922,15 @@ class _BookDetailState extends ConsumerState<BookDetail> {
           if (notification is ScrollUpdateNotification &&
               notification.depth == 0) {
             final collapsed = notification.metrics.pixels > 0;
-            if (collapsed != _isCollapsed)
+            if (collapsed != _isCollapsed) {
               setState(() => _isCollapsed = collapsed);
+            }
           }
           return false;
         },
         child: Stack(
           children: [
-            buildBackground(),
+            if (!reduced) buildBackground(),
             CustomScrollView(
               slivers: [
                 SliverAppBar(
@@ -931,7 +942,9 @@ class _BookDetailState extends ConsumerState<BookDetail> {
                       : Colors.transparent,
                   title: AnimatedOpacity(
                     opacity: _isCollapsed ? 1.0 : 0.0,
-                    duration: const Duration(milliseconds: 300),
+                    duration: reduced
+                        ? Duration.zero
+                        : const Duration(milliseconds: 300),
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
                       child: Text(

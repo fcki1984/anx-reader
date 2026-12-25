@@ -99,6 +99,9 @@ class _BookReadingChartState extends State<BookReadingChart> {
           ),
         ],
       ),
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 150),
     );
   }
 }

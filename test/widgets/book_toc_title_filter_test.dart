@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/reading_page/reader_tabs.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/models/book.dart';
@@ -14,6 +15,7 @@ import 'package:anx_reader/widgets/reading_page/widgets/book_toc.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _State extends EpubPlayerState {
@@ -111,6 +113,108 @@ void main() {
         .setToc([_item('new', 'Replacement chapter')]);
     await tester.pumpAndSettle();
     expect(find.text('Replacement chapter'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'flinging the outline or bookmarks then swiping sideways preserves both anchors',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await Prefs().initPrefs();
+    final key = _ReaderKey(_State()..book = Book.mock());
+    final container = ProviderContainer(overrides: [
+      BookmarkProvider(key.currentState.book.id).overrideWith(_Markers.new)
+    ]);
+    addTearDown(container.dispose);
+    final volume = TocItem(
+        id: 'v',
+        href: 'vol',
+        label: 'Volume',
+        level: 0,
+        startPage: 0,
+        startPercentage: 0,
+        subitems: List.generate(2000, (i) => _item('$i', 'Title $i')));
+    container.read(bookTocProvider.notifier).setToc([volume]);
+    await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            home: Scaffold(
+                body: ReaderTabs(
+                    tabs: const [Tab(text: 'Contents'), Tab(text: 'Bookmarks')],
+                    children: [
+                      BookToc(
+                          epubPlayerKey: GlobalKey(),
+                          hideAppBarAndBottomBar: (_) {},
+                          closeDrawer: () {}),
+                      BookmarkWidget(epubPlayerKey: key, onNavigate: () {})
+                    ])))));
+    await tester.pumpAndSettle();
+    Finder firstVisibleIn<W extends Widget>(Finder viewport) {
+      final bounds = tester.getRect(viewport);
+      final visible = find.byType(W).evaluate().where((element) {
+        final box = element.renderObject as RenderBox;
+        final rect = box.localToGlobal(Offset.zero) & box.size;
+        return rect.top >= bounds.top - 0.5 && rect.bottom <= bounds.bottom + 0.5;
+      }).toList()
+        ..sort((a, b) => (a.renderObject as RenderBox)
+            .localToGlobal(Offset.zero)
+            .dy
+            .compareTo((b.renderObject as RenderBox)
+                .localToGlobal(Offset.zero)
+                .dy));
+      expect(visible, isNotEmpty);
+      final widget = visible.first.widget as W;
+      return find.byWidget(widget);
+    }
+
+    await tester.tap(find.byIcon(Icons.expand_more));
+    await tester.pumpAndSettle();
+    await tester.fling(find.text('Title 2'), const Offset(0, -325), 1800);
+    await tester.pump(const Duration(milliseconds: 32));
+    final tocViewport = find.byType(ScrollablePositionedList);
+    final before =
+        tester.widget<TocItemWidget>(firstVisibleIn<TocItemWidget>(tocViewport))
+            .tocItem;
+    final target = find.byWidgetPredicate(
+        (w) => w is TocItemWidget && identical(w.tocItem, before));
+    final offset = tester.getTopLeft(target).dy;
+    expect(before.id, isNot('v'));
+    Future<void> switchTab(double delta) async {
+      await tester.timedDragFrom(const Offset(400, 300), Offset(delta, 0),
+          const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+    }
+
+    await switchTab(-600);
+    await tester.fling(find.text('Marker 1'), const Offset(0, -390), 1600);
+    await tester.pump(const Duration(milliseconds: 24));
+    final firstMarker = tester
+        .widget<BookmarkItem>(
+            firstVisibleIn<BookmarkItem>(find.byType(BookmarkWidget)))
+        .bookmark;
+    final marker = find.byWidgetPredicate(
+        (w) => w is BookmarkItem && identical(w.bookmark, firstMarker));
+    expect(firstMarker.content, isNot('Marker 0'));
+    final y = tester.getTopLeft(marker).dy;
+    await switchTab(600);
+    await switchTab(-600);
+    expect(marker.hitTestable(), findsOneWidget);
+    expect(tester.widget<BookmarkItem>(marker).bookmark, same(firstMarker));
+    expect(tester.getTopLeft(marker).dy, closeTo(y, .1));
+    await switchTab(600);
+    expect(target.hitTestable(), findsOneWidget);
+    expect(tester.widget<TocItemWidget>(target).tocItem, same(before));
+    expect(tester.getTopLeft(target).dy, closeTo(offset, .1));
+    await tester.tap(find.text('Bookmarks'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    await tester.tap(find.text('Contents'));
+    await tester.pumpAndSettle();
+    expect(target.hitTestable(), findsOneWidget);
+    expect(tester.widget<TocItemWidget>(target).tocItem, same(before));
+    expect(tester.getTopLeft(target).dy, closeTo(offset, .1));
     expect(tester.takeException(), isNull);
   });
 

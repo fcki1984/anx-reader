@@ -1,3 +1,4 @@
+import 'package:anx_reader/widgets/ai/chat_loading.dart';
 import 'package:anx_reader/service/reading_cache.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -158,12 +159,14 @@ class ConversationDrawer extends ConsumerStatefulWidget {
     required this.onOpen,
     required this.onNewTopic,
     this.onDeleted,
+    this.replacePendingSelection = false,
     this.bookId,
     this.bookTitle,
   });
 
   final int? bookId;
   final String? bookTitle;
+  final bool replacePendingSelection;
   final Future<void> Function(AiChatHistoryEntry) onOpen;
   final VoidCallback? onNewTopic;
   final void Function(Set<String> ids, bool currentRemoved)? onDeleted;
@@ -380,12 +383,12 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
             ),
             Expanded(
               child: history.when(
-                loading: () => const Center(child: CircularProgressIndicator()),
+                loading: () => const ChatLoading(),
                 error: (_, __) =>
                     Center(child: Text(l10n.failedToLoadHistoryTip)),
                 data: (items) {
                   if (books.isLoading && (scoped || _view == _View.byBook)) {
-                    return const Center(child: CircularProgressIndicator());
+                    return const ChatLoading();
                   }
                   if (books.hasError && scoped) {
                     return Center(child: Text(l10n.failedToLoadHistoryTip));
@@ -572,7 +575,7 @@ class _ConversationDrawerState extends ConsumerState<ConversationDrawer> {
       child: InkWell(
         borderRadius: BorderRadius.circular(15),
         onTap: () async {
-          if (_opening) return;
+          if (_opening && !widget.replacePendingSelection) return;
           _opening = true;
           try {
             await widget.onOpen(entry);

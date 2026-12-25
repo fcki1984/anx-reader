@@ -74,6 +74,9 @@ Future<void> showThoughts(
       isScrollControlled: true,
       useSafeArea: true,
       enableDrag: false,
+      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       constraints: const BoxConstraints(maxWidth: 680),
       clipBehavior: Clip.antiAlias,
       builder: (_) => PointerInterceptor(
@@ -204,29 +207,28 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     restoreDraft();
     load(reveal: widget.edit?.id ?? widget.revealPost);
 
-    // Let the sheet settle before keyboard insets start resizing its list.
     if (widget.write) {
+      // Attach the editor on the first frame, while the sheet is opening.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final route = ModalRoute.of(context);
-        final animation = route?.animation;
-        if (animation == null || animation.isCompleted) {
-          if (route?.isCurrent ?? true) focus.requestFocus();
-          return;
+        if (mounted && ModalRoute.isCurrentOf(context) != false) {
+          focus.requestFocus();
         }
-        void afterOpen(AnimationStatus status) {
-          if (status == AnimationStatus.forward) return;
-          animation.removeStatusListener(afterOpen);
-          if (mounted &&
-              status == AnimationStatus.completed &&
-              route!.isCurrent) {
-            focus.requestFocus();
-          }
-        }
-
-        animation.addStatusListener(afterOpen);
       });
     }
+  }
+
+  // A manual scroll overrides both a pending database write and the later
+  // post-layout reveal. Layout changes from the keyboard do not count.
+  int _scrollRevision = 0;
+  bool _onScroll(ScrollNotification n) {
+    if (n.depth == 0 &&
+        n.metrics.axis == Axis.vertical &&
+        (n is UserScrollNotification ||
+            (n is ScrollStartNotification && n.dragDetails != null))) {
+      _scrollRevision++;
+      revealPost = null;
+    }
+    return false;
   }
 
   void changeRange(ReadingSelection value) {
@@ -293,7 +295,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
       // top-level thought. Resolve its index after concurrent database updates.
       if (revealPost case final id?) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || token != revision || !scroll.isAttached) return;
+          if (!mounted || token != revision || revealPost != id || !scroll.isAttached) return;
           final index = ThoughtThread(data)
               .visible(collapsed)
               .indexWhere((row) => row.post.id == id);
@@ -389,6 +391,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
     if (busy) return;
     final l = L10n.of(context);
     final submitted = _draftRevision;
+    final scrollAtSubmit = _scrollRevision;
     final key = currentKey;
     final text = input.text.trim();
     if (remove == null && text.isEmpty) return;
@@ -510,7 +513,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
         // Keep unfinished text when the reply target disappears with its parent.
         detachDraft();
       }
-      await load(reveal: posted);
+      await load(reveal: scrollAtSubmit == _scrollRevision ? posted : null);
     } catch (e) {
       if (!mounted) return;
       if (e is StateError && remove == null) {
@@ -1237,7 +1240,10 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                                 color: colors.onSurfaceVariant, fontSize: 16)))
-                    : ScrollablePositionedList.builder(
+                    : NotificationListener<ScrollNotification>(
+                        onNotification: _onScroll,
+                        child: ScrollablePositionedList.builder(
+                        physics: const AlwaysScrollableScrollPhysics(),
                         itemScrollController: scroll,
                         itemPositionsListener: positions,
                         itemCount: rows.length,
@@ -1246,7 +1252,7 @@ class _ThoughtSheetState extends ConsumerState<ThoughtSheet> {
                           final row = rows[i];
                           return item(row, l, colors, tree);
                         },
-                      ),
+                      )),
           ),
           Divider(height: 1, color: colors.outlineVariant),
           ConstrainedBox(

@@ -1,4 +1,3 @@
-import 'package:anx_reader/main.dart';
 import 'package:anx_reader/providers/statistic_data.dart';
 import 'package:anx_reader/utils/date/convert_seconds.dart';
 import 'package:fl_chart/fl_chart.dart';
@@ -18,13 +17,8 @@ class StatisticChart extends ConsumerStatefulWidget {
 
 class _StatisticChartState extends ConsumerState<StatisticChart> {
   int? touchedIndex;
-  final Color bottomColor =
-      Theme.of(navigatorKey.currentState!.context).colorScheme.primary;
-
-  final Color topColor = Theme.of(navigatorKey.currentState!.context)
-      .colorScheme
-      .primary
-      .withOpacity(0.5);
+  Color get bottomColor => Theme.of(context).colorScheme.primary;
+  Color get topColor => bottomColor.withValues(alpha: .5);
 
   @override
   Widget build(BuildContext context) {
@@ -41,6 +35,9 @@ class _StatisticChartState extends ConsumerState<StatisticChart> {
         minY: 0,
         maxY: peak > 0 ? peak * 1.2 : 1,
       ),
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 150),
     );
   }
 

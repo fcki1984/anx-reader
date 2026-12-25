@@ -137,7 +137,15 @@ class _ChangelogScreenState extends State<ChangelogScreen> {
         actions: [],
       ),
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
+          ? Center(
+              child: MediaQuery.disableAnimationsOf(context)
+                  ? Icon(
+                      Icons.hourglass_top,
+                      semanticLabel: MaterialLocalizations.of(context)
+                          .refreshIndicatorSemanticLabel,
+                    )
+                  : const CircularProgressIndicator(),
+            )
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

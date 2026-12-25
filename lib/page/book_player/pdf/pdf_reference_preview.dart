@@ -51,6 +51,9 @@ class _PdfReferencePreviewState extends State<PdfReferencePreview> {
       pageNumber: target.pageNumber!,
       rect: target.rects.first,
       anchor: PdfPageAnchor.center,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 200),
     );
     if (!mounted) return;
     _annotations.addListener(viewer.invalidate);

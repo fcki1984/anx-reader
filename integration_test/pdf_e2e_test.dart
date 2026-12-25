@@ -1,4 +1,5 @@
 import 'comic_smoke.dart';
+import 'reader_motion.dart';
 import 'comic_trim.dart';
 import 'pdf_fixture.dart';
 import 'pdf_rotation.dart';
@@ -90,6 +91,9 @@ void main() {
     testBook.id = insertedId;
   });
 
+  if (const bool.fromEnvironment('TEST_READER_MOTION')) {
+    registerReaderMotionTest();
+  }
   if (const bool.fromEnvironment('TEST_ONLY_TTS')) {
     registerTtsPlaybackTest();
     return;

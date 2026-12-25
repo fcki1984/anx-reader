@@ -32,7 +32,13 @@ class StorageInfo extends _$StorageInfo {
     );
   }
 
-  Future<int?> clearCache() async {
+  Future<int?>? _clearing;
+  Future<int?>? get clearing => _clearing;
+
+  Future<int?> clearCache() => _clearing ??= _clearCache();
+
+  Future<int?> _clearCache() async {
+    final link = ref.keepAlive();
     try {
       final cacheDir = await getAnxCacheDir();
       if (!cacheDir.existsSync()) {
@@ -63,6 +69,9 @@ class StorageInfo extends _$StorageInfo {
     } catch (e) {
       AnxLog.severe('StorageInfo clearCache error: $e');
       return null;
+    } finally {
+      _clearing = null;
+      link.close();
     }
   }
 

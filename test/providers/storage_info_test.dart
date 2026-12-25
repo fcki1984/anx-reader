@@ -35,6 +35,27 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  test('cleanup survives leaving storage and runs once across a quick reopen',
+      () async {
+    final temp = File('${cache.path}/temporary.bin');
+    await temp.writeAsBytes([1, 2, 3]);
+    final subscription = container.listen(storageInfoProvider, (_, __) {});
+    await container.read(storageInfoProvider.future);
+    final notifier = container.read(storageInfoProvider.notifier);
+    final task = notifier.clearCache();
+    subscription.close();
+    await container.pump();
+    final reopened = container.listen(storageInfoProvider, (_, __) {});
+    addTearDown(reopened.close);
+    final sameTask = container.read(storageInfoProvider.notifier).clearCache();
+    expect(await Future.wait([task, sameTask]), [3, 3]);
+    expect(sameTask, same(task));
+    expect(
+        (await container.read(storageInfoProvider.future)).clearableCacheSize,
+        0);
+    expect(await temp.exists(), isFalse);
+  });
+
   test('ordinary cleanup preserves reading cache and reports freed bytes',
       () async {
     final reading = File('${cache.path}/epub_translations.db');

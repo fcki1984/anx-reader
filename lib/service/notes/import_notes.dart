@@ -13,10 +13,22 @@ import 'package:anx_reader/service/sync/v2/thought_conflicts.dart';
 import 'package:anx_reader/utils/epub_cfi.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:anx_reader/utils/task_page.dart';
 import 'package:flutter/material.dart';
+
+final _activeImports = <int>{};
 
 /// Pick a notes JSON file and import into [book], with match / risk prompts.
 Future<int?> importNotesJsonForBook(BuildContext context, Book book) async {
+  if (!_activeImports.add(book.id)) return null;
+  try {
+    return await _pickAndImport(context, book);
+  } finally {
+    _activeImports.remove(book.id);
+  }
+}
+
+Future<int?> _pickAndImport(BuildContext context, Book book) async {
   final l10n = L10n.of(context);
 
   final confirmedRisk = await showDialog<bool>(
@@ -37,14 +49,27 @@ Future<int?> importNotesJsonForBook(BuildContext context, Book book) async {
     ),
   );
   if (confirmedRisk != true) return null;
-  if (!context.mounted) return null;
+  if (!context.mounted || !taskPageVisible(context)) {
+    return null;
+  }
 
-  final result = await FilePicker.platform.pickFiles(
-    type: FileType.custom,
-    allowedExtensions: const ['json'],
-    withData: true,
-  );
-  if (result == null || result.files.isEmpty) return null;
+  final FilePickerResult? result;
+  try {
+    result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['json'],
+      withData: true,
+    );
+  } catch (_) {
+    if (context.mounted) AnxToast.show(l10n.notesJsonImportFailed);
+    return null;
+  }
+  if (result == null ||
+      result.files.isEmpty ||
+      !context.mounted ||
+      !taskPageVisible(context)) {
+    return null;
+  }
 
   final file = result.files.single;
   final NotesJsonPayload payload;
@@ -70,7 +95,7 @@ Future<int?> importNotesJsonForBook(BuildContext context, Book book) async {
 
   final match = matchNotesJsonToBook(payload.book, book);
   if (match == NotesJsonMatchKind.none) {
-    if (context.mounted) {
+    if (context.mounted && taskPageVisible(context)) {
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -89,7 +114,9 @@ Future<int?> importNotesJsonForBook(BuildContext context, Book book) async {
   }
 
   if (match == NotesJsonMatchKind.fuzzyTitleAuthor) {
-    if (!context.mounted) return null;
+    if (!context.mounted || !taskPageVisible(context)) {
+      return null;
+    }
     final proceed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -110,7 +137,9 @@ Future<int?> importNotesJsonForBook(BuildContext context, Book book) async {
     if (proceed != true) return null;
   }
 
-  if (!context.mounted) return null;
+  if (!context.mounted || !taskPageVisible(context)) {
+    return null;
+  }
   final NotesImportResult imported;
   try {
     imported = await applyNotesJsonImport(book, payload.notes);
@@ -121,7 +150,7 @@ Future<int?> importNotesJsonForBook(BuildContext context, Book book) async {
     AnxToast.show(l10n.notesJsonImportFailed);
     return null;
   }
-  if (context.mounted) {
+  if (context.mounted && taskPageVisible(context)) {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(

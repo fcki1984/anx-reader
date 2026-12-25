@@ -118,6 +118,10 @@ class _TtsWidgetState extends State<TtsWidget> {
                       onTap: () {
                         showModalBottomSheet(
                           context: context,
+                          sheetAnimationStyle:
+                              MediaQuery.disableAnimationsOf(context)
+                                  ? AnimationStyle.noAnimation
+                                  : null,
                           isScrollControlled: true,
                           builder: (context) {
                             return FractionallySizedBox(

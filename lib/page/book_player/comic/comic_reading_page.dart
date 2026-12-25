@@ -7,6 +7,7 @@ import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/service/comic/comic_archive.dart';
 import 'package:anx_reader/service/reading_cache.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
+import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
@@ -249,7 +250,10 @@ class ComicReadingPage extends StatefulWidget {
   State<ComicReadingPage> createState() => _ComicReadingPageState();
 }
 
-class _ComicReadingPageState extends State<ComicReadingPage> {
+typedef _Turn = ({int page, bool second, int? partner});
+
+class _ComicReadingPageState extends State<ComicReadingPage>
+    with SingleTickerProviderStateMixin {
   late final _modeKey = _modeFor(widget.book);
   late final _widthKey = _widthFor(widget.book);
   late final _halfKey =
@@ -269,6 +273,9 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
   void _configure() {
     showModalBottomSheet<void>(
         context: context,
+        sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
         useSafeArea: true,
         isScrollControlled: true,
         builder: (_) => SafeArea(
@@ -292,7 +299,31 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
   late _Mode _mode;
   ComicImages? _images;
   bool _failed = false;
+  bool _closed = false;
+  late final _bars = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 140));
   final _controls = ValueNotifier(false);
+
+  void _showControls(bool show) {
+    _controls.value = show;
+    if (!show) _preview = null;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _bars.value = show ? 1 : 0;
+    } else if (show) {
+      _bars.forward();
+    } else {
+      _bars.reverse();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) && _bars.isAnimating) {
+      _bars.value = _controls.value ? 1 : 0;
+    }
+  }
+
   late int _page;
   double _fraction = 0;
   int? _preview;
@@ -303,9 +334,10 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
   bool get _split => !_strip && _pageLayout == _Layout.split;
   // Fixed pairs (2,3), (4,5), ... keep page jumps independent of how many
   // earlier images have loaded. A landscape or broken partner stands alone.
-  int? get _partner {
-    if (_strip || _pageLayout != _Layout.pair || _page == 1) return null;
-    final other = _page.isEven ? _page + 1 : _page - 1;
+  int? get _partner => _partnerOf(_page);
+  int? _partnerOf(int page) {
+    if (_strip || _pageLayout != _Layout.pair || page == 1) return null;
+    final other = page.isEven ? page + 1 : page - 1;
     return other <= _images!.length ? other : null;
   }
 
@@ -337,7 +369,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
   @override
   void initState() {
     super.initState();
-    hideStatusBar();
+    ReaderSystemBars.enter(this, immersive: true);
     _readPreferences();
     _open();
   }
@@ -351,7 +383,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
     if (_failed) setState(() => _failed = false);
     try {
       final archive = await ComicArchive.open(widget.book.fileFullPath);
-      if (!mounted) {
+      if (_closed) {
         await archive.close();
         return;
       }
@@ -366,20 +398,25 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
             : 0;
       });
     } catch (_) {
-      if (mounted) setState(() => _failed = true);
+      if (mounted && !_closed) {
+        setState(() => _failed = true);
+        ReaderRoute.markReady(context);
+      }
     }
   }
 
   @override
   void dispose() {
+    _closed = true;
+    ReaderSystemBars.leave(this);
+    _bars.dispose();
     _controls.dispose();
     _images?.dispose();
-    showStatusBar();
     super.dispose();
   }
 
   void _progress(int page, double fraction) {
-    if (!mounted) return;
+    if (_closed) return;
     if (_page != page) {
       setState(() {
         _page = page;
@@ -411,17 +448,27 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
 
   bool _turnWithinPage(int delta) => _wide && _second == (delta < 0);
 
-  void _turn(int step) {
+  _Turn? _destination(int step) {
     final delta = step * _direction;
-    if (_turnWithinPage(delta)) {
-      _go(_page, second: !_second);
-    } else {
-      _go(_target(delta), second: _split && delta < 0);
-    }
+    final within = _turnWithinPage(delta);
+    final page = within ? _page : _target(delta);
+    if (page < 1 || page > _images!.length) return null;
+    return (
+      page: page,
+      second: within ? !_second : _split && delta < 0,
+      partner: _partnerOf(page),
+    );
+  }
+
+  void _turn(int step) {
+    final target = _destination(step);
+    if (target != null) _go(target.page, second: target.second);
   }
 
   KeyEventResult _keyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent || _images == null) {
+      return KeyEventResult.ignored;
+    }
     if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
       _turn(-1);
       return KeyEventResult.handled;
@@ -432,7 +479,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
     }
     if (event.logicalKey == LogicalKeyboardKey.escape) {
       if (_controls.value) {
-        _controls.value = false;
+        _showControls(false);
         return KeyEventResult.handled;
       }
     }
@@ -455,6 +502,9 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
     var input = '$_page';
     final target = await showDialog<int>(
       context: context,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (context) {
         void submit() {
           if (form.currentState!.validate()) {
@@ -529,7 +579,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
                                     message: l.comicOpenError,
                                     action: l.commonRetry,
                                     onPressed: _open)
-                                : const CircularProgressIndicator())
+                                : const _ComicLoading())
                         : LayoutBuilder(builder: (context, constraints) {
                             final size = constraints.biggest;
                             return _ComicViewport(
@@ -544,65 +594,86 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
                               partner: _partner,
                               rtl: _mode == _Mode.rtl,
                               rightHalf: _second != (_mode == _Mode.rtl),
-                              onToggle: () =>
-                                  _controls.value = !_controls.value,
+                              onToggle: () => _showControls(!_controls.value),
+                              destination: _destination,
                               onTurn: _turn,
                               onSkip: (page) =>
                                   _go(page, second: _split && page < _page),
                               onProgress: _progress,
                             );
                           })),
-                builder: (context, visible, viewport) =>
-                    Stack(fit: StackFit.expand, children: [
+                builder: (context, visible, viewport) => PopScope<void>(
+                    canPop: !visible,
+                    onPopInvokedWithResult: (popped, _) {
+                      if (popped) {
+                        // Stop late decodes writing progress during the exit.
+                        _closed = true;
+                      } else if (visible) {
+                        _showControls(false);
+                      }
+                    },
+                    child: Stack(fit: StackFit.expand, children: [
                       viewport!,
-                      if (visible || _failed)
+                      if (images != null || _failed)
                         Positioned(
                             top: 0,
                             left: 0,
                             right: 0,
-                            child: ColoredBox(
-                              color: _bar,
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(4, 4, 18, 4),
-                                child: Row(children: [
-                                  const BackButton(color: Colors.white),
-                                  const SizedBox(width: 4),
-                                  Expanded(
-                                      child: Text(widget.book.title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.w500,
-                                              fontSize: 16))),
-                                  if (images != null)
-                                    if (_wide)
-                                      IconButton(
-                                          tooltip: _showWholeSpread
-                                              ? l.comicShowSplitSpread
-                                              : l.comicShowWholeSpread,
-                                          onPressed: () => setState(() =>
-                                              _showWholeSpread =
-                                                  !_showWholeSpread),
-                                          icon: Icon(_showWholeSpread
-                                              ? Icons.call_split
-                                              : Icons.fit_screen)),
-                                  if (images != null)
-                                    IconButton(
-                                        tooltip: l.comicReadingDefaults,
-                                        onPressed: _configure,
-                                        icon: const Icon(Icons.tune)),
-                                ]),
-                              ),
-                            )),
-                      if (visible && images != null)
+                            child: _ComicBar(
+                                animation: _failed
+                                    ? const AlwaysStoppedAnimation(1.0)
+                                    : _bars,
+                                top: true,
+                                child: ColoredBox(
+                                  color: _bar,
+                                  child: Padding(
+                                    padding:
+                                        const EdgeInsets.fromLTRB(4, 4, 18, 4),
+                                    child: Row(children: [
+                                      BackButton(
+                                          color: Colors.white,
+                                          onPressed: () =>
+                                              Navigator.pop(context)),
+                                      const SizedBox(width: 4),
+                                      Expanded(
+                                          child: Text(widget.book.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                  fontWeight: FontWeight.w500,
+                                                  fontSize: 16))),
+                                      if (images != null)
+                                        if (_wide)
+                                          IconButton(
+                                              tooltip: _showWholeSpread
+                                                  ? l.comicShowSplitSpread
+                                                  : l.comicShowWholeSpread,
+                                              onPressed: () => setState(() =>
+                                                  _showWholeSpread =
+                                                      !_showWholeSpread),
+                                              icon: Icon(_showWholeSpread
+                                                  ? Icons.call_split
+                                                  : Icons.fit_screen)),
+                                      if (images != null)
+                                        IconButton(
+                                            tooltip: l.comicReadingDefaults,
+                                            onPressed: _configure,
+                                            icon: const Icon(Icons.tune)),
+                                    ]),
+                                  ),
+                                ))),
+                      if (images != null)
                         Positioned(
                             bottom: 0,
                             left: 0,
                             right: 0,
-                            child: StatefulBuilder(
-                                builder: (_, update) =>
-                                    _tray(l, images.length, update))),
-                    ])),
+                            child: _ComicBar(
+                                animation: _bars,
+                                top: false,
+                                child: StatefulBuilder(
+                                    builder: (_, update) =>
+                                        _tray(l, images.length, update)))),
+                    ]))),
           ),
         ),
       ),
@@ -615,10 +686,7 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
       return IconButton(
         tooltip: delta > 0 ? l.pdfNextPage : l.pdfPrevPage,
         icon: Icon(step > 0 ? Icons.chevron_right : Icons.chevron_left),
-        onPressed: _turnWithinPage(delta) ||
-                (_target(delta) > 0 && _target(delta) <= total)
-            ? () => _turn(step)
-            : null,
+        onPressed: _destination(step) != null ? () => _turn(step) : null,
       );
     }
 
@@ -690,6 +758,39 @@ class _ComicReadingPageState extends State<ComicReadingPage> {
   }
 }
 
+class _ComicLoading extends StatelessWidget {
+  const _ComicLoading();
+
+  @override
+  Widget build(BuildContext context) => MediaQuery.disableAnimationsOf(context)
+      ? const Icon(Icons.hourglass_empty)
+      : const CircularProgressIndicator();
+}
+
+class _ComicBar extends StatelessWidget {
+  const _ComicBar(
+      {required this.animation, required this.top, required this.child});
+
+  final Animation<double> animation;
+  final bool top;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: animation,
+      child: child,
+      builder: (_, bar) {
+        if (animation.isDismissed) return const SizedBox.shrink();
+        final hidden = 1 - Curves.easeOut.transform(animation.value);
+        return ClipRect(
+            child: FractionalTranslation(
+                translation: Offset(0, top ? -hidden : hidden), child: bar));
+      },
+    );
+  }
+}
+
 /// Re-created on an explicit jump or a size change. A strip keeps its own
 /// scroll position during ordinary reading, even as the page counter updates.
 class _ComicViewport extends StatefulWidget {
@@ -707,6 +808,7 @@ class _ComicViewport extends StatefulWidget {
     required this.rightHalf,
     required this.onToggle,
     required this.onTurn,
+    required this.destination,
     required this.onSkip,
     required this.onProgress,
   });
@@ -722,6 +824,7 @@ class _ComicViewport extends StatefulWidget {
   final bool rightHalf;
   final VoidCallback onToggle;
   final ValueChanged<int> onTurn;
+  final _Turn? Function(int) destination;
   final ValueChanged<int> onSkip;
   final void Function(int, double) onProgress;
 
@@ -729,7 +832,8 @@ class _ComicViewport extends StatefulWidget {
   State<_ComicViewport> createState() => _ComicViewportState();
 }
 
-class _ComicViewportState extends State<_ComicViewport> {
+class _ComicViewportState extends State<_ComicViewport>
+    with SingleTickerProviderStateMixin {
   final _zoom = TransformationController();
   final _positions = ItemPositionsListener.create();
   late final int _index = widget.initialPage - 1;
@@ -742,8 +846,13 @@ class _ComicViewportState extends State<_ComicViewport> {
   Timer? _single;
   bool _secondTap = false;
   Offset _tap = Offset.zero;
+  final _pointers = <int>{};
   Offset? _start;
-  Offset _drag = Offset.zero;
+  double _origin = 0;
+  bool _dragging = false;
+  late final _offset = AnimationController.unbounded(vsync: this);
+  int _settling = 0;
+  int _edge = 0;
   bool _zoomed = false;
 
   @override
@@ -757,9 +866,13 @@ class _ComicViewportState extends State<_ComicViewport> {
   }
 
   void _ready() {
-    if (!widget.strip && !_waiting) {
+    if (!_waiting) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) widget.onProgress(_index + 1, widget.initialFraction);
+        if (!mounted) return;
+        ReaderRoute.markReady(context);
+        if (!widget.strip) {
+          widget.onProgress(_index + 1, widget.initialFraction);
+        }
       });
     }
     setState(() {});
@@ -779,6 +892,7 @@ class _ComicViewportState extends State<_ComicViewport> {
   @override
   void dispose() {
     _single?.cancel();
+    _offset.dispose();
     _first.removeListener(_ready);
     _other?.removeListener(_ready);
     _positions.itemPositions.removeListener(_scrolled);
@@ -788,7 +902,14 @@ class _ComicViewportState extends State<_ComicViewport> {
 
   void _scaleChanged() {
     final zoomed = _zoom.value.getMaxScaleOnAxis() > 1.001;
-    if (_zoomed != zoomed) setState(() => _zoomed = zoomed);
+    if (_zoomed != zoomed) {
+      _cancelTap();
+      if (zoomed) {
+        _start = null;
+        _offset.value = 0;
+      }
+      setState(() => _zoomed = zoomed);
+    }
   }
 
   void _doubleTap() {
@@ -799,60 +920,170 @@ class _ComicViewportState extends State<_ComicViewport> {
           ..scaleByDouble(2, 2, 1, 1));
   }
 
+  void _cancelTap() {
+    _single?.cancel();
+    if (_edge != 0) setState(() => _edge = 0);
+  }
+
   void _tapDown(PointerDownEvent event) {
-    // Reserve a nearby second tap on contact so holding it past the
-    // deadline never flashes the toolbar.
+    _pointers.add(event.pointer);
     _secondTap = (_single?.isActive ?? false) &&
         (event.localPosition - _tap).distance <= kDoubleTapSlop;
-    if (_secondTap) _single!.cancel();
+    _cancelTap();
     _tap = event.localPosition;
+    // Once a second finger takes over, only InteractiveViewer owns the
+    // gesture, even if it ends with a long one-finger pan.
+    if (_pointers.length > 1) {
+      _start = null;
+      _offset.value = 0;
+      _dragging = true;
+      return;
+    }
+    _offset.stop();
+    _origin = _offset.value;
+    _dragging = _origin != 0;
+    _start = !widget.strip && !_zoomed ? event.localPosition : null;
   }
 
   void _tapUp(TapUpDetails event) {
+    if (_dragging) return;
     if (_secondTap) {
       _doubleTap();
       return;
     }
-    _single?.cancel();
     final x = event.localPosition.dx / widget.size.width;
     if (!widget.strip && !_zoomed && (x < .27 || x > .73)) {
-      _single = Timer(kDoubleTapTimeout, () => widget.onTurn(x < .27 ? -1 : 1));
+      final step = x < .27 ? -1 : 1;
+      if (widget.destination(step) != null) setState(() => _edge = step);
+      _single = Timer(kDoubleTapTimeout, () {
+        _cancelTap();
+        widget.onTurn(step);
+      });
     } else {
       _single = Timer(const Duration(milliseconds: 200), widget.onToggle);
     }
   }
 
+  void _move(PointerMoveEvent event) {
+    if (_start == null) return;
+    final delta = event.localPosition - _start!;
+    if (!_dragging) {
+      if (delta.distance < kTouchSlop) return;
+      if (delta.dx.abs() <= delta.dy.abs()) {
+        _start = null;
+        return;
+      }
+      _dragging = true;
+    }
+    final width = widget.size.width;
+    final x = (_origin + delta.dx).clamp(-width, width);
+    _offset.value = widget.destination(x < 0 ? 1 : -1) == null ? 0 : x;
+  }
+
+  void _release(PointerEvent event) {
+    _pointers.remove(event.pointer);
+    if (_start == null) return;
+    _start = null;
+    final x = _offset.value;
+    if (x == 0) return;
+    final turn = event is PointerUpEvent && x.abs() > 40;
+    _settling = turn ? (x < 0 ? 1 : -1) : 0;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _finishTurn();
+      return;
+    }
+    final end = -_settling * widget.size.width;
+    final distance = (end - x).abs() / widget.size.width;
+    _offset
+        .animateTo(end,
+            duration: Duration(milliseconds: (75 + distance * 130).round()),
+            curve: Curves.easeOutCubic)
+        .then((_) => _finishTurn());
+  }
+
+  void _finishTurn() {
+    if (_settling != 0) {
+      widget.onTurn(_settling);
+    } else {
+      _offset.value = 0;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) && _offset.isAnimating) {
+      _offset.stop();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _pointers.isEmpty) _finishTurn();
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_waiting) return const Center(child: CircularProgressIndicator());
+    if (_waiting) return const Center(child: _ComicLoading());
     return Listener(
       onPointerDown: _tapDown,
+      onPointerMove: _move,
+      onPointerUp: _release,
+      onPointerCancel: _release,
       child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapUp: _tapUp,
           child: InteractiveViewer(
             transformationController: _zoom,
             maxScale: 5,
-            onInteractionStart: (event) {
-              _drag = Offset.zero;
-              _start = !_zoomed && !widget.strip && event.pointerCount == 1
-                  ? event.localFocalPoint
-                  : null;
-            },
-            onInteractionUpdate: (event) {
-              if (_zoomed || event.pointerCount > 1) _start = null;
-              if (_start != null) _drag = event.localFocalPoint - _start!;
-            },
-            onInteractionEnd: (event) {
-              if (_start == null || _zoomed) return;
-              _start = null;
-              if (_drag.dx.abs() > 40 && _drag.dx.abs() > _drag.dy.abs()) {
-                widget.onTurn(_drag.dx < 0 ? 1 : -1);
-              }
-            },
-            child: widget.strip ? _strip() : Center(child: _paged()),
+            child: widget.strip ? _strip() : _pages(),
           )),
     );
+  }
+
+  Widget _pages() {
+    _Turn? shown;
+    Widget? neighbour;
+    return AnimatedBuilder(
+      animation: _offset,
+      child: Center(child: _paged(_index, _first, _other, widget.rightHalf)),
+      builder: (context, current) {
+        final x = _offset.value;
+        final step = x < 0 ? 1 : -1;
+        final next = x == 0 ? null : widget.destination(step);
+        if (next != shown) {
+          shown = next;
+          neighbour = next == null ? null : _neighbour(next);
+        }
+        return Stack(fit: StackFit.expand, children: [
+          Transform.translate(offset: Offset(x, 0), child: current),
+          if (next != null)
+            Transform.translate(
+              offset: Offset(x + step * widget.size.width, 0),
+              child: IgnorePointer(child: neighbour),
+            ),
+          if (_edge != 0)
+            Positioned(
+              key: const ValueKey('comic-pending-turn'),
+              left: _edge < 0 ? 0 : null,
+              right: _edge > 0 ? 0 : null,
+              top: 0,
+              bottom: 0,
+              child: const IgnorePointer(
+                  child: ColoredBox(color: _mint, child: SizedBox(width: 4))),
+            ),
+        ]);
+      },
+    );
+  }
+
+  Widget _neighbour(_Turn next) {
+    final first = widget.images.request(next.page - 1);
+    final other =
+        next.partner == null ? null : widget.images.request(next.partner! - 1);
+    return ListenableBuilder(
+        listenable: Listenable.merge([first, other]),
+        builder: (_, __) => Center(
+            child: _paged(
+                next.page - 1, first, other, next.second != widget.rtl)));
   }
 
   Widget _strip() {
@@ -883,13 +1114,13 @@ class _ComicViewportState extends State<_ComicViewport> {
     );
   }
 
-  Widget _paged() {
-    final other = _other;
-    if (other == null || !other.portrait || !_first.portrait) {
-      return _picture(_index, _first);
+  Widget _paged(
+      int index, ComicFrame first, ComicFrame? other, bool rightHalf) {
+    if (other == null || !other.portrait || !first.portrait) {
+      return _picture(index, first, rightHalf: rightHalf);
     }
-    final leftFirst = (_index + 1 < widget.partner!) != widget.rtl;
-    final frames = leftFirst ? [_first, other] : [other, _first];
+    final leftFirst = (index + 1).isEven != widget.rtl;
+    final frames = leftFirst ? [first, other] : [other, first];
     return SizedBox(
         width: widget.width,
         height: widget.size.height,
@@ -906,15 +1137,15 @@ class _ComicViewportState extends State<_ComicViewport> {
             ])));
   }
 
-  Widget _clip(ComicFrame frame) {
+  Widget _clip(ComicFrame frame, {bool rightHalf = false}) {
     final image = frame.image!;
     var rect = frame.bounds!;
     if (widget.split && image.width > image.height) {
       // Split about the original centre, even for asymmetric margins.
       rect = rect.intersect(Rect.fromLTRB(
-          widget.rightHalf ? (image.width ~/ 2).toDouble() : 0,
+          rightHalf ? (image.width ~/ 2).toDouble() : 0,
           0,
-          widget.rightHalf
+          rightHalf
               ? image.width.toDouble()
               : ((image.width + 1) ~/ 2).toDouble(),
           image.height.toDouble()));
@@ -930,7 +1161,7 @@ class _ComicViewportState extends State<_ComicViewport> {
             child: RawImage(image: image)));
   }
 
-  Widget _picture(int index, ComicFrame frame) {
+  Widget _picture(int index, ComicFrame frame, {bool rightHalf = false}) {
     final image = frame.image;
     if (image != null) {
       final bounds = frame.bounds!;
@@ -941,7 +1172,7 @@ class _ComicViewportState extends State<_ComicViewport> {
         return SizedBox(
             width: widget.width,
             height: height,
-            child: FittedBox(child: _clip(frame)));
+            child: FittedBox(child: _clip(frame, rightHalf: rightHalf)));
       }
       return RawImage(
           image: image,
@@ -971,7 +1202,7 @@ class _ComicViewportState extends State<_ComicViewport> {
                     }
                   },
                 )
-              : const CircularProgressIndicator()),
+              : const _ComicLoading()),
     );
   }
 }

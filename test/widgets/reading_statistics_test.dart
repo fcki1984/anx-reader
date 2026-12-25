@@ -1,5 +1,7 @@
 import 'package:anx_reader/widgets/statistic/statistic_card.dart';
+import 'dart:async';
 import 'dart:io';
+import 'package:anx_reader/models/statistic_data_model.dart';
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/dao/book.dart';
 import 'package:anx_reader/dao/book_note.dart';
@@ -12,6 +14,9 @@ import 'package:anx_reader/main.dart' show navigatorKey;
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/page/book_detail.dart';
+import 'package:anx_reader/page/home_page/statistics_page.dart';
+import 'package:anx_reader/providers/statistic_data.dart';
+import 'package:anx_reader/widgets/statistic/statistic_chart.dart';
 import 'package:anx_reader/providers/book_filters.dart';
 import 'package:anx_reader/providers/book_list.dart';
 import 'package:anx_reader/providers/dashboard_tiles_provider.dart';
@@ -259,6 +264,114 @@ void main() {
     expect(queries, [a.id, b.id, b.id, b.id]);
     await t.pumpWidget(const SizedBox());
   });
+  testWidgets('statistics keeps the ranking and card while changing periods',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(800, 900));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final book = (await t.runAsync(() => add(55)))!;
+    await t.runAsync(() => readingTimeDao.insertReadingSession(
+        bookId: book.id, readingTime: 50, startedAt: DateTime.now()));
+    await t.pumpWidget(host(const SingleChildScrollView(
+        child: Column(
+      children: [StatisticCard(), DateBooks()],
+    ))));
+    Future<void> wait() async {
+      for (var i = 0; i < 10; i++) {
+        await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 12)));
+        await t.pump(const Duration(milliseconds: 80));
+      }
+    }
+
+    await wait();
+    final card = find.byType(StatisticCard);
+    final height = t.getSize(card).height;
+    final row = find.byType(BookStatisticItem);
+    expect(row.hitTestable(), findsOneWidget);
+    expect(find.descendant(of: row, matching: find.byType(FutureBuilder<Book>)),
+        findsNothing);
+    final l = L10n.of(t.element(card));
+    await t.tap(find.text(l.statisticMonth));
+    await t.pump();
+    expect(t.getSize(card).height, height);
+    expect(find.byType(StatisticChart), findsOneWidget);
+    expect(
+        find.descendant(
+            of: card, matching: find.byType(LinearProgressIndicator)),
+        findsOneWidget);
+    expect(row, findsOneWidget);
+    expect(row.hitTestable(), findsNothing);
+    await t.tap(find.text(l.statisticWeek));
+    await wait();
+    expect(t.getSize(card).height, height);
+    expect(container.read(statisticDataProvider).requireValue.mode,
+        ChartMode.week);
+    expect(t.widget<StatisticChart>(find.byType(StatisticChart)).xLabels,
+        hasLength(7));
+    expect(t.widget<BookStatisticItem>(row).book.title, book.title);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'a failed or overtaken period cannot replace the last usable chart',
+      (t) async {
+    final pending = <Completer<StatisticDataModel>>[];
+    container.dispose();
+    container = ProviderContainer(overrides: [
+      statisticDataProvider.overrideWith(() => _DelayedStatistics(pending)),
+    ]);
+    await t
+        .pumpWidget(host(const SingleChildScrollView(child: StatisticCard())));
+    for (var i = 0; i < 10 && pending.isEmpty; i++) {
+      await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)));
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    expect(pending, hasLength(1));
+    final card = find.byType(StatisticCard);
+    final l = L10n.of(t.element(card));
+    final height = t.getSize(card).height;
+    StatisticDataModel data(ChartMode mode) => StatisticDataModel.mock()
+        .copyWith(mode: mode, readingTime: [120], xLabels: ['1']);
+    pending.single.complete(data(ChartMode.week));
+    await t.pumpAndSettle();
+    expect(t.getSize(card).height, height);
+    for (final mode in [ChartMode.month, ChartMode.year, ChartMode.week]) {
+      await t.tap(find.text(switch (mode) {
+        ChartMode.month => l.statisticMonth,
+        ChartMode.year => l.statisticYear,
+        _ => l.statisticWeek,
+      }));
+      await t.pump();
+      await t.pump();
+      expect(
+          t
+              .widget<SegmentedButton<ChartMode>>(
+                  find.byType(SegmentedButton<ChartMode>))
+              .selected,
+          {mode});
+      expect(find.byType(StatisticChart), findsOneWidget);
+      expect(t.getSize(card).height, height);
+    }
+    expect(pending, hasLength(4));
+    pending.last.completeError(StateError('simulated missing records'));
+    await t.pumpAndSettle();
+    expect(find.text(l.commonRetry), findsOneWidget);
+    expect(find.byType(StatisticChart).hitTestable(), findsNothing);
+    await t.tap(find.text(l.commonRetry));
+    await t.pump();
+    await t.pump();
+    pending.last.complete(data(ChartMode.week));
+    await t.pumpAndSettle();
+    pending[2].complete(data(ChartMode.year));
+    pending[1].completeError(StateError('late failure'));
+    await t.pumpAndSettle();
+    expect(container.read(statisticDataProvider).requireValue.mode,
+        ChartMode.week);
+    expect(find.text(l.commonRetry), findsNothing);
+    expect(t.getSize(card).height, height);
+  });
+
   test('continue reading stays in saved layouts but cannot be newly added', () {
     const tile = StatisticsDashboardTileType.continueReading;
     Prefs().statisticsDashboardTiles = [
@@ -447,5 +560,17 @@ class _CountingDao extends ReadingTimeDao {
   selectReadingTimeByBookId(int bookId) {
     queries.add(bookId);
     return super.selectReadingTimeByBookId(bookId);
+  }
+}
+
+class _DelayedStatistics extends StatisticData {
+  _DelayedStatistics(this.pending);
+  final List<Completer<StatisticDataModel>> pending;
+
+  @override
+  Future<StatisticDataModel> build() {
+    final load = Completer<StatisticDataModel>();
+    pending.add(load);
+    return load.future;
   }
 }

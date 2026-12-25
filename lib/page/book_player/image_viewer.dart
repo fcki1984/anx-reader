@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:anx_reader/utils/save_img.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -26,11 +23,34 @@ class ImageViewer extends StatefulWidget {
 
 class _ImageViewerState extends State<ImageViewer> {
   late PhotoViewController _controller;
+  MemoryImage? _image;
+  late String _type;
 
   @override
   void initState() {
     super.initState();
     _controller = PhotoViewController();
+    _decodeImage();
+  }
+
+  @override
+  void didUpdateWidget(ImageViewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.image != oldWidget.image) {
+      _controller.reset();
+      _decodeImage();
+    }
+  }
+
+  void _decodeImage() {
+    try {
+      final uri = UriData.parse(widget.image);
+      _type = uri.mimeType.split('/').last;
+      _image = MemoryImage(uri.contentAsBytes());
+    } on FormatException catch (error) {
+      _image = null;
+      AnxLog.severe('Error decoding image: ${error.message}');
+    }
   }
 
   @override
@@ -53,18 +73,9 @@ class _ImageViewerState extends State<ImageViewer> {
 
   @override
   Widget build(BuildContext context) {
-    Uint8List? imageBytes;
-    String? imgType;
-
-    try {
-      final List<String> parts = widget.image.split(',');
-      String base64 = parts[1];
-      imageBytes = base64Decode(base64);
-      imgType = parts[0].split('/')[1].split(';')[0];
-    } catch (e) {
-      AnxLog.severe('Error decoding image: $e');
-      return const Center(child: Text('Error'));
-    }
+    final image = _image;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    if (image == null) return const Center(child: Text('Error'));
 
     return Listener(
       onPointerSignal: (event) {
@@ -75,11 +86,15 @@ class _ImageViewerState extends State<ImageViewer> {
       child: Stack(
         children: [
           PhotoView(
-            imageProvider: MemoryImage(imageBytes),
+            key: ObjectKey(image),
+            imageProvider: image,
             controller: _controller,
+            strictScale: reduced,
             backgroundDecoration: const BoxDecoration(color: Colors.black),
-            loadingBuilder: (context, event) => const Center(
-              child: CircularProgressIndicator(),
+            loadingBuilder: (context, event) => Center(
+              child: reduced
+                  ? const Icon(Icons.hourglass_top, color: Colors.white)
+                  : const CircularProgressIndicator(),
             ),
             minScale: PhotoViewComputedScale.contained * 0.8,
             maxScale: PhotoViewComputedScale.covered * 3,
@@ -106,7 +121,7 @@ class _ImageViewerState extends State<ImageViewer> {
                         IconButton(
                           onPressed: () {
                             SaveImg.downloadImg(
-                                imageBytes!, imgType!, widget.bookName);
+                                image.bytes, _type, widget.bookName);
                           },
                           icon: const Icon(Icons.download, color: Colors.white),
                         ),

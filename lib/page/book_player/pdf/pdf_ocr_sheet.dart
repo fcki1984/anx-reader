@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/page/settings_page/ocr.dart';
 import 'package:anx_reader/page/settings_page/settings_page.dart';
@@ -104,6 +102,9 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
     };
   }
 
+  // A dismissed bottom sheet stays mounted until the exit transition ends.
+  bool get _active => ModalRoute.isCurrentOf(context) == true;
+
   Future<void> _start(List<int> pages) async {
     if (_starting) return;
     final l = L10n.of(context);
@@ -132,17 +133,17 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
       }
       if (chooseArea) {
         final bytes = await session.render(widget.page);
-        if (!mounted) return;
+        if (!mounted || !_active) return;
         final source = session.document.pages[widget.page - 1];
         area = await Navigator.push<Rect>(
             context,
             MaterialPageRoute(
                 builder: (_) => PdfOcrArea(
                     image: bytes, aspectRatio: source.width / source.height)));
-        if (area == null || !mounted) return;
+        if (area == null || !mounted || !_active) return;
         if (vision) {
           final png = await session.render(widget.page, area: area);
-          if (mounted) {
+          if (mounted && _active) {
             await recognizePdfRegion(context, png, allowCopy: widget.allowCopy);
           }
           return;
@@ -159,14 +160,21 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
                     : l.pdfOcrUpload;
         final scope = await _startPreview(pages, area);
         if (!mounted ||
+            !_active ||
             !await _confirm(l.pdfOcrAgree, '$target\n\n$scope\n\n$info') ||
-            !mounted) {
+            !mounted ||
+            !_active) {
           return;
         }
       } else {
         final summary = await _startPreview(pages, area);
-        if (!mounted || !await _confirm(l.pdfOcrStart, summary) || !mounted)
+        if (!mounted ||
+            !_active ||
+            !await _confirm(l.pdfOcrStart, summary) ||
+            !mounted ||
+            !_active) {
           return;
+        }
       }
       await session.start(pages,
           remote: remote, url: url, token: token, vision: provider, area: area);
@@ -212,7 +220,7 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
   Future<void> _compare(OcrPage result) async {
     try {
       final bytes = await session.render(widget.page);
-      if (!mounted) return;
+      if (!mounted || !_active) return;
       final source = session.document.pages[widget.page - 1];
       final edits = await Navigator.push<List<OcrLine>>(
           context,
@@ -245,7 +253,7 @@ class _PdfOcrSheetState extends State<PdfOcrSheet> {
     var skipped = 0;
     for (final page in pages) {
       final cached = await session.store.read(page);
-      if (!mounted) return '';
+      if (!mounted || !_active) return '';
       if (skipOcrPage(cached, replace: replace)) skipped++;
     }
     final toProcess = pages.length - skipped;

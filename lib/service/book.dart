@@ -39,7 +39,7 @@ import 'package:anx_reader/utils/import_book.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/webView/gererate_url.dart';
-import 'package:flutter/cupertino.dart';
+import 'package:anx_reader/widgets/settings/settings_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as path;
@@ -463,10 +463,10 @@ Future<void> pushToReadingPage(
 }) async {
   final origin = ModalRoute.of(context);
   final latest = await _currentEdition(book, context);
-  if (!context.mounted || !ref.context.mounted || latest == null) return;
+  if (!context.mounted || !ref.context.mounted || latest == null || origin?.isCurrent == false) return;
   book = latest;
   if (webView2Missing && !book.isComic && !book.isPdf) {
-    showWebView2Install();
+    showWebView2Install(context);
     return;
   }
 
@@ -487,6 +487,7 @@ Future<void> pushToReadingPage(
     if (!context.mounted ||
         !ref.context.mounted ||
         current == null ||
+        origin?.isCurrent == false ||
         !File(current.fileFullPath).existsSync()) {
       return;
     }
@@ -502,9 +503,7 @@ Future<void> pushToReadingPage(
 
     if (!isFeatureAvailable) {
       Navigator.of(context).push(
-        CupertinoPageRoute(
-          builder: (context) => const IAPPage(),
-        ),
+        settingsRoute(const IAPPage(), context: context),
       );
       return;
     }
@@ -516,6 +515,7 @@ Future<void> pushToReadingPage(
     reading.start(CurrentReadingState(book: book, cfi: book.lastReadPosition));
     try {
       await Navigator.of(context, rootNavigator: true).push(ReaderRoute<void>(
+          paper: const Color(0xff121715),
           cover: heroTag != null && animateBookOpening(context)
               ? Hero(
                   tag: heroTag,
@@ -555,9 +555,7 @@ Future<void> pushToReadingPage(
         Theme.of(navigatorKey.currentContext!).brightness == Brightness.dark,
         initialThemes);
     final route = ReaderRoute<ReaderDestination>(
-        paper: book.isPdf
-            ? null
-            : Color(
+        paper: Color(
                 int.tryParse(paper.backgroundColor, radix: 16) ?? 0xFFFBFBF3),
         cover: animate && heroTag != null
             ? Hero(

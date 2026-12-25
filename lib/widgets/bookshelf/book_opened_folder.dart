@@ -261,6 +261,9 @@ Future<bool?> showFolderOrder(BuildContext context, List<Book> members,
   final l = L10n.of(context);
   return showModalBottomSheet<bool>(
       context: context,
+      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       useSafeArea: true,
       isScrollControlled: true,
       showDragHandle: true,

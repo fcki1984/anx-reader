@@ -11,6 +11,8 @@ import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/widgets/settings/settings_title.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:anx_reader/widgets/common/refresh_overlay.dart';
+import 'package:anx_reader/utils/task_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,14 +30,29 @@ class _StorageSettingsState extends ConsumerState<StorageSettings> {
   String? _feedback;
   final _feedbackKey = GlobalKey();
 
+  @override
+  void initState() {
+    super.initState();
+    final pending = ref.read(storageInfoProvider.notifier).clearing;
+    if (pending != null) {
+      _clearing = true;
+      _showResult(pending);
+    }
+  }
+
   Future<void> _clear() async {
-    final t = L10n.of(context);
+    if (_clearing) return;
     setState(() {
       _clearing = true;
       _feedback = null;
     });
-    final freed = await ref.read(storageInfoProvider.notifier).clearCache();
+    await _showResult(ref.read(storageInfoProvider.notifier).clearCache());
+  }
+
+  Future<void> _showResult(Future<int?> task) async {
+    final freed = await task;
     if (!mounted) return;
+    final t = L10n.of(context);
     setState(() {
       _clearing = false;
       _feedback = freed == null
@@ -70,7 +87,7 @@ class _StorageSettingsState extends ConsumerState<StorageSettings> {
                         onPressed: () => ref.invalidate(storageInfoProvider),
                         icon: const Icon(Icons.refresh),
                         label: Text('${t.commonError} · ${t.commonRetry}'))
-                    : const LinearProgressIndicator())
+                    : const RefreshProgress())
           else
             CustomSettingsTile(
                 child: Column(children: [
@@ -185,8 +202,9 @@ class _DataFiles extends ConsumerWidget {
           onTap: () async {
             final copy = await showDialog<bool>(
               context: context,
-              animationStyle:
-                  Prefs().eInkMode ? AnimationStyle.noAnimation : null,
+              animationStyle: MediaQuery.disableAnimationsOf(context)
+                  ? AnimationStyle.noAnimation
+                  : null,
               builder: (context) => AlertDialog(
                 scrollable: true,
                 title: Text(name),
@@ -211,8 +229,7 @@ class _DataFiles extends ConsumerWidget {
             } on PlatformException {
               message = t.commonFailed;
             }
-            if (!context.mounted || ModalRoute.of(context)?.isCurrent != true)
-              return;
+            if (!context.mounted || !taskPageVisible(context)) return;
             ScaffoldMessenger.of(context)
                 .showSnackBar(SnackBar(content: Text(message)));
           },
@@ -240,6 +257,7 @@ class _StorageLocationState extends State<_StorageLocation> {
   String? _message;
 
   Future<void> _choose({bool reset = false}) async {
+    if (_busy) return;
     final t = L10n.of(context);
     final source = documentPath;
     setState(() {
@@ -248,6 +266,7 @@ class _StorageLocationState extends State<_StorageLocation> {
     });
     try {
       final defaultPath = await getDefaultStoragePath();
+      if (!mounted || !taskPageVisible(context)) return;
       final destination =
           reset ? defaultPath : await FilePicker.platform.getDirectoryPath();
       if (destination == null || !mounted) return;
@@ -256,7 +275,7 @@ class _StorageLocationState extends State<_StorageLocation> {
         return;
       }
       final estimate = await estimateStorageMove(source, destination);
-      if (!mounted) return;
+      if (!mounted || !taskPageVisible(context)) return;
       final free = estimate.free;
       final full = free != null && free < estimate.bytes;
       final ok = await showDialog<bool>(
@@ -317,7 +336,7 @@ class _StorageLocationState extends State<_StorageLocation> {
           ),
         )
       else if (_busy)
-        const LinearProgressIndicator()
+        const RefreshProgress()
       else
         Padding(
           padding: const EdgeInsets.all(12),

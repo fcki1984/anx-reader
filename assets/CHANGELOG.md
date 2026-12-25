@@ -1,3 +1,13 @@
+## 2.0.17
+- Make EPUB, PDF, and comic interactions interruptible and reversible: rapid turns, mid-gesture takeovers, RTL/vertical paging, comic zoom cancellation, and statistics/settings panel reversals stay aligned with your final intent.
+- Keep reading positions, outlines, bookmarks, progress previews, and AI conversations steady during fast scrolling, streaming replies, keyboard motion, and layout resizing.
+- Unify back navigation layer by layer, move upgrade notices to a dismissible shelf banner, keep onboarding on first launch, and cache local font and image metadata for smoother controls.
+- Apply reduced motion and e-ink settings consistently at runtime across routes, sheets, toolbars, and loading feedback, and decouple background sync, cache, and import/export tasks from the current page.
+- 改进 EPUB、PDF 和漫画的连续操作与中途反向体验：连续翻页、手势接管、从右向左与竖排翻页、漫画缩放取消待翻单击，以及统计详情和阅读设置反向切页均与最终意图一致。
+- 快速滚动目录和书签、拖动进度预览、AI 流式回复、键盘升降及窗口跨断点缩放时，保持阅读位置、草稿、筛选条件与滚动锚点稳定。
+- 统一阅读器与全应用分层返回，升级提示改为书架内可关闭横幅、首次安装直达引导页，并缓存本地字体与大图元数据以减少卡顿。
+- 在路由、面板、工具栏与加载反馈中统一即时响应减少动画和墨水屏模式，并将同步、缓存清理和导入导出任务与当前页面解耦。
+
 ## 2.0.16
 - This version stops updating the Calibre Manager database. Back up your library before switching services. You can preview a legacy library once or start with your local library.
 - Use standard WebDAV or the optional self-hosted server. Choose which settings follow a primary device, pause groups, and remove or restore old devices.

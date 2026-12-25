@@ -11,49 +11,49 @@ part 'statistic_data.g.dart';
 
 @riverpod
 class StatisticData extends _$StatisticData {
-  Future<void> _updateState({
-    ChartMode? mode,
-    bool? isSelectingDay,
-    DateTime? date,
-  }) async {
-    final currentState = state.valueOrNull!;
-    final newMode = mode ?? currentState.mode;
-    final newIsSelectingDay = isSelectingDay ?? currentState.isSelectingDay;
-    final newDate = date ?? currentState.date;
+  ChartMode _mode = ChartMode.week;
+  bool _isSelectingDay = false;
+  DateTime _date = DateTime.now();
 
-    state = AsyncValue.data(await _fetchData(
-      newMode,
-      newIsSelectingDay,
-      newDate,
-    ));
+  ChartMode get selectedMode => _mode;
+
+  // A second period selection during a pending load changes the selected tab.
+  @override
+  bool updateShouldNotify(AsyncValue<StatisticDataModel> previous,
+          AsyncValue<StatisticDataModel> next) =>
+      true;
+
+  void setMode(ChartMode mode) {
+    _mode = mode;
+    _isSelectingDay = false;
+    ref.invalidateSelf();
   }
 
-  Future<void> setMode(ChartMode mode) =>
-      _updateState(mode: mode, isSelectingDay: false);
-
-  Future<void> setIsSelectingDay(bool value, DateTime date) =>
-      _updateState(isSelectingDay: value, date: date);
-
-  Future<void> setDate(DateTime date) => _updateState(date: date);
-
-  Future<void> touchMonth(int index) async {
-    final date = state.valueOrNull!.date;
-    final newDate = DateTime(date.year, index + 1, 1);
-    const mode = ChartMode.month;
-    const isSelectingDay = false;
-    await _updateState(
-        date: newDate, mode: mode, isSelectingDay: isSelectingDay);
+  void setIsSelectingDay(bool value, DateTime date) {
+    _isSelectingDay = value;
+    setDate(date);
   }
 
-  Future<void> touchDay(int days, int index) async {
-    bool isWeek = days == 7;
-    final date = state.valueOrNull!.date;
-    final newDate = isWeek
-        ? DateTime(date.year, date.month, date.day - date.weekday + 1 + index)
-        : DateTime(date.year, date.month, index + 1);
-    const isSelectingDay = true;
-    await _updateState(date: newDate, isSelectingDay: isSelectingDay);
+  void setDate(DateTime date) {
+    _date = date;
+    ref.invalidateSelf();
   }
+
+  void touchMonth(int index) {
+    _date = DateTime(_date.year, index + 1);
+    setMode(ChartMode.month);
+  }
+
+  void touchDay(int days, int index) {
+    final day = days == 7 ? _date.day - _date.weekday + 1 + index : index + 1;
+    setIsSelectingDay(true, DateTime(_date.year, _date.month, day));
+  }
+
+  // Riverpod retains the previous result while rebuilding and discards late
+  // completions, including a failed query overtaken by a newer selection.
+  @override
+  Future<StatisticDataModel> build() =>
+      _fetchData(_mode, _isSelectingDay, _date);
 
   Future<StatisticDataModel> _fetchData(
     ChartMode mode,
@@ -120,17 +120,5 @@ class StatisticData extends _$StatisticData {
       };
       return bookReadingTimeMap[mode]!();
     }
-  }
-
-  @override
-  FutureOr<StatisticDataModel> build() async {
-    const initialMode = ChartMode.week;
-    final initialDate = DateTime.now();
-
-    return _fetchData(
-      initialMode,
-      false,
-      initialDate,
-    );
   }
 }

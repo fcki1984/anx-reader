@@ -1,10 +1,11 @@
 import 'package:anx_reader/widgets/reading_page/progress_notice.dart';
 import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
+import 'package:anx_reader/widgets/reading_page/reader_route.dart';
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
-import 'package:image/image.dart' as img;
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/enums/ai_chat_display_mode.dart';
 import 'package:anx_reader/enums/ai_panel_position.dart';
@@ -63,16 +64,13 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/ui/status_bar.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/ai/book_lookup.dart';
-import 'package:anx_reader/widgets/common/axis_flex.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/diagram.dart';
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/types_and_icons.dart';
 import 'package:anx_reader/widgets/reading_page/notes_widget.dart';
 import 'package:anx_reader/widgets/reading_page/tts_fab.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -117,7 +115,7 @@ class PdfReadingPage extends ConsumerStatefulWidget {
 }
 
 class PdfReadingPageState extends ConsumerState<PdfReadingPage>
-    with WidgetsBindingObserver
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin
     implements ActiveReaderBridge {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final GlobalKey _viewerKey = GlobalKey();
@@ -144,7 +142,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   double _homeZoom = 1.0;
 
   // Explicit search UI state & timing metrics
-  PdfSearchUiStatus _searchStatus = PdfSearchUiStatus.idle;
+  final _searchStatus = ValueNotifier(PdfSearchUiStatus.idle);
   String? _searchErrorMessage;
   bool _searchCancelledByUser = false;
   Stopwatch? _searchStopwatch;
@@ -161,6 +159,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   // UI chrome state
   bool _chromeHidden = true;
+  bool _drawerOpen = false;
+  bool _hasSelection = false;
   _PdfBottomPanelType _activePanel = _PdfBottomPanelType.none;
   int _drawerFocusSearchToken = 0;
   final _readingTime = ForegroundReadingTime();
@@ -178,13 +178,43 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   bool _isRegionCaptureActive = false;
   PdfOcrSession? _ocr;
   OcrSelection? _ocrSelection;
-  bool _openingOcr = false;
+  int _overlayRequest = 0;
   bool _isReflowMode = false;
   final PdfOddEvenCropCache _cropCache = PdfOddEvenCropCache();
   int _cropApplyToken = 0;
 
   // AI chat panel state
   Widget? _aiChat;
+  late final _split = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+  )..addStatusListener((status) {
+      if (status == AnimationStatus.dismissed && mounted) {
+        setState(() => _aiChat = null);
+      }
+    });
+  late final _splitProgress = _split.drive(CurveTween(curve: Curves.easeInOut));
+  bool get _splitOpen =>
+      _aiChat != null && _split.status != AnimationStatus.reverse;
+
+  void _closeSplit() {
+    if (_reduceMotion || _split.value == 0) {
+      _split.value = 0;
+      setState(() => _aiChat = null);
+    } else {
+      setState(() {
+        _split.reverse();
+      });
+    }
+    _readerFocusNode.requestFocus();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_reduceMotion && _split.isAnimating) _split.value = _splitOpen ? 1 : 0;
+  }
+
   final GlobalKey<AiChatStreamState> _aiChatKey =
       GlobalKey<AiChatStreamState>();
   static const double _aiChatMinWidth = 240;
@@ -278,9 +308,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     }
     WidgetsBinding.instance.addObserver(this);
 
-    if (Prefs().hideStatusBar) {
-      hideStatusBar();
-    }
+    ReaderSystemBars.enter(this, immersive: Prefs().hideStatusBar);
     _readingTime.start();
     _setAwakeTimer(Prefs().awakeTime);
 
@@ -410,6 +438,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   void _onRoutePopped() {
     if (_exitCommitScheduled) return;
     _exitCommitScheduled = true;
+    _overlayRequest++;
+    _cropApplyToken++;
     _ocr?.dispose();
     _ocr = null;
 
@@ -462,7 +492,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   void _handleBackNavigation() {
     if (mounted) {
-      Navigator.of(context).maybePop();
+      // The explicit toolbar arrow closes the book. System Back and Escape
+      // dismiss one layer via _dismissOverlay instead.
+      Navigator.of(context).pop();
     }
   }
 
@@ -475,12 +507,15 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     _progressSaveTimer?.cancel();
     _searchSyncTimer?.cancel();
     WakelockPlus.disable();
-    showStatusBar();
+    ReaderSystemBars.leave(this);
+    _pdfController.visibleRenderState.removeListener(_revealPaintedPage);
     _searchSession.removeListener(_onSearchSessionChanged);
     _searchSession.dispose();
+    _searchStatus.dispose();
     _annotationManager.removeListener(_onAnnotationsUpdated);
     _annotationManager.dispose();
     _readerFocusNode.dispose();
+    _split.dispose();
 
     // Ensure exit commit runs even if popped without PopScope callback.
     _onRoutePopped();
@@ -489,11 +524,22 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   // ==================== Document Ready & Outline ====================
 
+  void _revealPaintedPage() {
+    if (!mounted || _exitCommitScheduled) return;
+    final visible = _pdfController.visibleRenderState;
+    if (visible.value == PdfVisibleRenderState.ready ||
+        visible.value == PdfVisibleRenderState.failed) {
+      visible.removeListener(_revealPaintedPage);
+      ReaderRoute.markReady(context);
+    }
+  }
+
   Future<void> _onViewerReady(
     PdfDocument document,
     PdfViewerController controller,
   ) async {
-    if (!mounted) return;
+    if (!mounted || _exitCommitScheduled) return;
+    final initialCrop = _cropApplyToken;
     _document = document;
     _totalPages = document.pages.length;
     _homeZoom = controller.currentZoom;
@@ -512,6 +558,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       );
     }
 
+    if (!mounted || _exitCommitScheduled) return;
     // If opened with a selection or region anchor (from note/search), resolve
     // via the exact same safe resolution pipeline used by rendering. Page-only
     // bookmark CFIs (`epubcfi(/6/N)`) are already positioned by `goToPage` above.
@@ -536,23 +583,28 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       }
     }
 
-    if (mounted && _isDocumentReady)
-      unawaited(_maybeShowSyncedProgressNotice());
+    if (!mounted || _exitCommitScheduled) return;
+    // Viewer initialization precedes painting, especially on cold opens.
+    controller.visibleRenderState.addListener(_revealPaintedPage);
+    _revealPaintedPage();
+    if (_isDocumentReady) unawaited(_maybeShowSyncedProgressNotice());
     _registerChapterContentBridge();
     if (EnvVar.enableAIFeature && _isDocumentReady) {
       unawaited(BookIndex.instance.warmUp(_book));
     }
-    await _loadOutline(document);
-    _updateCurrentChapterAndReadingState();
-    if (mounted && _cropEnabled) {
+    if (_cropEnabled && initialCrop == _cropApplyToken) {
       unawaited(_applyMarginCropForPage(_currentPage));
+    }
+    await _loadOutline(document);
+    if (mounted && !_exitCommitScheduled) {
+      _updateCurrentChapterAndReadingState();
     }
   }
 
   Future<void> _loadOutline(PdfDocument document) async {
     try {
       final outlineNodes = await document.loadOutline();
-      if (!mounted) return;
+      if (!mounted || _exitCommitScheduled) return;
       final flat = <_FlatOutlineEntry>[];
       _outlineDestByHref.clear();
       int counter = 0;
@@ -603,14 +655,19 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       ref.read(bookTocProvider.notifier).setToc(tocItems, bookId: _book.id);
     } catch (e, s) {
       AnxLog.warning('PdfReadingPage: loadOutline failed: $e', s);
-      if (mounted) {
+      if (mounted && !_exitCommitScheduled) {
         ref.read(bookTocProvider.notifier).setToc(const [], bookId: _book.id);
       }
     }
   }
 
   void _onPageChanged(int? pageNumber) {
-    if (!mounted || pageNumber == null || pageNumber < 1) return;
+    if (!mounted ||
+        _exitCommitScheduled ||
+        pageNumber == null ||
+        pageNumber < 1) {
+      return;
+    }
     if (_totalPages > 0 && pageNumber > _totalPages) return;
     if (_currentPage == pageNumber && _progressGuard.isDocumentReady) return;
     final actualPage = _pdfController.pageNumber;
@@ -623,6 +680,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     if (manualTurn) unawaited(TtsHandler().close(this));
 
     _progressGuard.onPageChanged(pageNumber);
+    _overlayRequest++;
     _ocrSelection = null;
     setState(() {
       _currentPage = pageNumber;
@@ -633,7 +691,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       // pdfrx can report intermediate pages while animating a jump. setZoom
       // cancels that animation, so only frame the settled destination.
       final token = ++_cropApplyToken;
-      Future<void>.delayed(const Duration(milliseconds: 250), () {
+      Future<void>.delayed(
+          _reduceMotion ? Duration.zero : const Duration(milliseconds: 250),
+          () {
         if (mounted && token == _cropApplyToken && _cropEnabled) {
           unawaited(_applyMarginCropForPage(pageNumber));
         }
@@ -838,7 +898,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     if (recordHistory && (clamped - _currentPage).abs() > 1) {
       _pushHistory(_currentPage);
     }
-    await _pdfController.goToPage(pageNumber: clamped);
+    await _pdfController.goToPage(
+        pageNumber: clamped, duration: _navigationDuration);
   }
 
   Future<void> _goToHref(String href) async {
@@ -849,7 +910,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       if ((dest.pageNumber - _currentPage).abs() > 1) {
         _pushHistory(_currentPage);
       }
-      await _pdfController.goToDest(dest);
+      await _pdfController.goToDest(dest, duration: _navigationDuration);
       return;
     }
     final page = PdfLocator.extractPageNumber(href, maxPage: _totalPages);
@@ -864,7 +925,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final target = (_currentPage - step).clamp(1, _totalPages);
     if (target != _currentPage) {
       _progressGuard.onPageChanged(target, explicitUserAction: true);
-      _pdfController.goToPage(pageNumber: target);
+      _pdfController.goToPage(
+          pageNumber: target, duration: _navigationDuration);
     }
   }
 
@@ -874,7 +936,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     final target = (_currentPage + step).clamp(1, _totalPages);
     if (target != _currentPage) {
       _progressGuard.onPageChanged(target, explicitUserAction: true);
-      _pdfController.goToPage(pageNumber: target);
+      _pdfController.goToPage(
+          pageNumber: target, duration: _navigationDuration);
     }
   }
 
@@ -915,9 +978,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     _firstSearchMatchMs = null;
     _searchStopwatch = Stopwatch()..start();
 
-    setState(() {
-      _searchStatus = PdfSearchUiStatus.searching;
-    });
+    _searchStatus.value = PdfSearchUiStatus.searching;
     ref.read(tocSearchProvider.notifier).start(query);
     _searchSession.startTextSearch(
       query,
@@ -935,9 +996,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     _searchSyncTimer?.cancel();
     _searchStopwatch?.stop();
     _searchSession.stopTextSearch();
-    setState(() {
-      _searchStatus = PdfSearchUiStatus.cancelled;
-    });
+    _searchStatus.value = PdfSearchUiStatus.cancelled;
     _syncSearchResultsToProvider();
   }
 
@@ -949,9 +1008,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     _searchStopwatch = null;
     _searchSyncTimer?.cancel();
     _searchSession.resetTextSearch();
-    setState(() {
-      _searchStatus = PdfSearchUiStatus.idle;
-    });
+    _searchStatus.value = PdfSearchUiStatus.idle;
     ref.read(tocSearchProvider.notifier).clear();
   }
 
@@ -972,7 +1029,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }
 
   void _syncSearchResultsToProvider() {
-    if (!mounted) return;
+    if (!mounted || _exitCommitScheduled) return;
     final query = ref.read(tocSearchProvider).query;
     if (query == null || query.isEmpty) return;
 
@@ -1069,10 +1126,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       );
     }
 
-    setState(() {
-      _searchStatus = nextStatus;
-      _searchErrorMessage = errorMsg;
-    });
+    _searchErrorMessage = errorMsg;
+    _searchStatus.value = nextStatus;
   }
 
   // ==================== Bookmarks ====================
@@ -1123,13 +1178,21 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   // ==================== Password Dialog ====================
 
   Future<String?> _requestPassword() async {
-    if (!mounted) return null;
+    if (!mounted ||
+        _exitCommitScheduled ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return null;
+    }
     final password = await requestPdfPassword(context);
     if (password == null) {
       _progressGuard.onPasswordCancelled();
       if (mounted) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) Navigator.of(context).pop();
+          if (mounted &&
+              !_exitCommitScheduled &&
+              ModalRoute.isCurrentOf(context) == true) {
+            Navigator.of(context).pop();
+          }
         });
       }
     }
@@ -1184,7 +1247,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
           controller.currentZoom > _baselineZoomForCurrentPage() + .15) {
         _resetZoom();
       } else {
-        unawaited(controller.setZoom(details.documentPosition, targetZoom));
+        unawaited(controller.setZoom(details.documentPosition, targetZoom,
+            duration: _navigationDuration));
       }
       setState(() {});
       return true;
@@ -1226,7 +1290,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     // Apply Anx tap zones (respecting zoom state to avoid accidental page turns).
     final renderBox =
         _viewerKey.currentContext?.findRenderObject() as RenderBox?;
-    final size = renderBox?.size ?? MediaQuery.of(context).size;
+    final size = renderBox?.size ?? MediaQuery.sizeOf(context);
     if (size.width <= 0 || size.height <= 0) return false;
 
     final normX = (outerTapPos.dx / size.width).clamp(0.0, 1.0);
@@ -1414,37 +1478,12 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         _toggleChrome(_chromeHidden);
         return KeyEventResult.handled;
       case PdfKeyboardAction.dismissOverlay:
-        if (_isRegionCaptureActive) {
-          setState(() => _isRegionCaptureActive = false);
-          return KeyEventResult.handled;
-        }
-        if (_isReflowMode) {
-          setState(() => _isReflowMode = false);
-          return KeyEventResult.handled;
-        }
-        if (_tappedNote != null) {
-          setState(() {
-            _tappedNote = null;
-            _tappedNoteAnchor = null;
-            _tappedNoteBottomY = null;
-          });
-          return KeyEventResult.handled;
-        }
-        if (_pdfController.isReady &&
-            _pdfController.textSelectionDelegate.hasSelectedText) {
-          _pdfController.textSelectionDelegate.clearTextSelection();
-          return KeyEventResult.handled;
-        }
-        if (!_chromeHidden) {
-          _toggleChrome(false);
-          return KeyEventResult.handled;
-        }
-        return KeyEventResult.ignored;
+        return _dismissOverlay()
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
       case PdfKeyboardAction.openSearch:
         if (!_isDocumentReady) return KeyEventResult.ignored;
-        _toggleChrome(false);
-        setState(() => _drawerFocusSearchToken++);
-        _scaffoldKey.currentState?.openDrawer();
+        _openDrawer(search: true);
         return KeyEventResult.handled;
       case PdfKeyboardAction.openJumpToPage:
         if (!_isDocumentReady || _totalPages <= 0) {
@@ -1511,7 +1550,56 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   // ==================== Chrome, Panels & AI Chat ====================
 
+  bool get _hasOverlay =>
+      !_chromeHidden ||
+      _isRegionCaptureActive ||
+      _ocrSelection != null ||
+      _tappedNote != null ||
+      _isReflowMode ||
+      _hasSelection ||
+      _splitOpen;
+
+  void _syncSelection() {
+    if (!mounted || _exitCommitScheduled) return;
+    final selected = _pdfController.isReady &&
+        _pdfController.textSelectionDelegate.hasSelectedText;
+    if (_hasSelection != selected) setState(() => _hasSelection = selected);
+  }
+
+  bool _dismissOverlay() {
+    if (_drawerOpen) {
+      _scaffoldKey.currentState?.closeDrawer();
+    } else if (_activePanel != _PdfBottomPanelType.none) {
+      _togglePanel(_activePanel);
+    } else if (!_chromeHidden) {
+      _toggleChrome(false);
+    } else if (_isRegionCaptureActive) {
+      setState(() => _isRegionCaptureActive = false);
+    } else if (_ocrSelection != null) {
+      setState(() => _ocrSelection = null);
+    } else if (_tappedNote != null) {
+      setState(() {
+        _tappedNote = null;
+        _tappedNoteAnchor = null;
+        _tappedNoteBottomY = null;
+      });
+    } else if (_isReflowMode) {
+      setState(() => _isReflowMode = false);
+    } else if (_pdfController.isReady &&
+        _pdfController.textSelectionDelegate.hasSelectedText) {
+      _pdfController.textSelectionDelegate.clearTextSelection();
+      _syncSelection();
+    } else if (_splitOpen) {
+      _closeSplit();
+    } else {
+      return false;
+    }
+    _overlayRequest++;
+    return true;
+  }
+
   void _toggleChrome(bool show) {
+    _overlayRequest++;
     setState(() {
       _chromeHidden = !show;
       if (!show) {
@@ -1526,8 +1614,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }
 
   Future<void> _showReflowOriginalPage() async {
+    final request = ++_overlayRequest;
     final bytes = await _captureCurrentPagePng();
-    if (!mounted) return;
+    if (!mounted ||
+        !_isReflowMode ||
+        request != _overlayRequest ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
     if (bytes == null) {
       AnxToast.show(L10n.of(context).pdfReflowOriginalUnavailable);
       return;
@@ -1559,6 +1653,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   Future<Uint8List?> _captureCurrentPagePng() async {
     final doc = _document;
+    final capturedPage = _currentPage;
     if (doc == null || _currentPage < 1 || _currentPage > doc.pages.length) {
       return null;
     }
@@ -1571,7 +1666,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       );
       final outW = math.max(1, (page.width * scale).round());
       final outH = math.max(1, (page.height * scale).round());
-      final rendered = await page.render(
+      final rendered = await page.renderForDisplay(
         width: outW,
         height: outH,
         fullWidth: outW.toDouble(),
@@ -1579,14 +1674,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       );
       if (rendered == null) return null;
       try {
-        final image = img.Image.fromBytes(
-          width: rendered.width,
-          height: rendered.height,
-          bytes: rendered.pixels.buffer,
-          numChannels: 4,
-          order: img.ChannelOrder.bgra,
-        );
-        return Uint8List.fromList(img.encodePng(image));
+        final bytes = await rendered.toByteData(format: ui.ImageByteFormat.png);
+        if (!mounted ||
+            _exitCommitScheduled ||
+            bytes == null ||
+            capturedPage != _currentPage) {
+          return null;
+        }
+        return Uint8List.sublistView(bytes);
       } finally {
         rendered.dispose();
       }
@@ -1629,7 +1724,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       ),
       IconButton(
         icon: const Icon(Icons.close),
-        onPressed: () => setState(() => _aiChat = null),
+        onPressed: _closeSplit,
       ),
     ];
   }
@@ -1654,7 +1749,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
             : null);
 
     final displayMode = Prefs().aiChatDisplayMode;
-    final screenWidth = MediaQuery.of(context).size.width;
+    final screenWidth = MediaQuery.sizeOf(context).width;
     final bool split = switch (displayMode) {
       AiChatDisplayMode.adaptive => screenWidth >= 600,
       AiChatDisplayMode.split => true,
@@ -1662,8 +1757,13 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     };
 
     if (!split) {
+      if (_aiChat != null) {
+        _split.value = 0;
+        setState(() => _aiChat = null);
+      }
       showModalBottomSheet(
         context: context,
+        sheetAnimationStyle: _reduceMotion ? AnimationStyle.noAnimation : null,
         isScrollControlled: true,
         backgroundColor: Colors.transparent,
         useSafeArea: true,
@@ -1700,7 +1800,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         key: _aiChatKey,
         readerBook: _book,
         onOpenPassage: (passage) {
-          setState(() => _aiChat = null);
+          _closeSplit();
           _openBookSource(passage);
         },
         initialQuoteContext: effectiveQuote,
@@ -1710,6 +1810,11 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         trailing: _buildPdfAiChatTrailing(context),
       );
     });
+    if (_reduceMotion) {
+      _split.value = 1;
+    } else {
+      _split.forward();
+    }
     if (effectiveQuote != null && !effectiveQuote.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _aiChatKey.currentState?.setQuoteContext(effectiveQuote);
@@ -1755,8 +1860,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   void _scheduleCrop() {
     final token = ++_cropApplyToken;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || token != _cropApplyToken || !_pdfController.isReady)
+      if (!mounted || token != _cropApplyToken || !_pdfController.isReady) {
         return;
+      }
       unawaited(_applyMarginCropForPage(_currentPage));
     });
   }
@@ -1790,13 +1896,19 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     return zoom.clamp(_pdfController.minScale, _pdfController.maxScale);
   }
 
+  bool get _reduceMotion => MediaQuery.disableAnimationsOf(context);
+  Duration get _navigationDuration =>
+      _reduceMotion ? Duration.zero : const Duration(milliseconds: 200);
+
   PdfPaging? _buildPaging() {
     switch (_pdfConfig.viewMode) {
       case PdfViewMode.verticalScroll:
         return null;
       case PdfViewMode.horizontalScroll:
       case PdfViewMode.facingPages:
-        return const PdfPaging();
+        return _reduceMotion
+            ? const PdfPaging(duration: Duration.zero)
+            : const PdfPaging();
     }
   }
 
@@ -1804,7 +1916,8 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     if (!_pdfController.isReady) return;
     _cropApplyToken++;
     final next = PdfZoomHelper.clampZoom(_pdfController.currentZoom * factor);
-    _pdfController.setZoom(_pdfController.centerPosition, next);
+    _pdfController.setZoom(_pdfController.centerPosition, next,
+        duration: _navigationDuration);
     setState(() {});
   }
 
@@ -1867,9 +1980,10 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     _toggleChrome(false);
     showModalBottomSheet<void>(
       context: context,
+      sheetAnimationStyle: _reduceMotion ? AnimationStyle.noAnimation : null,
       isScrollControlled: true,
       builder: (ctx) => SizedBox(
-        height: MediaQuery.of(ctx).size.height * 0.78,
+        height: MediaQuery.sizeOf(ctx).height * 0.78,
         child: PdfThumbnailGridSheet(
           document: doc,
           currentPage: _currentPage,
@@ -1897,15 +2011,19 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   Future<void> _openOcr({int? pageNumber, Offset? point}) async {
     final doc = _document;
-    if (doc == null || !_isDocumentReady || _openingOcr) return;
+    if (doc == null || !_isDocumentReady || _exitCommitScheduled) return;
     final page = pageNumber ?? _currentPage;
-    _openingOcr = true;
+    final request = ++_overlayRequest;
+    bool active() =>
+        request == _overlayRequest &&
+        ModalRoute.isCurrentOf(context) == true &&
+        !_drawerOpen;
     try {
       final activeSession = await _ocrSession(doc);
-      if (activeSession == null || !mounted) return;
+      if (!mounted || activeSession == null || !active()) return;
       if (point != null) {
         final result = await activeSession.store.read(page);
-        if (!mounted || _exitCommitScheduled) return;
+        if (!mounted || !active()) return;
         if (result != null && result.lines.isNotEmpty) {
           final lines = PdfReflowFormatter.orderedOcrLines(
               result.lines, _pdfConfig.columnOrder);
@@ -1920,7 +2038,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         // Keep ordinary PDF text selection and blank margins unchanged.
         final native = await _annotationManager.loadPageStructuredText(page);
         if (!mounted ||
-            _exitCommitScheduled ||
+            !active() ||
             (native?.fullText.trim().isNotEmpty ?? false)) {
           return;
         }
@@ -1928,6 +2046,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       _toggleChrome(false);
       await showModalBottomSheet<void>(
         context: context,
+        sheetAnimationStyle: _reduceMotion ? AnimationStyle.noAnimation : null,
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: true,
@@ -1937,9 +2056,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
             allowCopy: doc.permissions?.allowsCopying != false),
       );
     } catch (_) {
-      if (mounted) AnxToast.show(L10n.of(context).pdfOcrError);
-    } finally {
-      _openingOcr = false;
+      if (mounted && active()) AnxToast.show(L10n.of(context).pdfOcrError);
     }
   }
 
@@ -2172,7 +2289,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       final cropW = (regionW * fullW).round().clamp(4, fullW.round() - cropX);
       final cropH = (regionH * fullH).round().clamp(4, fullH.round() - cropY);
 
-      final rendered = await page.render(
+      final rendered = await page.renderForDisplay(
         x: cropX,
         y: cropY,
         width: cropW,
@@ -2183,15 +2300,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       );
       if (rendered == null) return null;
       try {
-        final image = img.Image.fromBytes(
-          width: rendered.width,
-          height: rendered.height,
-          bytes: rendered.pixels.buffer,
-          bytesOffset: rendered.pixels.offsetInBytes,
-          numChannels: 4,
-          order: img.ChannelOrder.bgra,
-        );
-        return Uint8List.fromList(img.encodePng(image));
+        final bytes = await rendered.toByteData(format: ui.ImageByteFormat.png);
+        if (!mounted || _exitCommitScheduled || bytes == null) return null;
+        return Uint8List.sublistView(bytes);
       } finally {
         rendered.dispose();
       }
@@ -2262,12 +2373,14 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         );
       }
       _pushHistory(_currentPage);
-      await _pdfController.goToDest(link.dest);
+      await _pdfController.goToDest(link.dest, duration: _navigationDuration);
       return;
     }
     final url = link.url;
     if (url == null || !mounted) return;
-    final confirmed = await SmartDialog.show<bool>(
+    final confirmed = await showDialog<bool>(
+      context: context,
+      animationStyle: _reduceMotion ? AnimationStyle.noAnimation : null,
       builder: (ctx) => AlertDialog(
         title: Text(L10n.of(ctx).readingPageOpenExternalLinkTitle),
         content: Column(
@@ -2281,11 +2394,11 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         ),
         actions: [
           TextButton(
-            onPressed: () => SmartDialog.dismiss(result: false),
+            onPressed: () => Navigator.of(ctx).pop(false),
             child: Text(L10n.of(ctx).commonCancel),
           ),
           TextButton(
-            onPressed: () => SmartDialog.dismiss(result: true),
+            onPressed: () => Navigator.of(ctx).pop(true),
             child: Text(L10n.of(ctx).readingPageOpenExternalLinkAction),
           ),
         ],
@@ -2322,8 +2435,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
         anchor: PdfPageAnchor.center,
         // A visible page can be closed before an animated jump completes.
         // Resume in a single frame, without publishing intermediate pages.
-        duration:
-            promoteReading ? Duration.zero : const Duration(milliseconds: 200),
+        duration: promoteReading ? Duration.zero : _navigationDuration,
       );
       if (!mounted ||
           !_pdfController.isReady ||
@@ -2503,9 +2615,23 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                     paging: _buildPaging(),
                     pageImageColorFilter: colorFilter,
                     onViewerReady: _onViewerReady,
+                    onDocumentLoadFinished: (_, succeeded) {
+                      if (!succeeded && mounted && !_exitCommitScheduled) {
+                        ReaderRoute.markReady(context);
+                      }
+                    },
+                    onInteractionUpdate: (details) {
+                      if (details.scale != 1 || details.pointerCount > 1) {
+                        _cropApplyToken++;
+                      }
+                    },
                     onPageChanged: _onPageChanged,
                     onViewSizeChanged: (size, previous, controller) {
-                      if (previous != null && _cropEnabled) _scheduleCrop();
+                      if (previous != null &&
+                          _cropEnabled &&
+                          !_split.isAnimating) {
+                        _scheduleCrop();
+                      }
                     },
                     onGeneralTap: _onGeneralTap,
                     linkHandlerParams: PdfLinkHandlerParams(
@@ -2515,37 +2641,56 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                       _searchSession.pageTextMatchPaintCallback,
                       _annotationManager.paintPage,
                     ],
-                    textSelectionParams: const PdfTextSelectionParams(
+                    textSelectionParams: PdfTextSelectionParams(
                       enabled: true,
+                      onTextSelectionChange: (_) => _syncSelection(),
                       showContextMenuAutomatically: true,
                     ),
-                    buildContextMenu: (ctx, params) => Positioned.fill(
-                      key: const Key('anxPdfContextMenuFill'),
-                      child: PdfSelectionMenuHost(
-                        quarterTurns: _pdfConfig.rotationQuarterTurns,
-                        params: params,
-                        controller: _pdfController,
-                        book: _book,
-                        chapterTitle: chapterTitle,
-                        onNoteSaved: (note) {
-                          _annotationManager.upsertNote(note);
-                          ref.invalidate(bookNotesControllerProvider(_book));
-                        },
-                        onNoteDeleted: (note) {
-                          if (note.id != null) {
-                            _annotationManager.removeNoteById(note.id!);
-                          } else {
-                            _annotationManager.removeNoteByCfi(note.cfi);
-                          }
-                          ref.invalidate(bookNotesControllerProvider(_book));
-                        },
-                        onAskAi: (quote) => _showAiChat(quoteContext: quote),
-                        onNarrateFromHere: (cfi) =>
-                            _startTts(fromLocation: cfi),
-                      ),
-                    ),
+                    buildContextMenu: (ctx, params) {
+                      // pdfrx debounces onTextSelectionChange for 300 ms.
+                      if (!_hasSelection &&
+                          params.textSelectionDelegate.hasSelectedText) {
+                        WidgetsBinding.instance
+                            .addPostFrameCallback((_) => _syncSelection());
+                      }
+                      return Positioned.fill(
+                        key: const Key('anxPdfContextMenuFill'),
+                        child: PdfSelectionMenuHost(
+                          quarterTurns: _pdfConfig.rotationQuarterTurns,
+                          params: params,
+                          controller: _pdfController,
+                          book: _book,
+                          chapterTitle: chapterTitle,
+                          onNoteSaved: (note) {
+                            _annotationManager.upsertNote(note);
+                            ref.invalidate(bookNotesControllerProvider(_book));
+                          },
+                          onNoteDeleted: (note) {
+                            if (note.id != null) {
+                              _annotationManager.removeNoteById(note.id!);
+                            } else {
+                              _annotationManager.removeNoteByCfi(note.cfi);
+                            }
+                            ref.invalidate(bookNotesControllerProvider(_book));
+                          },
+                          onAskAi: (quote) => _showAiChat(quoteContext: quote),
+                          onNarrateFromHere: (cfi) =>
+                              _startTts(fromLocation: cfi),
+                        ),
+                      );
+                    },
                     loadingBannerBuilder: (ctx, bytesDownloaded, totalBytes) =>
-                        const Center(child: CircularProgressIndicator()),
+                        Center(
+                            child: _reduceMotion &&
+                                    (totalBytes == null || totalBytes <= 0)
+                                ? Icon(Icons.hourglass_top,
+                                    semanticLabel: MaterialLocalizations.of(ctx)
+                                        .refreshIndicatorSemanticLabel)
+                                : CircularProgressIndicator(
+                                    value: totalBytes == null || totalBytes <= 0
+                                        ? null
+                                        : (bytesDownloaded / totalBytes)
+                                            .clamp(0, 1))),
                     errorBannerBuilder: (ctx, error, stackTrace, documentRef) =>
                         Center(
                       child: Padding(
@@ -2621,8 +2766,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
             ),
 
           // Navigation history back/forward capsule
-          if (_showHistoryCapsule && !_isReflowMode && _navHistory.hasHistory)
+          if (_navHistory.hasHistory)
             PdfHistoryCapsule(
+              visible: _showHistoryCapsule && !_isReflowMode && _chromeHidden,
               canGoBack: _navHistory.canGoBack,
               canGoForward: _navHistory.canGoForward,
               onBack: _goBackHistory,
@@ -2665,11 +2811,16 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                         tappedNote.cfi,
                         maxPage: _totalPages > 0 ? _totalPages : null,
                       );
+                      final request = ++_overlayRequest;
                       Uint8List? regionPng;
                       if (region != null) {
                         regionPng = await _renderRegionAnchorPng(region);
                       }
-                      if (!mounted) return;
+                      if (!context.mounted ||
+                          request != _overlayRequest ||
+                          ModalRoute.isCurrentOf(context) != true) {
+                        return;
+                      }
                       _showAiChat(
                         quoteContext: quote.copyWith(
                           imageBytes: regionPng,
@@ -2709,161 +2860,198 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       ),
     );
 
-    final chromeOverlay = Offstage(
-      offstage: _chromeHidden,
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => _toggleChrome(false),
-              child: Container(color: Colors.black.withAlpha(30)),
+    final chromeOverlay = PdfReaderChrome(
+      visible: !_chromeHidden,
+      onDismiss: () => _toggleChrome(false),
+      top: PdfTopAppBar(
+        title: _book.title,
+        isDocumentReady: _isDocumentReady,
+        currentZoom: _pdfController.isReady ? _pdfController.currentZoom : 1.0,
+        currentBookmarkExists: currentBookmarkExists,
+        onBack: _handleBackNavigation,
+        onZoomOut: () => _zoomBy(0.8),
+        onResetZoom: _resetZoom,
+        onZoomIn: () => _zoomBy(1.25),
+        onRotateClockwise: _rotateClockwise,
+        onOpenThumbnails: () => _openThumbnailGrid(bookmarks),
+        onRecognizeText: _openOcr,
+        onStartRegionCapture: () {
+          _toggleChrome(false);
+          setState(() => _isRegionCaptureActive = true);
+        },
+        indexBook: _book,
+        onFindInBook: _findInBook,
+        onToggleAiChat: () {
+          if (_splitOpen) {
+            _closeSplit();
+            return;
+          }
+          _toggleChrome(false);
+          _showAiChat();
+        },
+        onCopyChapterContent: () async {
+          try {
+            final content = await _extractCurrentChapterText();
+            if (content.isNotEmpty) {
+              await Clipboard.setData(ClipboardData(text: content));
+            }
+            AnxToast.show(
+              l10n.readingPageCopiedCharacters(content.length),
+            );
+          } catch (_) {
+            AnxToast.show(l10n.readingPageErrorCopyingContent);
+          }
+        },
+        onToggleBookmark: () => _toggleCurrentPageBookmark(bookmarks),
+        onOpenBookDetails: () {
+          Navigator.push(
+            context,
+            readerDetailsRoute((_) => BookDetail(book: _book)),
+          );
+        },
+      ),
+      bottom: BottomSheet(
+        onClosing: () {},
+        enableDrag: false,
+        builder: (ctx) => SafeArea(
+          top: false,
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 600),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                    child: AnimatedSize(
+                  duration: _reduceMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 170),
+                  alignment: Alignment.bottomCenter,
+                  curve: Curves.easeOutCubic,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(ctx).height * 0.52,
+                    ),
+                    child: _buildActivePanel(),
+                  ),
+                )),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.toc),
+                      onPressed: _openDrawer,
+                    ),
+                    IconButton(
+                      icon: const Icon(EvaIcons.edit),
+                      onPressed: () => _togglePanel(
+                        _PdfBottomPanelType.notes,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.data_usage),
+                      onPressed: () => _togglePanel(
+                        _PdfBottomPanelType.progress,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.color_lens),
+                      onPressed: () => _togglePanel(
+                        _PdfBottomPanelType.style,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(EvaIcons.headphones),
+                      onPressed: () => _togglePanel(
+                        _PdfBottomPanelType.tts,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
-          Column(
-            children: [
-              PdfTopAppBar(
-                title: _book.title,
-                isDocumentReady: _isDocumentReady,
-                currentZoom:
-                    _pdfController.isReady ? _pdfController.currentZoom : 1.0,
-                currentBookmarkExists: currentBookmarkExists,
-                onBack: _handleBackNavigation,
-                onZoomOut: () => _zoomBy(0.8),
-                onResetZoom: _resetZoom,
-                onZoomIn: () => _zoomBy(1.25),
-                onRotateClockwise: _rotateClockwise,
-                onOpenThumbnails: () => _openThumbnailGrid(bookmarks),
-                onRecognizeText: _openOcr,
-                onStartRegionCapture: () {
-                  _toggleChrome(false);
-                  setState(() => _isRegionCaptureActive = true);
-                },
-                indexBook: _book,
-                onFindInBook: _findInBook,
-                onToggleAiChat: () {
-                  if (_aiChat != null) {
-                    setState(() => _aiChat = null);
-                    return;
-                  }
-                  _toggleChrome(false);
-                  _showAiChat();
-                },
-                onCopyChapterContent: () async {
-                  try {
-                    final content = await _extractCurrentChapterText();
-                    if (content.isNotEmpty) {
-                      await Clipboard.setData(ClipboardData(text: content));
-                    }
-                    AnxToast.show(
-                      l10n.readingPageCopiedCharacters(content.length),
-                    );
-                  } catch (_) {
-                    AnxToast.show(l10n.readingPageErrorCopyingContent);
-                  }
-                },
-                onToggleBookmark: () => _toggleCurrentPageBookmark(bookmarks),
-                onOpenBookDetails: () {
-                  Navigator.push(
-                    context,
-                    CupertinoPageRoute(
-                      builder: (_) => BookDetail(book: _book),
-                    ),
-                  );
-                },
-              ),
-              const Spacer(),
-              BottomSheet(
-                onClosing: () {},
-                enableDrag: false,
-                builder: (ctx) => SafeArea(
-                  top: false,
-                  child: Container(
-                    constraints: const BoxConstraints(maxWidth: 600),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (_activePanel != _PdfBottomPanelType.none)
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxHeight: MediaQuery.of(ctx).size.height * 0.52,
-                            ),
-                            child: _buildActivePanel(),
-                          ),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceAround,
-                          children: [
-                            IconButton(
-                              icon: const Icon(Icons.toc),
-                              onPressed: () {
-                                _toggleChrome(false);
-                                _scaffoldKey.currentState?.openDrawer();
-                              },
-                            ),
-                            IconButton(
-                              icon: const Icon(EvaIcons.edit),
-                              onPressed: () => _togglePanel(
-                                _PdfBottomPanelType.notes,
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.data_usage),
-                              onPressed: () => _togglePanel(
-                                _PdfBottomPanelType.progress,
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.color_lens),
-                              onPressed: () => _togglePanel(
-                                _PdfBottomPanelType.style,
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(EvaIcons.headphones),
-                              onPressed: () => _togglePanel(
-                                _PdfBottomPanelType.tts,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
 
     return PopScope(
-      canPop: true,
+      // Scaffold already owns the drawer's local history entry.
+      canPop: _drawerOpen || !_hasOverlay,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
           _onRoutePopped();
+        } else if (ModalRoute.of(context)?.willHandlePopInternally == true) {
+          // A split chat can open its own history drawer on this route.
+          Navigator.of(context).pop();
+        } else if (!_drawerOpen) {
+          _dismissOverlay();
         }
       },
       child: Scaffold(
         key: _scaffoldKey,
         resizeToAvoidBottomInset: false,
-        drawer: Drawer(
-          width: math.min(MediaQuery.of(context).size.width * 0.82, 420),
-          child: SafeArea(
-            child: PdfDrawer(
+        onDrawerChanged: (open) => setState(() => _drawerOpen = open),
+        drawer: _reduceMotion
+            ? null
+            : _drawer(context, () => _scaffoldKey.currentState?.closeDrawer()),
+        body: Stack(
+          children: [
+            _buildSplitView(readerWidget),
+            chromeOverlay,
+            Positioned(
+              right: 16,
+              bottom: 24,
+              child: Offstage(offstage: !_chromeHidden, child: const TtsFab()),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openDrawer({bool search = false}) {
+    _toggleChrome(false);
+    _drawerFocusSearchToken = search ? _drawerFocusSearchToken + 1 : 0;
+    if (!_reduceMotion) {
+      _scaffoldKey.currentState?.openDrawer();
+      return;
+    }
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      transitionDuration: Duration.zero,
+      pageBuilder: (ctx, _, __) => Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: _drawer(ctx, () {
+          if (ctx.mounted && ModalRoute.isCurrentOf(ctx) == true) {
+            Navigator.pop(ctx);
+          }
+        }),
+      ),
+    );
+  }
+
+  Widget _drawer(BuildContext context, VoidCallback close) => Drawer(
+        width: math.min(MediaQuery.sizeOf(context).width * 0.82, 420),
+        child: SafeArea(
+          child: ValueListenableBuilder<PdfSearchUiStatus>(
+            valueListenable: _searchStatus,
+            builder: (_, status, __) => PdfDrawer(
               bookId: _book.id,
               currentPage: _currentPage,
               totalPages: _totalPages,
               currentChapterHref: _chapterHref,
               isDocumentReady: _isDocumentReady,
               searchSession: _searchSession,
-              searchStatus: _searchStatus,
+              searchStatus: status,
               searchErrorMessage: _searchErrorMessage,
               onGoToPage: (page) => _goToPageInternal(page),
               onGoToHref: _goToHref,
               onGoToSearchMatch: (idx) async {
-                if (idx < 0 || idx >= _searchSession.matches.length)
+                if (idx < 0 || idx >= _searchSession.matches.length) {
                   return false;
+                }
                 _pushHistory(_currentPage);
                 final match = _searchSession.matches[idx];
                 final selected = await _searchSession.goToMatchOfIndex(idx);
@@ -2871,8 +3059,9 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
                     !_pdfController.isReady ||
                     selected < 0 ||
                     selected >= _searchSession.matches.length ||
-                    !identical(match, _searchSession.matches[selected]))
+                    !identical(match, _searchSession.matches[selected])) {
                   return false;
+                }
                 final targetPage = match.pageNumber;
                 if (_pdfController.pageNumber != targetPage) return false;
                 _progressGuard.onPageChanged(
@@ -2887,51 +3076,87 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
               onCancelSearch: _cancelSearch,
               onClearSearch: _clearSearch,
               focusSearchToken: _drawerFocusSearchToken,
-              onCloseDrawer: () {
-                _toggleChrome(false);
-                _scaffoldKey.currentState?.closeDrawer();
-              },
+              onCloseDrawer: close,
             ),
           ),
         ),
-        body: Stack(
-          children: [
-            AxisFlex(
-              axis: Prefs().aiPanelPosition == AiPanelPositionEnum.right
-                  ? Axis.horizontal
-                  : Axis.vertical,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: readerWidget),
-                if (_aiChat != null) ...[
-                  if (Prefs().aiPanelPosition == AiPanelPositionEnum.right)
-                    const VerticalDivider(width: 2, thickness: 1)
-                  else
-                    const Divider(height: 2, thickness: 1),
-                  SizedBox(
-                    width: Prefs().aiPanelPosition == AiPanelPositionEnum.right
-                        ? _aiChatWidth.clamp(_aiChatMinWidth, 560.0)
-                        : null,
-                    height:
-                        Prefs().aiPanelPosition == AiPanelPositionEnum.bottom
-                            ? _aiChatHeight.clamp(_aiChatMinHeight, 480.0)
-                            : null,
-                    child: _aiChat,
-                  ),
-                ],
-              ],
-            ),
-            chromeOverlay,
-            if (_chromeHidden)
-              const Positioned(
-                right: 16,
-                bottom: 24,
-                child: TtsFab(),
+      );
+
+  Widget _buildSplitView(Widget reader) {
+    final right = Prefs().aiPanelPosition == AiPanelPositionEnum.right;
+    return LayoutBuilder(builder: (context, constraints) {
+      final available = right ? constraints.maxWidth : constraints.maxHeight;
+      final maximum = math.min(available * .7, right ? 560.0 : 480.0);
+      final minimum =
+          math.min(maximum, right ? _aiChatMinWidth : _aiChatMinHeight);
+      final extent =
+          (right ? _aiChatWidth : _aiChatHeight).clamp(minimum, maximum);
+      void resize(DragUpdateDetails details) {
+        final current =
+            (right ? _aiChatWidth : _aiChatHeight).clamp(minimum, maximum);
+        final next = (current - details.primaryDelta!).clamp(minimum, maximum);
+        setState(() {
+          if (right) {
+            _aiChatWidth = next;
+          } else {
+            _aiChatHeight = next;
+          }
+        });
+      }
+
+      void save(DragEndDetails _) {
+        if (right) {
+          Prefs().aiPanelWidth = _aiChatWidth;
+        } else {
+          Prefs().aiPanelHeight = _aiChatHeight;
+        }
+      }
+
+      final axis = right ? Axis.horizontal : Axis.vertical;
+      return Flex(
+        direction: axis,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: reader),
+          if (_aiChat != null)
+            IgnorePointer(
+              ignoring: !_splitOpen,
+              child: SizeTransition(
+                sizeFactor: _splitProgress,
+                axis: axis,
+                alignment: AlignmentDirectional.bottomEnd,
+                child: Flex(
+                  mainAxisSize: MainAxisSize.min,
+                  direction: axis,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    MouseRegion(
+                      cursor: right
+                          ? SystemMouseCursors.resizeColumn
+                          : SystemMouseCursors.resizeRow,
+                      child: GestureDetector(
+                        key: const ValueKey('pdf-split-divider'),
+                        behavior: HitTestBehavior.opaque,
+                        onHorizontalDragUpdate: right ? resize : null,
+                        onVerticalDragUpdate: right ? null : resize,
+                        onHorizontalDragEnd: right ? save : null,
+                        onVerticalDragEnd: right ? null : save,
+                        child: right
+                            ? const VerticalDivider(width: 24, thickness: 1)
+                            : const Divider(height: 24, thickness: 1),
+                      ),
+                    ),
+                    SizedBox(
+                        width: right ? extent : null,
+                        height: right ? null : extent,
+                        child: _aiChat),
+                  ],
+                ),
               ),
-          ],
-        ),
-      ),
-    );
+            ),
+        ],
+      );
+    });
   }
 
   void _togglePanel(_PdfBottomPanelType panel) {

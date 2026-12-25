@@ -188,10 +188,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           orElse: () => L10n.of(context).iapStatusUnknown,
                         )),
                     onTap: () {
-                      Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (context) => const IAPPage()));
+                      Navigator.push(context,
+                          settingsRoute(const IAPPage(), context: context));
                     },
                   ),
                 if (showDeveloper)
@@ -204,7 +202,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     onTap: () {
                       Navigator.push(
                         context,
-                        settingsRoute(const DeveloperOptionsPage()),
+                        settingsRoute(const DeveloperOptionsPage(),
+                            context: context),
                       );
                     },
                   ),

@@ -12,7 +12,7 @@ import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:path/path.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:anx_reader/utils/task_page.dart';
 import 'package:flutter/material.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 // import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -240,11 +240,17 @@ class DatabaseSyncManager {
     }
   }
 
-  static Future<bool> confirmRestore(String path, {bool full = false}) async {
+  static Future<bool> confirmRestore(BuildContext owner, String path,
+      {bool full = false}) async {
+    if (!owner.mounted || !taskPageVisible(owner)) return false;
     final diff =
         await compareBackup(await DBHelper().database, path, full: full);
+    if (!owner.mounted || !taskPageVisible(owner)) return false;
     return await showDialog<bool>(
-            context: navigatorKey.currentContext!,
+            context: owner,
+            animationStyle: MediaQuery.disableAnimationsOf(owner)
+                ? AnimationStyle.noAnimation
+                : null,
             builder: (context) {
               final t = L10n.of(context);
               return AlertDialog(
@@ -570,13 +576,18 @@ class DatabaseSyncManager {
         content = result.message;
     }
 
-    await SmartDialog.show(
+    await showDialog<void>(
+      context: context,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: Row(
           children: [
             const Icon(Icons.error, color: Colors.red),
             const SizedBox(width: 8),
-            Text(title),
+            Expanded(child: Text(title)),
           ],
         ),
         content: Column(
@@ -593,8 +604,8 @@ class DatabaseSyncManager {
         ),
         actions: [
           TextButton(
-            onPressed: () => SmartDialog.dismiss(),
-            child: Text(L10n.of(navigatorKey.currentContext!).commonOk),
+            onPressed: () => Navigator.pop(context),
+            child: Text(L10n.of(context).commonOk),
           ),
         ],
       ),
@@ -611,7 +622,7 @@ class DatabaseSyncManager {
       return backupFiles;
     } catch (e) {
       AnxLog.warning('DatabaseSync: Failed to get available backups: $e');
-      return [];
+      rethrow;
     }
   }
 }

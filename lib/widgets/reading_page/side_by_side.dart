@@ -10,6 +10,9 @@ import 'package:flutter/material.dart';
 Future<Book?> chooseReference(BuildContext context, Book book) {
   return showModalBottomSheet<Book>(
       context: context,
+      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       useSafeArea: true,
       isScrollControlled: true,
       constraints: const BoxConstraints(maxWidth: 620),
@@ -146,6 +149,9 @@ Future<TocItem?> chooseReferenceChapter(
   final chapters = flatten(toc).toList();
   return showModalBottomSheet<TocItem>(
       context: context,
+      sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
@@ -238,15 +244,16 @@ class ReferenceToolbar extends StatelessWidget {
       Tooltip(
         message: l.readerReferenceHint,
         child: Text(l.readerReferenceBadge,
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: Theme.of(context).colorScheme.primary)),
+            style: Theme.of(context)
+                .textTheme
+                .labelMedium
+                ?.copyWith(color: Theme.of(context).colorScheme.primary)),
       ),
       Expanded(
           child: TextButton(
-        style:
-            TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              alignment: AlignmentDirectional.centerStart),
+        style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            alignment: AlignmentDirectional.centerStart),
         onPressed: onChange,
         child: Row(children: [
           Flexible(
@@ -263,6 +270,9 @@ class ReferenceToolbar extends StatelessWidget {
           icon: const Icon(Icons.search),
           onPressed: onSearch),
       PopupMenuButton<String>(
+          popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+              ? AnimationStyle.noAnimation
+              : null,
           tooltip: l.more,
           onSelected: (_) => onContinue?.call(),
           itemBuilder: (context) => [

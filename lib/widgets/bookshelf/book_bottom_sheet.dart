@@ -23,25 +23,30 @@ import 'package:anx_reader/widgets/icon_and_text.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:path/path.dart' as p;
 
 class BookBottomSheet extends ConsumerWidget {
   const BookBottomSheet({
     super.key,
     required this.book,
+    this.heroTag,
   });
 
   final Book book;
+  final String? heroTag;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final animation = MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : null;
+
     void handleDetail(BuildContext context) {
       Navigator.pop(context);
       Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (context) => BookDetail(book: book),
+          builder: (context) => BookDetail(book: book, heroTag: heroTag),
         ),
       );
     }
@@ -65,6 +70,7 @@ class BookBottomSheet extends ConsumerWidget {
           if (!context.mounted) return false;
           return await showDialog<bool>(
                 context: context,
+                animationStyle: animation,
                 builder: (context) => ReleaseUploadDialog(
                     title: book.title,
                     size: formatSize(bytes),
@@ -75,8 +81,10 @@ class BookBottomSheet extends ConsumerWidget {
       }
 
       if (Prefs().shouldShowHint(HintKey.releaseLocalSpace)) {
-        SmartDialog.show(
-          builder: (context) => AlertDialog(
+        showDialog<void>(
+          context: context,
+          animationStyle: animation,
+          builder: (dialogContext) => AlertDialog(
             scrollable: true,
             title: Text(L10n.of(context).bookSyncStatusReleaseSpaceDialogTitle),
             content: Column(
@@ -110,13 +118,13 @@ class BookBottomSheet extends ConsumerWidget {
             actions: [
               TextButton(
                 onPressed: () {
-                  SmartDialog.dismiss();
+                  Navigator.of(dialogContext).pop();
                 },
                 child: Text(L10n.of(context).commonCancel),
               ),
               TextButton(
                 onPressed: () {
-                  SmartDialog.dismiss();
+                  Navigator.of(dialogContext).pop();
                   core();
                 },
                 child: Text(L10n.of(context).commonConfirm),
@@ -186,7 +194,9 @@ class BookBottomSheet extends ConsumerWidget {
       }
       if (!context.mounted) return;
 
-      bool? confirm = await SmartDialog.show(
+      final confirm = await showDialog<bool>(
+        context: context,
+        animationStyle: animation,
         builder: (context) => AlertDialog(
           title: Text(L10n.of(context).bookBottomSheetReplaceFile),
           scrollable: true,
@@ -224,13 +234,13 @@ class BookBottomSheet extends ConsumerWidget {
           actions: [
             TextButton(
               onPressed: () {
-                SmartDialog.dismiss(result: false);
+                Navigator.of(context).pop(false);
               },
               child: Text(L10n.of(context).commonCancel),
             ),
             FilledButton(
               onPressed: () {
-                SmartDialog.dismiss(result: true);
+                Navigator.of(context).pop(true);
               },
               child: Text(keepOriginal
                   ? L10n.of(context).bookActionSaveEdition
@@ -327,6 +337,7 @@ class BookBottomSheet extends ConsumerWidget {
             onTap: () => confirmBookDeletion(context, ref, book),
           ),
           PopupMenuButton(
+              popUpAnimationStyle: animation,
               itemBuilder: (context) {
                 return actions.map((action) {
                   return PopupMenuItem(

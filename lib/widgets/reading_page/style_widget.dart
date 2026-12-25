@@ -56,6 +56,32 @@ class StyleWidget extends StatefulWidget {
 }
 
 class StyleWidgetState extends State<StyleWidget> {
+  List<FontModel>? _localFonts;
+  String? _localFontsLocale;
+
+  List<FontModel> _loadLocalFonts(String localeKey) {
+    if (_localFonts != null && _localFontsLocale == localeKey) {
+      return _localFonts!;
+    }
+    _localFontsLocale = localeKey;
+    _localFonts = [
+      for (final element in listLocalFontFiles())
+        () {
+          final fileName = element.path.split(Platform.pathSeparator).last;
+          return FontModel(
+            label: getFontNameFromFile(element),
+            name: FontModel.cssFamilyForFileName(fileName),
+            path: Server().fontUrl(fileName),
+          );
+        }(),
+    ];
+    return _localFonts!;
+  }
+
+  void _invalidateLocalFonts() {
+    _localFonts = null;
+  }
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -112,14 +138,9 @@ class StyleWidgetState extends State<StyleWidget> {
       ),
     ];
 
-    for (final element in listLocalFontFiles()) {
-      final fileName = element.path.split(Platform.pathSeparator).last;
-      fontList.add(FontModel(
-        label: getFontNameFromFile(element),
-        name: FontModel.cssFamilyForFileName(fileName),
-        path: Server().fontUrl(fileName),
-      ));
-    }
+    final localeKey =
+        Prefs().locale?.languageCode ?? Platform.localeName.split('_').first;
+    fontList.addAll(_loadLocalFonts(localeKey));
 
     return fontList;
   }
@@ -198,6 +219,7 @@ class StyleWidgetState extends State<StyleWidget> {
                 );
                 Prefs().font = newlyImported;
                 epubPlayerKey.currentState?.changeFont(newlyImported);
+                _invalidateLocalFonts();
                 if (mounted) {
                   setState(() {});
                 }
@@ -205,11 +227,13 @@ class StyleWidgetState extends State<StyleWidget> {
               return;
             } else if (font.name == 'download') {
               widget.hideAppBarAndBottomBar(false);
-              Navigator.push(
+              await Navigator.push(
                 context,
                 MaterialPageRoute(
                     builder: (context) => const FontsSettingPage()),
               );
+              _invalidateLocalFonts();
+              if (mounted) setState(() {});
               return;
             } else {
               Prefs().font = font;

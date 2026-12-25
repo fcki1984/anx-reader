@@ -29,6 +29,7 @@ import 'package:anx_reader/service/ai/ai_routing.dart';
 import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/utils/ai_reasoning_parser.dart';
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:langchain_core/chat_models.dart';
@@ -61,6 +62,13 @@ class AiChat extends _$AiChat {
             ?.usageForMessage(index);
   }
 
+  int _views = 0;
+  void attachView() => _views++;
+  void detachView() {
+    _views--;
+    flushReply();
+  }
+
   /// Keep ownership here so closing the sheet only detaches a view.
   Future<void> startReply(
       Stream<List<ChatMessage>> stream, AiRoute route) async {
@@ -68,17 +76,38 @@ class AiChat extends _$AiChat {
     if (_jobs.containsKey(id)) return;
     final job = _jobs[id] = _ReplyJob(route);
     final release = AiHistoryStore.protectPendingReply(id);
+    // Each event is a complete snapshot. Keep the latest one even while
+    // detached or offstage. Only coalesce notifications to the visible view.
+    void publish() {
+      final latest = job.latest;
+      if (_currentSessionId == id &&
+          !_deletedSessionIds.contains(id) &&
+          latest != null &&
+          !identical(latest, state.valueOrNull)) {
+        state = AsyncData(latest);
+      }
+    }
+
+    int? frame;
     try {
       ref.notifyListeners();
       await for (final messages in stream) {
         if (_deletedSessionIds.contains(id)) break;
         job.latest = messages;
-        if (_currentSessionId == id &&
-            !identical(messages, state.valueOrNull)) {
-          state = AsyncData(messages);
+        if (_currentSessionId != id) continue;
+        if (_views == 0) {
+          publish();
+        } else {
+          frame ??= SchedulerBinding.instance.scheduleFrameCallback((_) {
+            frame = null;
+            publish();
+          });
         }
       }
     } finally {
+      if (frame != null)
+        SchedulerBinding.instance.cancelFrameCallbackWithId(frame!);
+      publish();
       release();
       _jobs.remove(id);
       if (_currentSessionId == id) ref.notifyListeners();
@@ -515,8 +544,10 @@ class AiChat extends _$AiChat {
             checkpoint(savedAt.isRunning ? 'interval' : 'first');
           }
           if (_currentSessionId == sessionId) {
-            state = AsyncData(updatedMessagesWithResponse);
-            yield updatedMessagesWithResponse;
+            // Direct consumers also use this stream without startReply.
+            if (!_jobs.containsKey(sessionId))
+              state = AsyncData(updatedMessages);
+            yield updatedMessages;
           }
         }
         if (!_deletedSessionIds.contains(sessionId)) {
@@ -579,7 +610,12 @@ class AiChat extends _$AiChat {
         }
       } catch (error) {
         if (!_deletedSessionIds.contains(sessionId)) {
+          final usage = job.runner.usage;
           final failedEntry = draftEntry.copyWith(
+            usage: {
+              ...draftEntry.usage,
+              if (!usage.isEmpty) updatedMessages.length - 1: usage,
+            },
             evidence: evidence(),
             messages: List<ChatMessage>.from(updatedMessages),
             updatedAt: DateTime.now().millisecondsSinceEpoch,

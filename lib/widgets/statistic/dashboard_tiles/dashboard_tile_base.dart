@@ -244,6 +244,40 @@ class DashboardTileShell extends ConsumerWidget {
     final notifier = ref.read(dashboardTilesProvider.notifier);
     final heroTag = 'dashboard_tile_${tileType.name}';
 
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final shell = GestureDetector(
+      onTap: () {
+        if (!tile.canFlip) {
+          tile.onTap(context, ref);
+          return;
+        }
+        VibrationService.medium();
+        Navigator.of(context)
+            .push(_TileDetailRoute(tile, heroTag, reduced))
+            .then((_) => VibrationService.rigid());
+      },
+      child: Stack(
+        children: [
+          tile.buildTile(context, ref),
+          if (showRemoveButton)
+            Positioned(
+              top: 0,
+              right: 0,
+              child: IconButton.filledTonal(
+                iconSize: 18,
+                visualDensity: VisualDensity.compact,
+                tooltip: L10n.of(context).commonRemove,
+                onPressed: () {
+                  notifier.removeTile(tileType);
+                  tile.onRemove(context, ref);
+                },
+                icon: const Icon(Icons.close),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (reduced) return shell;
     return Heroine(
       tag: heroTag,
       flightShuttleBuilder: const FlipShuttleBuilder(
@@ -254,56 +288,36 @@ class DashboardTileShell extends ConsumerWidget {
         snapToEnd: true,
         duration: const Duration(milliseconds: 500),
       ),
-      child: GestureDetector(
-        onTap: () {
-          if (!tile.canFlip) {
-            tile.onTap(context, ref);
-            return;
-          }
-          VibrationService.medium();
-          Navigator.of(context)
-              .push(
-            PageRouteBuilder(
-              opaque: false,
-              pageBuilder: (context, animation, secondaryAnimation) {
-                return AnimatedBuilder(
-                  animation: animation,
-                  builder: (context, child) {
-                    return DashboardTileDetailView(
-                      tile: tile,
-                      heroTag: heroTag,
-                      animationValue: animation.value,
-                    );
-                  },
-                );
-              },
-            ),
-          )
-              .then((_) {
-            VibrationService.rigid();
-          });
-        },
-        child: Stack(
-          children: [
-            tile.buildTile(context, ref),
-            if (showRemoveButton)
-              Positioned(
-                top: 0,
-                right: 0,
-                child: IconButton.filledTonal(
-                  iconSize: 18,
-                  visualDensity: VisualDensity.compact,
-                  tooltip: L10n.of(context).commonRemove,
-                  onPressed: () {
-                    notifier.removeTile(tileType);
-                    tile.onRemove(context, ref);
-                  },
-                  icon: const Icon(Icons.close),
-                ),
-              ),
-          ],
-        ),
-      ),
+      child: shell,
     );
+  }
+}
+
+class _TileDetailRoute extends PageRouteBuilder<void> {
+  _TileDetailRoute(
+      StatisticsDashboardTileBase tile, String heroTag, bool reduced)
+      : super(
+          opaque: false,
+          transitionDuration: reduced ? Duration.zero : _duration,
+          pageBuilder: (context, animation, _) => AnimatedBuilder(
+            animation: animation,
+            builder: (_, __) => DashboardTileDetailView(
+              tile: tile,
+              heroTag: heroTag,
+              animationValue: animation.value,
+            ),
+          ),
+        );
+
+  static const _duration = Duration(milliseconds: 300);
+
+  @override
+  bool didPop(void result) {
+    // The preference may have changed since the detail was opened.
+    controller?.reverseDuration =
+        MediaQuery.disableAnimationsOf(navigator!.context)
+            ? Duration.zero
+            : _duration;
+    return super.didPop(result);
   }
 }

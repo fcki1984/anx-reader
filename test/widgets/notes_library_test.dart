@@ -353,6 +353,67 @@ void main() {
     }
   });
 
+  testWidgets(
+      'wide notes retain the last book until the current filter and book are ready',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(960, 820));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    Future<void> wait() async {
+      for (var i = 0; i < 10; i++) {
+        await t.pump(const Duration(milliseconds: 60));
+        await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 12)));
+      }
+    }
+
+    await t.pumpWidget(const ProviderScope(
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: Locale('zh', 'CN'),
+            home: Scaffold(body: NotesPage()))));
+    await wait();
+    final t9n = L10n.of(t.element(find.byType(NotesPage)));
+    final rows = find.byType(BookNoteTile);
+    await t.tap(find.text(t9n.notesByBook));
+    await t.pump();
+    expect(rows, findsNWidgets(3));
+    await wait();
+    expect(t.widget<BookNotesList>(find.byType(BookNotesList)).book.id, a.id);
+    await t.tap(find.text(b.title).first);
+    await t.pump();
+    expect(t.widget<BookNotesList>(find.byType(BookNotesList)).book.id, a.id);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(rows.hitTestable(), findsNothing);
+    await wait();
+    expect(t.widget<BookNotesList>(find.byType(BookNotesList)).book.id, b.id);
+    await t.tap(find.text(t9n.notesFilterAnnotations).first);
+    await t.pump();
+    expect(rows.hitTestable(), findsNothing);
+    await wait();
+    expect(t.widget<BookNotesList>(find.byType(BookNotesList)).book.id, a.id);
+    await t.tap(find.text(t9n.notesRecent));
+    await t.pump();
+    expect(find.byType(BookNotesList), findsOneWidget);
+    await wait();
+    expect(rows, findsOneWidget);
+    final db = (await t.runAsync(() => bookNoteDao.database))!;
+    await t.runAsync(
+        () => db.execute('ALTER TABLE tb_notes RENAME TO unavailable_notes'));
+    await t.enterText(find.byType(TextField), 'no results');
+    await wait();
+    expect(find.text(t9n.commonRetry), findsOneWidget);
+    expect(rows.hitTestable(), findsNothing);
+    expect(find.text(t9n.notesNoMatch), findsNothing);
+    await t.runAsync(
+        () => db.execute('ALTER TABLE unavailable_notes RENAME TO tb_notes'));
+    await t.tap(find.text(t9n.commonRetry));
+    await wait();
+    expect(find.text(t9n.commonRetry), findsNothing);
+    expect(find.text(t9n.notesNoMatch), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('recent, book list, search and persistent book layouts',
       (t) async {
     await t.binding.setSurfaceSize(const Size(390, 820));
@@ -385,7 +446,13 @@ void main() {
     }
 
     checkReply();
-    await t.enterText(find.byType(TextField), '自由意志');
+    for (final query in ['自', '自由', '自由意志']) {
+      await t.enterText(find.byType(TextField), query);
+      await t.pump(const Duration(milliseconds: 90));
+      expect(find.byType(BookNoteTile), findsNWidgets(3));
+      expect(find.byType(BookNoteTile).hitTestable(), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    }
     await wait();
     expect(find.textContaining('自由意志'), findsWidgets);
     expect(find.byType(BookNoteTile), findsOneWidget);

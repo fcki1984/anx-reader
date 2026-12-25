@@ -62,6 +62,13 @@ class SettingsPageBody extends StatefulWidget {
 class _SettingsPageBodyState extends State<SettingsPageBody> {
   @override
   Widget build(BuildContext context) {
+    if (widget.isMobile &&
+        Theme.of(context).platform == TargetPlatform.android) {
+      return Scaffold(
+        appBar: AppBar(title: Text(widget.title)),
+        body: widget.sections,
+      );
+    }
     return Scaffold(
       body: NestedScrollView(
         headerSliverBuilder: (BuildContext context, bool innerBoxIsScrolled) {

@@ -3,12 +3,14 @@ import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:anx_reader/main.dart' show navigatorKey;
 
 const minWebviewVersion = 70;
 void showUnsupportedWebviewDialog(int version) {
-  SmartDialog.show(
-    animationType: SmartAnimationType.fade,
+  final owner = navigatorKey.currentState?.overlay?.context;
+  if (owner == null || !owner.mounted) return;
+  showDialog<void>(
+    context: owner,
     builder: (context) {
       return AlertDialog(
         title: const Center(
@@ -26,7 +28,7 @@ void showUnsupportedWebviewDialog(int version) {
         actions: [
           TextButton(
               onPressed: () {
-                SmartDialog.dismiss();
+                Navigator.pop(context);
               },
               child: Text(L10n.of(context).webviewCancel)),
         ],

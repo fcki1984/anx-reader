@@ -6,7 +6,10 @@ import 'package:anx_reader/service/ai/ai_history.dart';
 import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
-import 'package:anx_reader/page/home_page/ai_page.dart';
+import 'package:anx_reader/enums/version_check_type.dart';
+import 'package:anx_reader/page/onboarding_screen.dart';
+import 'package:anx_reader/page/settings_page/advanced.dart' show showChangelog;
+import 'package:anx_reader/providers/statistic_data.dart';
 import 'package:anx_reader/service/initialization_check.dart';
 import 'package:anx_reader/page/home_page/bookshelf_page.dart';
 import 'package:anx_reader/page/home_page/notes_page.dart';
@@ -14,7 +17,6 @@ import 'package:anx_reader/page/home_page/settings_page.dart';
 import 'package:anx_reader/page/home_page/statistics_page.dart';
 import 'package:anx_reader/service/receive_file/receive_share.dart';
 import 'package:anx_reader/service/vibration_service.dart';
-import 'package:anx_reader/utils/app_version.dart';
 import 'package:anx_reader/utils/check_update.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
@@ -28,13 +30,11 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:anx_reader/widgets/settings/about.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:provider/provider.dart' show SelectContext;
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 WebViewEnvironment? webViewEnvironment;
@@ -89,7 +89,7 @@ Future<void> _checkWindowsWebview(BuildContext context) async {
 
   webView2Missing = availableVersion == null || availableVersion.isEmpty;
   if (webView2Missing) {
-    showWebView2Install();
+    showWebView2Install(context);
   } else {
     final environment = await WebViewEnvironment.create(
       settings: WebViewEnvironmentSettings(
@@ -103,15 +103,19 @@ Future<void> _checkWindowsWebview(BuildContext context) async {
   }
 }
 
-void showWebView2Install() {
-  SmartDialog.show(
+void showWebView2Install(BuildContext context) {
+  showDialog<void>(
+    context: context,
+    animationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) => AlertDialog(
       scrollable: true,
       title: const Icon(Icons.info_outline),
       content: Text(L10n.of(context).webview2NotInstalled),
       actions: [
         TextButton(
-          onPressed: () => SmartDialog.dismiss(),
+          onPressed: () => Navigator.pop(context),
           child: Text(L10n.of(context).navBarBookshelf),
         ),
         TextButton(
@@ -134,9 +138,7 @@ class HomePage extends ConsumerStatefulWidget {
 }
 
 class _HomePageState extends ConsumerState<HomePage> {
-  String _currentTab = 'bookshelf';
-
-  bool? _expanded;
+  bool _onboarding = InitializationCheck.status == VersionCheckType.firstLaunch;
   StreamSubscription<dynamic>? _shares;
 
   @override
@@ -148,15 +150,20 @@ class _HomePageState extends ConsumerState<HomePage> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => initAnx());
+    if (!_onboarding) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => initAnx());
+    }
   }
 
   Future<void> _showDbUpdatedDialog(int oldVersion) async {
-    final version = (await getAppVersion()).split('+').first;
-    if (!mounted) return;
+    final version = InitializationCheck.currentVersion?.split('+').first ?? '';
     DBHelper.upgradedFrom = null;
-    SmartDialog.show(
-      clickMaskDismiss: false,
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (context) => AlertDialog(
         title: Text(L10n.of(context).commonAttention),
         scrollable: true,
@@ -164,9 +171,7 @@ class _HomePageState extends ConsumerState<HomePage> {
             .libraryUpgradeNotice(currentDbVersion, oldVersion, version)),
         actions: [
           TextButton(
-            onPressed: () {
-              SmartDialog.dismiss();
-            },
+            onPressed: () => Navigator.pop(context),
             child: Text(L10n.of(context).commonOk),
           ),
         ],
@@ -184,8 +189,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       ref.read(iapProvider.future);
     }
     AnxToast.init(context);
-    checkUpdate(false);
-    InitializationCheck.check();
+    checkUpdate(false, from: context);
     _shares ??= startHomeServices(ref, platform: AnxPlatform.type);
     loadDefaultFont();
 
@@ -195,153 +199,270 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_onboarding) return const HomeNavigation();
+    return Scaffold(
+      body: OnboardingScreen(onComplete: () {
+        if (!_onboarding) return;
+        InitializationCheck.acknowledge();
+        setState(() => _onboarding = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) => initAnx());
+      }),
+    );
+  }
+}
+
+/// One content tree for both layouts. Only the note filters and chat composer
+/// need to stay mounted offstage. The other tabs restore from PageStorage.
+class HomeNavigation extends ConsumerStatefulWidget {
+  const HomeNavigation({super.key});
+
+  @override
+  ConsumerState<HomeNavigation> createState() => _HomeNavigationState();
+}
+
+class _HomeNavigationState extends ConsumerState<HomeNavigation> {
+  String _currentTab = 'bookshelf';
+  String _beforeChat = 'bookshelf';
+  final _visited = <String>{};
+  final _controllers = <String, ScrollController>{};
+
+  ScrollController _controller(String tab) =>
+      _controllers.putIfAbsent(tab, ScrollController.new);
+
+  @override
+  void dispose() {
+    for (final controller in _controllers.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final navigation = context.select((Prefs p) => (
           statistics: p.bottomNavigatorShowStatistics,
           ai: p.bottomNavigatorShowAI && EnvVar.enableAIFeature,
           notes: p.bottomNavigatorShowNote,
           autoHide: p.autoHideBottomBar,
+          lastVersion: p.lastAppVersion,
         ));
-    List<Map<String, dynamic>> navBarItems = [
-      {
-        'icon': Icons.auto_stories_outlined,
-        'label': L10n.of(context).navBarBookshelf,
-        'identifier': 'bookshelf'
-      },
+    final l = L10n.of(context);
+    final items = [
+      ('bookshelf', Icons.auto_stories_outlined, l.navBarBookshelf),
       if (navigation.statistics)
-        {
-          'icon': Icons.bar_chart_rounded,
-          'label': L10n.of(context).navBarStatistics,
-          'identifier': 'statistics'
-        },
-      if (navigation.ai)
-        {
-          'icon': Icons.auto_awesome_outlined,
-          'label': L10n.of(context).navBarAI,
-          'identifier': 'ai'
-        },
+        ('statistics', Icons.bar_chart_rounded, l.navBarStatistics),
+      if (navigation.ai) ('ai', Icons.auto_awesome_outlined, l.navBarAI),
       if (navigation.notes)
-        {
-          'icon': Icons.sticky_note_2_outlined,
-          'label': L10n.of(context).navBarNotes,
-          'identifier': 'notes'
-        },
-      {
-        'icon': Icons.settings_outlined,
-        'label': L10n.of(context).navBarSettings,
-        'identifier': 'settings'
-      },
+        ('notes', Icons.sticky_note_2_outlined, l.navBarNotes),
+      ('settings', Icons.settings_outlined, l.navBarSettings),
     ];
+    int indexOf(String tab) => items.indexWhere((item) => item.$1 == tab);
+    if (indexOf(_currentTab) < 0) _currentTab = 'bookshelf';
+    final currentIndex = indexOf(_currentTab);
 
-    int currentIndex = navBarItems
-        .indexWhere((element) => element['identifier'] == _currentTab);
-    if (currentIndex == -1) {
-      currentIndex = 0;
-      _currentTab = 'bookshelf';
+    if (_visited.contains('statistics') && navigation.statistics) {
+      // Retain the selected period, not the dashboard and ranking widgets.
+      ref.listen(statisticDataProvider, (_, __) {});
     }
 
-    Widget pages(
-      int index,
-      ScrollController? controller,
-    ) {
-      final page = [
-        BookshelfPage(controller: controller),
-        if (navigation.statistics) StatisticPage(controller: controller),
-        if (navigation.ai) const AiChatStream(),
-        if (navigation.notes) NotesPage(controller: controller),
-        SettingsPage(controller: controller),
-      ];
-      return page[index];
-    }
-
-    void onBottomTap(int index, bool fromRail) {
-      VibrationService.heavy();
-      if (navBarItems[index]['identifier'] == 'ai' && !fromRail) {
-        showCupertinoSheet(
-            context: context, builder: (context) => const AiPage());
-        return;
+    void select(String tab) {
+      if (_currentTab == tab) return;
+      if (_currentTab == 'ai' &&
+          ModalRoute.of(context)?.willHandlePopInternally == true) {
+        // The conversation drawer owns a local history entry even when
+        // the rail remains visible next to it.
+        Navigator.of(context).pop();
       }
+      FocusManager.instance.primaryFocus?.unfocus();
       setState(() {
-        _currentTab = navBarItems[index]['identifier'];
+        if (tab == 'ai') _beforeChat = _currentTab;
+        _visited.add(tab);
+        _currentTab = tab;
       });
     }
 
-    List<NavigationRailDestination> railBarItems = navBarItems.map((item) {
-      return NavigationRailDestination(
-        icon: Icon(item['icon'] as IconData),
-        label: Text(item['label'] as String),
-      );
-    }).toList();
+    void onBottomTap(int index) {
+      final tab = items[index].$1;
+      if (tab == _currentTab) return;
+      unawaited(VibrationService.selection());
+      select(tab);
+    }
 
     final colors = Theme.of(context).colorScheme;
-    final destinations = navBarItems
-        .map((item) => NavigationDestination(
-              icon: Icon(item['icon'] as IconData,
-                  size: AnxUi.navigationIcon, color: colors.onSurfaceVariant),
-              selectedIcon: Icon(item['icon'] as IconData,
-                  size: AnxUi.navigationIcon, color: colors.onPrimaryContainer),
-              label: item['label'] as String,
-            ))
-        .toList();
-
+    final destinations = [
+      for (final (_, icon, label) in items)
+        NavigationDestination(
+          icon: Icon(icon,
+              size: AnxUi.navigationIcon, color: colors.onSurfaceVariant),
+          selectedIcon: Icon(icon,
+              size: AnxUi.navigationIcon, color: colors.onPrimaryContainer),
+          label: label,
+        ),
+    ];
+    final chat = _currentTab == 'ai';
+    final previous = indexOf(_beforeChat) < 0 ? 'bookshelf' : _beforeChat;
+    final base = chat ? previous : _currentTab;
     return LayoutBuilder(
       builder: (context, constraints) {
-        _expanded ??= constraints.maxWidth > 1000;
-        if (constraints.maxWidth > 600) {
-          return Scaffold(
-            extendBody: true,
-            body: Row(
-              children: [
-                SafeArea(
-                  bottom: false,
-                  child: FilledContainer(
-                    margin: const EdgeInsets.all(16),
-                    color: colors.surfaceContainer,
-                    radius: 20,
-                    child: SafeArea(
-                      child: NavigationRail(
-                        scrollable: true,
-                        leading: InkWell(
-                          onTap: () => openAboutDialog(),
-                          child: Padding(
-                            padding: const EdgeInsets.all(8),
-                            child: Image.asset(
-                              width: 32,
-                              height: 32,
-                              'assets/icon/Anx-logo-tined.png',
-                              color: Theme.of(context).colorScheme.secondary,
-                            ),
+        final wide = constraints.maxWidth > 600;
+        final rail = wide
+            ? SafeArea(
+                bottom: false,
+                child: FilledContainer(
+                  margin: const EdgeInsets.all(16),
+                  color: colors.surfaceContainer,
+                  radius: 20,
+                  child: SafeArea(
+                    child: NavigationRail(
+                      scrollable: true,
+                      leading: InkWell(
+                        onTap: () => openAboutDialog(),
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Image.asset(
+                            width: 32,
+                            height: 32,
+                            'assets/icon/Anx-logo-tined.png',
+                            color: Theme.of(context).colorScheme.secondary,
                           ),
                         ),
-                        groupAlignment: 1,
-                        extended: false,
-                        selectedIndex: currentIndex,
-                        onDestinationSelected: (int index) =>
-                            onBottomTap(index, true),
-                        destinations: railBarItems,
-                        labelType: NavigationRailLabelType.all,
-                        backgroundColor: Colors.transparent,
-                        // elevation: 0,
                       ),
+                      groupAlignment: 1,
+                      extended: false,
+                      selectedIndex: currentIndex,
+                      onDestinationSelected: onBottomTap,
+                      destinations: [
+                        for (final (_, icon, label) in items)
+                          NavigationRailDestination(
+                              icon: Icon(icon), label: Text(label))
+                      ],
+                      labelType: NavigationRailLabelType.all,
+                      backgroundColor: Colors.transparent,
                     ),
                   ),
                 ),
-                Expanded(child: pages(currentIndex, null)),
-              ],
-            ),
-          );
-        } else {
-          if (navBarItems[currentIndex]['identifier'] == 'ai') {
-            currentIndex = 0;
-          }
-          return MobileHomeFrame(
-            autoHide: navigation.autoHide,
-            destinations: destinations,
-            selected: currentIndex,
-            onSelect: (index) => onBottomTap(index, false),
-            body: (controller) => pages(currentIndex, controller),
-          );
+              )
+            : null;
+        final reduced = MediaQuery.disableAnimationsOf(context);
+        Widget pages(ScrollController? controller) {
+          return Stack(fit: StackFit.expand, children: [
+            if (!chat || !wide)
+              switch (base) {
+                'bookshelf' => Column(children: [
+                    Expanded(child: BookshelfPage(controller: controller)),
+                    if (InitializationCheck.status == VersionCheckType.updated)
+                      const _UpdateBanner(),
+                  ]),
+                'statistics' => StatisticPage(controller: controller),
+                'settings' => SettingsPage(controller: controller),
+                _ => const SizedBox.shrink(),
+              },
+            if (_visited.contains('notes') && navigation.notes)
+              Visibility(
+                visible: base == 'notes',
+                maintainState: true,
+                child: NotesPage(controller: _controller('notes')),
+              ),
+          ]);
         }
+
+        final frame = MobileHomeFrame(
+          controller: _controller(base),
+          autoHide: !wide && navigation.autoHide,
+          showNavigation: !wide,
+          destinations: destinations,
+          selected: indexOf(base),
+          onSelect: onBottomTap,
+          body: pages,
+        );
+
+        final content = Stack(fit: StackFit.expand, children: [
+          Offstage(
+            offstage: chat && wide,
+            child: TickerMode(
+              enabled: !chat,
+              child: ExcludeFocus(
+                excluding: chat,
+                child: ExcludeSemantics(
+                    excluding: chat,
+                    child: IgnorePointer(ignoring: chat, child: frame)),
+              ),
+            ),
+          ),
+          if (_visited.contains('ai') && navigation.ai)
+            TweenAnimationBuilder<double>(
+              key: const ValueKey('home-ai'),
+              tween: Tween(begin: 0, end: chat ? 1 : 0),
+              duration: reduced || wide
+                  ? Duration.zero
+                  : const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              builder: (context, progress, child) {
+                if (wide || reduced) progress = chat ? 1 : 0;
+                return Offstage(
+                  offstage: progress == 0,
+                  child: IgnorePointer(
+                    ignoring: !chat,
+                    child: FractionalTranslation(
+                      translation: Offset(0, 1 - progress),
+                      child: child,
+                    ),
+                  ),
+                );
+              },
+              child: TickerMode(
+                enabled: chat,
+                child: ExcludeFocus(
+                  excluding: !chat,
+                  child: Material(
+                    color: Theme.of(context).scaffoldBackgroundColor,
+                    child: AiChatStream(showBackButton: !wide),
+                  ),
+                ),
+              ),
+            ),
+        ]);
+
+        return PopScope(
+          canPop: !chat || wide || ModalRoute.canPopOf(context) == true,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && chat && !wide) select(previous);
+          },
+          child: Material(
+            color: Theme.of(context).scaffoldBackgroundColor,
+            child: Row(children: [
+              if (rail != null) rail,
+              Expanded(key: const ValueKey('home-content'), child: content),
+            ]),
+          ),
+        );
       },
+    );
+  }
+}
+
+class _UpdateBanner extends StatelessWidget {
+  const _UpdateBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    final version = InitializationCheck.currentVersion!.split('+').first;
+    return Material(
+      color: Theme.of(context).colorScheme.secondaryContainer,
+      child: SafeArea(
+        top: false,
+        child: Row(children: [
+          Expanded(
+            child: TextButton.icon(
+              onPressed: () => showChangelog(context),
+              icon: const Icon(Icons.new_releases_outlined),
+              label: Text('${L10n.of(context).whatsNew} · $version',
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+          const CloseButton(onPressed: InitializationCheck.acknowledge),
+        ]),
+      ),
     );
   }
 }
@@ -351,11 +472,15 @@ class _HomePageState extends ConsumerState<HomePage> {
 class MobileHomeFrame extends StatefulWidget {
   const MobileHomeFrame(
       {super.key,
+      this.controller,
+      this.showNavigation = true,
       required this.autoHide,
       required this.destinations,
       required this.selected,
       required this.onSelect,
       required this.body});
+  final ScrollController? controller;
+  final bool showNavigation;
   final bool autoHide;
   final List<NavigationDestination> destinations;
   final int selected;
@@ -367,12 +492,19 @@ class MobileHomeFrame extends StatefulWidget {
 }
 
 class _MobileHomeFrameState extends State<MobileHomeFrame> {
-  late final ScrollController _controller = ScrollController(
+  ScrollController get _controller => widget.controller ?? _localController;
+  late final ScrollController _localController = ScrollController(
     onDetach: (_) => WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_controller.hasClients) _showBar();
     }),
-  )..addListener(_onScroll);
+  );
   bool _hidden = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onScroll);
+  }
 
   void _showBar() {
     if (_hidden) setState(() => _hidden = false);
@@ -396,6 +528,10 @@ class _MobileHomeFrameState extends State<MobileHomeFrame> {
   @override
   void didUpdateWidget(MobileHomeFrame oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.controller != oldWidget.controller) {
+      (oldWidget.controller ?? _localController).removeListener(_onScroll);
+      _controller.addListener(_onScroll);
+    }
     if (!widget.autoHide || oldWidget.selected != widget.selected) {
       _hidden = false;
     }
@@ -403,13 +539,15 @@ class _MobileHomeFrameState extends State<MobileHomeFrame> {
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller.removeListener(_onScroll);
+    _localController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final reduced = MediaQuery.disableAnimationsOf(context) || Prefs().eInkMode;
     final bar = MediaQuery.removePadding(
       context: context,
       removeTop: true,
@@ -435,36 +573,35 @@ class _MobileHomeFrameState extends State<MobileHomeFrame> {
               fontWeight: states.contains(WidgetState.selected)
                   ? FontWeight.w600
                   : FontWeight.normal)),
-          animationDuration: Prefs().eInkMode
-              ? Duration.zero
-              : const Duration(milliseconds: 180),
+          animationDuration:
+              reduced ? Duration.zero : const Duration(milliseconds: 180),
           selectedIndex: widget.selected,
           onDestinationSelected: widget.onSelect,
           destinations: widget.destinations,
         ),
       ),
     );
-    final navigation = _hidden
-        ? const SizedBox.shrink()
-        : SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-              child: Center(
-                  heightFactor: 1,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 420),
-                    child: bar,
-                  )),
-            ),
-          );
+    final navigation = SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+        child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: bar,
+            )),
+      ),
+    );
     // Reserve room when visible, so scrolling back cannot cover the last row.
     return Scaffold(
       body: NotificationListener<ScrollMetricsNotification>(
         onNotification: (event) {
           if (event.depth == 0 &&
               event.metrics.axis == Axis.vertical &&
-              event.metrics.extentBefore == 0) {
+              event.metrics.extentBefore == 0 &&
+              _controller.positions.length == 1 &&
+              _controller.position.extentBefore == 0) {
             _showBar();
           }
           return false;
@@ -472,7 +609,7 @@ class _MobileHomeFrameState extends State<MobileHomeFrame> {
         child: widget.body(_controller),
       ),
       floatingActionButtonAnimator:
-          Prefs().eInkMode ? FloatingActionButtonAnimator.noAnimation : null,
+          reduced ? FloatingActionButtonAnimator.noAnimation : null,
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
       floatingActionButton: !_hidden
           ? null
@@ -483,7 +620,7 @@ class _MobileHomeFrameState extends State<MobileHomeFrame> {
                 _showBar();
                 if (!_controller.hasClients) return;
                 final top = _controller.position.minScrollExtent;
-                if (Prefs().eInkMode) {
+                if (reduced) {
                   _controller.jumpTo(top);
                 } else {
                   _controller.animateTo(top,
@@ -492,11 +629,23 @@ class _MobileHomeFrameState extends State<MobileHomeFrame> {
                 }
               },
             ),
-      bottomNavigationBar: Prefs().eInkMode
-          ? navigation
-          : AnimatedSize(
-              duration: const Duration(milliseconds: 140),
-              alignment: Alignment.topCenter,
+      bottomNavigationBar: !widget.showNavigation
+          ? null
+          : TweenAnimationBuilder<double>(
+              key: ValueKey(reduced),
+              duration:
+                  reduced ? Duration.zero : const Duration(milliseconds: 140),
+              curve: Curves.easeOut,
+              tween: Tween(end: _hidden ? 0 : 1),
+              builder: (context, fraction, child) => fraction == 0
+                  ? const SizedBox.shrink()
+                  : ClipRect(
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        heightFactor: fraction,
+                        child: child,
+                      ),
+                    ),
               child: navigation,
             ),
     );

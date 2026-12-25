@@ -21,6 +21,7 @@ import 'package:anx_reader/service/tts/tts_handler.dart';
 import 'package:anx_reader/utils/get_path/macos_migration.dart';
 import 'package:anx_reader/utils/get_path/storage_migration.dart';
 import 'package:anx_reader/utils/color_scheme.dart';
+import 'package:anx_reader/widgets/reading_page/reader_keyboard.dart';
 import 'package:anx_reader/utils/error/common.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -29,7 +30,7 @@ import 'package:anx_reader/providers/sync.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:anx_reader/service/initialization_check.dart';
 import 'package:heroine/heroine.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:provider/provider.dart' as provider;
@@ -59,6 +60,7 @@ Future<void> initAudioService() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (AnxPlatform.isAndroid) ReaderKeyboard.listen();
   // Warm up pdfrx/PDFium asynchronously so system font scanning never blocks
   // the splash screen before runApp(); PDF entry points await initialization
   // lazily if opened before warmup finishes.
@@ -98,19 +100,30 @@ Future<void> main() async {
 
   Server().start();
 
-  await initAudioService();
-
-  SmartDialog.config.custom = SmartConfigCustom(
-    maskColor: Colors.black.withAlpha(35),
-    useAnimation: !Prefs().eInkMode,
-    animationType: SmartAnimationType.centerFade_otherSlide,
-  );
+  await Future.wait([initAudioService(), InitializationCheck.init()]);
 
   runApp(
     const ProviderScope(
       child: MyApp(),
     ),
   );
+}
+
+/// Slider changes and playback checkpoints notify Prefs too. Only rebuild
+/// the two application themes when a value they actually use changes.
+class AppAppearance extends StatelessWidget {
+  const AppAppearance({super.key, required this.builder});
+  final Widget Function(BuildContext, Prefs, bool) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final systemReduced = MediaQuery.disableAnimationsOf(context);
+    return provider.Selector<Prefs, (Locale?, ThemeMode, Color, bool, bool)>(
+      selector: (_, p) => (p.locale, p.themeMode, p.themeColor, p.trueDarkMode, p.eInkMode),
+      builder: (context, values, _) =>
+          builder(context, Prefs(), values.$5 || systemReduced),
+    );
+  }
 }
 
 class MyApp extends ConsumerStatefulWidget {
@@ -253,22 +266,17 @@ class _MyAppState extends ConsumerState<MyApp>
           create: (_) => Prefs(),
         ),
       ],
-      child: provider.Consumer<Prefs>(
-        builder: (context, prefsNotifier, child) {
+      child: AppAppearance(
+        builder: (context, prefsNotifier, reduced) {
           return MaterialApp(
             debugShowCheckedModeBanner: false,
-            scrollBehavior: ScrollConfiguration.of(context).copyWith(
-              physics: const BouncingScrollPhysics(),
-              // dragDevices: {
-              //   PointerDeviceKind.touch,
-              //   PointerDeviceKind.mouse,
-              // },
-            ),
-            navigatorObservers: [
-              FlutterSmartDialog.observer,
-              heroineController
-            ],
-            builder: FlutterSmartDialog.init(),
+            scrollBehavior: AnxPlatform.isAndroid
+                ? const MaterialScrollBehavior()
+                : ScrollConfiguration.of(context)
+                    .copyWith(physics: const BouncingScrollPhysics()),
+            navigatorObservers: [heroineController],
+            themeAnimationDuration: reduced ? Duration.zero : kThemeAnimationDuration,
+            builder: (context, child) => MediaQuery(data: MediaQuery.of(context).copyWith(disableAnimations: reduced), child: child!),
             navigatorKey: navigatorKey,
             locale: prefsNotifier.locale,
             localeListResolutionCallback: _resolveLocale,
@@ -276,8 +284,8 @@ class _MyAppState extends ConsumerState<MyApp>
             supportedLocales: L10n.supportedLocales,
             title: 'Anx Reader',
             themeMode: prefsNotifier.themeMode,
-            theme: colorSchema(prefsNotifier, context, Brightness.light),
-            darkTheme: colorSchema(prefsNotifier, context, Brightness.dark),
+            theme: colorSchema(prefsNotifier, context, Brightness.light, reducedMotion: reduced),
+            darkTheme: colorSchema(prefsNotifier, context, Brightness.dark, reducedMotion: reduced),
             home: _needsMigration
                 ? _MigrationWrapper(
                     migrationCheckResult: _migrationCheckResult!)

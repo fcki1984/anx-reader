@@ -484,7 +484,7 @@ export class FixedLayout extends HTMLElement {
         this.#pendingIndex = -1
         const top = row.element.offsetTop
         if (immediate) scroller.scrollTop = top
-        else scroller.scrollTo({ top, behavior: 'smooth' })
+        else this.#scrollTo(scroller, top)
     }
     #reportVisibleRow() {
         const scroller = this.#scroller
@@ -844,7 +844,7 @@ export class FixedLayout extends HTMLElement {
         else return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
     }
     #scrollTo(scroller, top) {
-        scroller.scrollTo({ top, behavior: 'smooth' })
+        scroller.scrollTo({ top, behavior: this.hasAttribute('animated') ? 'smooth' : 'auto' })
     }
     getContents() {
         return Array.from(this.#root.querySelectorAll('iframe'), frame => ({

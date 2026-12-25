@@ -9,8 +9,8 @@ import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/widgets/bookshelf/book_bottom_sheet.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -109,7 +109,6 @@ void main() {
       (t) async {
     await t.pumpWidget(ProviderScope(
         child: MaterialApp(
-      builder: FlutterSmartDialog.init(),
       localizationsDelegates: L10n.localizationsDelegates,
       supportedLocales: L10n.supportedLocales,
       locale: const Locale('zh', 'CN'),
@@ -158,6 +157,42 @@ void main() {
       expect(find.text(l.replaceDifferentFile), findsOneWidget);
       expect(find.textContaining(shared ? 'PDF ·' : 'EPUB ·'),
           shared ? findsOneWidget : findsNWidgets(2));
+      final channel = SystemChannels.backGesture;
+      Future<void> send(String event) async {
+        final response =
+            await t.binding.defaultBinaryMessenger.handlePlatformMessage(
+                channel.name,
+                channel.codec.encodeMethodCall(MethodCall(event, {
+                  'touchOffset': [1.0, 200.0],
+                  'progress': 0.0,
+                  'swipeEdge': 0,
+                })),
+                null);
+        if (event == 'startBackGesture') {
+          // A modal dialog keeps its page from taking over the gesture.
+          expect(channel.codec.decodeEnvelope(response!), isFalse);
+        }
+        await t.pumpAndSettle();
+      }
+
+      await send('startBackGesture');
+      await send('cancelBackGesture');
+      expect(find.byType(AlertDialog), findsOneWidget);
+      if (shared) {
+        await send('startBackGesture');
+        await send('commitBackGesture');
+      } else {
+        await t.binding.handlePopRoute();
+      }
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(BookBottomSheet), findsOneWidget);
+      expect(File(book.fileFullPath).readAsStringSync(), 'original');
+
+      await t.tap(find.byIcon(Icons.more_vert));
+      await t.pumpAndSettle();
+      await t.tap(find.text(l.bookBottomSheetReplaceFile));
+      await waitFor(find.byType(AlertDialog));
       await t.tap(find.text(l.commonCancel));
       await t.pumpAndSettle();
       expect(find.byType(AlertDialog), findsNothing);

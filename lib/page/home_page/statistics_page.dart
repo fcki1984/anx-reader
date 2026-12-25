@@ -5,7 +5,7 @@ import 'package:anx_reader/providers/statictics_summary_value.dart';
 import 'package:anx_reader/dao/reading_time_edit.dart';
 import 'package:anx_reader/providers/heatmap_data.dart';
 import 'package:anx_reader/service/sync/v2/sync_dirty_tracker.dart';
-import 'package:anx_reader/dao/book.dart';
+import 'package:anx_reader/widgets/common/refresh_overlay.dart';
 import 'package:anx_reader/dao/reading_time.dart';
 import 'package:anx_reader/enums/chart_mode.dart';
 import 'package:anx_reader/enums/hint_key.dart';
@@ -27,16 +27,28 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 
-class StatisticPage extends StatefulWidget {
+class StatisticPage extends ConsumerStatefulWidget {
   const StatisticPage({super.key, this.controller});
 
   final ScrollController? controller;
 
   @override
-  State<StatisticPage> createState() => _StatisticPageState();
+  ConsumerState<StatisticPage> createState() => _StatisticPageState();
 }
 
-class _StatisticPageState extends State<StatisticPage> {
+class _StatisticPageState extends ConsumerState<StatisticPage> {
+  @override
+  void initState() {
+    super.initState();
+    // Home may keep the selected period alive across tab changes.
+    if (ref.exists(statisticDataProvider) &&
+        !ref.read(statisticDataProvider).isLoading) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.invalidate(statisticDataProvider);
+      });
+    }
+  }
+
   late final ScrollController _scrollController =
       widget.controller ?? ScrollController();
 
@@ -149,18 +161,8 @@ class _DateBooksState extends ConsumerState<DateBooks> {
             StaticticsSummaryValueProvider(StatisticType.totalDates));
         ref.invalidate(
             StaticticsSummaryValueProvider(StatisticType.totalBooks));
-        final current = ref.read(statisticDataProvider).valueOrNull;
-        try {
-          if (current != null) {
-            await ref
-                .read(statisticDataProvider.notifier)
-                .setDate(current.date);
-          }
-        } catch (_) {
-          if (mounted) ref.invalidate(statisticDataProvider);
-        } finally {
-          if (mounted) setState(() => _saving = false);
-        }
+        ref.invalidate(statisticDataProvider);
+        setState(() => _saving = false);
       }
     }
   }
@@ -201,100 +203,104 @@ class _DateBooksState extends ConsumerState<DateBooks> {
         key: ValueKey((book.id, range)),
         startActionPane: pane,
         endActionPane: pane,
-        child: BookStatisticItem(bookId: book.id, readingTime: seconds),
+        child: BookStatisticItem(book: book, readingTime: seconds),
       );
     }
 
-    return statisticData.when(
-      data: (data) {
-        final title = data.isSelectingDay
-            ? data.date.toString().substring(0, 10)
-            : data.mode == ChartMode.week
-                ? weekOfYear(data.date)
-                : data.mode == ChartMode.month
-                    ? '${data.date.year}.${data.date.month}'
-                    : data.mode == ChartMode.year
-                        ? data.date.year.toString()
-                        : L10n.of(context).statisticAllTime;
+    final data = statisticData.valueOrNull;
+    Widget ranking() {
+      if (data == null) {
+        return const SizedBox(height: 90, width: double.infinity);
+      }
+      final title = data.isSelectingDay
+          ? data.date.toString().substring(0, 10)
+          : data.mode == ChartMode.week
+              ? weekOfYear(data.date)
+              : data.mode == ChartMode.month
+                  ? '${data.date.year}.${data.date.month}'
+                  : data.mode == ChartMode.year
+                      ? data.date.year.toString()
+                      : L10n.of(context).statisticAllTime;
 
-        final books = data.bookReadingTime;
-        final period =
-            ReadingPeriod(data.date, data.mode, day: data.isSelectingDay);
-        return Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(left: 10, top: 10, right: 10),
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: Text(title,
-                    style: Theme.of(context).textTheme.titleLarge,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis),
-              ),
+      final books = data.bookReadingTime;
+      final period =
+          ReadingPeriod(data.date, data.mode, day: data.isSelectingDay);
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 10, top: 10, right: 10),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(title,
+                  style: Theme.of(context).textTheme.titleLarge,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis),
             ),
-            for (final item in _undo.entries.toList().reversed)
-              OutlinedContainer(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(12),
-                child: Row(children: [
-                  Expanded(
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                        Text(strings.statisticDeletedRecords,
-                            style: Theme.of(context).textTheme.labelLarge),
-                        Text(item.value),
-                      ])),
-                  TextButton(
-                      onPressed: _saving
-                          ? null
-                          : () => _change(() async {
-                                await item.key
-                                    .undo(await readingTimeDao.database);
-                                _undo.remove(item.key);
-                              }),
-                      child: Text(strings.commonUndo)),
-                ]),
-              ),
-            if (books.isEmpty)
-              const Padding(
-                padding: EdgeInsets.only(top: 50),
-                child: StatisticsTips(),
-              )
-            else
-              Column(
-                children: [
-                  HintBanner(
-                    icon: const Icon(Icons.swipe_left),
-                    hintKey: HintKey.statisticsSwipeToDelete,
-                    margin: const EdgeInsets.only(bottom: 10),
-                    child: Text(L10n.of(context).statisticsSwipeToDeleteHint),
-                  ),
-                  ...books.map((bookMap) {
-                    final book = bookMap.keys.first;
-                    final readingTime = bookMap.values.first;
-                    return dragToDelete(book, readingTime, period);
-                  })
-                ],
-              ),
-          ],
-        );
-      },
-      loading: () => const Center(
-        child: CircularProgressIndicator(),
-      ),
-      error: (error, stack) => Center(
-        child: Text('Error: $error'),
-      ),
+          ),
+          for (final item in _undo.entries.toList().reversed)
+            OutlinedContainer(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(12),
+              child: Row(children: [
+                Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Text(strings.statisticDeletedRecords,
+                          style: Theme.of(context).textTheme.labelLarge),
+                      Text(item.value),
+                    ])),
+                TextButton(
+                    onPressed: _saving
+                        ? null
+                        : () => _change(() async {
+                              await item.key
+                                  .undo(await readingTimeDao.database);
+                              _undo.remove(item.key);
+                            }),
+                    child: Text(strings.commonUndo)),
+              ]),
+            ),
+          if (books.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 50),
+              child: StatisticsTips(),
+            )
+          else
+            Column(
+              children: [
+                HintBanner(
+                  icon: const Icon(Icons.swipe_left),
+                  hintKey: HintKey.statisticsSwipeToDelete,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  child: Text(L10n.of(context).statisticsSwipeToDeleteHint),
+                ),
+                ...books.map((bookMap) {
+                  final book = bookMap.keys.first;
+                  final readingTime = bookMap.values.first;
+                  return dragToDelete(book, readingTime, period);
+                })
+              ],
+            ),
+        ],
+      );
+    }
+
+    return RefreshOverlay(
+      loading: statisticData.isLoading,
+      onRetry: statisticData.hasError
+          ? () => ref.invalidate(statisticDataProvider)
+          : null,
+      child: ranking(),
     );
   }
 }
 
 class BookStatisticItem extends StatelessWidget {
   const BookStatisticItem(
-      {super.key, required this.bookId, required this.readingTime});
+      {super.key, required this.book, required this.readingTime});
 
-  final int bookId;
+  final Book book;
   final int readingTime;
   @override
   Widget build(BuildContext context) {
@@ -304,86 +310,73 @@ class BookStatisticItem extends StatelessWidget {
     final bookReadingTimeStyle = theme.textTheme.titleSmall?.copyWith(
       color: theme.colorScheme.primary,
     );
-    return FutureBuilder<Book>(
-      future: bookDao.selectBookById(bookId),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.done) {
-          return GestureDetector(
-            onTap: () {
-              Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (context) => BookDetail(book: snapshot.data!)));
-            },
-            child: FilledContainer(
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.all(8.0),
-              child: Row(
-                children: [
-                  Hero(
-                      tag: snapshot.data!.coverFullPath,
-                      child: BookCover(
-                        book: snapshot.data!,
-                        height: 108,
-                        width: 72,
-                        radius: 6,
-                      )),
-                  const SizedBox(width: 15),
-                  Flexible(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(snapshot.data!.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: bookTitleStyle),
-                          const SizedBox(height: 10),
-                          SizedBox(
-                            width: double.infinity,
-                            child: Wrap(
-                              alignment: WrapAlignment.spaceBetween,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 8,
-                              children: [
-                                Text(
-                                    snapshot.data!.isComic
-                                        ? L10n.of(context).shelfComics
-                                        : snapshot.data!.author,
-                                    style: bookAuthorStyle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis),
-                                Text(convertSeconds(readingTime),
-                                    style: bookReadingTimeStyle),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: LinearProgressIndicator(
-                                  value: snapshot.data!.readingPercentage,
-                                  backgroundColor:
-                                      theme.colorScheme.primaryContainer,
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                      Theme.of(context).colorScheme.primary),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Text(
-                                  '${(snapshot.data!.readingPercentage * 100).toInt()} %'),
-                            ],
-                          ),
-                        ]),
-                  ),
-                ],
-              ),
-            ),
-          );
-        } else {
-          return const CircularProgressIndicator();
-        }
+    final heroTag = 'statistics-${book.id}';
+    final cover = BookCover(book: book, height: 108, width: 72, radius: 6);
+    return GestureDetector(
+      onTap: () {
+        Navigator.push(
+            context,
+            MaterialPageRoute(
+                builder: (context) =>
+                    BookDetail(book: book, heroTag: heroTag)));
       },
+      child: FilledContainer(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.all(8.0),
+        child: Row(
+          children: [
+            MediaQuery.disableAnimationsOf(context)
+                ? cover
+                : Hero(tag: heroTag, child: cover),
+            const SizedBox(width: 15),
+            Flexible(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(book.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: bookTitleStyle),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        children: [
+                          Text(
+                              book.isComic
+                                  ? L10n.of(context).shelfComics
+                                  : book.author,
+                              style: bookAuthorStyle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis),
+                          Text(convertSeconds(readingTime),
+                              style: bookReadingTimeStyle),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: LinearProgressIndicator(
+                            value: book.readingPercentage,
+                            backgroundColor: theme.colorScheme.primaryContainer,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                                Theme.of(context).colorScheme.primary),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Text('${(book.readingPercentage * 100).toInt()} %'),
+                      ],
+                    ),
+                  ]),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

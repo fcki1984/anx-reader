@@ -28,7 +28,6 @@ import 'package:anx_reader/enums/bgimg_fit.dart';
 import 'package:anx_reader/enums/code_highlight_theme.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:anx_reader/models/bgimg.dart';
 import 'package:anx_reader/models/book_style.dart';
@@ -301,9 +300,6 @@ class Prefs extends ChangeNotifier {
         _ => false,
       };
       if (!saved) skipped++;
-    }
-    if (backup.containsKey('eInkMode') && !exclude('eInkMode')) {
-      _configureDialogs(eInkMode);
     }
     notifyListeners();
     return skipped;
@@ -969,16 +965,7 @@ class Prefs extends ChangeNotifier {
     if (status) {
       prefs.setBool('openBookAnimation', false);
     }
-    _configureDialogs(status);
     notifyListeners();
-  }
-
-  void _configureDialogs(bool status) {
-    SmartDialog.config.custom = SmartConfigCustom(
-      maskColor: Colors.black.withAlpha(35),
-      useAnimation: !status,
-      animationType: SmartAnimationType.centerFade_otherSlide,
-    );
   }
 
   bool get eInkMode {

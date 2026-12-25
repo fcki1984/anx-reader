@@ -89,155 +89,189 @@ class _PdfProgressPanelState extends State<PdfProgressPanel> {
         widget.totalPages > 0 ? (clampedPage / widget.totalPages) * 100.0 : 0.0;
     final doc = widget.document;
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16.0),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (_isScrubbing && doc != null && widget.totalPages > 0) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(10),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.14),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: SizedBox(
-                      width: 66,
-                      height: 88,
-                      child: PdfPageView(
-                        document: doc,
-                        pageNumber: previewPage,
-                        maximumDpi: 72,
-                        alignment: Alignment.center,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '$previewPage / ${widget.totalPages}',
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${percentage.toStringAsFixed(1)}%',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(width: 6),
-                ],
-              ),
-            ),
-          ],
-          const SizedBox(height: 10),
-          Text(
-            widget.chapterTitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 18,
-              fontFamily: 'SourceHanSerif',
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const Divider(),
-          Row(
-            children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_back),
-                onPressed: widget.isDocumentReady ? widget.onPrevChapter : null,
-              ),
-              Expanded(
-                child: Slider(
-                  min: 1.0,
-                  max: safeTotal > 1 ? safeTotal.toDouble() : 2.0,
-                  value: safeTotal > 1 ? clampedPage : 1.0,
-                  onChangeStart: (!widget.isDocumentReady || safeTotal <= 1)
-                      ? null
-                      : (_) => setState(() => _isScrubbing = true),
-                  onChanged: (!widget.isDocumentReady || safeTotal <= 1)
-                      ? null
-                      : (value) {
-                          setState(() => _sliderPage = value);
-                          _debounce?.cancel();
-                          _debounce = Timer(
-                            const Duration(milliseconds: 90),
-                            () => widget.onGoToPage(value.round()),
-                          );
-                        },
-                  onChangeEnd: (!widget.isDocumentReady || safeTotal <= 1)
-                      ? null
-                      : (value) {
-                          _debounce?.cancel();
-                          setState(() {
-                            _sliderPage = value;
-                            _isScrubbing = false;
-                          });
-                          unawaited(widget.onGoToPage(value.round()));
-                        },
+    return LayoutBuilder(builder: (context, constraints) {
+      final textSize = MediaQuery.textScalerOf(context).scale(18);
+      final compact = constraints.maxHeight < 96 + 4 * textSize ||
+          constraints.maxWidth < 16 * textSize;
+      final thumbnails = IconButton(
+        tooltip: L10n.of(context).pdfThumbnails,
+        icon: const Icon(Icons.grid_view_outlined),
+        onPressed: widget.isDocumentReady ? widget.onOpenThumbnails : null,
+      );
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16.0),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Lay out controls first. Only the space left above them may be
+            // used by a preview, even when the sheet has a short height cap.
+            if (_isScrubbing && doc != null && widget.totalPages > 0)
+              Flexible(child: LayoutBuilder(builder: (_, space) {
+                if (space.maxHeight < 56) return const SizedBox.shrink();
+                return FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(10),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.14),
+                                blurRadius: 8,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(6),
+                                child: SizedBox(
+                                  width: 66,
+                                  height: 88,
+                                  child: PdfPageView(
+                                    document: doc,
+                                    pageNumber: previewPage,
+                                    maximumDpi: 72,
+                                    alignment: Alignment.center,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '$previewPage / ${widget.totalPages}',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleSmall
+                                        ?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${percentage.toStringAsFixed(1)}%',
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                          ),
+                        )));
+              })),
+            if (!compact) ...[
+              const SizedBox(height: 10),
+              Text(
+                widget.chapterTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontFamily: 'SourceHanSerif',
+                  fontWeight: FontWeight.bold,
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.arrow_forward),
-                onPressed: widget.isDocumentReady ? widget.onNextChapter : null,
-              ),
+              const Divider(),
             ],
-          ),
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: widget.isDocumentReady
-                ? () => _showJumpToPageDialog(context)
-                : null,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(
-                children: [
-                  ProgressDisplay(
-                    mainText: '${clampedPage.round()}',
-                    subText: L10n.of(context).readingPageCurrentPage,
+            Row(
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.arrow_back),
+                  onPressed:
+                      widget.isDocumentReady ? widget.onPrevChapter : null,
+                ),
+                Expanded(
+                  child: Slider(
+                    min: 1.0,
+                    max: safeTotal > 1 ? safeTotal.toDouble() : 2.0,
+                    value: safeTotal > 1 ? clampedPage : 1.0,
+                    onChangeStart: (!widget.isDocumentReady || safeTotal <= 1)
+                        ? null
+                        : (_) => setState(() => _isScrubbing = true),
+                    onChanged: (!widget.isDocumentReady || safeTotal <= 1)
+                        ? null
+                        : (value) {
+                            setState(() => _sliderPage = value);
+                            _debounce?.cancel();
+                            _debounce = Timer(
+                              const Duration(milliseconds: 90),
+                              () => widget.onGoToPage(value.round()),
+                            );
+                          },
+                    onChangeEnd: (!widget.isDocumentReady || safeTotal <= 1)
+                        ? null
+                        : (value) {
+                            _debounce?.cancel();
+                            setState(() {
+                              _sliderPage = value;
+                              _isScrubbing = false;
+                            });
+                            unawaited(widget.onGoToPage(value.round()));
+                          },
                   ),
-                  ProgressDisplay(
-                    mainText: '${widget.totalPages}',
-                    subText: L10n.of(context).readingPageChapterPages,
-                  ),
-                  ProgressDisplay(
-                    mainText: percentage.toStringAsFixed(1),
-                    subText: '%',
-                  ),
-                  IconButton(
-                    tooltip: L10n.of(context).pdfThumbnails,
-                    icon: const Icon(Icons.grid_view_outlined),
-                    onPressed:
-                        widget.isDocumentReady ? widget.onOpenThumbnails : null,
-                  ),
-                ],
-              ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.arrow_forward),
+                  onPressed:
+                      widget.isDocumentReady ? widget.onNextChapter : null,
+                ),
+              ],
             ),
-          ),
-          const SizedBox(height: 10),
-        ],
-      ),
-    );
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: widget.isDocumentReady
+                  ? () => _showJumpToPageDialog(context)
+                  : null,
+              child: compact
+                  ? Row(children: [
+                      Expanded(
+                          child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                  '$previewPage / ${widget.totalPages}   ${percentage.toStringAsFixed(1)}%',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleMedium))),
+                      thumbnails,
+                    ])
+                  : Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          ProgressDisplay(
+                            mainText: '${clampedPage.round()}',
+                            subText: L10n.of(context).readingPageCurrentPage,
+                          ),
+                          ProgressDisplay(
+                            mainText: '${widget.totalPages}',
+                            subText: L10n.of(context).readingPageChapterPages,
+                          ),
+                          ProgressDisplay(
+                            mainText: percentage.toStringAsFixed(1),
+                            subText: '%',
+                          ),
+                          thumbnails,
+                        ],
+                      ),
+                    ),
+            ),
+            if (!compact) const SizedBox(height: 10),
+          ],
+        ),
+      );
+    });
   }
 }
 

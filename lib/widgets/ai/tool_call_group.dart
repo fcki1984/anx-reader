@@ -34,6 +34,9 @@ class ToolCallGroup extends StatelessWidget {
     final shape =
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
     return ExpansionTile(
+        expansionAnimationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
         shape: shape,
         collapsedShape: shape,
         tilePadding: const EdgeInsets.symmetric(horizontal: 10),

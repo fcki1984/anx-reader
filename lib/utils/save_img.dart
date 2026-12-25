@@ -7,7 +7,7 @@ import 'package:anx_reader/utils/toast/common.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:anx_reader/widgets/show_loading.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:saver_gallery/saver_gallery.dart';
 
@@ -17,9 +17,13 @@ class SaveImg {
     PermissionStatus status = await Permission.storage.status;
     if (status == PermissionStatus.denied ||
         status == PermissionStatus.permanentlyDenied) {
-      SmartDialog.show(
-        useSystem: true,
-        animationType: SmartAnimationType.centerFade_otherSlide,
+      final owner = navigatorKey.currentState?.overlay?.context;
+      if (owner == null || !owner.mounted) return false;
+      showDialog<void>(
+        context: owner,
+        animationStyle: MediaQuery.disableAnimationsOf(owner)
+            ? AnimationStyle.noAnimation
+            : null,
         builder: (BuildContext context) {
           return AlertDialog(
             title: Text(L10n.of(context).storagePermissionDenied),
@@ -27,7 +31,8 @@ class SaveImg {
             actions: [
               TextButton(
                 onPressed: () async {
-                  openAppSettings();
+                  Navigator.pop(context);
+                  await openAppSettings();
                 },
                 child: Text(L10n.of(context).gotoAuthorize),
               )
@@ -46,9 +51,13 @@ class SaveImg {
     PermissionStatus status = await Permission.photos.status;
     if (status == PermissionStatus.denied ||
         status == PermissionStatus.permanentlyDenied) {
-      SmartDialog.show(
-        useSystem: true,
-        animationType: SmartAnimationType.centerFade_otherSlide,
+      final owner = navigatorKey.currentState?.overlay?.context;
+      if (owner == null || !owner.mounted) return false;
+      showDialog<void>(
+        context: owner,
+        animationStyle: MediaQuery.disableAnimationsOf(owner)
+            ? AnimationStyle.noAnimation
+            : null,
         builder: (BuildContext context) {
           return AlertDialog(
             title: Text(L10n.of(context).commonAttention),
@@ -56,7 +65,8 @@ class SaveImg {
             actions: [
               TextButton(
                 onPressed: () async {
-                  openAppSettings();
+                  Navigator.pop(context);
+                  await openAppSettings();
                 },
                 child: Text(L10n.of(context).gotoAuthorize),
               )
@@ -75,9 +85,9 @@ class SaveImg {
     String extension,
     String name,
   ) async {
+    final l10n = L10n.of(navigatorKey.currentContext!);
+    final close = showLoading(label: l10n.commonSaving);
     try {
-      SmartDialog.showLoading(
-          msg: L10n.of(navigatorKey.currentContext!).commonSaving);
 
       final SaveResult result = await SaverGallery.saveImage(
         img,
@@ -86,17 +96,16 @@ class SaveImg {
         androidRelativePath: "Pictures/AnxReader",
       );
 
-      SmartDialog.dismiss();
-      if (result.isSuccess) {
-        await SmartDialog.showToast(
-            '「${'$name.$extension'}」${L10n.of(navigatorKey.currentContext!).commonSaved}');
-      }
-      return true;
+      AnxToast.show(result.isSuccess
+          ? '「$name.$extension」${l10n.commonSaved}'
+          : l10n.commonFailed);
+      return result.isSuccess;
     } catch (err) {
-      SmartDialog.dismiss();
-      AnxToast.show(L10n.of(navigatorKey.currentContext!).commonFailed);
+      AnxToast.show(l10n.commonFailed);
       AnxLog.severe("saveImage: saveImage error: $err");
-      return true;
+      return false;
+    } finally {
+      close();
     }
   }
 
@@ -119,10 +128,9 @@ class SaveImg {
       }
       return await saveImg(img, extension, name);
     } catch (err) {
-      SmartDialog.dismiss();
       AnxToast.show(L10n.of(navigatorKey.currentContext!).commonFailed);
       AnxLog.severe("saveImage: saveImage error: $err");
-      return true;
+      return false;
     }
   }
 

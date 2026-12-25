@@ -507,7 +507,26 @@ void main() {
                         child: const Text('Write')))))));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Write'));
-    await tester.pump(const Duration(milliseconds: 330));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(tester.testTextInput.isVisible, isTrue);
+    expect(ModalRoute.of(tester.element(find.byType(ThoughtSheet)))!
+        .animation!.isCompleted, isFalse);
+    tester.testTextInput.log.clear();
+    tester.testTextInput.enterText('Early draft');
+    for (final (ms, inset) in [
+      (16, 8.0), (8, 24.0), (32, 90.0), (33, 180.0),
+      (16, 235.0), (32, 275.0), (52, 296.0), (80, 300.0),
+    ]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: inset);
+      await tester.pump(Duration(milliseconds: ms));
+      final gap = 840 - inset - tester.getBottomLeft(find.byType(TextField)).dy;
+      expect(gap, inInclusiveRange(0, 12), reason: 'IME height $inset');
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(find.text('Early draft'), findsOneWidget);
+    }
+    expect(tester.testTextInput.log.map((e) => e.method),
+        isNot(contains('TextInput.clearClient')));
     for (int i = 0; i < 5; i++) {
       await tester.runAsync(all);
       await tester.pump(const Duration(milliseconds: 50));
@@ -583,6 +602,7 @@ void main() {
     }
 
     await open();
+    expect(tester.testTextInput.isVisible, isFalse);
     expect(find.byType(ReaderPanel), findsOneWidget);
     expect(tester.getSize(find.byType(ThoughtSheet)).height, lessThan(390));
     await tester.tap(find.byIcon(Icons.open_in_full));
@@ -652,6 +672,55 @@ void main() {
     await tester.tap(find.byType(CloseButton));
     await tester.pumpAndSettle();
   });
+  testWidgets('Scrolling during save cancels the pending jump to a new post',
+      (tester) async {
+    const anchor = 'test:manual-scroll';
+    final passage = quote.copyWith(cfi: anchor);
+    final book = Book.mock();
+    await tester.runAsync(() async {
+      for (int i = 0; i < 16; i++) {
+        await bookNoteDao.addThought(
+            bookId: book.id, cfi: anchor, content: 'An idea',
+            chapter: 'A', text: 'Old thought $i');
+      }
+    });
+    addTearDown(() async {
+      for (final n in (await all()).where((n) => n.cfi == anchor)) {
+        await bookNoteDao.changeThought(n, null);
+      }
+    });
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            localizationsDelegates: L10n.localizationsDelegates,
+            supportedLocales: L10n.supportedLocales,
+            locale: const Locale('en'),
+            home: Scaffold(body: ThoughtSheet(book: book, quote: passage)))));
+    for (var i = 0; i < 20 && find.text('Post 1').evaluate().isEmpty; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pumpAndSettle();
+    final list = find.text('Post 3');
+    await tester.enterText(find.byType(TextField), 'Read earlier posts');
+    await tester.pump();
+    await tester.tap(find.byType(FilledButton));
+    await tester.drag(list, const Offset(0, -180));
+    await tester.pump();
+    final before = tester.getTopLeft(list).dy;
+    for (var i = 0; i < 15; i++) {
+      await tester.runAsync(all);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    }
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    expect(list.hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(list).dy, closeTo(before, 1));
+    expect((await tester.runAsync(all))!.any((n) =>
+        n.cfi == anchor && n.readerNote == 'Read earlier posts'), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
       'A flat reply stays in its branch, with separate drafts and explicit AI opt-in',
       (tester) async {

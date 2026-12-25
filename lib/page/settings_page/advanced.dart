@@ -8,6 +8,7 @@ import 'package:anx_reader/page/settings_page/subpage/chapter_split_rules_page.d
 import 'package:anx_reader/page/settings_page/subpage/log_page.dart';
 import 'package:anx_reader/page/changelog_screen.dart';
 import 'package:anx_reader/page/onboarding_screen.dart';
+import 'package:anx_reader/service/initialization_check.dart';
 import 'package:anx_reader/service/md5_service.dart';
 import 'package:anx_reader/service/network/http_proxy_overrides.dart';
 import 'package:anx_reader/utils/app_version.dart';
@@ -16,10 +17,8 @@ import 'package:anx_reader/widgets/settings/settings_section.dart';
 import 'package:anx_reader/widgets/settings/settings_route.dart';
 import 'package:anx_reader/widgets/settings/settings_tile.dart';
 import 'package:anx_reader/widgets/settings/settings_title.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:anx_reader/main.dart';
 
 class AdvancedSetting extends StatefulWidget {
   const AdvancedSetting({super.key});
@@ -61,7 +60,8 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
               title: Text(L10n.of(context).chapterSplitting),
               onPressed: (_) {
                 Navigator.of(context).push(
-                  settingsRoute(const ChapterSplitRulesPage()),
+                  settingsRoute(const ChapterSplitRulesPage(),
+                      context: context),
                 );
               },
             ),
@@ -180,8 +180,9 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
               description: Text(L10n.of(context).certificateTrustDescription),
               leading: const Icon(Icons.security),
               onPressed: (_) {
-                Navigator.of(context)
-                    .push(settingsRoute(const CertificateTrustPage()));
+                Navigator.of(context).push(settingsRoute(
+                    const CertificateTrustPage(),
+                    context: context));
               },
             ),
             SettingsTile.navigation(
@@ -202,7 +203,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
               title: Text(L10n.of(context).searchManageEngines),
               onPressed: (_) {
                 Navigator.of(context).push(
-                  settingsRoute(const SearchEnginesSetting()),
+                  settingsRoute(const SearchEnginesSetting(), context: context),
                 );
               },
             ),
@@ -222,7 +223,7 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
             SettingsTile.navigation(
               title: Text(L10n.of(context).viewChangelog),
               leading: const Icon(Icons.update),
-              onPressed: _showChangelog,
+              onPressed: showChangelog,
             ),
             SettingsTile.navigation(
               title: Text(L10n.of(context).viewOnboarding),
@@ -240,6 +241,9 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
 
     final confirmed = await showDialog<bool>(
       context: context,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (context) => AlertDialog(
         scrollable: true,
         title: Text(L10n.of(context).md5CalculateConfirmTitle),
@@ -318,6 +322,9 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
       if (context.mounted) {
         showDialog(
           context: context,
+          animationStyle: MediaQuery.disableAnimationsOf(context)
+              ? AnimationStyle.noAnimation
+              : null,
           builder: (context) => AlertDialog(
             scrollable: true,
             title: Text(L10n.of(context).md5CalculationComplete),
@@ -370,7 +377,9 @@ class _AdvancedSettingState extends State<AdvancedSetting> {
   Future<void> _showHttpProxyDialog(BuildContext context) async {
     final saved = await showDialog<bool>(
       context: context,
-      animationStyle: Prefs().eInkMode ? AnimationStyle.noAnimation : null,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (dialogContext) => const _HttpProxyDialog(),
     );
     if (saved == true && mounted) setState(() {});
@@ -538,42 +547,32 @@ class _HttpProxyDialogState extends State<_HttpProxyDialog> {
   }
 }
 
-Future<void> _showChangelog(BuildContext context) async {
-  final currentVersion = await getAppVersion();
+Future<void> showChangelog(BuildContext context) async {
+  final currentVersion =
+      InitializationCheck.currentVersion ?? await getAppVersion();
+  if (!context.mounted || ModalRoute.isCurrentOf(context) == false) return;
   final lastVersion = Prefs().lastAppVersion ?? currentVersion;
-
-  showCupertinoSheet(
-    context: navigatorKey.currentContext ?? context,
-    builder: (sheetContext) => ChangelogScreen(
+  await showSettingsSheet(
+    context,
+    (sheetContext) => ChangelogScreen(
       lastVersion: lastVersion,
       currentVersion: currentVersion,
-      onComplete: () {
-        Prefs().lastAppVersion = currentVersion;
-        Navigator.pop(sheetContext);
-      },
+      onComplete: () => Navigator.pop(sheetContext),
     ),
   );
+  if (lastVersion != currentVersion) Prefs().lastAppVersion = currentVersion;
 }
 
-Future<void> _showOnboarding(BuildContext context) async {
-  final currentVersion = await getAppVersion();
-
-  showCupertinoSheet(
-    context: navigatorKey.currentContext ?? context,
-    builder: (sheetContext) => Scaffold(
-      body: OnboardingScreen(
-        onComplete: () {
-          Prefs().lastAppVersion = currentVersion;
-          Navigator.pop(sheetContext);
-        },
+Future<void> _showOnboarding(BuildContext context) => showSettingsSheet(
+      context,
+      (sheetContext) => Scaffold(
+        body: OnboardingScreen(onComplete: () => Navigator.pop(sheetContext)),
       ),
-    ),
-  );
-}
+    );
 
 void onLogPressed(BuildContext context) {
   Navigator.push(
     context,
-    settingsRoute(const LogPage()),
+    settingsRoute(const LogPage(), context: context),
   );
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:flutter/material.dart';
 
@@ -18,7 +19,7 @@ class ReaderProgressBar extends StatefulWidget {
   final VoidCallback? onPrevious;
   final VoidCallback? onNext;
   final bool fixedLayout;
-  final ValueChanged<double> onSeek;
+  final FutureOr<void> Function(double) onSeek;
   final (int, int)? pages;
 
   @override
@@ -27,6 +28,25 @@ class ReaderProgressBar extends StatefulWidget {
 
 class _ReaderProgressBarState extends State<ReaderProgressBar> {
   double? _drag;
+  int _revision = 0;
+
+  Future<void> _seek(double value) async {
+    final revision = ++_revision;
+    setState(() => _drag = value);
+    try {
+      await widget.onSeek(value);
+    } catch (_) {
+      if (mounted && revision == _revision) {
+        final l = L10n.of(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${l.readerProgress} · ${l.commonFailed}')),
+        );
+      }
+    } finally {
+      if (mounted && revision == _revision) setState(() => _drag = null);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
@@ -51,27 +71,27 @@ class _ReaderProgressBarState extends State<ReaderProgressBar> {
         Row(children: [
           if (widget.onPrevious != null)
             IconButton(
-              tooltip: l.readerPreviousChapter,
-              icon: const Icon(Icons.skip_previous_outlined),
-              onPressed: widget.onPrevious),
+                tooltip: l.readerPreviousChapter,
+                icon: const Icon(Icons.skip_previous_outlined),
+                onPressed: widget.onPrevious),
           Expanded(
               child: Slider(
                   value: value,
+                  onChangeStart: (_) => _revision++,
                   onChanged: (v) => setState(() => _drag = v),
-                  onChangeEnd: (v) {
-                    setState(() => _drag = null);
-                    widget.onSeek(v);
-                  })),
+                  onChangeEnd: _seek)),
           if (widget.onNext != null)
             IconButton(
-              tooltip: l.readerNextChapter,
-              icon: const Icon(Icons.skip_next_outlined),
-              onPressed: widget.onNext),
+                tooltip: l.readerNextChapter,
+                icon: const Icon(Icons.skip_next_outlined),
+                onPressed: widget.onNext),
         ]),
         if (widget.fixedLayout)
           Text(l.readerFixedZoom, style: Theme.of(context).textTheme.bodySmall)
-        else if (widget.pages case (int page, int count) when count > 0 && page > 0) ...[
-          Text(l.readerLayoutPages, style: Theme.of(context).textTheme.bodySmall),
+        else if (widget.pages case (int page, int count)
+            when count > 0 && page > 0) ...[
+          Text(l.readerLayoutPages,
+              style: Theme.of(context).textTheme.bodySmall),
           Row(children: [
             ProgressDisplay(
                 mainText: '$page', subText: l.readingPageCurrentPage),

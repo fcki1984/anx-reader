@@ -4,6 +4,7 @@ import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/service/ai/book_evidence.dart';
 import 'package:anx_reader/service/book_index/library_search.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
+import 'package:anx_reader/widgets/common/refresh_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -73,6 +74,9 @@ class _LibraryResultsState extends ConsumerState<LibraryResults> {
     final entries = job.skipped.entries.toList();
     showModalBottomSheet<void>(
         context: context,
+        sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
         useSafeArea: true,
         builder: (ctx) => SafeArea(
             child: ListView.builder(
@@ -186,8 +190,10 @@ class _LibraryResultsState extends ConsumerState<LibraryResults> {
     final style = Theme.of(context).textTheme.bodySmall;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       if (job.running) ...[
-        LinearProgressIndicator(
-            value: job.total == 0 ? null : job.done / job.total),
+        if (job.total == 0)
+          const RefreshProgress()
+        else
+          LinearProgressIndicator(value: job.done / job.total),
         Text(job.active?.title ?? '',
             style: style, maxLines: 1, overflow: TextOverflow.ellipsis),
       ],

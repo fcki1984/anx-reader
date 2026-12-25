@@ -8,7 +8,7 @@ import 'package:flutter/material.dart';
 ThemeData colorSchema(
   Prefs prefsNotifier,
   BuildContext context,
-  Brightness brightness,
+  Brightness brightness, {bool reducedMotion = false}
 ) {
   if (prefsNotifier.eInkMode) brightness = Brightness.light;
   Color seedColor = prefsNotifier.themeColor;
@@ -155,7 +155,7 @@ ThemeData colorSchema(
     // #986: strip Material motion on e-ink to avoid ghosting / extra refreshes
     splashFactory: isEinkMode ? NoSplash.splashFactory : null,
     highlightColor: isEinkMode ? Colors.transparent : null,
-    pageTransitionsTheme: isEinkMode
+    pageTransitionsTheme: isEinkMode || reducedMotion
         ? PageTransitionsTheme(
             builders: {
               for (final platform in TargetPlatform.values)

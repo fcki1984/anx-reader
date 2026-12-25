@@ -586,8 +586,10 @@ export class View extends HTMLElement {
   }
   async goToFraction(frac) {
     const [index, anchor] = this.#sectionProgress.getSection(frac)
-    await this.renderer.goTo({ index, anchor })
+    if (await this.renderer.goTo({ index, anchor }) === false) return false
+    if (!(await this.verifiedLocation(index)).resolved) return false
     this.history.pushState({ fraction: frac })
+    return true
   }
   async select(target) {
     try {
