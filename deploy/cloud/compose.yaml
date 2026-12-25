@@ -1,0 +1,22 @@
+services:
+  anx-cloud:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${CLOUD_PORT:-8080}:8080"
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - anx_cloud_data:/data
+      # 一次性同机零上传导入现有 VPS anx/ 目录时取消下一行注释（只读挂载）：
+      # - /path/to/webdav/reader/anx:/import_src:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  anx_cloud_data:

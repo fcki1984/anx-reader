@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Anx Reader Frame</title>
+  <style>
+    html {
+      height: 100vh;
+      overflow: hidden;
+    }
+    body {
+      user-select: none;
+      margin: 0 !important;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #footnote-dialog {
+      position: fixed;
+      width: 80vw;
+      height: 80vh;
+      max-width: 420px;
+      max-height: 240px;
+      min-width: 280px;
+      min-height: 180px;
+      border-radius: 16px;
+      border: 1px solid rgba(128, 128, 128, 0.35);
+      user-select: text;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      outline: none;
+      z-index: 1000;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      display: none;
+      flex-direction: column;
+      padding: 12px 16px;
+      box-sizing: border-box;
+    }
+    #footnote-dialog main {
+      overflow: auto;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div id="footnote-dialog">
+    <main></main>
+  </div>
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const frameToken = params.get('frameToken') || '';
+      const pendingHostCalls = new Map();
+      let hostCallSeq = 0;
+
+      function cloneSafe(value) {
+        if (value === undefined || value === null) return value;
+        try {
+          return JSON.parse(JSON.stringify(value));
+        } catch (_) {
+          return null;
+        }
+      }
+
+      // Bidirectional bridge implementing Flutter InAppWebView's single callHandler surface.
+      // Supports both fire-and-forget events and awaited host replies (e.g. replaceChapterText).
+      window.flutter_inappwebview = {
+        callHandler(name, data) {
+          const safeData = cloneSafe(data);
+          if (name === 'replaceChapterText') {
+            const reqId = ++hostCallSeq;
+            return new Promise((resolve) => {
+              const timer = setTimeout(() => {
+                pendingHostCalls.delete(reqId);
+                resolve(null);
+              }, 3000);
+              pendingHostCalls.set(reqId, (result) => {
+                clearTimeout(timer);
+                resolve(result);
+              });
+              window.parent.postMessage(
+                { __anxFoliate: true, frameToken, type: 'hostCall', reqId, name, data: safeData },
+                window.location.origin,
+              );
+            });
+          }
+          window.parent.postMessage(
+            { __anxFoliate: true, frameToken, type: 'event', name, data: safeData },
+            window.location.origin,
+          );
+          return Promise.resolve(null);
+        },
+      };
+
+      window.addEventListener('message', async (ev) => {
+        if (ev.origin !== window.location.origin) return;
+        const msg = ev.data;
+        if (!msg || !msg.__anxFoliate || msg.frameToken !== frameToken) return;
+
+        if (msg.type === 'hostReply' && pendingHostCalls.has(msg.reqId)) {
+          const done = pendingHostCalls.get(msg.reqId);
+          pendingHostCalls.delete(msg.reqId);
+          done(msg.result);
+          return;
+        }
+
+        if (msg.type === 'call') {
+          try {
+            const fn = window[msg.method];
+            const result = typeof fn === 'function' ? await fn(...(msg.args || [])) : undefined;
+            window.parent.postMessage(
+              { __anxFoliate: true, frameToken, type: 'reply', id: msg.id, ok: true, result: cloneSafe(result) },
+              window.location.origin,
+            );
+          } catch (err) {
+            window.parent.postMessage(
+              { __anxFoliate: true, frameToken, type: 'reply', id: msg.id, ok: false, error: String(err) },
+              window.location.origin,
+            );
+          }
+        }
+      });
+
+      // Forward keyboard navigation shortcuts from inside the iframe to the host shell.
+      document.addEventListener('keydown', (e) => {
+        if (['ArrowLeft', 'ArrowRight', 'Space', ' ', 'Escape'].includes(e.key)) {
+          window.parent.postMessage(
+            { __anxFoliate: true, frameToken, type: 'event', name: 'onKeyDown', data: { key: e.key, code: e.code } },
+            window.location.origin,
+          );
+        }
+      });
+
+      let frameLoaded = false;
+      const origCallHandler = window.flutter_inappwebview.callHandler;
+      window.flutter_inappwebview.callHandler = function (name, data) {
+        if (name === 'onLoadEnd') frameLoaded = true;
+        return origCallHandler.call(this, name, data);
+      };
+
+      window.addEventListener('error', (e) => {
+        const msg = String(e.message || e.error || 'Reader error');
+        if (frameLoaded || msg.includes('ResizeObserver')) return;
+        window.parent.postMessage(
+          { __anxFoliate: true, frameToken, type: 'event', name: 'onFrameError', data: { message: msg } },
+          window.location.origin,
+        );
+      });
+      window.addEventListener('unhandledrejection', (e) => {
+        const msg = String(e.reason || 'Unhandled reader error');
+        if (frameLoaded || msg.includes('ResizeObserver')) return;
+        window.parent.postMessage(
+          { __anxFoliate: true, frameToken, type: 'event', name: 'onFrameError', data: { message: msg } },
+          window.location.origin,
+        );
+      });
+
+      const script = document.createElement('script');
+      script.type = 'module';
+      script.src = '/foliate-js/src/book.js';
+      script.onerror = (err) => {
+        window.parent.postMessage(
+          { __anxFoliate: true, frameToken, type: 'event', name: 'onFrameError', data: { message: String(err) } },
+          window.location.origin,
+        );
+      };
+      document.head.appendChild(script);
+    })();
+  </script>
+</body>
+</html>

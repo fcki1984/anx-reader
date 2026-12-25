@@ -1,0 +1,170 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:shelf/shelf.dart';
+
+import '../auth/auth_service.dart';
+
+const String principalContextKey = 'anx.principal';
+
+AuthPrincipal requirePrincipal(Request req) {
+  final p = req.context[principalContextKey];
+  if (p is! AuthPrincipal) {
+    throw StateError('Missing authenticated principal');
+  }
+  return p;
+}
+
+String decodePathParam(String raw) {
+  try {
+    return Uri.decodeComponent(raw);
+  } catch (_) {
+    return raw;
+  }
+}
+
+bool isHttpsRequest(Request req) {
+  final proto = req.headers['x-forwarded-proto']?.toLowerCase();
+  if (proto == 'https') return true;
+  return req.requestedUri.scheme == 'https';
+}
+
+String resolveClientIp(Request req) {
+  final forwarded = req.headers['x-forwarded-for'];
+  if (forwarded != null && forwarded.trim().isNotEmpty) {
+    return forwarded.split(',').first.trim();
+  }
+  final info = req.context['shelf.io.connection_info'];
+  if (info is HttpConnectionInfo) {
+    return info.remoteAddress.address;
+  }
+  return 'unknown';
+}
+
+Response jsonOk(Object? body, {int status = 200, Map<String, Object>? headers}) {
+  return Response(
+    status,
+    body: jsonEncode(body),
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'private, no-store',
+      ...?headers,
+    },
+  );
+}
+
+Response jsonError(
+  int status,
+  String code,
+  String message, {
+  Map<String, Object>? headers,
+}) {
+  return Response(
+    status,
+    body: jsonEncode({'error': code, 'message': message}),
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'private, no-store',
+      ...?headers,
+    },
+  );
+}
+
+Future<Map<String, dynamic>> readJsonBody(Request req) async {
+  final raw = await req.readAsString();
+  if (raw.trim().isEmpty) return <String, dynamic>{};
+  final decoded = jsonDecode(raw);
+  if (decoded is! Map) {
+    throw const FormatException('Expected JSON object body');
+  }
+  return decoded.map((k, v) => MapEntry(k.toString(), v));
+}
+
+/// Serves a local file with HTTP Range (`206 Partial Content`) and ETag (`304`).
+Future<Response> serveFileWithRange(
+  Request req,
+  File file, {
+  required String mimeType,
+  required String etag,
+  String? contentDisposition,
+  String cacheControl = 'private, max-age=31536000, immutable',
+}) async {
+  if (!await file.exists()) {
+    return jsonError(404, 'not_found', 'File not found');
+  }
+  final quotedEtag = '"$etag"';
+  final ifNoneMatch = req.headers['if-none-match']?.trim();
+  if (ifNoneMatch == quotedEtag || ifNoneMatch == etag) {
+    return Response.notModified(
+      headers: {
+        'etag': quotedEtag,
+        'cache-control': cacheControl,
+      },
+    );
+  }
+
+  final totalLength = await file.length();
+  final baseHeaders = <String, Object>{
+    'content-type': mimeType,
+    'accept-ranges': 'bytes',
+    'etag': quotedEtag,
+    'cache-control': cacheControl,
+    'x-content-type-options': 'nosniff',
+    if (contentDisposition != null) 'content-disposition': contentDisposition,
+  };
+
+  if (req.method == 'HEAD') {
+    return Response.ok(
+      null,
+      headers: {...baseHeaders, 'content-length': '$totalLength'},
+    );
+  }
+
+  final rangeHeader = req.headers['range'];
+  if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
+    final spec = rangeHeader.substring('bytes='.length).split(',').first.trim();
+    final dash = spec.indexOf('-');
+    if (dash >= 0) {
+      final startStr = spec.substring(0, dash).trim();
+      final endStr = spec.substring(dash + 1).trim();
+      int start;
+      int end;
+      if (startStr.isEmpty) {
+        final suffix = int.tryParse(endStr);
+        if (suffix == null || suffix <= 0) {
+          return Response(416, headers: {'content-range': 'bytes */$totalLength'});
+        }
+        start = (totalLength - suffix).clamp(0, totalLength);
+        end = totalLength - 1;
+      } else {
+        final parsedStart = int.tryParse(startStr);
+        final parsedEnd = endStr.isEmpty ? totalLength - 1 : int.tryParse(endStr);
+        if (parsedStart == null ||
+            parsedEnd == null ||
+            parsedStart < 0 ||
+            parsedStart >= totalLength ||
+            parsedEnd < parsedStart) {
+          return Response(416, headers: {'content-range': 'bytes */$totalLength'});
+        }
+        start = parsedStart;
+        end = parsedEnd >= totalLength ? totalLength - 1 : parsedEnd;
+      }
+
+      final length = end - start + 1;
+      return Response(
+        206,
+        body: file.openRead(start, end + 1),
+        headers: {
+          ...baseHeaders,
+          'content-range': 'bytes $start-$end/$totalLength',
+          'content-length': '$length',
+        },
+      );
+    }
+  }
+
+  return Response.ok(
+    file.openRead(),
+    headers: {...baseHeaders, 'content-length': '$totalLength'},
+  );
+}

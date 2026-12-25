@@ -1,0 +1,59 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
+import { defineConfig, type Plugin } from 'vite';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const foliateRoot = path.resolve(__dirname, '../assets/foliate-js');
+
+const MIME_MAP: Record<string, string> = {
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.wasm': 'application/wasm',
+};
+
+/**
+ * Mounts repo-root `assets/foliate-js` directly at `/foliate-js/` in dev
+ * so Web Reader always executes the exact same EPUB engine as native clients.
+ */
+function serveRepoFoliateJs(): Plugin {
+  return {
+    name: 'serve-repo-foliate-js',
+    configureServer(server) {
+      server.middlewares.use('/foliate-js', (req, res, next) => {
+        const cleanUrl = (req.url ?? '/').split('?')[0];
+        const rel = cleanUrl === '/' ? 'index.html' : cleanUrl.replace(/^\/+/, '');
+        const resolved = path.resolve(foliateRoot, rel);
+        if (!resolved.startsWith(foliateRoot) || !fs.existsSync(resolved) || fs.statSync(resolved).isDirectory()) {
+          next();
+          return;
+        }
+        const ext = path.extname(resolved).toLowerCase();
+        res.setHeader('Content-Type', MIME_MAP[ext] ?? 'application/octet-stream');
+        fs.createReadStream(resolved).pipe(res);
+      });
+    },
+  };
+}
+
+export default defineConfig({
+  plugins: [react(), tailwindcss(), serveRepoFoliateJs()],
+  server: {
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8080',
+        changeOrigin: false,
+      },
+    },
+  },
+  test: {
+    environment: 'jsdom',
+    globals: true,
+  },
+});

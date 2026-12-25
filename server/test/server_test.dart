@@ -1,0 +1,637 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:anx_cloud_server/import/anx_dir_importer.dart';
+import 'package:anx_cloud_server/server.dart';
+import 'package:anx_sync_core/anx_sync_core.dart';
+import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:shelf/shelf_io.dart' as shelf_io;
+import 'package:sqlite3/sqlite3.dart';
+import 'package:test/test.dart';
+
+Uint8List _buildMinimalEpub({
+  required String title,
+  required String author,
+  String bodyText = 'Hello from Anx Cloud EPUB.',
+}) {
+  final archive = Archive();
+  void addStr(String name, String text) {
+    final bytes = utf8.encode(text);
+    archive.addFile(ArchiveFile(name, bytes.length, bytes));
+  }
+
+  addStr('mimetype', 'application/epub+zip');
+  addStr(
+    'META-INF/container.xml',
+    '''<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>''',
+  );
+  addStr(
+    'OEBPS/content.opf',
+    '''<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:anx-test-epub</dc:identifier>
+    <dc:title>$title</dc:title>
+    <dc:creator>$author</dc:creator>
+    <dc:language>zh</dc:language>
+    <dc:description>Test EPUB description</dc:description>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="cover-img" href="cover.png" media-type="image/png" properties="cover-image"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>''',
+  );
+  addStr(
+    'OEBPS/nav.xhtml',
+    '''<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+  <head><title>TOC</title></head>
+  <body><nav epub:type="toc"><ol><li><a href="ch1.xhtml">第一章</a></li></ol></nav></body>
+</html>''',
+  );
+  addStr(
+    'OEBPS/ch1.xhtml',
+    '''<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head><title>第一章</title></head>
+  <body><h1>第一章</h1><p>$bodyText</p></body>
+</html>''',
+  );
+  // Minimal 1x1 PNG bytes
+  final png = Uint8List.fromList([
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+    0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+    0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+    0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+  ]);
+  archive.addFile(ArchiveFile('OEBPS/cover.png', png.length, png));
+  return Uint8List.fromList(ZipEncoder().encode(archive));
+}
+
+void main() {
+  late Directory tempDir;
+  late AnxCloudApp app;
+  late HttpServer server;
+  late String baseUrl;
+
+  setUp(() async {
+    tempDir = Directory.systemTemp.createTempSync('anx_cloud_srv_test_');
+    app = AnxCloudApp(dataDir: p.join(tempDir.path, 'data'));
+    await app.auth.setMasterPassword('SuperSecretPass123!');
+    server = await shelf_io.serve(app.buildHandler(), '127.0.0.1', 0);
+    baseUrl = 'http://127.0.0.1:${server.port}';
+  });
+
+  tearDown(() async {
+    await server.close(force: true);
+    await app.close();
+    if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+  });
+
+  test('auth: cookie CSRF guard, device token issuance, revocation, and rate limit',
+      () async {
+    // Unauthenticated API rejected
+    final unauth = await http.get(Uri.parse('$baseUrl/api/books'));
+    expect(unauth.statusCode, 401);
+
+    // Web Cookie login
+    final loginRes = await http.post(
+      Uri.parse('$baseUrl/api/auth/login'),
+      headers: {'content-type': 'application/json'},
+      body: jsonEncode({'password': 'SuperSecretPass123!', 'mode': 'web'}),
+    );
+    expect(loginRes.statusCode, 200);
+    final rawCookie = loginRes.headers['set-cookie']!;
+    expect(rawCookie, contains('anx_session='));
+    expect(rawCookie, contains('HttpOnly'));
+    final cookiePair = rawCookie.split(';').first;
+
+    // Cookie GET works
+    final meRes = await http.get(
+      Uri.parse('$baseUrl/api/auth/me'),
+      headers: {'cookie': cookiePair},
+    );
+    expect(meRes.statusCode, 200);
+
+    // Cookie POST without X-Anx-Client rejected (CSRF defense)
+    final csrfBlocked = await http.post(
+      Uri.parse('$baseUrl/api/tags'),
+      headers: {'cookie': cookiePair, 'content-type': 'application/json'},
+      body: jsonEncode({'name': 'CSRF'}),
+    );
+    expect(csrfBlocked.statusCode, 403);
+
+    // Cookie POST with X-Anx-Client: web succeeds
+    final csrfAllowed = await http.post(
+      Uri.parse('$baseUrl/api/tags'),
+      headers: {
+        'cookie': cookiePair,
+        'x-anx-client': 'web',
+        'content-type': 'application/json',
+      },
+      body: jsonEncode({'name': '科幻'}),
+    );
+    expect(csrfAllowed.statusCode, 201);
+
+    // Issue device Bearer token & revoke immediately
+    final devLogin = await http.post(
+      Uri.parse('$baseUrl/api/auth/login'),
+      headers: {'content-type': 'application/json'},
+      body: jsonEncode({
+        'password': 'SuperSecretPass123!',
+        'mode': 'device',
+        'deviceName': 'Pixel 9',
+        'platform': 'android',
+      }),
+    );
+    expect(devLogin.statusCode, 200);
+    final devBody = jsonDecode(devLogin.body) as Map<String, dynamic>;
+    final devId = devBody['deviceId'] as String;
+    final token = devBody['token'] as String;
+    expect(token, startsWith('anx_dev_'));
+
+    final devOk = await http.get(
+      Uri.parse('$baseUrl/api/sync/status'),
+      headers: {'authorization': 'Bearer $token'},
+    );
+    expect(devOk.statusCode, 200);
+
+    // Revoke device from Web session -> Bearer token immediately returns 401
+    final revokeRes = await http.delete(
+      Uri.parse('$baseUrl/api/devices/$devId'),
+      headers: {'cookie': cookiePair, 'x-anx-client': 'web'},
+    );
+    expect(revokeRes.statusCode, 200);
+
+    final devRevoked = await http.get(
+      Uri.parse('$baseUrl/api/sync/status'),
+      headers: {'authorization': 'Bearer $token'},
+    );
+    expect(devRevoked.statusCode, 401);
+
+    // Rate limit after 5 bad passwords
+    for (var i = 0; i < 5; i++) {
+      final bad = await http.post(
+        Uri.parse('$baseUrl/api/auth/login'),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'password': 'wrong-$i'}),
+      );
+      expect(bad.statusCode, 401);
+    }
+    final limited = await http.post(
+      Uri.parse('$baseUrl/api/auth/login'),
+      headers: {'content-type': 'application/json'},
+      body: jsonEncode({'password': 'wrong-again'}),
+    );
+    expect(limited.statusCode, 429);
+  });
+
+  test('books, Range stream, reading time idempotency, conflict thoughts, delta sync, SSE & backup',
+      () async {
+    Future<Map<String, dynamic>> loginDevice(String name, String platform) async {
+      final res = await http.post(
+        Uri.parse('$baseUrl/api/auth/login'),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({
+          'password': 'SuperSecretPass123!',
+          'mode': 'device',
+          'deviceName': name,
+          'platform': platform,
+        }),
+      );
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    }
+
+    final webDev = await loginDevice('Web Chrome', 'web');
+    final phoneDev = await loginDevice('Pixel Phone', 'android');
+    final webHeaders = {
+      'authorization': 'Bearer ${webDev['token']}',
+      'content-type': 'application/json',
+    };
+    final phoneHeaders = {
+      'authorization': 'Bearer ${phoneDev['token']}',
+      'content-type': 'application/json',
+    };
+
+    // 1. Upload EPUB -> extracts title, author, cover
+    final epubBytes = _buildMinimalEpub(title: '山中来信', author: '林清');
+    final importRes = await http.post(
+      Uri.parse('$baseUrl/api/books/import'),
+      headers: {
+        'authorization': 'Bearer ${webDev['token']}',
+        'x-filename': Uri.encodeComponent('山中来信.epub'),
+        'content-type': 'application/epub+zip',
+      },
+      body: epubBytes,
+    );
+    expect(importRes.statusCode, 201);
+    final book = jsonDecode(importRes.body) as Map<String, dynamic>;
+    final bookKey = book['bookKey'] as String;
+    expect(book['title'], '山中来信');
+    expect(book['author'], '林清');
+    expect(book['hasFile'], isTrue);
+    expect(book['hasCover'], isTrue);
+
+    // 2. Serve book via filename-preserving URL with Range + 304 ETag
+    final encodedKey = Uri.encodeComponent(bookKey);
+    final rangeRes = await http.get(
+      Uri.parse('$baseUrl/api/books/$encodedKey/file/book.epub'),
+      headers: {
+        'authorization': 'Bearer ${webDev['token']}',
+        'range': 'bytes=0-15',
+      },
+    );
+    expect(rangeRes.statusCode, 206);
+    expect(rangeRes.bodyBytes.length, 16);
+    expect(rangeRes.headers['content-range'], startsWith('bytes 0-15/'));
+    final etag = rangeRes.headers['etag']!;
+
+    final notMod = await http.get(
+      Uri.parse('$baseUrl/api/books/$encodedKey/file/book.epub'),
+      headers: {
+        'authorization': 'Bearer ${webDev['token']}',
+        'if-none-match': etag,
+      },
+    );
+    expect(notMod.statusCode, 304);
+
+    // 3. Subscribe to SSE before phone pushes progress
+    final sseClient = http.Client();
+    final sseReq = http.Request('GET', Uri.parse('$baseUrl/api/events'))
+      ..headers['authorization'] = 'Bearer ${webDev['token']}';
+    final sseStream = await sseClient.send(sseReq);
+    final sseCompleter = Completer<String>();
+    final sseBuf = StringBuffer();
+    final sseSub = sseStream.stream.transform(utf8.decoder).listen((chunk) {
+      sseBuf.write(chunk);
+      if (sseBuf.toString().contains('event: sync') &&
+          sseBuf.toString().contains('epubcfi(/6/8)')) {
+        if (!sseCompleter.isCompleted) sseCompleter.complete(sseBuf.toString());
+      }
+    });
+
+    final seqBeforeProgress = app.db.latestSeq;
+
+    // 4. Phone pushes tiny delta progress + reading time via /api/sync/push
+    final phoneClock = HlcClock(nodeId: phoneDev['deviceId'] as String);
+    final progressHlc = phoneClock.tick();
+    final pushPayload = jsonEncode({
+      'idempotencyKey': 'push-progress-1',
+      'books': [
+        {
+          ...book,
+          'lastReadPosition': 'epubcfi(/6/8)',
+          'readingPercentage': 0.42,
+          'progressUpdateTimeIso': DateTime.now().toUtc().toIso8601String(),
+          'progressHlc': progressHlc.encode(),
+        }
+      ],
+      'readingTimeCounters': [
+        {
+          'deviceId': phoneDev['deviceId'],
+          'bookKey': bookKey,
+          'date': '2026-12-25',
+          'seconds': 180,
+        }
+      ],
+    });
+    final pushRes = await http.post(
+      Uri.parse('$baseUrl/api/sync/push'),
+      headers: phoneHeaders,
+      body: pushPayload,
+    );
+    expect(pushRes.statusCode, 200);
+    // Retrying same idempotencyKey returns cached result without inflating seq
+    final seqAfterPush = app.db.latestSeq;
+    final pushRetry = await http.post(
+      Uri.parse('$baseUrl/api/sync/push'),
+      headers: phoneHeaders,
+      body: pushPayload,
+    );
+    expect(pushRetry.statusCode, 200);
+    expect(app.db.latestSeq, seqAfterPush);
+
+    // SSE receives live progress update
+    final sseText = await sseCompleter.future.timeout(const Duration(seconds: 3));
+    expect(sseText, contains('Pixel Phone'));
+    expect(sseText, contains('0.42'));
+    await sseSub.cancel();
+    sseClient.close();
+
+    // 5. Delta pull since before progress is tiny (< 2 KB)
+    final pullRes = await http.get(
+      Uri.parse('$baseUrl/api/sync/pull?since=$seqBeforeProgress'),
+      headers: webHeaders,
+    );
+    expect(pullRes.statusCode, 200);
+    expect(pullRes.bodyBytes.length, lessThan(2048));
+    final pullJson = jsonDecode(pullRes.body) as Map<String, dynamic>;
+    expect((pullJson['books'] as List).length, 1);
+    expect((pullJson['books'] as List).first['readingPercentage'], 0.42);
+
+    // 6. Web adds reading time delta with idempotency retry -> total = 180 + 45 = 225
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final rtRes = await http.post(
+        Uri.parse('$baseUrl/api/books/$encodedKey/reading-time'),
+        headers: webHeaders,
+        body: jsonEncode({
+          'deltaSeconds': 45,
+          'date': '2026-12-25',
+          'idempotencyKey': 'web-rt-1',
+        }),
+      );
+      expect(rtRes.statusCode, 200);
+    }
+    final refreshedBook = jsonDecode(
+      (await http.get(Uri.parse('$baseUrl/api/books/$encodedKey'), headers: webHeaders)).body,
+    ) as Map<String, dynamic>;
+    expect(refreshedBook['totalReadingSeconds'], 225);
+
+    // 7. Create a thought on Web, then simulate concurrent offline edit from Phone -> conflict retained & resolved
+    final noteRes = await http.post(
+      Uri.parse('$baseUrl/api/books/$encodedKey/notes'),
+      headers: webHeaders,
+      body: jsonEncode({
+        'type': 'thought',
+        'cfi': 'epubcfi(/6/8!/4/2)',
+        'content': '他把信折好，又放回抽屉',
+        'chapter': '第一章',
+        'color': '66CCFF',
+        'readerNote': '网页端初稿',
+      }),
+    );
+    expect(noteRes.statusCode, 201);
+    final createdNote = jsonDecode(noteRes.body) as Map<String, dynamic>;
+    final noteKey = createdNote['noteKey'] as String;
+
+    // Phone offline edit using an independent HLC that hasn't seen Web's later edit
+    final baseHlc = HlcTimestamp.parse(createdNote['readerNoteHlc'] as String);
+    final baseVersions = ThoughtVersions.initial(baseHlc, '网页端初稿');
+
+    // Web edits to v2
+    await http.put(
+      Uri.parse('$baseUrl/api/notes/$noteKey'),
+      headers: webHeaders,
+      body: jsonEncode({'readerNote': '网页端修改版'}),
+    );
+
+    // Phone pushes concurrent offline edit branched from baseVersions
+    final phoneOfflineHlc = HlcTimestamp(
+      wallTimeMs: baseHlc.wallTimeMs + 5000,
+      counter: 0,
+      nodeId: phoneDev['deviceId'] as String,
+    );
+    final phoneBranch = baseVersions.write(phoneOfflineHlc, '手机离线修改版');
+    final phoneNotePayload = SyncNoteRecord(
+      noteKey: noteKey,
+      bookKey: bookKey,
+      cfi: createdNote['cfi'] as String,
+      type: createdNote['type'] as String,
+      content: createdNote['content'] as String,
+      chapter: '第一章',
+      color: '66CCFF',
+      styleHlc: baseHlc,
+      readerNote: phoneBranch.visible,
+      readerNoteHlc: phoneOfflineHlc,
+      updateTimeIso: DateTime.now().toUtc().toIso8601String(),
+      isDeleted: false,
+      deleteHlc: baseHlc,
+      versions: phoneBranch,
+    );
+    await http.post(
+      Uri.parse('$baseUrl/api/sync/push'),
+      headers: phoneHeaders,
+      body: jsonEncode({'notes': [phoneNotePayload.toJson()]}),
+    );
+
+    final bookNotes = jsonDecode(
+      (await http.get(Uri.parse('$baseUrl/api/books/$encodedKey/notes'), headers: webHeaders)).body,
+    ) as Map<String, dynamic>;
+    final mergedNote = (bookNotes['notes'] as List).first as Map<String, dynamic>;
+    expect(mergedNote['hasConflict'], isTrue);
+    expect((mergedNote['conflictHeads'] as List).length, 2);
+
+    // Resolve conflict on Web
+    final resolveRes = await http.post(
+      Uri.parse('$baseUrl/api/notes/$noteKey/resolve-conflict'),
+      headers: webHeaders,
+      body: jsonEncode({'readerNote': '最终合并想法'}),
+    );
+    expect(resolveRes.statusCode, 200);
+    final resolvedNote = jsonDecode(resolveRes.body) as Map<String, dynamic>;
+    expect(resolvedNote['hasConflict'], isFalse);
+    expect(resolvedNote['readerNote'], '最终合并想法');
+
+    // 8. Hot backup via VACUUM INTO
+    final backupRes = await http.post(
+      Uri.parse('$baseUrl/api/admin/backup'),
+      headers: webHeaders,
+    );
+    expect(backupRes.statusCode, 200);
+    final backupJson = jsonDecode(backupRes.body) as Map<String, dynamic>;
+    final backupFile = File(
+      p.join(tempDir.path, 'data', 'backups', backupJson['fileName'] as String),
+    );
+    expect(backupFile.existsSync(), isTrue);
+    final verifyDb = sqlite3.open(backupFile.path, mode: OpenMode.readOnly);
+    try {
+      final cnt = verifyDb.select('SELECT COUNT(*) AS c FROM books').first['c'];
+      expect(cnt, 1);
+    } finally {
+      verifyDb.dispose();
+    }
+  });
+
+  test('VPS anx-calibre-manager directory importer (dry-run + hardlink, sync_v2 + retired + database7.db)',
+      () async {
+    final legacyRoot = Directory(p.join(tempDir.path, 'webdav', 'reader', 'anx'))
+      ..createSync(recursive: true);
+    Directory(p.join(legacyRoot.path, 'sync_v2', 'devices', 'phone_a'))
+        .createSync(recursive: true);
+    Directory(p.join(legacyRoot.path, 'sync_v2', 'retired'))
+        .createSync(recursive: true);
+    Directory(p.join(legacyRoot.path, 'data', 'file'))
+        .createSync(recursive: true);
+    Directory(p.join(legacyRoot.path, 'data', 'cover'))
+        .createSync(recursive: true);
+    Directory(p.join(legacyRoot.path, 'data', 'font'))
+        .createSync(recursive: true);
+
+    final epub1 = _buildMinimalEpub(title: '云端来信', author: '作者甲');
+    final epub2 = _buildMinimalEpub(title: '旧库新推书', author: 'Calibre');
+    final md5_1 = md5.convert(epub1).toString();
+    final md5_2 = md5.convert(epub2).toString();
+    File(p.join(legacyRoot.path, 'data', 'file', 'book1.epub'))
+        .writeAsBytesSync(epub1);
+    File(p.join(legacyRoot.path, 'data', 'file', 'book2.epub'))
+        .writeAsBytesSync(epub2);
+    File(p.join(legacyRoot.path, 'data', 'cover', 'cover1.png'))
+        .writeAsBytesSync([1, 2, 3, 4]);
+    File(p.join(legacyRoot.path, 'data', 'font', 'MySerif.ttf'))
+        .writeAsBytesSync([9, 8, 7, 6]);
+
+    final bookKey1 = SyncKeyBuilder.bookKey(fileMd5: md5_1, filePath: 'file/book1.epub');
+    const t1 = HlcTimestamp(wallTimeMs: 1700000000000, counter: 0, nodeId: 'phone_a');
+    const tRetired =
+        HlcTimestamp(wallTimeMs: 1690000000000, counter: 0, nodeId: 'old_pc');
+
+    final phoneSnap = DeviceStateSnapshot(
+      deviceId: 'phone_a',
+      deviceName: 'My Phone',
+      generatedAtIso: '2026-12-20T00:00:00Z',
+      latestHlc: t1,
+      books: {
+        bookKey1: SyncBookRecord(
+          bookKey: bookKey1,
+          fileMd5: md5_1,
+          title: '云端来信',
+          author: '作者甲',
+          coverPath: 'cover/cover1.png',
+          filePath: 'file/book1.epub',
+          rating: 5.0,
+          groupKey: 'group:root',
+          createTimeIso: '2026-01-01T00:00:00Z',
+          metaHlc: t1,
+          lastReadPosition: 'epubcfi(/6/6)',
+          readingPercentage: 0.55,
+          progressUpdateTimeIso: '2026-12-20T00:00:00Z',
+          progressHlc: t1,
+          isDeleted: false,
+          deleteHlc: t1,
+        ),
+      },
+      notes: {},
+      groups: {},
+      tags: {},
+      bookTags: {},
+      themes: {},
+      ownReadingTime: {'$bookKey1|2026-12-20': 600},
+    );
+    File(p.join(legacyRoot.path, 'sync_v2', 'devices', 'phone_a', 'state.json'))
+        .writeAsStringSync(jsonEncode(phoneSnap.toJson()));
+    File(p.join(legacyRoot.path, 'sync_v2', 'devices', 'phone_a', 'ai_history.json'))
+        .writeAsStringSync(jsonEncode({
+      'entries': [
+        {'id': 'chat_1', 'bookKey': bookKey1, 'title': '讨论信件'}
+      ]
+    }));
+
+    // Retired device with additional reading seconds on the same book
+    final retiredSnap = DeviceStateSnapshot(
+      deviceId: 'old_pc',
+      deviceName: 'Old Windows',
+      generatedAtIso: '2026-11-01T00:00:00Z',
+      latestHlc: tRetired,
+      books: {},
+      notes: {},
+      groups: {},
+      tags: {},
+      bookTags: {},
+      themes: {},
+      ownReadingTime: {'$bookKey1|2026-12-20': 300},
+    );
+    final retiredHash = retiredSnap.computeSemanticHash();
+    File(p.join(legacyRoot.path, 'sync_v2', 'retired', 'old_pc-$retiredHash.json'))
+        .writeAsStringSync(jsonEncode(retiredSnap.toJson()));
+    File(p.join(legacyRoot.path, 'sync_v2', 'devices', 'retired.json'))
+        .writeAsStringSync(jsonEncode({
+      'entries': {
+        'old_pc': DeviceManifest(
+          schemaVersion: 2,
+          deviceId: 'old_pc',
+          deviceName: 'Old Windows',
+          platform: 'windows',
+          updatedAtIso: '2026-11-01T00:00:00Z',
+          latestHlc: tRetired,
+          stateHash: retiredHash,
+        ).toJson(),
+      }
+    }));
+
+    // Legacy database7.db (like anx-calibre-manager) holding an extra book + tag
+    final legacyDb = sqlite3.open(p.join(legacyRoot.path, 'database7.db'));
+    legacyDb.execute('''
+      CREATE TABLE tb_books (
+        id INTEGER PRIMARY KEY, title TEXT, cover_path TEXT, file_path TEXT,
+        last_read_position TEXT, reading_percentage REAL, author TEXT,
+        is_deleted INTEGER, description TEXT, create_time TEXT, update_time TEXT,
+        rating REAL, group_id INTEGER, file_md5 TEXT
+      );
+      CREATE TABLE tb_groups (
+        id INTEGER PRIMARY KEY, name TEXT, parent_id INTEGER, is_deleted INTEGER,
+        create_time TEXT, update_time TEXT
+      );
+      CREATE TABLE tb_styles (
+        id INTEGER PRIMARY KEY, font_size REAL, font_family TEXT, line_height REAL,
+        letter_spacing REAL
+      );
+      INSERT INTO tb_groups VALUES (0, 'Root', NULL, 0, '2026-01-01', '2026-01-01');
+      INSERT INTO tb_books VALUES
+        (1, '旧库新推书', '', 'file/book2.epub', '', 0.0, 'Calibre', 0, NULL,
+         '2026-12-21T00:00:00Z', '2026-12-21T00:00:00Z', 0.0, 0, '$md5_2');
+      INSERT INTO tb_styles VALUES (10, 1.0, '精选', 16711680.0, NULL);
+      INSERT INTO tb_styles VALUES (11, 2.0, NULL, 1.0, 10.0);
+    ''');
+    legacyDb.dispose();
+
+    final importer = AnxDirImporter(db: app.db, blobStore: app.blobStore);
+
+    // Dry run writes nothing
+    final dry = await importer.importDirectory(
+      p.join(tempDir.path, 'webdav', 'reader'),
+      dryRun: true,
+      hardlink: true,
+    );
+    expect(dry.syncV2DevicesFound, 1);
+    expect(dry.retiredDevicesFound, 1);
+    expect(dry.legacyDbFound, isTrue);
+    expect(dry.legacyExtraBooks, 1);
+    expect(dry.activeBooks, 2);
+    expect(dry.totalReadingSeconds, 900); // 600 + 300 from retired device!
+    expect(app.db.listBooks(), isEmpty);
+
+    // Real hardlink import
+    final real = await importer.importDirectory(
+      legacyRoot.path,
+      dryRun: false,
+      hardlink: true,
+    );
+    expect(real.activeBooks, 2);
+    expect(real.bookBlobsIngested, 2);
+    expect(real.coverBlobsIngested, 1);
+    expect(real.fontBlobsIngested, 1);
+    expect(real.aiSessionsImported, 1);
+
+    final importedBooks = app.db.listBooks();
+    expect(importedBooks.length, 2);
+    final b1 = app.db.getBook(bookKey1)!;
+    expect(b1.totalReadingSeconds, 900);
+    expect(b1.record.readingPercentage, 0.55);
+    expect(b1.fileSha256, sha256.convert(epub1).toString());
+
+    final b2Key = SyncKeyBuilder.bookKey(fileMd5: md5_2, filePath: 'file/book2.epub');
+    final b2 = app.db.getBook(b2Key)!;
+    expect(b2.record.title, '旧库新推书');
+    expect(b2.tagKeys.length, 1);
+  });
+}

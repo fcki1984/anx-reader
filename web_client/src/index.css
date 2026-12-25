@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+:root {
+  --anx-primary: #146550;
+  --anx-on-primary: #ffffff;
+  --anx-primary-container: #e2eee5;
+  --anx-on-primary-container: #146550;
+  --anx-surface: #faf9f5;
+  --anx-surface-container: #fffffa;
+  --anx-surface-container-high: #f1f6f0;
+  --anx-on-surface: #202c28;
+  --anx-on-surface-variant: #606b65;
+  --anx-outline-variant: #dedfd7;
+  --anx-paper: #f1f5ed;
+  --anx-ink: #203e32;
+  --anx-panel-radius: 18px;
+  --anx-rail-radius: 20px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--anx-surface);
+  color: var(--anx-on-surface);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+[data-reduce-motion="true"] *,
+[data-eink="true"] * {
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
+}
+
+[data-eink="true"] .anx-card,
+[data-eink="true"] .anx-panel,
+[data-eink="true"] .anx-rail {
+  box-shadow: none !important;
+  border-color: #000000 !important;
+}
+
+.anx-surface {
+  background-color: var(--anx-surface);
+  color: var(--anx-on-surface);
+}
+
+.anx-panel {
+  background-color: var(--anx-surface-container);
+  color: var(--anx-on-surface);
+  border: 1px solid var(--anx-outline-variant);
+  border-radius: var(--anx-panel-radius);
+}
+
+.anx-rail {
+  background-color: var(--anx-surface-container);
+  border: 1px solid var(--anx-outline-variant);
+  border-radius: var(--anx-rail-radius);
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--anx-outline-variant);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}

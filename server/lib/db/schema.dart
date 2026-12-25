@@ -1,0 +1,232 @@
+const int cloudSchemaVersion = 1;
+
+const List<String> cloudSchemaStatements = [
+  '''
+  CREATE TABLE IF NOT EXISTS server_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS devices (
+    device_id     TEXT PRIMARY KEY,
+    device_name   TEXT NOT NULL,
+    platform      TEXT NOT NULL,
+    token_hash    TEXT NOT NULL UNIQUE,
+    created_at_ms INTEGER NOT NULL,
+    last_seen_ms  INTEGER NOT NULL,
+    revoked_at_ms INTEGER
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS web_sessions (
+    session_hash  TEXT PRIMARY KEY,
+    device_id     TEXT NOT NULL,
+    user_agent    TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS blobs (
+    sha256        TEXT PRIMARY KEY,
+    md5           TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    ext           TEXT NOT NULL,
+    size_bytes    INTEGER NOT NULL,
+    mime_type     TEXT NOT NULL,
+    rel_path      TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_blobs_md5 ON blobs(md5)',
+  'CREATE INDEX IF NOT EXISTS idx_blobs_kind ON blobs(kind)',
+  '''
+  CREATE TABLE IF NOT EXISTS books (
+    book_key                 TEXT PRIMARY KEY,
+    file_md5                 TEXT,
+    file_sha256              TEXT,
+    cover_sha256             TEXT,
+    format                   TEXT NOT NULL DEFAULT 'epub',
+    title                    TEXT NOT NULL,
+    author                   TEXT NOT NULL DEFAULT '',
+    description              TEXT,
+    cover_path               TEXT NOT NULL DEFAULT '',
+    file_path                TEXT NOT NULL DEFAULT '',
+    rating                   REAL NOT NULL DEFAULT 0.0,
+    group_key                TEXT NOT NULL DEFAULT 'group:root',
+    create_time_iso          TEXT NOT NULL,
+    meta_hlc                 TEXT NOT NULL,
+    last_read_position       TEXT NOT NULL DEFAULT '',
+    reading_percentage       REAL NOT NULL DEFAULT 0.0,
+    progress_update_time_iso TEXT NOT NULL,
+    progress_hlc             TEXT NOT NULL,
+    is_deleted               INTEGER NOT NULL DEFAULT 0,
+    delete_hlc               TEXT NOT NULL,
+    explicit_delete          INTEGER NOT NULL DEFAULT 0,
+    deleted_at_ms            INTEGER,
+    server_seq               INTEGER NOT NULL
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_books_seq ON books(server_seq)',
+  'CREATE INDEX IF NOT EXISTS idx_books_deleted_updated ON books(is_deleted, progress_update_time_iso DESC)',
+  '''
+  CREATE TABLE IF NOT EXISTS notes (
+    note_key              TEXT PRIMARY KEY,
+    book_key              TEXT NOT NULL,
+    cfi                   TEXT NOT NULL,
+    type                  TEXT NOT NULL,
+    content               TEXT NOT NULL,
+    chapter               TEXT NOT NULL DEFAULT '',
+    color                 TEXT NOT NULL DEFAULT '',
+    style_hlc             TEXT NOT NULL,
+    reader_note           TEXT,
+    reader_note_hlc       TEXT NOT NULL,
+    thought_versions_json TEXT,
+    excerpt_sources_json  TEXT,
+    reference_json        TEXT,
+    reference_hlc         TEXT NOT NULL,
+    create_time_iso       TEXT,
+    update_time_iso       TEXT NOT NULL,
+    is_deleted            INTEGER NOT NULL DEFAULT 0,
+    delete_hlc            TEXT NOT NULL,
+    server_seq            INTEGER NOT NULL
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_notes_book ON notes(book_key, is_deleted)',
+  'CREATE INDEX IF NOT EXISTS idx_notes_seq ON notes(server_seq)',
+  '''
+  CREATE TABLE IF NOT EXISTS groups (
+    group_key       TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    parent_key      TEXT,
+    manual_order    TEXT,
+    create_time_iso TEXT,
+    update_time_iso TEXT,
+    is_deleted      INTEGER NOT NULL DEFAULT 0,
+    hlc             TEXT NOT NULL,
+    server_seq      INTEGER NOT NULL
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_groups_seq ON groups(server_seq)',
+  '''
+  CREATE TABLE IF NOT EXISTS tags (
+    tag_key    TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    color      INTEGER,
+    is_deleted INTEGER NOT NULL DEFAULT 0,
+    hlc        TEXT NOT NULL,
+    server_seq INTEGER NOT NULL
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_tags_seq ON tags(server_seq)',
+  '''
+  CREATE TABLE IF NOT EXISTS book_tags (
+    relation_key TEXT PRIMARY KEY,
+    book_key     TEXT NOT NULL,
+    tag_key      TEXT NOT NULL,
+    is_deleted   INTEGER NOT NULL DEFAULT 0,
+    hlc          TEXT NOT NULL,
+    server_seq   INTEGER NOT NULL
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_book_tags_book ON book_tags(book_key, is_deleted)',
+  'CREATE INDEX IF NOT EXISTS idx_book_tags_seq ON book_tags(server_seq)',
+  '''
+  CREATE TABLE IF NOT EXISTS themes (
+    theme_key             TEXT PRIMARY KEY,
+    background_color      TEXT NOT NULL,
+    text_color            TEXT NOT NULL,
+    background_image_path TEXT NOT NULL DEFAULT '',
+    is_deleted            INTEGER NOT NULL DEFAULT 0,
+    hlc                   TEXT NOT NULL,
+    server_seq            INTEGER NOT NULL
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_themes_seq ON themes(server_seq)',
+  '''
+  CREATE TABLE IF NOT EXISTS reading_time_counters (
+    device_id  TEXT NOT NULL,
+    book_key   TEXT NOT NULL,
+    date       TEXT NOT NULL,
+    seconds    INTEGER NOT NULL,
+    server_seq INTEGER NOT NULL,
+    PRIMARY KEY (device_id, book_key, date)
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_rt_seq ON reading_time_counters(server_seq)',
+  'CREATE INDEX IF NOT EXISTS idx_rt_book_date ON reading_time_counters(book_key, date)',
+  '''
+  CREATE TABLE IF NOT EXISTS reading_time_cleared (
+    writer_device_id TEXT NOT NULL,
+    book_key         TEXT NOT NULL,
+    date             TEXT NOT NULL,
+    cleared_seconds  INTEGER NOT NULL,
+    server_seq       INTEGER NOT NULL,
+    PRIMARY KEY (writer_device_id, book_key, date)
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_rt_cleared_seq ON reading_time_cleared(server_seq)',
+  '''
+  CREATE TABLE IF NOT EXISTS change_log (
+    seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type   TEXT NOT NULL,
+    entity_key    TEXT NOT NULL,
+    source_device TEXT NOT NULL,
+    summary_json  TEXT,
+    created_at_ms INTEGER NOT NULL
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS push_idempotency (
+    idempotency_key TEXT PRIMARY KEY,
+    device_id       TEXT NOT NULL,
+    response_json   TEXT NOT NULL,
+    created_at_ms   INTEGER NOT NULL
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS ai_sessions (
+    session_id      TEXT PRIMARY KEY,
+    book_key        TEXT,
+    title           TEXT NOT NULL DEFAULT '',
+    pinned          INTEGER NOT NULL DEFAULT 0,
+    archived        INTEGER NOT NULL DEFAULT 0,
+    payload_json    TEXT NOT NULL,
+    hlc             TEXT NOT NULL,
+    is_deleted      INTEGER NOT NULL DEFAULT 0,
+    server_seq      INTEGER NOT NULL
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_ai_sessions_seq ON ai_sessions(server_seq)',
+  '''
+  CREATE TABLE IF NOT EXISTS reading_data_items (
+    kind         TEXT NOT NULL,
+    item_key     TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    hlc          TEXT NOT NULL,
+    is_deleted   INTEGER NOT NULL DEFAULT 0,
+    server_seq   INTEGER NOT NULL,
+    PRIMARY KEY (kind, item_key)
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_reading_data_seq ON reading_data_items(server_seq)',
+  '''
+  CREATE TABLE IF NOT EXISTS user_preferences (
+    pref_group   TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    hlc          TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    server_seq   INTEGER NOT NULL
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS assets_registry (
+    kind          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    blob_sha256   TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (kind, name)
+  )
+  ''',
+];

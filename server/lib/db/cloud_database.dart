@@ -1,0 +1,1412 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:anx_sync_core/anx_sync_core.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
+import 'package:uuid/uuid.dart';
+
+import '../events/event_bus.dart';
+import '../storage/blob_store.dart';
+import 'schema.dart';
+
+class CloudBookRow {
+  const CloudBookRow({
+    required this.record,
+    required this.format,
+    this.fileSha256,
+    this.coverSha256,
+    required this.serverSeq,
+    this.totalReadingSeconds = 0,
+    this.noteCount = 0,
+    this.conflictNoteCount = 0,
+    this.tagKeys = const [],
+  });
+
+  final SyncBookRecord record;
+  final String format;
+  final String? fileSha256;
+  final String? coverSha256;
+  final int serverSeq;
+  final int totalReadingSeconds;
+  final int noteCount;
+  final int conflictNoteCount;
+  final List<String> tagKeys;
+
+  Map<String, dynamic> toApiJson() => {
+        ...record.toJson(),
+        'format': format,
+        'fileSha256': fileSha256,
+        'coverSha256': coverSha256,
+        'serverSeq': serverSeq,
+        'totalReadingSeconds': totalReadingSeconds,
+        'noteCount': noteCount,
+        'conflictNoteCount': conflictNoteCount,
+        'tagKeys': tagKeys,
+        'hasFile': fileSha256 != null && fileSha256!.isNotEmpty,
+        'hasCover': coverSha256 != null && coverSha256!.isNotEmpty,
+      };
+}
+
+class CloudNoteRow {
+  const CloudNoteRow({
+    required this.record,
+    required this.serverSeq,
+  });
+
+  final SyncNoteRecord record;
+  final int serverSeq;
+
+  Map<String, dynamic> toApiJson() {
+    final versions = record.versions;
+    final hasConflict = versions?.pending == true;
+    return {
+      ...record.toJson(),
+      'serverSeq': serverSeq,
+      'isThought': record.isThought,
+      'isAiThought': record.isAiThought,
+      'thoughtId': record.thoughtId,
+      'replyTo': record.replyTo,
+      'hasConflict': hasConflict,
+      if (hasConflict)
+        'conflictHeads': [
+          for (final stamp in versions!.ordered)
+            {
+              'hlc': stamp.encode(),
+              'nodeId': stamp.nodeId,
+              'wallTimeMs': stamp.wallTimeMs,
+              'text': versions.heads[stamp],
+            }
+        ],
+    };
+  }
+}
+
+class SyncPushOutcome {
+  const SyncPushOutcome({
+    required this.appliedSeq,
+    required this.changedBooks,
+    required this.changedNotes,
+    required this.changedOthers,
+    required this.mergedBooks,
+    required this.mergedNotes,
+    required this.events,
+  });
+
+  final int appliedSeq;
+  final int changedBooks;
+  final int changedNotes;
+  final int changedOthers;
+  final List<SyncBookRecord> mergedBooks;
+  final List<SyncNoteRecord> mergedNotes;
+  final List<Map<String, dynamic>> events;
+
+  Map<String, dynamic> toJson() => {
+        'appliedSeq': appliedSeq,
+        'changedBooks': changedBooks,
+        'changedNotes': changedNotes,
+        'changedOthers': changedOthers,
+        'mergedBooks': mergedBooks.map((b) => b.toJson()).toList(),
+        'mergedNotes': mergedNotes.map((n) => n.toJson()).toList(),
+      };
+}
+
+/// Thread-safe (single-process serialized write) SQLite WAL hub for Anx Cloud.
+class CloudDatabase {
+  CloudDatabase._(this.dbPath, this.db)
+      : _serverClock = HlcClock(nodeId: 'cloud_server') {
+    _bootstrap();
+  }
+
+  factory CloudDatabase.open(String dataDir) {
+    final dbDir = Directory(p.join(dataDir, 'db'));
+    dbDir.createSync(recursive: true);
+    final dbPath = p.join(dbDir.path, 'anx_cloud.db');
+    final db = sqlite3.open(dbPath);
+    return CloudDatabase._(dbPath, db);
+  }
+
+  final String dbPath;
+  final Database db;
+  final HlcClock _serverClock;
+  Future<void> _writeTail = Future<void>.value();
+  static const _uuid = Uuid();
+
+  void _bootstrap() {
+    db.execute('PRAGMA journal_mode=WAL;');
+    db.execute('PRAGMA foreign_keys=ON;');
+    db.execute('PRAGMA busy_timeout=5000;');
+    db.execute('PRAGMA synchronous=NORMAL;');
+
+    for (final sql in cloudSchemaStatements) {
+      db.execute(sql);
+    }
+
+    db.execute(
+      'INSERT OR IGNORE INTO server_meta(key, value) VALUES (?, ?)',
+      ['schema_version', '$cloudSchemaVersion'],
+    );
+    db.execute(
+      'INSERT OR IGNORE INTO server_meta(key, value) VALUES (?, ?)',
+      ['library_id', _uuid.v4()],
+    );
+    db.execute(
+      'INSERT OR IGNORE INTO server_meta(key, value) VALUES (?, ?)',
+      ['latest_seq', '0'],
+    );
+
+    // Ensure root group exists (matching tb_groups id=0).
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    db.execute(
+      '''
+      INSERT OR IGNORE INTO groups
+        (group_key, name, parent_key, manual_order, create_time_iso, update_time_iso, is_deleted, hlc, server_seq)
+      VALUES ('group:root', 'Root', NULL, NULL, ?, ?, 0, ?, 0)
+      ''',
+      [nowIso, nowIso, HlcTimestamp.zero.encode()],
+    );
+
+    // Ensure the two primary default themes exist if themes table is empty.
+    final themeCount =
+        (db.select('SELECT COUNT(*) AS c FROM themes').first['c'] as int?) ?? 0;
+    if (themeCount == 0) {
+      for (final pair in const [
+        ('fffbfbf3', 'ff343434'),
+        ('ff040404', 'fffeffeb'),
+      ]) {
+        final key = SyncKeyBuilder.themeKey(
+          backgroundColor: pair.$1,
+          textColor: pair.$2,
+          backgroundImagePath: '',
+        );
+        db.execute(
+          '''
+          INSERT OR IGNORE INTO themes
+            (theme_key, background_color, text_color, background_image_path, is_deleted, hlc, server_seq)
+          VALUES (?, ?, ?, '', 0, ?, 0)
+          ''',
+          [key, pair.$1, pair.$2, HlcTimestamp.zero.encode()],
+        );
+      }
+    }
+  }
+
+  /// Runs a write callback inside an exclusive serialized SQLite transaction.
+  Future<T> writeTxn<T>(T Function() action) {
+    final completer = Completer<T>();
+    _writeTail = _writeTail.then((_) async {
+      db.execute('BEGIN IMMEDIATE;');
+      try {
+        final result = action();
+        db.execute('COMMIT;');
+        completer.complete(result);
+      } catch (e, st) {
+        try {
+          db.execute('ROLLBACK;');
+        } catch (_) {}
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  HlcTimestamp nextServerHlc({String? nodeId, HlcTimestamp? observe}) {
+    if (observe != null && !observe.isZero) {
+      _serverClock.observe(observe);
+    }
+    final tick = _serverClock.tick();
+    if (nodeId != null && nodeId.isNotEmpty) {
+      return HlcTimestamp(
+        wallTimeMs: tick.wallTimeMs,
+        counter: tick.counter,
+        nodeId: nodeId,
+      );
+    }
+    return tick;
+  }
+
+  String getMeta(String key) {
+    final rows =
+        db.select('SELECT value FROM server_meta WHERE key = ?', [key]);
+    return rows.isEmpty ? '' : rows.first['value'] as String;
+  }
+
+  void setMeta(String key, String value) {
+    db.execute(
+      'INSERT OR REPLACE INTO server_meta(key, value) VALUES (?, ?)',
+      [key, value],
+    );
+  }
+
+  String get libraryId => getMeta('library_id');
+
+  int get latestSeq => int.tryParse(getMeta('latest_seq')) ?? 0;
+
+  int _recordChange({
+    required String entityType,
+    required String entityKey,
+    required String sourceDevice,
+    Map<String, dynamic>? summary,
+  }) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    db.execute(
+      '''
+      INSERT INTO change_log(entity_type, entity_key, source_device, summary_json, created_at_ms)
+      VALUES (?, ?, ?, ?, ?)
+      ''',
+      [
+        entityType,
+        entityKey,
+        sourceDevice,
+        summary == null ? null : jsonEncode(summary),
+        nowMs,
+      ],
+    );
+    final seq = db.lastInsertRowId;
+    setMeta('latest_seq', '$seq');
+    return seq;
+  }
+
+  // ---- Blobs ----
+
+  void registerBlob(StoredBlob blob) {
+    db.execute(
+      '''
+      INSERT OR IGNORE INTO blobs
+        (sha256, md5, kind, ext, size_bytes, mime_type, rel_path, created_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        blob.sha256,
+        blob.md5,
+        blob.kind,
+        blob.ext,
+        blob.sizeBytes,
+        blob.mimeType,
+        blob.relPath,
+        DateTime.now().millisecondsSinceEpoch,
+      ],
+    );
+  }
+
+  Map<String, Object?>? getBlobBySha256(String sha256) {
+    final rows = db.select('SELECT * FROM blobs WHERE sha256 = ?', [sha256]);
+    return rows.isEmpty ? null : Map<String, Object?>.from(rows.first);
+  }
+
+  Map<String, Object?>? getBlobByMd5(String md5, {String? kind}) {
+    final rows = kind == null
+        ? db.select('SELECT * FROM blobs WHERE md5 = ? LIMIT 1', [md5])
+        : db.select(
+            'SELECT * FROM blobs WHERE md5 = ? AND kind = ? LIMIT 1',
+            [md5, kind],
+          );
+    return rows.isEmpty ? null : Map<String, Object?>.from(rows.first);
+  }
+
+  // ---- Books ----
+
+  static String inferFormat(String filePath) {
+    final lower = filePath.toLowerCase();
+    if (lower.endsWith('.pdf')) return 'pdf';
+    if (lower.endsWith('.cbz') || lower.endsWith('.cbr')) return 'cbz';
+    if (lower.endsWith('.mobi') || lower.endsWith('.azw3')) return 'mobi';
+    if (lower.endsWith('.fb2') || lower.endsWith('.fb2.zip')) return 'fb2';
+    if (lower.endsWith('.txt')) return 'txt';
+    return 'epub';
+  }
+
+  SyncBookRecord _bookFromRow(Row r) => SyncBookRecord(
+        bookKey: r['book_key'] as String,
+        fileMd5: r['file_md5'] as String?,
+        title: r['title'] as String,
+        author: r['author'] as String,
+        description: r['description'] as String?,
+        coverPath: r['cover_path'] as String,
+        filePath: r['file_path'] as String,
+        rating: (r['rating'] as num).toDouble(),
+        groupKey: r['group_key'] as String,
+        createTimeIso: r['create_time_iso'] as String,
+        metaHlc: HlcTimestamp.parse(r['meta_hlc'] as String),
+        lastReadPosition: r['last_read_position'] as String,
+        readingPercentage: (r['reading_percentage'] as num).toDouble(),
+        progressUpdateTimeIso: r['progress_update_time_iso'] as String,
+        progressHlc: HlcTimestamp.parse(r['progress_hlc'] as String),
+        isDeleted: (r['is_deleted'] as int) != 0,
+        deleteHlc: HlcTimestamp.parse(r['delete_hlc'] as String),
+        explicitDelete: (r['explicit_delete'] as int) != 0,
+        deletedAtMs: r['deleted_at_ms'] as int?,
+      );
+
+  CloudBookRow? getBook(String bookKey) {
+    final rows =
+        db.select('SELECT * FROM books WHERE book_key = ?', [bookKey]);
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    final totals = _computeBookReadingTotals(bookKeyFilter: bookKey);
+    final noteStats = _noteStatsByBook(bookKeyFilter: bookKey);
+    final tags = _tagKeysByBook(bookKeyFilter: bookKey);
+    return CloudBookRow(
+      record: _bookFromRow(r),
+      format: r['format'] as String,
+      fileSha256: r['file_sha256'] as String?,
+      coverSha256: r['cover_sha256'] as String?,
+      serverSeq: r['server_seq'] as int,
+      totalReadingSeconds: totals[bookKey] ?? 0,
+      noteCount: noteStats[bookKey]?.$1 ?? 0,
+      conflictNoteCount: noteStats[bookKey]?.$2 ?? 0,
+      tagKeys: tags[bookKey] ?? const [],
+    );
+  }
+
+  List<CloudBookRow> listBooks({
+    bool includeDeleted = false,
+    String? groupKey,
+    String? tagKey,
+    String? format,
+    String? query,
+    String sort = 'recent',
+  }) {
+    final where = <String>[];
+    final args = <Object?>[];
+    if (!includeDeleted) {
+      where.add('is_deleted = 0');
+    } else {
+      where.add('is_deleted = 1');
+    }
+    if (groupKey != null && groupKey.isNotEmpty) {
+      where.add('group_key = ?');
+      args.add(groupKey);
+    }
+    if (format != null && format.isNotEmpty) {
+      if (format == 'comic') {
+        where.add("format = 'cbz'");
+      } else if (format == 'book') {
+        where.add("format != 'cbz'");
+      } else {
+        where.add('format = ?');
+        args.add(format);
+      }
+    }
+    if (query != null && query.trim().isNotEmpty) {
+      final q = '%${query.trim().toLowerCase()}%';
+      where.add('(LOWER(title) LIKE ? OR LOWER(author) LIKE ?)');
+      args.addAll([q, q]);
+    }
+    if (tagKey != null && tagKey.isNotEmpty) {
+      where.add(
+        'book_key IN (SELECT book_key FROM book_tags WHERE tag_key = ? AND is_deleted = 0)',
+      );
+      args.add(tagKey);
+    }
+
+    final orderBy = switch (sort) {
+      'title' => 'LOWER(title) ASC',
+      'added' => 'create_time_iso DESC',
+      'progress' => 'reading_percentage DESC, progress_update_time_iso DESC',
+      _ => 'progress_update_time_iso DESC, create_time_iso DESC',
+    };
+
+    final sql =
+        'SELECT * FROM books ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} ORDER BY $orderBy';
+    final rows = db.select(sql, args);
+    final totals = _computeBookReadingTotals();
+    final noteStats = _noteStatsByBook();
+    final tags = _tagKeysByBook();
+
+    return [
+      for (final r in rows)
+        CloudBookRow(
+          record: _bookFromRow(r),
+          format: r['format'] as String,
+          fileSha256: r['file_sha256'] as String?,
+          coverSha256: r['cover_sha256'] as String?,
+          serverSeq: r['server_seq'] as int,
+          totalReadingSeconds: totals[r['book_key'] as String] ?? 0,
+          noteCount: noteStats[r['book_key'] as String]?.$1 ?? 0,
+          conflictNoteCount: noteStats[r['book_key'] as String]?.$2 ?? 0,
+          tagKeys: tags[r['book_key'] as String] ?? const [],
+        ),
+    ];
+  }
+
+  /// Merges [incoming] book into `books` inside an active transaction.
+  /// Returns `(mergedRecord, changed, newSeq)`.
+  (SyncBookRecord, bool, int) upsertMergedBookInTxn(
+    SyncBookRecord incoming, {
+    required String sourceDevice,
+    String? fileSha256,
+    String? coverSha256,
+    String? formatOverride,
+  }) {
+    final existingRows = db.select(
+      'SELECT * FROM books WHERE book_key = ?',
+      [incoming.bookKey],
+    );
+
+    final SyncBookRecord finalRec;
+    String? resolvedFileSha = fileSha256;
+    String? resolvedCoverSha = coverSha256;
+    String resolvedFormat =
+        formatOverride ?? inferFormat(incoming.filePath);
+    bool changed;
+
+    if (existingRows.isEmpty) {
+      finalRec = incoming;
+      changed = true;
+    } else {
+      final row = existingRows.first;
+      final existing = _bookFromRow(row);
+      finalRec = SyncRecordMerger.mergeBook(existing, incoming);
+      resolvedFileSha ??= row['file_sha256'] as String?;
+      resolvedCoverSha ??= row['cover_sha256'] as String?;
+      if (formatOverride == null && (row['format'] as String).isNotEmpty) {
+        resolvedFormat = row['format'] as String;
+      }
+      changed = !finalRec.contentEquals(existing) ||
+          finalRec.metaHlc != existing.metaHlc ||
+          finalRec.progressHlc != existing.progressHlc ||
+          finalRec.deleteHlc != existing.deleteHlc ||
+          (resolvedFileSha != row['file_sha256']) ||
+          (resolvedCoverSha != row['cover_sha256']);
+    }
+
+    // Link existing blob by fileMd5 if fileSha256 wasn't supplied explicitly.
+    if ((resolvedFileSha == null || resolvedFileSha.isEmpty) &&
+        finalRec.fileMd5 != null &&
+        finalRec.fileMd5!.isNotEmpty) {
+      final blob = getBlobByMd5(finalRec.fileMd5!, kind: 'book');
+      if (blob != null) {
+        resolvedFileSha = blob['sha256'] as String;
+      }
+    }
+
+    if (!changed && existingRows.isNotEmpty) {
+      return (finalRec, false, existingRows.first['server_seq'] as int);
+    }
+
+    final seq = _recordChange(
+      entityType: 'book',
+      entityKey: finalRec.bookKey,
+      sourceDevice: sourceDevice,
+      summary: {
+        'type': 'book.updated',
+        'bookKey': finalRec.bookKey,
+        'title': finalRec.title,
+        'percentage': finalRec.readingPercentage,
+        'lastReadPosition': finalRec.lastReadPosition,
+        'isDeleted': finalRec.isDeleted,
+      },
+    );
+
+    db.execute(
+      '''
+      INSERT OR REPLACE INTO books (
+        book_key, file_md5, file_sha256, cover_sha256, format,
+        title, author, description, cover_path, file_path, rating, group_key,
+        create_time_iso, meta_hlc, last_read_position, reading_percentage,
+        progress_update_time_iso, progress_hlc, is_deleted, delete_hlc,
+        explicit_delete, deleted_at_ms, server_seq
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        finalRec.bookKey,
+        finalRec.fileMd5,
+        resolvedFileSha,
+        resolvedCoverSha,
+        resolvedFormat,
+        finalRec.title,
+        finalRec.author,
+        finalRec.description,
+        finalRec.coverPath,
+        finalRec.filePath,
+        finalRec.rating,
+        finalRec.groupKey,
+        finalRec.createTimeIso,
+        finalRec.metaHlc.encode(),
+        finalRec.lastReadPosition,
+        finalRec.readingPercentage,
+        finalRec.progressUpdateTimeIso,
+        finalRec.progressHlc.encode(),
+        finalRec.isDeleted ? 1 : 0,
+        finalRec.deleteHlc.encode(),
+        finalRec.explicitDelete ? 1 : 0,
+        finalRec.deletedAtMs,
+        seq,
+      ],
+    );
+
+    return (finalRec, true, seq);
+  }
+
+  // ---- Notes ----
+
+  SyncNoteRecord _noteFromRow(Row r) {
+    ThoughtVersions? versions;
+    final rawVersions = r['thought_versions_json'] as String?;
+    final rawSources = r['excerpt_sources_json'] as String?;
+    if (rawVersions != null && rawVersions.isNotEmpty) {
+      try {
+        versions = ThoughtVersions.fromJson(
+          jsonDecode(rawVersions) as Map,
+          excerptSources:
+              rawSources != null && rawSources.isNotEmpty ? jsonDecode(rawSources) : null,
+        );
+      } catch (_) {}
+    }
+    return SyncNoteRecord(
+      noteKey: r['note_key'] as String,
+      bookKey: r['book_key'] as String,
+      cfi: r['cfi'] as String,
+      type: r['type'] as String,
+      content: r['content'] as String,
+      chapter: r['chapter'] as String,
+      color: r['color'] as String,
+      styleHlc: HlcTimestamp.parse(r['style_hlc'] as String),
+      readerNote: r['reader_note'] as String?,
+      readerNoteHlc: HlcTimestamp.parse(r['reader_note_hlc'] as String),
+      createTimeIso: r['create_time_iso'] as String?,
+      updateTimeIso: r['update_time_iso'] as String,
+      isDeleted: (r['is_deleted'] as int) != 0,
+      deleteHlc: HlcTimestamp.parse(r['delete_hlc'] as String),
+      versions: versions,
+      referenceJson: r['reference_json'] as String?,
+      referenceHlc: HlcTimestamp.parse(r['reference_hlc'] as String),
+    );
+  }
+
+  CloudNoteRow? getNote(String noteKey) {
+    final rows =
+        db.select('SELECT * FROM notes WHERE note_key = ?', [noteKey]);
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    return CloudNoteRow(record: _noteFromRow(r), serverSeq: r['server_seq'] as int);
+  }
+
+  List<CloudNoteRow> listNotes({
+    String? bookKey,
+    bool includeDeleted = false,
+    String? query,
+    String? typePrefix,
+  }) {
+    final where = <String>[];
+    final args = <Object?>[];
+    if (!includeDeleted) where.add('is_deleted = 0');
+    if (bookKey != null && bookKey.isNotEmpty) {
+      where.add('book_key = ?');
+      args.add(bookKey);
+    }
+    if (typePrefix != null && typePrefix.isNotEmpty) {
+      where.add('type LIKE ?');
+      args.add('$typePrefix%');
+    }
+    if (query != null && query.trim().isNotEmpty) {
+      final q = '%${query.trim().toLowerCase()}%';
+      where.add(
+          '(LOWER(content) LIKE ? OR LOWER(COALESCE(reader_note, "")) LIKE ? OR LOWER(chapter) LIKE ?)');
+      args.addAll([q, q, q]);
+    }
+    final sql =
+        'SELECT * FROM notes ${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} ORDER BY update_time_iso DESC';
+    return [
+      for (final r in db.select(sql, args))
+        CloudNoteRow(record: _noteFromRow(r), serverSeq: r['server_seq'] as int),
+    ];
+  }
+
+  (SyncNoteRecord, bool, int) upsertMergedNoteInTxn(
+    SyncNoteRecord incoming, {
+    required String sourceDevice,
+  }) {
+    final existingRows =
+        db.select('SELECT * FROM notes WHERE note_key = ?', [incoming.noteKey]);
+    final SyncNoteRecord finalRec;
+    bool changed;
+    if (existingRows.isEmpty) {
+      finalRec = incoming;
+      changed = true;
+    } else {
+      final existing = _noteFromRow(existingRows.first);
+      finalRec = SyncRecordMerger.mergeNote(
+        existing,
+        incoming,
+        combineClock: _serverClock,
+      );
+      changed = !finalRec.contentEquals(existing) ||
+          finalRec.maxHlc != existing.maxHlc;
+    }
+
+    if (!changed && existingRows.isNotEmpty) {
+      return (finalRec, false, existingRows.first['server_seq'] as int);
+    }
+
+    final seq = _recordChange(
+      entityType: 'note',
+      entityKey: finalRec.noteKey,
+      sourceDevice: sourceDevice,
+      summary: {
+        'type': 'note.updated',
+        'bookKey': finalRec.bookKey,
+        'noteKey': finalRec.noteKey,
+        'isDeleted': finalRec.isDeleted,
+        'hasConflict': finalRec.versions?.pending == true,
+      },
+    );
+
+    final versionsJson = finalRec.versions == null
+        ? null
+        : jsonEncode(finalRec.versions!.toJson(includeSources: false));
+    final sourcesMapJson = finalRec.versions?.sources.isNotEmpty == true
+        ? jsonEncode(finalRec.versions!.sourceMap)
+        : null;
+
+    db.execute(
+      '''
+      INSERT OR REPLACE INTO notes (
+        note_key, book_key, cfi, type, content, chapter, color, style_hlc,
+        reader_note, reader_note_hlc, thought_versions_json, excerpt_sources_json,
+        reference_json, reference_hlc, create_time_iso, update_time_iso,
+        is_deleted, delete_hlc, server_seq
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        finalRec.noteKey,
+        finalRec.bookKey,
+        finalRec.cfi,
+        finalRec.type,
+        finalRec.content,
+        finalRec.chapter,
+        finalRec.color,
+        finalRec.styleHlc.encode(),
+        finalRec.readerNote,
+        finalRec.readerNoteHlc.encode(),
+        versionsJson,
+        sourcesMapJson,
+        finalRec.referenceJson,
+        finalRec.referenceHlc.encode(),
+        finalRec.createTimeIso,
+        finalRec.updateTimeIso,
+        finalRec.isDeleted ? 1 : 0,
+        finalRec.deleteHlc.encode(),
+        seq,
+      ],
+    );
+
+    return (finalRec, true, seq);
+  }
+
+  // ---- Groups, Tags, BookTags, Themes ----
+
+  SyncGroupRecord _groupFromRow(Row r) => SyncGroupRecord(
+        groupKey: r['group_key'] as String,
+        name: r['name'] as String,
+        parentKey: r['parent_key'] as String?,
+        manualOrder: r['manual_order'] as String?,
+        createTimeIso: r['create_time_iso'] as String?,
+        updateTimeIso: r['update_time_iso'] as String?,
+        isDeleted: (r['is_deleted'] as int) != 0,
+        hlc: HlcTimestamp.parse(r['hlc'] as String),
+      );
+
+  List<SyncGroupRecord> listGroups({bool includeDeleted = false}) {
+    final rows = db.select(
+      includeDeleted
+          ? 'SELECT * FROM groups ORDER BY name ASC'
+          : 'SELECT * FROM groups WHERE is_deleted = 0 ORDER BY name ASC',
+    );
+    return [for (final r in rows) _groupFromRow(r)];
+  }
+
+  (SyncGroupRecord, bool, int) upsertMergedGroupInTxn(
+    SyncGroupRecord incoming, {
+    required String sourceDevice,
+  }) {
+    final rows = db
+        .select('SELECT * FROM groups WHERE group_key = ?', [incoming.groupKey]);
+    final SyncGroupRecord finalRec;
+    bool changed;
+    if (rows.isEmpty) {
+      finalRec = incoming;
+      changed = true;
+    } else {
+      final existing = _groupFromRow(rows.first);
+      finalRec = SyncRecordMerger.mergeGroup(existing, incoming);
+      changed = !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
+    }
+    if (!changed && rows.isNotEmpty) {
+      return (finalRec, false, rows.first['server_seq'] as int);
+    }
+    final seq = _recordChange(
+      entityType: 'group',
+      entityKey: finalRec.groupKey,
+      sourceDevice: sourceDevice,
+    );
+    db.execute(
+      '''
+      INSERT OR REPLACE INTO groups
+        (group_key, name, parent_key, manual_order, create_time_iso, update_time_iso, is_deleted, hlc, server_seq)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        finalRec.groupKey,
+        finalRec.name,
+        finalRec.parentKey,
+        finalRec.manualOrder,
+        finalRec.createTimeIso,
+        finalRec.updateTimeIso,
+        finalRec.isDeleted ? 1 : 0,
+        finalRec.hlc.encode(),
+        seq,
+      ],
+    );
+    return (finalRec, true, seq);
+  }
+
+  SyncTagRecord _tagFromRow(Row r) => SyncTagRecord(
+        tagKey: r['tag_key'] as String,
+        name: r['name'] as String,
+        colorValue: r['color'] as int?,
+        isDeleted: (r['is_deleted'] as int) != 0,
+        hlc: HlcTimestamp.parse(r['hlc'] as String),
+      );
+
+  List<SyncTagRecord> listTags({bool includeDeleted = false}) {
+    final rows = db.select(
+      includeDeleted
+          ? 'SELECT * FROM tags ORDER BY LOWER(name) ASC'
+          : 'SELECT * FROM tags WHERE is_deleted = 0 ORDER BY LOWER(name) ASC',
+    );
+    return [for (final r in rows) _tagFromRow(r)];
+  }
+
+  (SyncTagRecord, bool, int) upsertMergedTagInTxn(
+    SyncTagRecord incoming, {
+    required String sourceDevice,
+  }) {
+    final rows =
+        db.select('SELECT * FROM tags WHERE tag_key = ?', [incoming.tagKey]);
+    final SyncTagRecord finalRec;
+    bool changed;
+    if (rows.isEmpty) {
+      finalRec = incoming;
+      changed = true;
+    } else {
+      final existing = _tagFromRow(rows.first);
+      finalRec = SyncRecordMerger.mergeTag(existing, incoming);
+      changed = !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
+    }
+    if (!changed && rows.isNotEmpty) {
+      return (finalRec, false, rows.first['server_seq'] as int);
+    }
+    final seq = _recordChange(
+      entityType: 'tag',
+      entityKey: finalRec.tagKey,
+      sourceDevice: sourceDevice,
+    );
+    db.execute(
+      '''
+      INSERT OR REPLACE INTO tags (tag_key, name, color, is_deleted, hlc, server_seq)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        finalRec.tagKey,
+        finalRec.name,
+        finalRec.colorValue,
+        finalRec.isDeleted ? 1 : 0,
+        finalRec.hlc.encode(),
+        seq,
+      ],
+    );
+    return (finalRec, true, seq);
+  }
+
+  SyncBookTagRecord _bookTagFromRow(Row r) => SyncBookTagRecord(
+        key: r['relation_key'] as String,
+        bookKey: r['book_key'] as String,
+        tagKey: r['tag_key'] as String,
+        isDeleted: (r['is_deleted'] as int) != 0,
+        hlc: HlcTimestamp.parse(r['hlc'] as String),
+      );
+
+  (SyncBookTagRecord, bool, int) upsertMergedBookTagInTxn(
+    SyncBookTagRecord incoming, {
+    required String sourceDevice,
+  }) {
+    final rows = db.select(
+      'SELECT * FROM book_tags WHERE relation_key = ?',
+      [incoming.key],
+    );
+    final SyncBookTagRecord finalRec;
+    bool changed;
+    if (rows.isEmpty) {
+      finalRec = incoming;
+      changed = true;
+    } else {
+      final existing = _bookTagFromRow(rows.first);
+      finalRec = SyncRecordMerger.mergeBookTag(existing, incoming);
+      changed = !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
+    }
+    if (!changed && rows.isNotEmpty) {
+      return (finalRec, false, rows.first['server_seq'] as int);
+    }
+    final seq = _recordChange(
+      entityType: 'book_tag',
+      entityKey: finalRec.key,
+      sourceDevice: sourceDevice,
+    );
+    db.execute(
+      '''
+      INSERT OR REPLACE INTO book_tags
+        (relation_key, book_key, tag_key, is_deleted, hlc, server_seq)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        finalRec.key,
+        finalRec.bookKey,
+        finalRec.tagKey,
+        finalRec.isDeleted ? 1 : 0,
+        finalRec.hlc.encode(),
+        seq,
+      ],
+    );
+    return (finalRec, true, seq);
+  }
+
+  SyncThemeRecord _themeFromRow(Row r) => SyncThemeRecord(
+        themeKey: r['theme_key'] as String,
+        backgroundColor: r['background_color'] as String,
+        textColor: r['text_color'] as String,
+        backgroundImagePath: r['background_image_path'] as String,
+        isDeleted: (r['is_deleted'] as int) != 0,
+        hlc: HlcTimestamp.parse(r['hlc'] as String),
+      );
+
+  List<SyncThemeRecord> listThemes({bool includeDeleted = false}) {
+    final rows = db.select(
+      includeDeleted
+          ? 'SELECT * FROM themes ORDER BY theme_key ASC'
+          : 'SELECT * FROM themes WHERE is_deleted = 0 ORDER BY theme_key ASC',
+    );
+    return [for (final r in rows) _themeFromRow(r)];
+  }
+
+  (SyncThemeRecord, bool, int) upsertMergedThemeInTxn(
+    SyncThemeRecord incoming, {
+    required String sourceDevice,
+  }) {
+    final rows =
+        db.select('SELECT * FROM themes WHERE theme_key = ?', [incoming.themeKey]);
+    final SyncThemeRecord finalRec;
+    bool changed;
+    if (rows.isEmpty) {
+      finalRec = incoming;
+      changed = true;
+    } else {
+      final existing = _themeFromRow(rows.first);
+      finalRec = SyncRecordMerger.mergeTheme(existing, incoming);
+      changed = !finalRec.contentEquals(existing) || finalRec.hlc != existing.hlc;
+    }
+    if (!changed && rows.isNotEmpty) {
+      return (finalRec, false, rows.first['server_seq'] as int);
+    }
+    final seq = _recordChange(
+      entityType: 'theme',
+      entityKey: finalRec.themeKey,
+      sourceDevice: sourceDevice,
+    );
+    db.execute(
+      '''
+      INSERT OR REPLACE INTO themes
+        (theme_key, background_color, text_color, background_image_path, is_deleted, hlc, server_seq)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ''',
+      [
+        finalRec.themeKey,
+        finalRec.backgroundColor,
+        finalRec.textColor,
+        finalRec.backgroundImagePath,
+        finalRec.isDeleted ? 1 : 0,
+        finalRec.hlc.encode(),
+        seq,
+      ],
+    );
+    return (finalRec, true, seq);
+  }
+
+  // ---- Reading Time (Monotonic G-Counter per device + cleared watermark) ----
+
+  (int, bool) upsertReadingCounterInTxn(
+    ReadingTimeCounterRecord counter, {
+    required String sourceDevice,
+  }) {
+    if (counter.seconds <= 0) return (latestSeq, false);
+    final rows = db.select(
+      '''
+      SELECT seconds, server_seq FROM reading_time_counters
+      WHERE device_id = ? AND book_key = ? AND date = ?
+      ''',
+      [counter.deviceId, counter.bookKey, counter.date],
+    );
+    final existingSeconds =
+        rows.isEmpty ? 0 : (rows.first['seconds'] as int);
+    final merged = max<int>(existingSeconds, counter.seconds);
+    if (rows.isNotEmpty && merged == existingSeconds) {
+      return (rows.first['server_seq'] as int, false);
+    }
+    final seq = _recordChange(
+      entityType: 'reading_time',
+      entityKey: '${counter.deviceId}|${counter.bookKey}|${counter.date}',
+      sourceDevice: sourceDevice,
+      summary: {
+        'type': 'reading_time.updated',
+        'bookKey': counter.bookKey,
+        'date': counter.date,
+      },
+    );
+    db.execute(
+      '''
+      INSERT OR REPLACE INTO reading_time_counters
+        (device_id, book_key, date, seconds, server_seq)
+      VALUES (?, ?, ?, ?, ?)
+      ''',
+      [counter.deviceId, counter.bookKey, counter.date, merged, seq],
+    );
+    return (seq, true);
+  }
+
+  (int, bool) addReadingSecondsDeltaInTxn({
+    required String deviceId,
+    required String bookKey,
+    required String date,
+    required int deltaSeconds,
+    String? idempotencyKey,
+  }) {
+    if (deltaSeconds <= 0) return (latestSeq, false);
+    if (idempotencyKey != null && idempotencyKey.isNotEmpty) {
+      final seen = db.select(
+        'SELECT 1 FROM push_idempotency WHERE idempotency_key = ?',
+        [idempotencyKey],
+      );
+      if (seen.isNotEmpty) return (latestSeq, false);
+    }
+    final rows = db.select(
+      '''
+      SELECT seconds FROM reading_time_counters
+      WHERE device_id = ? AND book_key = ? AND date = ?
+      ''',
+      [deviceId, bookKey, date],
+    );
+    final current = rows.isEmpty ? 0 : (rows.first['seconds'] as int);
+    final next = current + deltaSeconds;
+    final (seq, changed) = upsertReadingCounterInTxn(
+      ReadingTimeCounterRecord(
+        deviceId: deviceId,
+        bookKey: bookKey,
+        date: date,
+        seconds: next,
+      ),
+      sourceDevice: deviceId,
+    );
+    if (idempotencyKey != null && idempotencyKey.isNotEmpty) {
+      db.execute(
+        '''
+        INSERT OR IGNORE INTO push_idempotency(idempotency_key, device_id, response_json, created_at_ms)
+        VALUES (?, ?, ?, ?)
+        ''',
+        [
+          idempotencyKey,
+          deviceId,
+          jsonEncode({'seconds': next, 'seq': seq}),
+          DateTime.now().millisecondsSinceEpoch,
+        ],
+      );
+    }
+    return (seq, changed);
+  }
+
+  (int, bool) upsertReadingClearedInTxn(
+    ReadingTimeClearedRecord rec, {
+    required String sourceDevice,
+  }) {
+    if (rec.clearedSeconds <= 0) return (latestSeq, false);
+    final rows = db.select(
+      '''
+      SELECT cleared_seconds, server_seq FROM reading_time_cleared
+      WHERE writer_device_id = ? AND book_key = ? AND date = ?
+      ''',
+      [rec.writerDeviceId, rec.bookKey, rec.date],
+    );
+    final existing = rows.isEmpty ? 0 : (rows.first['cleared_seconds'] as int);
+    final merged = max<int>(existing, rec.clearedSeconds);
+    if (rows.isNotEmpty && merged == existing) {
+      return (rows.first['server_seq'] as int, false);
+    }
+    final seq = _recordChange(
+      entityType: 'reading_time_cleared',
+      entityKey: '${rec.writerDeviceId}|${rec.bookKey}|${rec.date}',
+      sourceDevice: sourceDevice,
+    );
+    db.execute(
+      '''
+      INSERT OR REPLACE INTO reading_time_cleared
+        (writer_device_id, book_key, date, cleared_seconds, server_seq)
+      VALUES (?, ?, ?, ?, ?)
+      ''',
+      [rec.writerDeviceId, rec.bookKey, rec.date, merged, seq],
+    );
+    return (seq, true);
+  }
+
+  Map<String, int> _computeBookReadingTotals({String? bookKeyFilter}) {
+    final counters = <String, Map<String, int>>{};
+    final cleared = <String, Map<String, int>>{};
+
+    final counterRows = bookKeyFilter == null
+        ? db.select('SELECT device_id, book_key, date, seconds FROM reading_time_counters')
+        : db.select(
+            'SELECT device_id, book_key, date, seconds FROM reading_time_counters WHERE book_key = ?',
+            [bookKeyFilter],
+          );
+    for (final r in counterRows) {
+      final dev = r['device_id'] as String;
+      final cell = SyncKeyBuilder.readingTimeKey(
+        r['book_key'] as String,
+        r['date'] as String,
+      );
+      counters.putIfAbsent(dev, () => {})[cell] = r['seconds'] as int;
+    }
+
+    final clearedRows = bookKeyFilter == null
+        ? db.select(
+            'SELECT writer_device_id, book_key, date, cleared_seconds FROM reading_time_cleared',
+          )
+        : db.select(
+            'SELECT writer_device_id, book_key, date, cleared_seconds FROM reading_time_cleared WHERE book_key = ?',
+            [bookKeyFilter],
+          );
+    for (final r in clearedRows) {
+      final writer = r['writer_device_id'] as String;
+      final cell = SyncKeyBuilder.readingTimeKey(
+        r['book_key'] as String,
+        r['date'] as String,
+      );
+      cleared.putIfAbsent(writer, () => {})[cell] = r['cleared_seconds'] as int;
+    }
+
+    final perCell = SyncRecordMerger.computeReadingTotals(
+      countersByDevice: counters,
+      clearedByWriter: cleared,
+    );
+    final byBook = <String, int>{};
+    for (final e in perCell.entries) {
+      final parsed = SyncKeyBuilder.parseReadingTimeKey(e.key);
+      if (parsed == null) continue;
+      byBook[parsed.$1] = (byBook[parsed.$1] ?? 0) + e.value;
+    }
+    return byBook;
+  }
+
+  Map<String, dynamic> getReadingStatistics() {
+    final counters = <String, Map<String, int>>{};
+    final cleared = <String, Map<String, int>>{};
+    for (final r in db.select(
+        'SELECT device_id, book_key, date, seconds FROM reading_time_counters')) {
+      final cell = SyncKeyBuilder.readingTimeKey(
+        r['book_key'] as String,
+        r['date'] as String,
+      );
+      counters.putIfAbsent(r['device_id'] as String, () => {})[cell] =
+          r['seconds'] as int;
+    }
+    for (final r in db.select(
+        'SELECT writer_device_id, book_key, date, cleared_seconds FROM reading_time_cleared')) {
+      final cell = SyncKeyBuilder.readingTimeKey(
+        r['book_key'] as String,
+        r['date'] as String,
+      );
+      cleared.putIfAbsent(r['writer_device_id'] as String, () => {})[cell] =
+          r['cleared_seconds'] as int;
+    }
+    final perCell = SyncRecordMerger.computeReadingTotals(
+      countersByDevice: counters,
+      clearedByWriter: cleared,
+    );
+    final byDate = <String, int>{};
+    final byBook = <String, int>{};
+    var totalSeconds = 0;
+    for (final e in perCell.entries) {
+      if (e.value <= 0) continue;
+      final parsed = SyncKeyBuilder.parseReadingTimeKey(e.key);
+      if (parsed == null) continue;
+      totalSeconds += e.value;
+      byBook[parsed.$1] = (byBook[parsed.$1] ?? 0) + e.value;
+      byDate[parsed.$2] = (byDate[parsed.$2] ?? 0) + e.value;
+    }
+    return {
+      'totalSeconds': totalSeconds,
+      'byDate': byDate,
+      'byBook': byBook,
+    };
+  }
+
+  Map<String, (int, int)> _noteStatsByBook({String? bookKeyFilter}) {
+    final rows = bookKeyFilter == null
+        ? db.select(
+            'SELECT book_key, thought_versions_json FROM notes WHERE is_deleted = 0',
+          )
+        : db.select(
+            'SELECT book_key, thought_versions_json FROM notes WHERE is_deleted = 0 AND book_key = ?',
+            [bookKeyFilter],
+          );
+    final counts = <String, (int, int)>{};
+    for (final r in rows) {
+      final bk = r['book_key'] as String;
+      final prev = counts[bk] ?? (0, 0);
+      var isConflict = false;
+      final raw = r['thought_versions_json'] as String?;
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          isConflict = ThoughtVersions.fromJson(jsonDecode(raw) as Map).pending;
+        } catch (_) {}
+      }
+      counts[bk] = (prev.$1 + 1, prev.$2 + (isConflict ? 1 : 0));
+    }
+    return counts;
+  }
+
+  Map<String, List<String>> _tagKeysByBook({String? bookKeyFilter}) {
+    final rows = bookKeyFilter == null
+        ? db.select('SELECT book_key, tag_key FROM book_tags WHERE is_deleted = 0')
+        : db.select(
+            'SELECT book_key, tag_key FROM book_tags WHERE is_deleted = 0 AND book_key = ?',
+            [bookKeyFilter],
+          );
+    final out = <String, List<String>>{};
+    for (final r in rows) {
+      out.putIfAbsent(r['book_key'] as String, () => []).add(r['tag_key'] as String);
+    }
+    return out;
+  }
+
+  // ---- Delta Pull & Replay ----
+
+  Map<String, dynamic> pullChanges({required int since, int limit = 500}) {
+    final safeLimit = limit.clamp(1, 2000);
+    final latest = latestSeq;
+
+    // Determine upper seq boundary by taking up to safeLimit rows from change_log.
+    final logRows = db.select(
+      'SELECT seq FROM change_log WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+      [since, safeLimit + 1],
+    );
+    final hasMore = logRows.length > safeLimit;
+    final pageLog = hasMore ? logRows.sublist(0, safeLimit) : logRows;
+    final toSeq = pageLog.isEmpty ? latest : (pageLog.last['seq'] as int);
+
+    final books = [
+      for (final r in db.select(
+        'SELECT * FROM books WHERE server_seq > ? AND server_seq <= ? ORDER BY server_seq ASC',
+        [since, toSeq],
+      ))
+        {
+          ..._bookFromRow(r).toJson(),
+          'format': r['format'],
+          'fileSha256': r['file_sha256'],
+          'coverSha256': r['cover_sha256'],
+          'serverSeq': r['server_seq'],
+        }
+    ];
+    final notes = [
+      for (final r in db.select(
+        'SELECT * FROM notes WHERE server_seq > ? AND server_seq <= ? ORDER BY server_seq ASC',
+        [since, toSeq],
+      ))
+        {
+          ..._noteFromRow(r).toJson(),
+          'serverSeq': r['server_seq'],
+        }
+    ];
+    final groups = [
+      for (final r in db.select(
+        'SELECT * FROM groups WHERE server_seq > ? AND server_seq <= ? ORDER BY server_seq ASC',
+        [since, toSeq],
+      ))
+        _groupFromRow(r).toJson()
+    ];
+    final tags = [
+      for (final r in db.select(
+        'SELECT * FROM tags WHERE server_seq > ? AND server_seq <= ? ORDER BY server_seq ASC',
+        [since, toSeq],
+      ))
+        _tagFromRow(r).toJson()
+    ];
+    final bookTags = [
+      for (final r in db.select(
+        'SELECT * FROM book_tags WHERE server_seq > ? AND server_seq <= ? ORDER BY server_seq ASC',
+        [since, toSeq],
+      ))
+        _bookTagFromRow(r).toJson()
+    ];
+    final themes = [
+      for (final r in db.select(
+        'SELECT * FROM themes WHERE server_seq > ? AND server_seq <= ? ORDER BY server_seq ASC',
+        [since, toSeq],
+      ))
+        _themeFromRow(r).toJson()
+    ];
+    final readingTimeCounters = [
+      for (final r in db.select(
+        '''
+        SELECT device_id, book_key, date, seconds
+        FROM reading_time_counters
+        WHERE server_seq > ? AND server_seq <= ?
+        ORDER BY server_seq ASC
+        ''',
+        [since, toSeq],
+      ))
+        ReadingTimeCounterRecord(
+          deviceId: r['device_id'] as String,
+          bookKey: r['book_key'] as String,
+          date: r['date'] as String,
+          seconds: r['seconds'] as int,
+        ).toJson()
+    ];
+    final readingTimeCleared = [
+      for (final r in db.select(
+        '''
+        SELECT writer_device_id, book_key, date, cleared_seconds
+        FROM reading_time_cleared
+        WHERE server_seq > ? AND server_seq <= ?
+        ORDER BY server_seq ASC
+        ''',
+        [since, toSeq],
+      ))
+        ReadingTimeClearedRecord(
+          writerDeviceId: r['writer_device_id'] as String,
+          bookKey: r['book_key'] as String,
+          date: r['date'] as String,
+          clearedSeconds: r['cleared_seconds'] as int,
+        ).toJson()
+    ];
+
+    return {
+      'libraryId': libraryId,
+      'since': since,
+      'nextSeq': toSeq,
+      'latestSeq': latest,
+      'hasMore': hasMore,
+      'books': books,
+      'notes': notes,
+      'groups': groups,
+      'tags': tags,
+      'bookTags': bookTags,
+      'themes': themes,
+      'readingTimeCounters': readingTimeCounters,
+      'readingTimeCleared': readingTimeCleared,
+    };
+  }
+
+  List<CloudSyncEvent> replayEventsSince(int since, {int limit = 100}) {
+    final rows = db.select(
+      '''
+      SELECT c.seq, c.entity_type, c.entity_key, c.source_device, c.summary_json, c.created_at_ms,
+             COALESCE(d.device_name, c.source_device) AS source_name
+      FROM change_log c
+      LEFT JOIN devices d ON d.device_id = c.source_device
+      WHERE c.seq > ?
+      ORDER BY c.seq ASC
+      LIMIT ?
+      ''',
+      [since, limit],
+    );
+    return [
+      for (final r in rows)
+        CloudSyncEvent(
+          seq: r['seq'] as int,
+          sourceDevice: r['source_device'] as String,
+          sourceName: r['source_name'] as String,
+          changes: [
+            if (r['summary_json'] != null)
+              jsonDecode(r['summary_json'] as String) as Map<String, dynamic>
+            else
+              {
+                'type': '${r['entity_type']}.updated',
+                'key': r['entity_key'],
+              }
+          ],
+          timestampMs: r['created_at_ms'] as int,
+        ),
+    ];
+  }
+
+  // ---- Preferences & Optional Modules ----
+
+  Map<String, dynamic> getAllPreferences() {
+    final rows = db.select('SELECT pref_group, payload_json, hlc FROM user_preferences');
+    return {
+      for (final r in rows)
+        r['pref_group'] as String: {
+          'payload': jsonDecode(r['payload_json'] as String),
+          'hlc': r['hlc'],
+        },
+    };
+  }
+
+  int upsertPreferenceInTxn({
+    required String prefGroup,
+    required Map<String, dynamic> payload,
+    required HlcTimestamp hlc,
+    required String sourceDevice,
+  }) {
+    final seq = _recordChange(
+      entityType: 'preference',
+      entityKey: prefGroup,
+      sourceDevice: sourceDevice,
+    );
+    db.execute(
+      '''
+      INSERT OR REPLACE INTO user_preferences
+        (pref_group, payload_json, hlc, updated_at_ms, server_seq)
+      VALUES (?, ?, ?, ?, ?)
+      ''',
+      [
+        prefGroup,
+        jsonEncode(payload),
+        hlc.encode(),
+        DateTime.now().millisecondsSinceEpoch,
+        seq,
+      ],
+    );
+    return seq;
+  }
+
+  // ---- Hot Backup (VACUUM INTO) ----
+
+  Future<File> createHotBackup(String backupsDir) async {
+    Directory(backupsDir).createSync(recursive: true);
+    final ts = DateTime.now()
+        .toUtc()
+        .toIso8601String()
+        .replaceAll(':', '-')
+        .replaceAll('.', '-');
+    final targetPath = p.join(backupsDir, 'anx_cloud_$ts.db');
+    final escaped = targetPath.replaceAll("'", "''");
+    final completer = Completer<void>();
+    _writeTail = _writeTail.then((_) async {
+      try {
+        db.execute("VACUUM INTO '$escaped'");
+        completer.complete();
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    await completer.future;
+    return File(targetPath);
+  }
+
+  void close() {
+    db.dispose();
+  }
+}
