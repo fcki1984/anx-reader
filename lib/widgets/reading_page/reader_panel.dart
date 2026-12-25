@@ -1,4 +1,5 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
+import 'package:anx_reader/widgets/ai/chat_scroll.dart';
 import 'package:anx_reader/widgets/reading_page/reader_keyboard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -126,6 +127,7 @@ class _ReaderPanelState extends State<ReaderPanel>
       if (_listDrag == null &&
           (source.findAncestorWidgetOfExactType<EditableText>() != null ||
            source.findAncestorWidgetOfExactType<SingleChildScrollView>() != null ||
+           source.findAncestorWidgetOfExactType<ComposerScrollView>() != null ||
            source.findAncestorWidgetOfExactType<Drawer>() != null)) {
         return false;
       }

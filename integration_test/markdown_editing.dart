@@ -76,12 +76,16 @@ Widget _app(Widget body, {_LocalChat? chat}) => ProviderScope(
     );
 
 Future<void> _waitFor(
-    WidgetTester tester, bool Function() ready, String description) async {
+    WidgetTester tester, bool Function() ready, String description,
+    {String Function()? detail}) async {
   for (var i = 0; i < 100; i++) {
     await tester.pump(const Duration(milliseconds: 100));
     if (ready()) return;
   }
-  fail('Timed out waiting for $description');
+  final extra = detail?.call();
+  fail(extra == null
+      ? 'Timed out waiting for $description'
+      : 'Timed out waiting for $description ($extra)');
 }
 
 Future<void> _capture(WidgetTester tester, String name) async {
@@ -159,8 +163,17 @@ void registerMarkdownTest(Book Function() testBook) {
             input.selection = TextSelection(
                 baseOffset: 0, extentOffset: input.value.text.length);
             await tester.pumpAndSettle();
+            // Let Android's TextInputPlugin finish syncing the selection to
+            // the IME before adb injects replacement key events.
+            await tester.pump(const Duration(milliseconds: 150));
             debugPrint('ANX_MARKDOWN_REPLACE_$action');
-            await _waitFor(tester, () => input.text == expected, expected);
+            await _waitFor(
+              tester,
+              () => input.text == expected,
+              expected,
+              detail: () =>
+                  'text=${input.text}, value=${input.value}, source=${input.source}, focus=${editable.focusNode.hasFocus}',
+            );
           }
 
           await replace('SOURCE', '## B');

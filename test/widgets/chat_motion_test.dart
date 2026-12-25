@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/hint_key.dart';
@@ -15,8 +14,12 @@ import 'package:anx_reader/service/book_index/book_passage.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/widgets/ai/ai_chat_stream.dart';
 import 'package:anx_reader/widgets/ai/book_evidence_view.dart';
+import 'package:anx_reader/widgets/ai/chat_scroll.dart';
 import 'package:anx_reader/widgets/ai/conversation_drawer.dart';
+import 'package:anx_reader/widgets/reading_page/reader_panel.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langchain_core/chat_models.dart';
@@ -128,12 +131,20 @@ void main() {
     expect(find.byType(ConversationDrawer), findsNothing);
     toggle.clearAccessibilityFeaturesTestValue();
     await t.pumpAndSettle();
+    var shells = 0;
+    var rows = 0;
+    ChatMeasurement.onSample = (event, {index, length, bytes, micros}) {
+      if (event == 'shell') shells++;
+      if (event == 'row') rows++;
+    };
     await t.tap(find.byIcon(Icons.forum_outlined).first);
     await t.pump();
     await t.pump(const Duration(milliseconds: 16));
     expect(t.getTopLeft(find.byType(ConversationDrawer)).dx, lessThan(0));
     await t.pumpAndSettle();
     expect(t.getTopLeft(find.byType(ConversationDrawer)).dx, 0);
+    expect(shells, 0);
+    expect(rows, 0);
   });
 
   testWidgets('a split pane can shrink and reopen with a quote and keyboard',
@@ -280,5 +291,168 @@ void main() {
     await t.pumpAndSettle();
     expect(view.inputController.text, 'Private draft');
     expect(find.text('My quote'), findsOneWidget);
+  });
+
+  testWidgets(
+      'animated drawer open and close do not rebuild chat shell or rows',
+      (t) async {
+    await _show(t);
+    var shells = 0;
+    var rows = 0;
+    ChatMeasurement.onSample = (event, {index, length, bytes, micros}) {
+      if (event == 'shell') shells++;
+      if (event == 'row') rows++;
+    };
+    await t.tap(find.byIcon(Icons.forum_outlined).first);
+    await t.pumpAndSettle();
+    expect(find.byType(ConversationDrawer), findsOneWidget);
+    expect(shells, 0);
+    expect(rows, 0);
+    await t.tapAt(const Offset(400, 300));
+    await t.pumpAndSettle();
+    expect(find.byType(ConversationDrawer), findsNothing);
+    expect(shells, 0);
+    expect(rows, 0);
+  });
+
+  testWidgets(
+      'desktop composer avoids extra repaint boundaries when fitting and scrolls when short',
+      (t) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await _show(t, capture: () async => null);
+    final view = t.state<AiChatStreamState>(find.byType(AiChatStream));
+    view.inputController.text = 'Unsent';
+    await t.pumpAndSettle();
+
+    // The composer's rounded container must not be trapped inside extra
+    // Scrollbar / SingleChildViewport RepaintBoundary layers when it fits.
+    Layer? findClip(Layer? node) {
+      if (node == null) return null;
+      if (node is ClipRSuperellipseLayer) return node;
+      if (node is ContainerLayer) {
+        for (var c = node.firstChild; c != null; c = c.nextSibling) {
+          final hit = findClip(c);
+          if (hit != null) return hit;
+        }
+      }
+      return null;
+    }
+
+    final clip = findClip(t.binding.renderViews.first.debugLayer);
+    expect(clip, isNotNull);
+    for (Layer? ancestor = clip!.parent;
+        ancestor != null;
+        ancestor = ancestor.parent) {
+      final creator = ancestor.debugCreator?.toString() ?? '';
+      expect(creator, isNot(contains('_MaterialScrollbar')));
+      expect(creator, isNot(contains('_SingleChildViewport')));
+      expect(creator, isNot(contains('_ComposerViewport')));
+    }
+
+    // Shrinking the pane below the composer's natural height enables smooth
+    // scrolling without losing draft text or hit-testing.
+    view.setQuoteContext(const AiReadingQuoteContext(
+        selectedText: 'First line of quote\nSecond line\nThird line'));
+    await t.enterText(
+        find.byType(TextField), 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5');
+    await t.pumpAndSettle();
+    addTearDown(t.view.resetViewInsets);
+    await t.binding.setSurfaceSize(const Size(260, 260));
+    t.view.viewInsets =
+        FakeViewPadding(bottom: 100 * t.view.devicePixelRatio);
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    final composerScrollable = find.descendant(
+      of: find.byType(ComposerScrollView),
+      matching: find.byType(Scrollable),
+    );
+    final state = t.state<ScrollableState>(composerScrollable.first);
+    expect(state.position.maxScrollExtent, greaterThan(0));
+    await t.drag(find.byType(ComposerScrollView), const Offset(0, 80));
+    await t.pumpAndSettle();
+    expect(state.position.pixels, greaterThan(0));
+    expect(view.inputController.text, 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5');
+  });
+
+  testWidgets(
+      'dragging ComposerScrollView inside ReaderPanel does not fold panel or unfocus editor',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(360, 720));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    addTearDown(t.view.resetViewInsets);
+    var overscrolls = 0;
+    await t.pumpWidget(ProviderScope(
+      overrides: [
+        aiHistoryProvider.overrideWith((ref) => _History()),
+        conversationBooksProvider
+            .overrideWith((ref) async => ConversationBooks([])),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        locale: const Locale('en'),
+        home: Scaffold(
+          resizeToAvoidBottomInset: false,
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: NotificationListener<OverscrollNotification>(
+              onNotification: (n) {
+                if (n.context
+                        ?.findAncestorWidgetOfExactType<ComposerScrollView>() !=
+                    null) {
+                  overscrolls++;
+                }
+                return false;
+              },
+              child: ReaderPanel(
+                initial: .62,
+                startExpanded: true,
+                avoidKeyboard: false,
+                child: const AiChatStream(),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await t.pumpAndSettle();
+    final scope =
+        ProviderScope.containerOf(t.element(find.byType(AiChatStream)));
+    scope.read(aiChatProvider.notifier).loadHistoryEntry(_long);
+    await t.pumpAndSettle();
+    final view = t.state<AiChatStreamState>(find.byType(AiChatStream));
+    view.setQuoteContext(const AiReadingQuoteContext(
+        selectedText: 'First line\nSecond line\nThird line'));
+    await t.enterText(
+        find.byType(TextField), 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5');
+    // Shrink AiChatStream's body via keyboard insets while keeping ReaderPanel
+    // tall (> minimumHeight) so _onScroll is active and ComposerScrollView
+    // genuinely overflows.
+    t.view.viewInsets =
+        FakeViewPadding(bottom: 500 * t.view.devicePixelRatio);
+    await t.pumpAndSettle();
+    final editable = t.widget<EditableText>(find.byType(EditableText));
+    expect(editable.focusNode.hasFocus, isTrue);
+    final composerScrollable = find.descendant(
+      of: find.byType(ComposerScrollView),
+      matching: find.byType(Scrollable),
+    );
+    final scrollState = t.state<ScrollableState>(composerScrollable.first);
+    expect(scrollState.position.maxScrollExtent, greaterThan(0));
+    final initialHeight = t.getSize(find.byType(AiChatStream)).height;
+
+    // Scroll ComposerScrollView to its top extent first, then drag downward
+    // from the non-EditableText quote card so ComposerScrollView emits a
+    // genuine OverscrollNotification that reaches ReaderPanel._onScroll.
+    scrollState.position.jumpTo(scrollState.position.maxScrollExtent);
+    await t.pumpAndSettle();
+    final quotePoint = t.getCenter(find.text('First line\nSecond line\nThird line'));
+    await t.dragFrom(quotePoint, const Offset(0, 180));
+    await t.pumpAndSettle();
+    expect(overscrolls, greaterThan(0));
+    expect(t.getSize(find.byType(AiChatStream)).height,
+        closeTo(initialHeight, 1));
+    expect(editable.focusNode.hasFocus, isTrue);
   });
 }

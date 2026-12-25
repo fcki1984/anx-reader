@@ -355,9 +355,13 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
   // edge drag, but present button-initiated opens locally without a fling.
   LocalHistoryEntry? _instantDrawer;
 
-  void _openDrawer() {
-    final route = ModalRoute.of(context);
-    if (!MediaQuery.disableAnimationsOf(context) || route == null) {
+  void _openDrawer(BuildContext triggerContext) {
+    if (!MediaQuery.disableAnimationsOf(triggerContext)) {
+      _scaffoldKey.currentState?.openDrawer();
+      return;
+    }
+    final route = ModalRoute.of(triggerContext);
+    if (route == null) {
       _scaffoldKey.currentState?.openDrawer();
       return;
     }
@@ -1371,23 +1375,27 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
         leadingWidth: widget.showBackButton ? 96 : 48,
         leading: Row(children: [
           if (widget.showBackButton) const BackButton(),
-          IconButton(
-              tooltip: l10n.aiHistoryChats,
-              icon: const Icon(Icons.forum_outlined, size: 21),
-              onPressed: _openDrawer),
+          Builder(
+            builder: (triggerContext) => IconButton(
+                tooltip: l10n.aiHistoryChats,
+                icon: const Icon(Icons.forum_outlined, size: 21),
+                onPressed: () => _openDrawer(triggerContext)),
+          ),
         ]),
         titleSpacing: 0,
-        title: InkWell(
-            onTap: _openDrawer,
-            child: Text(
-              topic.isNotEmpty
-                  ? topic
-                  : (_scopeBookId == null ? l10n.aiHistoryChats : l10n.aiChat),
-              overflow: TextOverflow.ellipsis,
-              maxLines: 1,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleMedium,
-            )),
+        title: Builder(
+          builder: (triggerContext) => InkWell(
+              onTap: () => _openDrawer(triggerContext),
+              child: Text(
+                topic.isNotEmpty
+                    ? topic
+                    : (_scopeBookId == null ? l10n.aiHistoryChats : l10n.aiChat),
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleMedium,
+              )),
+        ),
         actions: [
           IconButton(
             icon: const Icon(Icons.edit_document),
@@ -1426,11 +1434,7 @@ class AiChatStreamState extends ConsumerState<AiChatStream> {
                               ConstrainedBox(
                                 constraints:
                                     BoxConstraints(maxHeight: bounds.maxHeight),
-                                child: SingleChildScrollView(
-                                  primary: false,
-                                  reverse: true,
-                                  child: inputBox,
-                                ),
+                                child: ComposerScrollView(child: inputBox),
                               ),
                             ],
                           ))),
