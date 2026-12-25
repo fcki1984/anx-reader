@@ -68,10 +68,12 @@ class _Queries extends SearchRepository {
 }
 
 class _CoverFile implements File {
+  _CoverFile(this.path);
+
   int checks = 0;
   int loads = 0;
   @override
-  String get path => '/cover-test.png';
+  final String path;
   @override
   bool existsSync() {
     checks++;
@@ -92,7 +94,9 @@ class _CoverFile implements File {
 }
 
 final class _Files extends IOOverrides {
-  final cover = _CoverFile();
+  _Files(String path) : cover = _CoverFile(path);
+
+  final _CoverFile cover;
   @override
   File createFile(String path) =>
       path == cover.path ? cover : super.createFile(path);
@@ -141,11 +145,11 @@ void main() {
 
   testWidgets('thumbnail rebuilds share the same load without sync file checks',
       (t) async {
-    final files = _Files();
+    final book = Book.mock().copyWith(coverPath: 'cover-test.png');
+    final files = _Files(book.coverFullPath);
     final original = IOOverrides.current;
     IOOverrides.global = files;
     addTearDown(() => IOOverrides.global = original);
-    final book = Book.mock().copyWith(coverPath: 'cover-test.png');
     for (var i = 0; i < 10; i++) {
       await t.pumpWidget(app(BookCover(book: book, width: 90, height: 135)));
     }

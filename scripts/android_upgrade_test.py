@@ -51,7 +51,9 @@ def wait_screen(name, *expected, retry_after_update=None):
         }
         # Older releases can announce a newer version while their shelf
         # remains visible to UIAutomator behind the modal.
-        if {"New version!", "Cancel", "Via GitHub"} <= nodes.keys():
+        if {"New version!", "Cancel"} <= nodes.keys() and (
+            "Via GitHub" in nodes or "Open release on GitHub" in nodes
+        ):
             tap(nodes["Cancel"])
             dismissed_update = True
             continue
@@ -107,7 +109,8 @@ def upgrade_path(name, old, upgrades, previous="1.19.5"):
     adb("install", old)
     start()
     tap(wait_screen(f"{name}-welcome", "Skip")["Skip"])
-    tap(wait_screen(f"{name}-initial", "Switch to list view")["Switch to list view"])
+    tap(wait_screen(f"{name}-initial", "Switch to list view",
+                    retry_after_update="Skip")["Switch to list view"])
     wait_screen(f"{name}-saved", "Switch to cover view",
                 retry_after_update="Switch to list view")
     # The bundled version in reading.16 omitted the preview suffix.

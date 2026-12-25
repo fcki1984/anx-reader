@@ -13,6 +13,7 @@ import 'package:anx_reader/page/book_player/pdf/pdf_reader_overlays.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reading_page.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart';
+import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/widgets/reading_page/reader_route.dart';
@@ -71,10 +72,26 @@ void main() {
     book.id = await bookDao.insertBook(book);
   });
   tearDownAll(() async {
-    await DBHelper.close();
-    testDocumentsPathOverride = null;
-    testCacheDirOverride = null;
-    await root.delete(recursive: true);
+    try {
+      await PdfPersistenceCoordinator.instance.flushAll();
+      await DBHelper.close();
+      for (var attempt = 0; attempt < 30; attempt++) {
+        try {
+          if (root.existsSync()) {
+            await root.delete(recursive: true);
+          }
+          break;
+        } on PathAccessException {
+          if (attempt == 29) rethrow;
+          await PdfPersistenceCoordinator.instance.flushAll();
+          await DBHelper.close();
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      }
+    } finally {
+      testDocumentsPathOverride = null;
+      testCacheDirOverride = null;
+    }
   });
   for (final (size, scale) in [
     (const Size(400, 800), 1.0),
@@ -92,7 +109,7 @@ void main() {
       addTearDown(t.view.reset);
       final doc =
           (await t.runAsync(() => PdfDocument.openFile(book.fileFullPath)))!;
-      addTearDown(doc.dispose);
+      addTearDown(() => t.runAsync(doc.dispose));
       int? target;
       await t.pumpWidget(MaterialApp(
           localizationsDelegates: L10n.localizationsDelegates,
@@ -462,12 +479,13 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 450));
     expect(viewer, findsNothing);
+    await t.pumpWidget(const SizedBox());
     for (var i = 0; i < 8; i++) {
       await t.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 30)));
       await t.pump();
     }
-    await t.pumpWidget(const SizedBox());
+    await t.runAsync(() => PdfPersistenceCoordinator.instance.flushAll());
     reduced.dispose();
   });
 }
