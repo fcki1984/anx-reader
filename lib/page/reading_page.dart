@@ -1253,86 +1253,86 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                         child: BottomSheet(
                           onClosing: () {},
                           enableDrag: false,
-                          builder: (context) => SafeArea(
-                            top: false,
-                            minimum: EdgeInsets.only(
-                              bottom: MediaQuery.systemGestureInsetsOf(context)
-                                  .bottom,
-                            ),
-                            child: Container(
-                              constraints: const BoxConstraints(maxWidth: 600),
+                          builder: (context) {
+                            final panelBody = SingleChildScrollView(
+                              primary: false,
                               child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Flexible(
-                                    child: AnimatedSize(
-                                      alignment: Alignment.bottomCenter,
-                                      duration: _reduced
-                                          ? Duration.zero
-                                          : const Duration(milliseconds: 160),
-                                      curve: Curves.easeOutCubic,
-                                      child: SingleChildScrollView(
-                                        primary: false,
-                                        child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              if (hasContent) _currentPage,
-                                              if (!hasContent && player != null)
-                                                ReaderProgressBar(
-                                                  pages: _progressDetails &&
-                                                          Prefs().pageTurnStyle !=
-                                                              PageTurn.scroll
-                                                      ? (
-                                                          player
-                                                              .chapterCurrentPage,
-                                                          player
-                                                              .chapterTotalPages
-                                                        )
-                                                      : null,
-                                                  chapter: player.chapterTitle,
-                                                  progress: player.percentage,
-                                                  fixedLayout:
-                                                      player.fixedLayout,
-                                                  onPrevious:
-                                                      player.chapterNavigation
-                                                          ? player.prevChapter
-                                                          : null,
-                                                  onNext:
-                                                      player.chapterNavigation
-                                                          ? player.nextChapter
-                                                          : null,
-                                                  onSeek: player.goToPercentage,
-                                                ),
-                                              if (bottomTranslation &&
-                                                  !hasContent &&
-                                                  player != null)
-                                                ReaderTranslationButton(
-                                                  quickRow: true,
-                                                  book: _book,
-                                                  session: player.translation,
-                                                  onChanged:
-                                                      player.applyTranslation,
-                                                ),
-                                            ]),
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (hasContent) _currentPage,
+                                    if (!hasContent && player != null)
+                                      ReaderProgressBar(
+                                        pages: _progressDetails &&
+                                                Prefs().pageTurnStyle !=
+                                                    PageTurn.scroll
+                                            ? (
+                                                player.chapterCurrentPage,
+                                                player.chapterTotalPages
+                                              )
+                                            : null,
+                                        chapter: player.chapterTitle,
+                                        progress: player.percentage,
+                                        fixedLayout: player.fixedLayout,
+                                        onPrevious: player.chapterNavigation
+                                            ? player.prevChapter
+                                            : null,
+                                        onNext: player.chapterNavigation
+                                            ? player.nextChapter
+                                            : null,
+                                        onSeek: player.goToPercentage,
                                       ),
-                                    ),
-                                  ),
-                                  Row(children: [
-                                    tool(Icons.toc, l.readingContents,
-                                        tocHandler),
-                                    tool(Icons.edit_note_outlined,
-                                        l.navBarNotes, noteHandler),
-                                    tool(Icons.data_usage, l.readerProgress,
-                                        progressHandler),
-                                    tool(Icons.palette_outlined,
-                                        l.readingPageStyle, styleHandler),
-                                    tool(Icons.headphones_outlined,
-                                        l.contextMenuNarrate, ttsHandler),
+                                    if (bottomTranslation &&
+                                        !hasContent &&
+                                        player != null)
+                                      ReaderTranslationButton(
+                                        quickRow: true,
+                                        book: _book,
+                                        session: player.translation,
+                                        onChanged: player.applyTranslation,
+                                      ),
                                   ]),
-                                ],
+                            );
+                            return SafeArea(
+                              top: false,
+                              minimum: EdgeInsets.only(
+                                bottom: MediaQuery.systemGestureInsetsOf(
+                                        context)
+                                    .bottom,
                               ),
-                            ),
-                          ),
+                              child: Container(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 600),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: _reduced
+                                          ? panelBody
+                                          : AnimatedSize(
+                                              alignment: Alignment.bottomCenter,
+                                              duration: const Duration(
+                                                  milliseconds: 160),
+                                              curve: Curves.easeOutCubic,
+                                              child: panelBody,
+                                            ),
+                                    ),
+                                    Row(children: [
+                                      tool(Icons.toc, l.readingContents,
+                                          tocHandler),
+                                      tool(Icons.edit_note_outlined,
+                                          l.navBarNotes, noteHandler),
+                                      tool(Icons.data_usage, l.readerProgress,
+                                          progressHandler),
+                                      tool(Icons.palette_outlined,
+                                          l.readingPageStyle, styleHandler),
+                                      tool(Icons.headphones_outlined,
+                                          l.contextMenuNarrate, ttsHandler),
+                                    ]),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
                         ),
                       ),
                     ),

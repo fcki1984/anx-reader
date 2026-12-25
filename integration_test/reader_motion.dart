@@ -99,11 +99,14 @@ void registerReaderMotionTest() {
     for (var i = 0; i < 160; i++) {
       await t.pump(const Duration(milliseconds: 50));
       if (view.viewInsets.bottom == 0 &&
-          (events.isEmpty || events.last.visible != null)) {
+          events.isNotEmpty &&
+          events.last.visible == false) {
         break;
       }
     }
     await t.pump(const Duration(milliseconds: 200));
+    expect(events.isNotEmpty && events.last.visible == false, isTrue,
+        reason: 'IME reversal did not settle to hidden. Events $events');
     expect(view.viewInsets.bottom, 0);
     expect(field, findsOneWidget);
     expect(find.text('Book'), findsOneWidget);

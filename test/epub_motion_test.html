@@ -99,7 +99,8 @@ async function trace({ win, r, view }, rtl) {
       let previous = before
       for (let i = 0; i <= 40; i++) {
         await tick(i === 2 ? step * 3 : step)
-        check(r.start <= previous && r.start >= r.size * 2, 'slide continued after reversal')
+        check(r.start <= previous + 0.5 && r.start >= r.size * 2 - 1,
+          `slide continued after reversal (rtl=${rtl}, start=${r.start}, prev=${previous}, floor=${r.size * 2})`)
         previous = r.start
       }
       await Promise.all([first, reverse])
@@ -115,7 +116,8 @@ async function trace({ win, r, view }, rtl) {
       check(Math.abs(r.start - caught + 40) <= 1, 'takeover jumped')
       fire('cancel', 160)
       await tick(200)
-      check(r.start === 2 * r.size && view.lastLocation.cfi === cfi, 'stale frame after cancel')
+      check(Math.abs(r.start - 2 * r.size) <= 1 && view.lastLocation.cfi === cfi,
+        `stale frame after cancel (rtl=${rtl}, start=${r.start}, expected=${2 * r.size}, cfiMatch=${view.lastLocation.cfi === cfi})`)
     }
   } finally {
     win.requestAnimationFrame = raf

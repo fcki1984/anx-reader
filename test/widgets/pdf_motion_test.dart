@@ -13,6 +13,7 @@ import 'package:anx_reader/page/book_player/pdf/pdf_reader_overlays.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reading_page.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_reflow_view.dart';
 import 'package:anx_reader/page/book_player/pdf/pdf_region_capture_overlay.dart';
+import 'package:anx_reader/providers/sync.dart';
 import 'package:anx_reader/service/pdf/pdf_persistence_coordinator.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
@@ -74,6 +75,7 @@ void main() {
   tearDownAll(() async {
     try {
       await PdfPersistenceCoordinator.instance.flushAll();
+      await Sync().closeSyncV2StoreForTesting();
       await DBHelper.close();
       for (var attempt = 0; attempt < 30; attempt++) {
         try {
@@ -84,6 +86,7 @@ void main() {
         } on PathAccessException {
           if (attempt == 29) rethrow;
           await PdfPersistenceCoordinator.instance.flushAll();
+          await Sync().closeSyncV2StoreForTesting();
           await DBHelper.close();
           await Future<void>.delayed(const Duration(milliseconds: 100));
         }
@@ -393,6 +396,12 @@ void main() {
     reduced.value = true;
     await t.pump();
     await chrome();
+    await t.tap(find.byIcon(Icons.data_usage));
+    await t.pump();
+    expect(find.byType(PdfProgressPanel), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await back();
+    expect(find.byType(PdfProgressPanel), findsNothing);
     await t.tap(find.byIcon(Icons.toc));
     await t.pump();
     expect(find.byType(PdfDrawer), findsOneWidget);

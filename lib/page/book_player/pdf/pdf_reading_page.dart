@@ -2913,64 +2913,68 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
       bottom: BottomSheet(
         onClosing: () {},
         enableDrag: false,
-        builder: (ctx) => SafeArea(
-          top: false,
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 600),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                    child: AnimatedSize(
-                  duration: _reduceMotion
-                      ? Duration.zero
-                      : const Duration(milliseconds: 170),
-                  alignment: Alignment.bottomCenter,
-                  curve: Curves.easeOutCubic,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: MediaQuery.sizeOf(ctx).height * 0.52,
-                    ),
-                    child: _buildActivePanel(),
-                  ),
-                )),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.toc),
-                      onPressed: _openDrawer,
-                    ),
-                    IconButton(
-                      icon: const Icon(EvaIcons.edit),
-                      onPressed: () => _togglePanel(
-                        _PdfBottomPanelType.notes,
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.data_usage),
-                      onPressed: () => _togglePanel(
-                        _PdfBottomPanelType.progress,
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.color_lens),
-                      onPressed: () => _togglePanel(
-                        _PdfBottomPanelType.style,
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(EvaIcons.headphones),
-                      onPressed: () => _togglePanel(
-                        _PdfBottomPanelType.tts,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+        builder: (ctx) {
+          final panelBody = ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.52,
             ),
-          ),
-        ),
+            child: _buildActivePanel(),
+          );
+          return SafeArea(
+            top: false,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 600),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: _reduceMotion
+                        ? panelBody
+                        : AnimatedSize(
+                            duration: const Duration(milliseconds: 170),
+                            alignment: Alignment.bottomCenter,
+                            curve: Curves.easeOutCubic,
+                            child: panelBody,
+                          ),
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.toc),
+                        onPressed: _openDrawer,
+                      ),
+                      IconButton(
+                        icon: const Icon(EvaIcons.edit),
+                        onPressed: () => _togglePanel(
+                          _PdfBottomPanelType.notes,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.data_usage),
+                        onPressed: () => _togglePanel(
+                          _PdfBottomPanelType.progress,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.color_lens),
+                        onPressed: () => _togglePanel(
+                          _PdfBottomPanelType.style,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(EvaIcons.headphones),
+                        onPressed: () => _togglePanel(
+                          _PdfBottomPanelType.tts,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
 

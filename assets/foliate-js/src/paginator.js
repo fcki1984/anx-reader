@@ -990,6 +990,10 @@ export class Paginator extends HTMLElement {
     const state = this.#touchState
     if (!state) return
     this.#touchState = null
+    if (this.#pendingScrollFrame) {
+      cancelAnimationFrame(this.#pendingScrollFrame)
+      this.#pendingScrollFrame = null
+    }
     if (!this.scrolled && !this.#loading) this.#preview(state.startPage, 0)
     this.dispatchEvent(new CustomEvent('doctouchcancel', { bubbles: true, composed: true }))
   }
