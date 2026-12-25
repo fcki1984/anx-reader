@@ -453,6 +453,7 @@ void registerChatBenchmark(LiveTestWidgetsFlutterBinding binding,
           }
           await measure('switch', trial, () async {
             input().text = 'Unsent';
+            await settle();
             scroll().jumpTo(260);
             await settle();
             expect(scroll().offset, closeTo(260, 1));

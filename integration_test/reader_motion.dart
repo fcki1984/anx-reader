@@ -84,9 +84,11 @@ void registerReaderMotionTest() {
     await t.tap(grip);
     await t.pumpAndSettle();
     expect(t.getTopLeft(grip).dy, closeTo(top, 2));
+    FocusManager.instance.primaryFocus?.unfocus();
+    await t.pumpAndSettle();
     events.clear();
     await t.tap(field);
-    for (var i = 0; i < 80; i++) {
+    for (var i = 0; i < 160; i++) {
       await t.pump(const Duration(milliseconds: 25));
       if (events.any((e) => e.visible == null && e.upper > 0) ||
           view.viewInsets.bottom > 0) {
@@ -114,6 +116,8 @@ void registerReaderMotionTest() {
         'initial=$top expanded=$expanded events=$events');
 
     // Recover by opening IME again and hiding cleanly.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await t.pumpAndSettle();
     events.clear();
     await t.tap(field);
     await waitForIme(true);

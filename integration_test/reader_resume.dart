@@ -266,6 +266,10 @@ void registerReaderResumeTest(Book Function() pdfBook) {
               'temporary page 2',
               () =>
                   find.byType(PdfReadingPage).evaluate().isNotEmpty &&
+                  find
+                      .byKey(const ValueKey('reader-opening-paper'))
+                      .evaluate()
+                      .isEmpty &&
                   shelf.read(currentReadingProvider).chapterCurrentPage == 2);
           await t.pump(const Duration(milliseconds: 500));
           await t.tapAt(t.getCenter(find.byType(PdfReadingPage)));
@@ -524,6 +528,10 @@ Future<_Shelf> _mount(WidgetTester t) async {
         'open ${book.title}',
         () => book.isPdf
             ? find.byType(PdfReadingPage).evaluate().isNotEmpty &&
+                find
+                    .byKey(const ValueKey('reader-opening-paper'))
+                    .evaluate()
+                    .isEmpty &&
                 shelf.read(currentReadingProvider).chapterTotalPages == 3
             : epubPlayerKey.currentState?.ready == true);
   }
