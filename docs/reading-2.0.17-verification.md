@@ -47,3 +47,22 @@
 2. **3 处保留待实测数据对照的现状**：`status_bar.dart` 保留 `SystemUiMode.manual` + `ReaderSystemBars` 所有权隔离；`page-curl.js` 未改动高分屏 DPR / `shadowBlur`；`BaseRoundedContainer` 保留 `ClipRSuperellipse`，待 Actions Windows Profile 与真机对照 2.0.16 数据后再评估是否调整。
 3. **本机跳过的 25 项测试**：19 项需设置 `ANX_TEST_MODELS` 本地模型目录（本版未修改向量索引/模型下载逻辑），6 项由 Windows CI 承接。
 4. **物理真机对比**：先产出非公开候选安装包（`publish_release: false`），在主力机同条件对比 2.0.16 与候选包后，再决定是否正式发布。
+
+## 发布前核对
+
+正式应用提交 [0fd9f98e](https://github.com/fcki1984/anx-reader/tree/0fd9f98ef7e8d3eb11a19fa99110b6ff327c190a) 与[第 112 次构建](https://github.com/fcki1984/anx-reader/actions/runs/51812572387)对应，应用代码自此提交冻结，安装版本为 `2.0.17+6865`，标签 `fork-2.0.17-0fd9f98`。期间针对第 110 次构建发现的 2.0.17 聊天抽屉多重建、输入区冗余 `RepaintBoundary` 与 API 34 想法 Markdown 超时完成定向修复与两轮独立审查，并在第 111 / 112 次构建复验通过。
+
+### 19 项与追加修复发布前复核
+
+| 范围 | 发布前实测依据（提交 `0fd9f98e` / 第 112 次构建） | 物理真机与保留边界 |
+|---|---|---|
+| **A1–A6（阅读器手势、分层返回、漫画、设置标签、统计详情、进度与 PDF）** | API 34 真实 Android WebView 通过 `epub_motion_test.html`（翻页、跨章恢复、进度跳转、选区、书签与源码路径）、双向仿真翻页、译文标注、逐句双语、引用跳转、目录大纲、聚焦与单指横竖屏；API 36 通过真实侧滑返回、顶层窗口检查与输入法复焦；Windows 通过含 `comic_reader_test`、`pdf_motion_test` 在内的 661 项常规回归。 | 真机高分屏仿真卷页清晰度（`page-curl.js` 保留未改）、大 CBZ/PDF 实机帧耗留待升级后实测。 |
+| **B1–B6（开书、面板拖拽、想法聚焦、2,000 项目录、工具栏/朗读、AI 会话）** | API 34 通过 34/34 项集成回归（含 `Android Markdown in chat/thought`、PDF 旋转/OCR/跨书引用、后台朗读与锁屏 Foliate）；API 33/35/36 通过安装与锁屏后台朗读；Windows 通过 661 项单测、原生 SAPI 合成/取消/切换/关窗（`HandleCount delta=-1`）及[长会话 Profile 复测](reading-2.0.17-chat.md)（`shell=2`、`row=16/17/11`，纯文字与图文往返切换 0 帧栅格超预算，带出处 53 / 29 帧均低于 2.0.16 的 86 / 45 帧）。 | `status_bar.dart` 与 `BaseRoundedContainer`（`ClipRSuperellipse`）保留待真机对比；API 34 Debug 长会话基准脚本缺跑边界见下。 |
+| **C1–C7（排版滑块与主题缓存、首页断点保活、首启引导与升级横幅、书架封面与搜索、笔记/统计防误触、后台任务解耦、减少动画与墨水屏）** | API 34 完成 19 条签名覆盖升级路径（含 `2.0.16` 直升 `2.0.17` 与 `1.19.5` / `reading.16` 保留书架重开）、冷启动分享与 70s 仪表盘检查；跨端完成 `android-handoff-send` → `handoff-windows` → `android-handoff-return` 三段接读；Linux 全量回归 1,639 项通过 + `home_navigation_test` 5/5 独跑通过，`flutter analyze --no-fatal-infos` 对改动文件 0 错 0 警。 | 多厂商输入法、折叠屏、真机大书库与实体墨水屏体验留待发布后真机反馈。 |
+
+### 发布包、资源与已接受缺口
+
+- **资源核对**：从 `Anx-Reader-android-2.0.17-arm64-v8a.apk` 与 `Anx-Reader-windows-2.0.17.zip` 各提取全部 108 份 `assets/foliate-js/` 资源，与冻结提交 `0fd9f98e` 逐一比对一致（Windows 端仅含正常换行符转换，规范化后字节完全一致）。
+- **签名与版本**：4 份 Android APK 均为非调试 Release，包名 `com.anxcye.anx_reader`，版本 `2.0.17`（`6865`），v2 证书 SHA-256 为 `8d1d12774f4f86a24c4b040581d7b4a1b4cc4e363e0d782acbda17d3f61a17df`（与 2.0.16 一致）。Windows 便携版内 `anx_reader.exe` 版本为 `2.0.17+6865`，含 Flutter、PDFium、ONNX 与 WebView2 依赖；Inno Setup 安装包沿用 AppId `{32610E5D-B613-420A-B68F-A57E2102BCE3}`，两份 Windows 附件均为未签名的 x64 版本。6 份附件草稿核对及公开回读 SHA-256 见[下载校验](reading-2.0-release.md#2017-下载校验)。
+- **已获用户确认接受的缺口**：第 112 次构建中 `scripts/android_chat_benchmark.sh`（`chat-android-debug`）因 2.0.17 在减少动画下将 [ChatLoading](../lib/widgets/ai/chat_loading.dart) 改为静态图标，而模拟器启用了 `disable-animations: true`，导致基准脚本 [chat_baseline.dart](../test/benchmarks/chat_baseline.dart#L389-L393) 未等待异步历史加载即断言失败。该问题仅属测试脚本等待逻辑，不影响应用本体功能；用户已明确接受此项缺跑并批准冻结 `0fd9f98e` 发布正式版，测试等待适配留待 2.0.18 补齐。
+- **物理真机验收分工**：模拟器测试与物理真机验收分开记录；本版发布后由用户在物理 Android 与 Windows 设备上继续对照 2.0.16 实测并反馈。

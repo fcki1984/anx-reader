@@ -1,6 +1,25 @@
 # Anx Reader 2.0 发布与验收
 
-当前正式版为 [2.0.16](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.16-11b2614)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+当前正式版为 [2.0.17](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.17-0fd9f98)。建议先备份书库和设置，再覆盖安装。后续 2.0.x 继续完善 Android 和 Windows 的书籍与漫画阅读，2.1.x 增加并完善 Web 阅读端，详见[开发路线](roadmap.md)。
+
+## 2.0.17 发布前复核
+
+[正式版下载](https://github.com/fcki1984/anx-reader/releases/tag/fork-2.0.17-0fd9f98) · [应用提交](https://github.com/fcki1984/anx-reader/tree/0fd9f98ef7e8d3eb11a19fa99110b6ff327c190a) · [构建与模拟器](https://github.com/fcki1984/anx-reader/actions/runs/51812572387) · [19 项逐条核对](reading-2.0.17-verification.md#发布前核对) · [长会话复测](reading-2.0.17-chat.md)
+
+第 112 次构建的 4 个 APK 和 2 份 Windows 文件已发布，应用代码冻结于 `0fd9f98e`。Android 13～16 模拟器通过安装、后台锁屏朗读与 API 36 侧滑返回/输入法复焦；Android 14 通过 19 条签名覆盖升级路径（含 2.0.16 直升）及 34 项集成测试（含真实 WebView `epub_motion_test.html`、双语/卷页与聊天/想法 Markdown 编辑）。跨端样例完成 Android → Windows → Android 三段接读。Windows 通过 661 项常规回归、原生 SAPI 语音与关窗验证，并完成 6 组 Profile 长会话复测（纯文字与图文切换 0 帧栅格超预算，带出处 53 / 29 帧均低于 2.0.16）。Android 14 Debug 长会话基准脚本因模拟器开启 `disable-animations: true` 下未等异步历史加载完成而缺跑，不影响应用本体功能，已获用户明确接受后发版。物理真机交互手感、保留观察的 `status_bar.dart` / `page-curl.js` / `ClipRSuperellipse` 三项及实机流畅度由用户升级后继续验收。
+
+## 2.0.17 下载校验
+
+安装版本为 `2.0.17+6865`，Android 包名 `com.anxcye.anx_reader`，APK 签名证书 SHA-256 为 `8d1d12774f4f86a24c4b040581d7b4a1b4cc4e363e0d782acbda17d3f61a17df`（v2 签名，与 2.0.16 一致）。Windows 为 x64，安装版应用标识保持不变（`{32610E5D-B613-420A-B68F-A57E2102BCE3}`），便携版主程序版本为 `2.0.17+6865`，安装版和便携版均未签名。公开前核对了草稿附件的名称、大小和摘要，并核对了 arm64 APK 与 Windows ZIP 内全部 108 份 `foliate-js` 资源；公开后从六个公开下载链接重新取回完整文件，与构建产物逐个核对一致。
+
+| 安装文件 | SHA-256 |
+|---|---|
+| Anx-Reader-android-2.0.17-arm64-v8a.apk | `bc6a90822d5be64c21396d7cf19fdd97ecb09bbb249c3966a5ab9564135d07e0` |
+| Anx-Reader-android-2.0.17-armeabi-v7a.apk | `01fd6ee283dcc583cf49cc1147c1212742ceeaebd1b54ee7fccfffb3e890445e` |
+| Anx-Reader-android-2.0.17-x86_64.apk | `90827a69043efa3ce5d631b35120764733f419ee72413ced9c9794f54e812063` |
+| Anx-Reader-android-2.0.17-universal.apk | `7cd9005f5fbe392e91b2b4c4aa5c88e2c9033349c72a0f8aa81f8f6cd800ac38` |
+| Anx-Reader-windows-2.0.17.exe | `61bf83e475dd65ec181ea19aa1ba828f8242929c3b2391950e1ffb9d66e8ca4e` |
+| Anx-Reader-windows-2.0.17.zip | `c5fdd015079e801f2bedb7043020bf90770ab18dbaf824d69423412d264d508b` |
 
 ## 2.0.16 发布前复核
 
