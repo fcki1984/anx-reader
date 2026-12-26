@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""End-to-end M1–M3 verification against real AOT Anx Cloud Server + React Web Reader."""
+"""End-to-end M1–M4 verification against real AOT Anx Cloud Server + React Web Reader."""
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import pathlib
@@ -12,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -238,6 +240,92 @@ def api_json(base_url: str, path: str, method: str = "GET", body: dict | None = 
         return json.loads(resp.read().decode("utf-8"))
 
 
+def make_silent_wav(duration_ms: int = 200, sample_rate: int = 8000) -> bytes:
+    num_samples = int(sample_rate * duration_ms / 1000)
+    data = b"\x00\x00" * num_samples
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + len(data),
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        1,
+        sample_rate,
+        sample_rate * 2,
+        2,
+        16,
+        b"data",
+        len(data),
+    )
+    return header + data
+
+
+def start_mock_m4_upstream() -> tuple[http.server.ThreadingHTTPServer, str, dict]:
+    stats = {"ai_calls": 0, "translate_calls": 0, "tts_calls": 0}
+    wav_bytes = make_silent_wav(180)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+            body = json.loads(raw) if raw.strip() else {}
+
+            if self.path.endswith("/chat/completions"):
+                stats["ai_calls"] += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                chunks = [
+                    "结合引文 [1]：",
+                    "渡口的木船与钟声呼应了旧信中的回忆，",
+                    "构成了全书静谧克制的叙事基调。",
+                ]
+                for ch in chunks:
+                    payload = json.dumps({"choices": [{"delta": {"content": ch}}]}, ensure_ascii=False)
+                    self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+                return
+
+            if self.path.endswith("/translate"):
+                stats["translate_calls"] += 1
+                texts = [str(t) for t in body.get("texts", [])]
+                resp = json.dumps(
+                    {"translations": [f"[Parallel EN] {t[:42]}" for t in texts]},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+
+            if self.path.endswith("/audio/speech"):
+                stats["tts_calls"] += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_bytes)))
+                self.end_headers()
+                self.wfile.write(wav_bytes)
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    return srv, f"http://127.0.0.1:{port}", stats
+
+
 def main() -> int:
     screenshot_dir = pathlib.Path(os.environ.get("E2E_SCREENSHOT_DIR", "")) if os.environ.get("E2E_SCREENSHOT_DIR") else None
     if screenshot_dir:
@@ -246,7 +334,8 @@ def main() -> int:
     assert WEB_DIST.exists(), f"Missing built web_client/dist at {WEB_DIST}"
     assert FOLIATE_DIR.exists(), f"Missing assets/foliate-js at {FOLIATE_DIR}"
 
-    work_dir = pathlib.Path(tempfile.mkdtemp(prefix="anx_m3_e2e_"))
+    work_dir = pathlib.Path(tempfile.mkdtemp(prefix="anx_m4_e2e_"))
+    mock_srv, mock_base, mock_stats = start_mock_m4_upstream()
     proc = None
     try:
         binary = work_dir / "anx_cloud_server"
@@ -258,7 +347,7 @@ def main() -> int:
         build_sample_pdf(pdf_file)
         build_sample_cbz(cbz_file)
 
-        print("[1/11] Compiling Dart AOT server binary & importing EPUB + PDF + CBZ...")
+        print("[1/15] Compiling Dart AOT server binary & importing EPUB + PDF + CBZ...")
         subprocess.run(
             ["dart", "compile", "exe", "bin/server.dart", "-o", str(binary)],
             cwd=SERVER_DIR,
@@ -384,7 +473,7 @@ def main() -> int:
             page.on("response", on_response)
 
             # Step 2: Login via real browser UI
-            print("[2/11] Testing Web Login & 5-tab Bookshelf (EPUB + PDF + CBZ)...")
+            print("[2/15] Testing Web Login & 5-tab Bookshelf (EPUB + PDF + CBZ)...")
             page.goto(base_url, wait_until="networkidle")
             page.get_by_placeholder("请输入主密码").fill(password)
             page.get_by_role("button", name="进入书库").click()
@@ -399,7 +488,7 @@ def main() -> int:
                 page.screenshot(path=str(screenshot_dir / "01_bookshelf.png"))
 
             # Step 3: Open EPUB Reader and verify foliate-js renders actual chapter prose
-            print("[3/11] Opening EPUB in foliate-js iframe and verifying prose rendering...")
+            print("[3/15] Opening EPUB in foliate-js iframe and verifying prose rendering...")
             page.get_by_text("山中来信").first.click()
             page.wait_for_url("**/read/**", timeout=10000)
 
@@ -426,7 +515,7 @@ def main() -> int:
             print("       Verified live EPUB prose rendered inside foliate-js!")
 
             # Step 4: Turn pages, wait for debounced save, reload and assert restored position
-            print("[4/11] Turning EPUB pages, persisting progress, and verifying reload resume...")
+            print("[4/15] Turning EPUB pages, persisting progress, and verifying reload resume...")
             next_btn = page.get_by_title("下一页 (→)")
             next_btn.click()
             time.sleep(0.4)
@@ -448,7 +537,7 @@ def main() -> int:
             time.sleep(0.6)
 
             # Step 5: TOC navigation + Style panel + Live SSE push + Conflict thought resolution
-            print("[5/11] Testing EPUB TOC, Style panel, live SSE push banner, and thought conflict resolution...")
+            print("[5/15] Testing EPUB TOC, Style panel, live SSE push banner, and thought conflict resolution...")
             page.get_by_title("目录与书签").click()
             page.get_by_text("第二章 渡口回音").click()
             time.sleep(0.8)
@@ -534,7 +623,7 @@ def main() -> int:
             print("       Verified live SSE banner & multi-version conflict resolution!")
 
             # Step 6: Settings palette switch, Device list & SQLite Hot Backup
-            print("[6/11] Testing Settings theme switch (Indigo), devices, and SQLite hot backup...")
+            print("[6/15] Testing Settings theme switch (Indigo), devices, and SQLite hot backup...")
             page.get_by_label("返回书架").click()
             page.get_by_role("heading", name="书架").wait_for(timeout=10000)
             page.get_by_role("link", name="设置").first.click()
@@ -556,7 +645,7 @@ def main() -> int:
             page.get_by_role("button", name="松绿").click()
 
             # Step 7: M3 PDF Reader — HTTP 206 Range Streaming, Page Resume, and Region Box Annotation (pdf-rect:v1)
-            print("[7/11] Testing M3 PDF Reader (HTTP 206 Range streaming, text layer, region annotation)...")
+            print("[7/15] Testing M3 PDF Reader (HTTP 206 Range streaming, text layer, region annotation)...")
             page.get_by_role("link", name="书架").first.click()
             page.get_by_role("heading", name="书架").wait_for(timeout=10000)
             page.get_by_text("architecture_guide").first.click()
@@ -640,7 +729,7 @@ def main() -> int:
                 page.screenshot(path=str(screenshot_dir / "07_pdf_reader.png"))
 
             # Step 8: M3 CBZ Comic Reader — Per-Page Streaming (NEVER downloads full CBZ!), RTL, Split-Wide, Modes
-            print("[8/11] Testing M3 CBZ Comic Reader (per-page streaming, RTL, half-page split, modes)...")
+            print("[8/15] Testing M3 CBZ Comic Reader (per-page streaming, RTL, half-page split, modes)...")
             page.get_by_title("返回书架").click()
             page.get_by_role("heading", name="书架").wait_for(timeout=10000)
             page.get_by_text("starlight_manga").first.click()
@@ -701,7 +790,7 @@ def main() -> int:
             )
 
             # Step 9: M3 Statistics Dashboard — Recharts, Period Switch, Heatmap, Daily Reading-Time Editor
-            print("[9/11] Testing M3 Statistics Dashboard (Recharts, periods, CRDT reading-time edit)...")
+            print("[9/15] Testing M3 Statistics Dashboard (Recharts, periods, CRDT reading-time edit)...")
             page.get_by_title("返回书架").click()
             page.get_by_role("heading", name="书架").wait_for(timeout=10000)
             page.get_by_role("link", name="统计").first.click()
@@ -728,7 +817,7 @@ def main() -> int:
             print("       Verified Statistics Recharts dashboard + CRDT daily duration persistence!")
 
             # Step 10: M3 Notes Center — Multi-dimensional Filter + Markdown/JSON/CSV Downloads
-            print("[10/11] Testing M3 Notes Center (region filter + Markdown/JSON/CSV exports)...")
+            print("[10/15] Testing M3 Notes Center (region filter + Markdown/JSON/CSV exports)...")
             page.get_by_role("link", name="笔记").first.click()
             page.get_by_role("heading", name="笔记中心").wait_for(timeout=10000)
 
@@ -761,7 +850,7 @@ def main() -> int:
             print("       Verified Notes Center region filter & Markdown/JSON/CSV exports!")
 
             # Step 11: Exact-Location Deep Jump from Notes Center -> PDF Page 2 + Focused Region Overlay
-            print("[11/11] Testing exact-location deep jump from Notes Center to PDF Page 2 region...")
+            print("[11/15] Testing exact-location deep jump from Notes Center to PDF Page 2 region...")
             page.get_by_test_id(f"note-jump-{region_note_key}").click()
             page.wait_for_url("**/read/**?cfi=*", timeout=10000)
             page.wait_for_function(
@@ -775,13 +864,152 @@ def main() -> int:
             )
             print("       Verified Notes Center deep jump lands directly on PDF Page 2 with region overlay!")
 
+            # Configure M4 server-side AI / Translate / TTS proxies against local mock upstream
+            api_json(
+                base_url,
+                "/api/services/config",
+                method="PUT",
+                token=phone_token,
+                body={
+                    "ai": {
+                        "activeProviderId": "e2e-openai",
+                        "providers": [
+                            {
+                                "id": "e2e-openai",
+                                "name": "E2E Mock OpenAI",
+                                "protocol": "openai",
+                                "baseUrl": f"{mock_base}/v1",
+                                "apiKey": "sk-e2e-secret-key-9999",
+                                "model": "mock-gpt-4o",
+                            }
+                        ],
+                    },
+                    "translate": {
+                        "provider": "custom",
+                        "sourceLang": "auto",
+                        "targetLang": "en-US",
+                        "baseUrl": f"{mock_base}/translate",
+                        "apiKey": "tr-e2e-secret-7777",
+                    },
+                    "tts": {
+                        "engine": "openai",
+                        "baseUrl": f"{mock_base}/v1",
+                        "apiKey": "tts-e2e-secret-8888",
+                        "model": "tts-1",
+                        "voice": "alloy",
+                        "speed": 1.0,
+                    },
+                },
+            )
+
+            # Step 12: M4 Masked Settings Check & Global FTS5 Search (Ctrl+K) + Deep Jump
+            print("[12/15] Testing M4 masked API key settings & Ctrl+K full-library FTS5 search...")
+            page.get_by_title("返回书架").click()
+            page.get_by_role("heading", name="书架").wait_for(timeout=10000)
+
+            page.get_by_role("link", name="设置").first.click()
+            page.get_by_text("已存密钥 sk-••••9999").wait_for(timeout=10000)
+            settings_html = page.content()
+            assert "sk-e2e-secret-key-9999" not in settings_html, "Raw AI API key must NEVER appear in browser DOM!"
+            assert "tr-e2e-secret-7777" not in settings_html, "Raw Translate API key must NEVER appear in browser DOM!"
+            assert "tts-e2e-secret-8888" not in settings_html, "Raw TTS API key must NEVER appear in browser DOM!"
+
+            # Open Global FTS5 Search modal, search CJK term "渡口", screenshot & deep-jump into Chapter 2
+            page.get_by_test_id("global-search-btn").click()
+            page.get_by_test_id("global-search-modal").wait_for(timeout=5000)
+            page.get_by_test_id("global-search-input").fill("渡口")
+            page.get_by_test_id("global-search-hit-0").wait_for(timeout=10000)
+            assert page.get_by_text("山中来信").first.is_visible()
+            if screenshot_dir:
+                page.screenshot(path=str(screenshot_dir / "11_global_fts5_search.png"))
+            page.get_by_test_id("global-search-hit-0").click()
+            page.wait_for_url("**/read/**", timeout=10000)
+            page.get_by_text("正在排版打开书籍…").wait_for(state="hidden", timeout=15000)
+            time.sleep(0.6)
+            print("       Verified masked settings & Ctrl+K FTS5 search deep jump into EPUB Chapter 2!")
+
+            # Step 13: M4 EPUB Parallel Bilingual Translation (foliate-js parallel.js) + TTS Read-Aloud (tts.js)
+            print("[13/15] Testing M4 EPUB Parallel Bilingual (foliate-js) & TTS sentence highlighting...")
+            page.get_by_test_id("epub-translate-btn").click()
+            page.get_by_test_id("epub-translate-mode-parallel").click()
+            page.wait_for_function(
+                """() => {
+                  const outer = document.querySelector("iframe[title='山中来信']");
+                  const view = outer?.contentWindow?.reader?.view;
+                  const panel = view?.shadowRoot?.querySelector('#anx-parallel');
+                  return panel && !panel.hidden && (panel.innerText || '').includes('[Parallel EN]');
+                }""",
+                timeout=15000,
+            )
+            assert mock_stats["translate_calls"] >= 1, "Expected server translation proxy call"
+            if screenshot_dir:
+                page.screenshot(path=str(screenshot_dir / "12_epub_parallel_bilingual.png"))
+
+            # Turn off parallel translation before TTS test
+            page.get_by_test_id("epub-translate-btn").click()
+            page.get_by_test_id("epub-translate-mode-off").click()
+            time.sleep(0.3)
+
+            # Start TTS and verify foliate-js tts.js highlights sentence + calls server online TTS proxy
+            page.get_by_test_id("epub-tts-btn").click()
+            page.get_by_test_id("tts-control-bar").wait_for(timeout=5000)
+            page.get_by_test_id("tts-play-btn").click()
+            page.get_by_test_id("tts-current-sentence").wait_for(timeout=10000)
+            time.sleep(0.4)
+            assert mock_stats["tts_calls"] >= 1, "Expected server online TTS proxy call"
+            print(
+                f"       Verified EPUB parallel bilingual ({mock_stats['translate_calls']} batch calls) & TTS highlighting ({mock_stats['tts_calls']} audio calls)!"
+            )
+
+            # Step 14: M4 In-Book AI Ask Panel with SSE Streaming + Clickable FTS5 Citation
+            print("[14/15] Testing M4 In-Book AI Ask panel (SSE streaming + clickable book citation)...")
+            page.get_by_test_id("epub-ai-btn").click()
+            page.get_by_test_id("inbook-ai-scope-whole_book").click()
+            page.get_by_test_id("inbook-ai-input").fill("渡口回音有什么象征意义？")
+            page.get_by_test_id("inbook-ai-send-btn").click()
+            page.get_by_text("渡口的木船与钟声呼应了旧信中的回忆").wait_for(timeout=10000)
+            page.get_by_test_id("inbook-ai-citation-1").wait_for(timeout=10000)
+            if screenshot_dir:
+                page.screenshot(path=str(screenshot_dir / "13_inbook_ai_tts.png"))
+            page.get_by_test_id("tts-stop-btn").click()
+            print("       Verified In-Book AI SSE streaming reply & clickable citation chip!")
+
+            # Step 15: M4 Global AI Companion Workbench (Persisted Session + New Chat + Knowledge Drawer + Citation Jump)
+            print("[15/15] Testing M4 Global AI Companion Workbench & citation jump back to EPUB...")
+            page.get_by_label("返回书架").click()
+            page.get_by_role("heading", name="书架").wait_for(timeout=10000)
+            page.get_by_role("link", name="AI").first.click()
+            page.get_by_test_id("ai-new-session-btn").wait_for(timeout=10000)
+
+            # Start a fresh global chat bound to 山中来信 with whole_book scope
+            page.get_by_test_id("ai-new-session-btn").click()
+            page.get_by_test_id("ai-book-select").select_option(book_key)
+            page.get_by_test_id("ai-scope-select").select_option("whole_book")
+            page.get_by_test_id("ai-chat-input").fill("请结合渡口一章分析全书意象")
+            page.get_by_test_id("ai-chat-send-btn").click()
+            page.get_by_text("构成了全书静谧克制的叙事基调").wait_for(timeout=10000)
+            page.get_by_test_id("ai-citation-1").wait_for(timeout=10000)
+            page.get_by_test_id("ai-knowledge-btn").click()
+            time.sleep(0.3)
+            if screenshot_dir:
+                page.screenshot(path=str(screenshot_dir / "14_ai_workbench.png"))
+
+            # Click citation chip -> deep jump straight back into EPUB reader
+            page.get_by_test_id("ai-citation-1").click()
+            page.wait_for_url("**/read/**", timeout=10000)
+            page.get_by_text("正在排版打开书籍…").wait_for(state="hidden", timeout=15000)
+            assert mock_stats["ai_calls"] >= 2, f"Expected >=2 AI proxy calls, got {mock_stats}"
+            print("       Verified Global AI Workbench, knowledge drawer & citation deep jump!")
+
             browser.close()
 
         assert not page_errors, f"Unhandled page errors: {page_errors}"
         assert not console_errors, f"Console errors: {console_errors}"
-        print("\nALL 11 E2E CHECKS PASSED WITH 0 CONSOLE/PAGE ERRORS!")
+        print("\nALL 15 E2E CHECKS PASSED WITH 0 CONSOLE/PAGE ERRORS!")
         return 0
     finally:
+        mock_srv.shutdown()
+        mock_srv.server_close()
         if proc is not None:
             proc.terminate()
             try:
@@ -793,4 +1021,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
 

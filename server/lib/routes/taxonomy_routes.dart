@@ -321,13 +321,22 @@ class TaxonomyRoutes {
     return jsonOk({'ok': true});
   }
 
-  Response _getPreferences(Request req) => jsonOk({
-        'preferences': db.getAllPreferences(),
-      });
+  Response _getPreferences(Request req) {
+    final all = db.getAllPreferences();
+    final safe = <String, dynamic>{
+      for (final e in all.entries)
+        if (!e.key.startsWith('_')) e.key: e.value,
+    };
+    return jsonOk({'preferences': safe});
+  }
 
   Future<Response> _patchPreferences(Request req, String rawGroup) async {
     final principal = requirePrincipal(req);
     final group = decodePathParam(rawGroup);
+    if (group.startsWith('_') ||
+        !RegExp(r'^[a-zA-Z0-9_.-]{1,64}$').hasMatch(group)) {
+      return jsonError(400, 'invalid_group', 'Invalid preference group.');
+    }
     final body = await readJsonBody(req);
     final seq = await db.writeTxn(() {
       final hlc = db.nextServerHlc(nodeId: principal.deviceId);

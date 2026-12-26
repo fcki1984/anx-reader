@@ -4,17 +4,21 @@ import {
   ArrowLeft,
   Bookmark,
   BookmarkCheck,
+  BookMarked,
   ChevronLeft,
   ChevronRight,
   Copy,
   Focus,
   Highlighter,
+  Languages,
   List,
   MessageSquare,
   Search,
   Share2,
   SlidersHorizontal,
+  Sparkles,
   Undo2,
+  Volume2,
   X,
 } from 'lucide-react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -24,11 +28,14 @@ import { ExcerptShareModal } from '../components/ExcerptShareModal';
 import { ComicReaderView } from '../reader/ComicReaderView';
 import {
   FoliateBridge,
+  type FoliateTranslationMode,
   type RelocatedPayload,
   type SearchResultPayload,
   type SelectionPayload,
   type TocItem,
 } from '../reader/foliateBridge';
+import { GlossaryModal } from '../reader/GlossaryModal';
+import { InBookAiPanel } from '../reader/InBookAiPanel';
 import { PdfReaderView } from '../reader/PdfReaderView';
 import {
   buildReaderFrameUrl,
@@ -41,9 +48,10 @@ import {
   type ReaderStyleConfig,
 } from '../reader/readerStyle';
 import { ThoughtThreadPanel } from '../reader/ThoughtThreadPanel';
+import { TtsControlBar } from '../reader/TtsControlBar';
 import { useAnxTheme } from '../theme/ThemeContext';
 
-type SidePanel = 'none' | 'toc' | 'notes' | 'search' | 'style' | 'thought';
+type SidePanel = 'none' | 'toc' | 'notes' | 'search' | 'style' | 'thought' | 'ai';
 
 interface RemoteProgressBanner {
   sourceName: string;
@@ -169,6 +177,19 @@ function EpubReaderView({
   const [searchResults, setSearchResults] = useState<SearchResultPayload[]>([]);
   const [searchProgress, setSearchProgress] = useState<number>(1);
 
+  // M4 Bilingual translation, TTS, Glossary & In-Book AI state
+  const [translationMode, setTranslationMode] = useState<FoliateTranslationMode>('off');
+  const [showTranslateMenu, setShowTranslateMenu] = useState(false);
+  const [showGlossary, setShowGlossary] = useState(false);
+  const [showTtsBar, setShowTtsBar] = useState(false);
+  const [aiQuote, setAiQuote] = useState<{ text: string; cfi: string } | null>(null);
+  const [inlineTranslation, setInlineTranslation] = useState<{
+    source: string;
+    result: string;
+    loading: boolean;
+    error?: string;
+  } | null>(null);
+
   // Real-time remote progress banner & undo stack
   const [remoteBanner, setRemoteBanner] = useState<RemoteProgressBanner | null>(null);
   const [undoCfi, setUndoCfi] = useState<string | null>(null);
@@ -183,6 +204,19 @@ function EpubReaderView({
     queryKey: ['assets', 'font'],
     queryFn: () => api.listAssets('font'),
   });
+
+  const replacementsQuery = useQuery({
+    queryKey: ['readingData', 'replacements'],
+    queryFn: () =>
+      api.listReadingData<{
+        pattern?: string;
+        replacement?: string;
+        isRegex?: boolean;
+        enabled?: boolean;
+      }>('replacements'),
+  });
+  const replacementsRef = useRef(replacementsQuery.data?.items ?? []);
+  replacementsRef.current = replacementsQuery.data?.items ?? [];
 
   const notes = notesQuery.data?.notes ?? [];
   const latestLocationRef = useRef<RelocatedPayload | null>(null);
@@ -429,6 +463,53 @@ function EpubReaderView({
           }
         },
         onFrameError: ({ message }) => setFrameError(message),
+        onTranslateParallel: async (texts) => {
+          if (!texts.length) return [];
+          try {
+            const res = await api.translateTexts({ texts, bookKey });
+            return res.translations;
+          } catch {
+            return texts.map(() => null);
+          }
+        },
+        onTranslateText: async (text, sentences) => {
+          try {
+            if (sentences && sentences.length > 0) {
+              const res = await api.translateTexts({ texts: sentences, bookKey });
+              return res.translations;
+            }
+            const res = await api.translateTexts({ texts: [text], bookKey });
+            return res.translation;
+          } catch {
+            return null;
+          }
+        },
+        onParallelMenu: () => setShowTranslateMenu((v) => !v),
+        onParallelReturnTap: () => {
+          setTranslationMode('off');
+          void bridge.setTranslationMode('off').catch(() => {});
+        },
+        onReplaceChapterText: (input) => {
+          const rules = replacementsRef.current.filter((r) => r.data.enabled !== false && r.data.pattern);
+          if (!rules.length) return input;
+          const applyOne = (s: string): string => {
+            let cur = s;
+            for (const r of rules) {
+              const pat = r.data.pattern ?? '';
+              const rep = r.data.replacement ?? '';
+              if (!pat) continue;
+              try {
+                cur = r.data.isRegex ? cur.replace(new RegExp(pat, 'g'), rep) : cur.split(pat).join(rep);
+              } catch {
+                // ignore invalid regex
+              }
+            }
+            return cur;
+          };
+          if (typeof input === 'string') return applyOne(input);
+          if (Array.isArray(input)) return input.map((v) => (typeof v === 'string' ? applyOne(v) : v));
+          return input;
+        },
       },
     );
     bridgeRef.current = bridge;
@@ -437,6 +518,42 @@ function EpubReaderView({
       bridgeRef.current = null;
     };
   }, [initialFrameUrl, bookKey, flushProgress, queryClient, toFoliateAnnotations]);
+
+  const applyTranslationMode = useCallback(
+    async (mode: FoliateTranslationMode, resetCache = false) => {
+      setTranslationMode(mode);
+      setShowTranslateMenu(false);
+      try {
+        await bridgeRef.current?.setTranslationMode(mode, resetCache, {
+          title: '平行双语对照',
+          stacked: window.innerWidth < 800,
+          loading: '正在翻译…',
+          retry: '翻译失败，点击重试',
+          empty: '当前页无待翻译句子',
+        });
+      } catch {
+        // ignore if book not yet ready
+      }
+    },
+    [],
+  );
+
+  const handleTranslateSelection = useCallback(async () => {
+    if (!selection?.text) return;
+    const source = selection.text.trim();
+    setInlineTranslation({ source, result: '', loading: true });
+    try {
+      const res = await api.translateTexts({ texts: [source], bookKey });
+      setInlineTranslation({ source, result: res.translation, loading: false });
+    } catch (err) {
+      setInlineTranslation({
+        source,
+        result: '',
+        loading: false,
+        error: String((err as Error).message || err),
+      });
+    }
+  }, [selection, bookKey]);
 
   // Global desktop keyboard navigation when focus is outside iframe
   useEffect(() => {
@@ -541,7 +658,98 @@ function EpubReaderView({
               </div>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="relative flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="epub-translate-btn"
+                onClick={() => setShowTranslateMenu((v) => !v)}
+                className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
+                style={{
+                  color: translationMode !== 'off' ? 'var(--anx-primary)' : undefined,
+                  backgroundColor:
+                    translationMode !== 'off' ? 'var(--anx-primary-container)' : undefined,
+                }}
+                title="双语翻译与平行对照"
+              >
+                <Languages size={19} />
+              </button>
+              {showTranslateMenu && (
+                <div
+                  className="anx-panel absolute right-24 top-12 z-40 w-52 space-y-1 p-2 text-[12.5px] shadow-xl"
+                  style={{ color: 'var(--anx-on-surface)' }}
+                >
+                  <div className="px-2 py-1 text-[11px] font-semibold opacity-65">翻译对照模式</div>
+                  {(
+                    [
+                      ['off', '关闭翻译'],
+                      ['parallel', '平行双语分栏 (Parallel)'],
+                      ['bilingual', '逐段双语 (Bilingual)'],
+                      ['translation-only', '仅显示译文'],
+                      ['sentence', '点句译文 (Sentence)'],
+                    ] as Array<[FoliateTranslationMode, string]>
+                  ).map(([m, label]) => (
+                    <button
+                      key={m}
+                      type="button"
+                      data-testid={`epub-translate-mode-${m}`}
+                      onClick={() => void applyTranslationMode(m)}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:opacity-85"
+                      style={{
+                        backgroundColor:
+                          translationMode === m ? 'var(--anx-primary-container)' : 'transparent',
+                        color:
+                          translationMode === m
+                            ? 'var(--anx-on-primary-container)'
+                            : 'var(--anx-on-surface)',
+                      }}
+                    >
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                  <div
+                    className="my-1 h-px"
+                    style={{ backgroundColor: 'var(--anx-outline-variant)' }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="epub-glossary-btn"
+                    onClick={() => {
+                      setShowTranslateMenu(false);
+                      setShowGlossary(true);
+                    }}
+                    className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left hover:opacity-85"
+                  >
+                    <BookMarked size={14} style={{ color: 'var(--anx-primary)' }} />
+                    本书译名表
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                data-testid="epub-tts-btn"
+                onClick={() => setShowTtsBar((v) => !v)}
+                className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
+                style={{
+                  color: showTtsBar ? 'var(--anx-primary)' : undefined,
+                  backgroundColor: showTtsBar ? 'var(--anx-primary-container)' : undefined,
+                }}
+                title="TTS 语音朗读"
+              >
+                <Volume2 size={19} />
+              </button>
+              <button
+                type="button"
+                data-testid="epub-ai-btn"
+                onClick={() => setSidePanel((p) => (p === 'ai' ? 'none' : 'ai'))}
+                className="flex h-10 w-10 items-center justify-center rounded-full hover:opacity-75"
+                style={{
+                  color: sidePanel === 'ai' ? 'var(--anx-primary)' : undefined,
+                  backgroundColor: sidePanel === 'ai' ? 'var(--anx-primary-container)' : undefined,
+                }}
+                title="书内 AI 伴读"
+              >
+                <Sparkles size={19} />
+              </button>
               <button
                 type="button"
                 onClick={() => void bridgeRef.current?.addBookmarkHere()}
@@ -744,6 +952,29 @@ function EpubReaderView({
               </button>
               <button
                 type="button"
+                data-testid="epub-sel-translate-btn"
+                onClick={() => void handleTranslateSelection()}
+                className="flex items-center gap-1 rounded-lg px-2 py-1 text-[12.5px] hover:opacity-80"
+              >
+                <Languages size={14} />
+                翻译
+              </button>
+              <button
+                type="button"
+                data-testid="epub-sel-ai-btn"
+                onClick={() => {
+                  setAiQuote({ text: selection.text, cfi: selection.cfi });
+                  setSidePanel('ai');
+                  setSelection(null);
+                  void bridgeRef.current?.clearSelection();
+                }}
+                className="flex items-center gap-1 rounded-lg px-2 py-1 text-[12.5px] hover:opacity-80"
+              >
+                <Sparkles size={14} style={{ color: 'var(--anx-primary)' }} />
+                问 AI
+              </button>
+              <button
+                type="button"
                 onClick={async () => {
                   await navigator.clipboard.writeText(selection.text);
                   setSelection(null);
@@ -766,6 +997,40 @@ function EpubReaderView({
                 <Share2 size={14} />
                 摘录卡
               </button>
+            </div>
+          )}
+
+          {/* Inline Selection Translation Result Card */}
+          {inlineTranslation && (
+            <div
+              data-testid="epub-inline-translation"
+              className="anx-panel absolute bottom-4 left-1/2 z-30 w-[90%] max-w-lg -translate-x-1/2 p-4 shadow-xl"
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-semibold text-[13px]">
+                  <Languages size={14} style={{ color: 'var(--anx-primary)' }} />
+                  划词译文
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setInlineTranslation(null)}
+                  className="opacity-65 hover:opacity-100"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+              <div className="mb-2 line-clamp-2 text-[12px] opacity-65">
+                {inlineTranslation.source}
+              </div>
+              {inlineTranslation.loading ? (
+                <div className="text-[13px] opacity-75">正在通过云端代理翻译…</div>
+              ) : inlineTranslation.error ? (
+                <div className="text-[12.5px] text-red-500">{inlineTranslation.error}</div>
+              ) : (
+                <div className="whitespace-pre-wrap text-[13.5px] leading-relaxed">
+                  {inlineTranslation.result}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -979,7 +1244,66 @@ function EpubReaderView({
               onClose={() => setSidePanel('none')}
             />
           )}
+
+          {sidePanel === 'ai' && book && (
+            <InBookAiPanel
+              bookKey={bookKey}
+              bookTitle={book.title}
+              chapterTitle={location?.chapterTitle ?? ''}
+              currentCfi={location?.cfi ?? book.lastReadPosition ?? ''}
+              initialQuote={aiQuote?.text}
+              initialQuoteCfi={aiQuote?.cfi}
+              getChapterText={async () => {
+                try {
+                  return (await bridgeRef.current?.theChapterContent({ maxChars: 6000 })) ?? '';
+                } catch {
+                  return '';
+                }
+              }}
+              onJumpToLocator={(locator) => {
+                if (locator.startsWith('epubcfi(')) {
+                  void bridgeRef.current?.goToCfi(locator);
+                } else {
+                  void bridgeRef.current?.goToHref(locator);
+                }
+              }}
+              onSaveAsThought={async (p) => {
+                await api.createNote(bookKey, {
+                  type: 'thought',
+                  cfi: p.cfi || location?.cfi || '',
+                  content: p.content,
+                  chapter: location?.chapterTitle ?? '',
+                  color: '66CCFF',
+                  readerNote: p.readerNote,
+                });
+                void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
+              }}
+              onClose={() => setSidePanel('none')}
+            />
+          )}
         </aside>
+      )}
+
+      {/* Floating TTS Read-Aloud Controller */}
+      {showTtsBar && (
+        <TtsControlBar
+          bridge={bridgeRef.current}
+          onClose={() => setShowTtsBar(false)}
+        />
+      )}
+
+      {/* Per-Book Translation Glossary Modal */}
+      {showGlossary && book && (
+        <GlossaryModal
+          bookKey={bookKey}
+          bookTitle={book.title}
+          onClose={() => setShowGlossary(false)}
+          onUpdated={() => {
+            if (translationMode !== 'off') {
+              void applyTranslationMode(translationMode, true);
+            }
+          }}
+        />
       )}
 
       {/* Share Excerpt Card Modal */}

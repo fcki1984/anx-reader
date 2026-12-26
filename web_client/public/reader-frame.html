@@ -66,17 +66,26 @@
       }
 
       // Bidirectional bridge implementing Flutter InAppWebView's single callHandler surface.
-      // Supports both fire-and-forget events and awaited host replies (e.g. replaceChapterText).
+      // Supports both fire-and-forget events and awaited host replies (replaceChapterText,
+      // translateText, translateParallel) with zero edits to assets/foliate-js/.
+      const AWAITED_HANDLERS = new Set([
+        'replaceChapterText',
+        'translateText',
+        'translateParallel',
+      ]);
+
       window.flutter_inappwebview = {
-        callHandler(name, data) {
+        callHandler(name, ...rawArgs) {
+          const data = rawArgs.length <= 1 ? rawArgs[0] : rawArgs;
           const safeData = cloneSafe(data);
-          if (name === 'replaceChapterText') {
+          if (AWAITED_HANDLERS.has(name)) {
             const reqId = ++hostCallSeq;
+            const timeoutMs = name === 'replaceChapterText' ? 4000 : 35000;
             return new Promise((resolve) => {
               const timer = setTimeout(() => {
                 pendingHostCalls.delete(reqId);
                 resolve(null);
-              }, 3000);
+              }, timeoutMs);
               pendingHostCalls.set(reqId, (result) => {
                 clearTimeout(timer);
                 resolve(result);
@@ -94,6 +103,14 @@
           return Promise.resolve(null);
         },
       };
+
+      // Thin zero-fork window wrappers for foliate-js view translation & chapter content helpers.
+      window.__anxSetTranslationMode = (mode, resetCache, options) =>
+        window.reader?.view?.setTranslationMode?.(mode, resetCache, options);
+      window.__anxClearTranslations = () =>
+        window.reader?.view?.clearTranslations?.();
+      window.__anxGetTranslationMode = () =>
+        window.reader?.view?.getTranslationMode?.() ?? 'off';
 
       window.addEventListener('message', async (ev) => {
         if (ev.origin !== window.location.origin) return;

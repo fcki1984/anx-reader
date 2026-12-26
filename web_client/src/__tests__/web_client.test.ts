@@ -313,3 +313,119 @@ describe('Notes Center export utilities (M3)', () => {
   });
 });
 
+describe('FoliateBridge M4 bilingual translation & TTS hooks', () => {
+  it('handles async translateParallel & translateText hostCalls, parallelMenu events, and TTS/translation commands', async () => {
+    const posted: Array<{ data: Record<string, unknown>; origin: string }> = [];
+    const fakeIframeWin = {
+      postMessage: (data: Record<string, unknown>, origin: string) => {
+        posted.push({ data, origin });
+        if (data.type === 'call') {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              origin: window.location.origin,
+              data: {
+                __anxFoliate: true,
+                frameToken: 'tok-m4',
+                type: 'reply',
+                id: data.id,
+                ok: true,
+                result: data.method === 'ttsHere' ? '第一句朗读正文。' : 'ok',
+              },
+            }),
+          );
+        }
+      },
+    } as unknown as Window;
+
+    const onTranslateParallel = vi.fn(async (texts: string[]) => texts.map((t) => `[译]${t}`));
+    const onTranslateText = vi.fn(async (text: string, sentences?: string[]) =>
+      sentences ? sentences.map((s) => `T:${s}`) : `T:${text}`,
+    );
+    const onParallelMenu = vi.fn();
+
+    const bridge = new FoliateBridge(() => fakeIframeWin, 'tok-m4', {
+      onTranslateParallel,
+      onTranslateText,
+      onParallelMenu,
+    });
+
+    // 1. translateParallel hostCall
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        data: {
+          __anxFoliate: true,
+          frameToken: 'tok-m4',
+          type: 'hostCall',
+          reqId: 101,
+          name: 'translateParallel',
+          data: ['Hello', 'World'],
+        },
+      }),
+    );
+
+    // 2. translateText hostCall with sentence array
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        data: {
+          __anxFoliate: true,
+          frameToken: 'tok-m4',
+          type: 'hostCall',
+          reqId: 102,
+          name: 'translateText',
+          data: ['Full paragraph', ['Sentence 1', 'Sentence 2']],
+        },
+      }),
+    );
+
+    // 3. parallelMenu event
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        data: {
+          __anxFoliate: true,
+          frameToken: 'tok-m4',
+          type: 'event',
+          name: 'parallelMenu',
+          data: null,
+        },
+      }),
+    );
+
+    await new Promise((r) => setTimeout(r, 15));
+    expect(onTranslateParallel).toHaveBeenCalledWith(['Hello', 'World']);
+    expect(onTranslateText).toHaveBeenCalledWith('Full paragraph', ['Sentence 1', 'Sentence 2']);
+    expect(onParallelMenu).toHaveBeenCalledTimes(1);
+    expect(posted).toContainEqual({
+      origin: window.location.origin,
+      data: {
+        __anxFoliate: true,
+        frameToken: 'tok-m4',
+        type: 'hostReply',
+        reqId: 101,
+        result: ['[译]Hello', '[译]World'],
+      },
+    });
+    expect(posted).toContainEqual({
+      origin: window.location.origin,
+      data: {
+        __anxFoliate: true,
+        frameToken: 'tok-m4',
+        type: 'hostReply',
+        reqId: 102,
+        result: ['T:Sentence 1', 'T:Sentence 2'],
+      },
+    });
+
+    // 4. Outbound M4 method calls
+    await bridge.setTranslationMode('parallel', false, { title: '平行双语' });
+    const ttsLine = await bridge.ttsHere();
+    expect(ttsLine).toBe('第一句朗读正文。');
+    expect(posted.some((p) => p.data.method === '__anxSetTranslationMode')).toBe(true);
+
+    bridge.dispose();
+  });
+});
+
+

@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../api/client';
 import {
   applyThemeTokensToDom,
   resolveThemeTokens,
@@ -35,6 +36,7 @@ interface ThemeContextValue {
   prefs: AppearancePrefs;
   tokens: ResolvedThemeTokens;
   updatePrefs: (patch: Partial<AppearancePrefs>) => void;
+  syncFromCloud: () => Promise<boolean>;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -56,6 +58,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
       : false,
   );
+  const syncTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!window.matchMedia) return;
@@ -63,6 +66,23 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const syncFromCloud = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await api.getAllPreferences();
+      const cloudApp = res.preferences?.web_appearance?.payload;
+      if (cloudApp && typeof cloudApp === 'object') {
+        setPrefs((prev) => ({
+          ...prev,
+          ...(cloudApp as Partial<AppearancePrefs>),
+        }));
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
   }, []);
 
   const isDark =
@@ -92,11 +112,20 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [tokens, prefs]);
 
   const updatePrefs = (patch: Partial<AppearancePrefs>) => {
-    setPrefs((prev) => ({ ...prev, ...patch }));
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = window.setTimeout(() => {
+        void api
+          .patchPreferenceGroup('web_appearance', next as unknown as Record<string, unknown>)
+          .catch(() => {});
+      }, 400);
+      return next;
+    });
   };
 
   return (
-    <ThemeContext.Provider value={{ prefs, tokens, updatePrefs }}>
+    <ThemeContext.Provider value={{ prefs, tokens, updatePrefs, syncFromCloud }}>
       {children}
     </ThemeContext.Provider>
   );

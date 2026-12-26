@@ -17,6 +17,7 @@ import {
   Scan,
   Search,
   Share2,
+  Sparkles,
   Square,
   SunMoon,
   Trash2,
@@ -32,6 +33,7 @@ import { useNavigate } from 'react-router-dom';
 import { api, bookFileUrl } from '../api/client';
 import type { CloudBook, CloudNote, CloudSyncEvent } from '../api/types';
 import { ExcerptShareModal } from '../components/ExcerptShareModal';
+import { InBookAiPanel } from './InBookAiPanel';
 import {
   decodePdfPageCfi,
   decodePdfRegionAnchor,
@@ -48,7 +50,7 @@ import { ThoughtThreadPanel } from './ThoughtThreadPanel';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-type PdfSidePanel = 'none' | 'toc' | 'thumbs' | 'notes' | 'search' | 'thought';
+type PdfSidePanel = 'none' | 'toc' | 'thumbs' | 'notes' | 'search' | 'thought' | 'ai';
 type PdfLayoutMode = 'single' | 'double' | 'scroll';
 type PdfFitMode = 'fit-width' | 'fit-page' | 'manual';
 type PdfToneFilter = 'normal' | 'sepia' | 'dark';
@@ -1247,6 +1249,7 @@ export function PdfReaderView({
           </button>
           {(
             [
+              ['ai', Sparkles, 'AI 伴读'],
               ['toc', List, '目录'],
               ['thumbs', Grid, '缩略图'],
               ['search', Search, '搜索'],
@@ -1493,7 +1496,43 @@ export function PdfReaderView({
               borderColor: 'var(--anx-outline-variant)',
             }}
           >
-            {sidePanel === 'thought' && thoughtAnchor ? (
+            {sidePanel === 'ai' ? (
+              <InBookAiPanel
+                bookKey={bookKey}
+                bookTitle={book.title}
+                chapterTitle={`第 ${currentPage} 页`}
+                currentCfi={encodePdfPageCfi(currentPage)}
+                getChapterText={async () => {
+                  if (!pdfDoc) return '';
+                  try {
+                    const p = await pdfDoc.getPage(currentPage);
+                    const tc = await p.getTextContent();
+                    return tc.items
+                      .map((it) => ('str' in it ? String(it.str) : ''))
+                      .join(' ')
+                      .trim();
+                  } catch {
+                    return '';
+                  }
+                }}
+                onJumpToLocator={(locator) => {
+                  const target = extractPdfPageNumber(locator, numPages || undefined);
+                  if (target) goToPage(target);
+                }}
+                onSaveAsThought={async (p) => {
+                  await api.createNote(bookKey, {
+                    type: 'thought',
+                    cfi: p.cfi || encodePdfPageCfi(currentPage),
+                    content: p.content,
+                    chapter: `第 ${currentPage} 页`,
+                    color: '66CCFF',
+                    readerNote: p.readerNote,
+                  });
+                  void queryClient.invalidateQueries({ queryKey: ['bookNotes', bookKey] });
+                }}
+                onClose={() => setSidePanel('none')}
+              />
+            ) : sidePanel === 'thought' && thoughtAnchor ? (
               <ThoughtThreadPanel
                 bookKey={bookKey}
                 anchorCfi={thoughtAnchor.cfi}

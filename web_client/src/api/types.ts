@@ -164,3 +164,118 @@ export interface CloudAssetItem {
   mimeType: string;
   url: string;
 }
+
+export interface SearchSnippet {
+  pre: string;
+  match: string;
+  post: string;
+}
+
+export interface SearchHit {
+  entityType: 'book' | 'passage' | 'note' | 'ai_session';
+  entityKey: string;
+  bookKey: string;
+  title: string;
+  chapter: string;
+  locator: string;
+  snippet: SearchSnippet;
+  sectionIndex: number;
+  sectionTotal: number;
+  rank: number;
+}
+
+export interface SearchIndexStatus {
+  totalBooks: number;
+  indexedBooks: number;
+  totalPassages: number;
+  lastIndexedAtMs: number;
+}
+
+export interface AiProviderConfig {
+  id: string;
+  name: string;
+  protocol: 'openai' | 'anthropic' | 'gemini';
+  baseUrl: string;
+  model: string;
+  temperature?: number;
+  maxTokens?: number;
+  hasApiKey?: boolean;
+  apiKeyPreview?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+export interface TranslateServiceConfig {
+  provider: 'ai' | 'deepl' | 'google' | 'microsoft' | 'custom';
+  sourceLang: string;
+  targetLang: string;
+  baseUrl: string;
+  region?: string;
+  defaultMode: 'off' | 'parallel' | 'bilingual' | 'translation-only' | 'sentence';
+  stackedMobile: boolean;
+  hasApiKey?: boolean;
+  apiKeyPreview?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+export interface TtsServiceConfig {
+  engine: 'browser' | 'openai' | 'custom';
+  baseUrl: string;
+  model: string;
+  voice: string;
+  speed: number;
+  hasApiKey?: boolean;
+  apiKeyPreview?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+export interface CloudServicesConfig {
+  ai: {
+    activeProviderId: string;
+    providers: AiProviderConfig[];
+  };
+  translate: TranslateServiceConfig;
+  tts: TtsServiceConfig;
+}
+
+export interface AiCitation {
+  index: number;
+  bookKey: string;
+  bookTitle: string;
+  chapter: string;
+  locator: string;
+  excerpt: string;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  citations?: AiCitation[];
+  model?: string;
+  timestampMs?: number;
+}
+
+export interface AiSession {
+  id: string;
+  bookKey?: string | null;
+  title?: string;
+  customTitle?: string;
+  pinned?: boolean;
+  archived?: boolean;
+  roleId?: string;
+  skillId?: string;
+  scope?: string;
+  messages: AiChatMessage[];
+  createdAtMs?: number;
+  updatedAtMs?: number;
+}
+
+export interface ReadingDataItem<T = Record<string, unknown>> {
+  id: string;
+  data: T;
+  hasConflict?: boolean;
+}
+

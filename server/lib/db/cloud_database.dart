@@ -1586,6 +1586,21 @@ class CloudDatabase {
     };
   }
 
+  Map<String, dynamic> listAllPreferences() => getAllPreferences();
+
+  int nextServerSeqForEntity({
+    required String entityType,
+    required String entityKey,
+    required String sourceDevice,
+    Map<String, dynamic>? summary,
+  }) =>
+      _recordChange(
+        entityType: entityType,
+        entityKey: entityKey,
+        sourceDevice: sourceDevice,
+        summary: summary,
+      );
+
   Map<String, dynamic>? getPreferenceGroup(String prefGroup) {
     final rows = db.select(
       'SELECT payload_json, hlc, server_seq FROM user_preferences WHERE pref_group = ?',

@@ -7,14 +7,19 @@ import 'package:shelf/shelf.dart';
 import 'auth/auth_service.dart';
 import 'db/cloud_database.dart';
 import 'events/event_bus.dart';
+import 'routes/ai_routes.dart';
 import 'routes/api_helpers.dart';
 import 'routes/auth_routes.dart';
 import 'routes/comic_routes.dart';
 import 'routes/events_routes.dart';
 import 'routes/library_routes.dart';
 import 'routes/notes_routes.dart';
+import 'routes/search_routes.dart';
 import 'routes/sync_routes.dart';
 import 'routes/taxonomy_routes.dart';
+import 'routes/translate_tts_routes.dart';
+import 'search/fts_service.dart';
+import 'services/cloud_services_config.dart';
 import 'storage/blob_store.dart';
 import 'storage/comic_archive.dart';
 
@@ -31,6 +36,8 @@ class AnxCloudApp {
         eventBus = CloudEventBus() {
     blobStore.cleanupOrphanTempFiles();
     auth = AuthService(db: db, dataDir: dataDir, secureCookie: secureCookie);
+    fts = FtsSearchService(db: db, blobStore: blobStore);
+    servicesConfig = CloudServicesConfigStore(db: db);
     eventBus.startKeepalive();
   }
 
@@ -45,6 +52,8 @@ class AnxCloudApp {
   final ComicArchiveService comics;
   final CloudEventBus eventBus;
   late final AuthService auth;
+  late final FtsSearchService fts;
+  late final CloudServicesConfigStore servicesConfig;
 
   Handler buildHandler() {
     final authRoutes = AuthRoutes(auth: auth, db: db);
@@ -66,6 +75,17 @@ class AnxCloudApp {
       blobStore: blobStore,
       eventBus: eventBus,
     );
+    final searchRoutes = SearchRoutes(fts: fts);
+    final aiRoutes = AiAndServicesRoutes(
+      db: db,
+      eventBus: eventBus,
+      fts: fts,
+      configStore: servicesConfig,
+    );
+    final translateTtsRoutes = TranslateAndTtsRoutes(
+      db: db,
+      configStore: servicesConfig,
+    );
     final eventsRoutes = EventsAndAdminRoutes(
       db: db,
       eventBus: eventBus,
@@ -78,6 +98,9 @@ class AnxCloudApp {
         .add(comicRoutes.router.call)
         .add(notesRoutes.router.call)
         .add(taxonomyRoutes.router.call)
+        .add(searchRoutes.router.call)
+        .add(aiRoutes.router.call)
+        .add(translateTtsRoutes.router.call)
         .add(syncRoutes.router.call)
         .add(eventsRoutes.router.call)
         .handler;

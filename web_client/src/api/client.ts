@@ -1,14 +1,20 @@
 import type {
+  AiCitation,
+  AiSession,
   AuthMe,
   CloudAssetItem,
   CloudBook,
   CloudDevice,
   CloudGroup,
   CloudNote,
+  CloudServicesConfig,
   CloudTag,
   CloudTheme,
   ComicManifest,
+  ReadingDataItem,
   ReadingStatistics,
+  SearchHit,
+  SearchIndexStatus,
 } from './types';
 
 export class ApiError extends Error {
@@ -322,4 +328,247 @@ export const api = {
       '/api/admin/backup',
       { method: 'POST' },
     ),
+
+  // ---- M4: Full-Library FTS5 Search ----
+  searchLibrary: (params: { q: string; scope?: string; bookKey?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    sp.set('q', params.q);
+    if (params.scope) sp.set('scope', params.scope);
+    if (params.bookKey) sp.set('bookKey', params.bookKey);
+    if (params.limit) sp.set('limit', String(params.limit));
+    return requestJson<{
+      query: string;
+      scope: string;
+      count: number;
+      hits: SearchHit[];
+      status: SearchIndexStatus;
+    }>(`/api/search?${sp.toString()}`);
+  },
+
+  getSearchStatus: () => requestJson<SearchIndexStatus>('/api/search/status'),
+
+  reindexSearch: (force = false) =>
+    requestJson<{ ok: boolean; booksProcessed: number; passagesIndexed: number } & SearchIndexStatus>(
+      '/api/search/reindex',
+      { method: 'POST', body: JSON.stringify({ force }) },
+    ),
+
+  // ---- M4: Masked Services Config & Cross-Device Preferences ----
+  getServicesConfig: () => requestJson<CloudServicesConfig>('/api/services/config'),
+
+  updateServicesConfig: (patch: Partial<CloudServicesConfig>) =>
+    requestJson<{ ok: boolean; seq: number; config: CloudServicesConfig }>('/api/services/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+
+  testAiProvider: (providerId?: string) =>
+    requestJson<{ ok: boolean; latencyMs: number; model: string; preview: string }>(
+      '/api/services/test-ai',
+      { method: 'POST', body: JSON.stringify({ providerId }) },
+    ),
+
+  getAllPreferences: () =>
+    requestJson<{ preferences: Record<string, { payload: Record<string, unknown>; hlc: string }> }>(
+      '/api/preferences',
+    ),
+
+  patchPreferenceGroup: (group: string, payload: Record<string, unknown>) =>
+    requestJson<{ ok: boolean; prefGroup: string; seq: number }>(
+      `/api/preferences/${encodeURIComponent(group)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+
+  // ---- M4: AI Sessions, Companion Reading Data & SSE Streaming Proxy ----
+  listAiSessions: (params?: { bookKey?: string; archived?: boolean }) => {
+    const sp = new URLSearchParams();
+    if (params?.bookKey) sp.set('bookKey', params.bookKey);
+    if (params?.archived) sp.set('archived', 'true');
+    const qs = sp.toString();
+    return requestJson<{ sessions: AiSession[] }>(`/api/ai/sessions${qs ? `?${qs}` : ''}`);
+  },
+
+  upsertAiSession: (sessionId: string, session: Partial<AiSession>) =>
+    requestJson<{ ok: boolean; seq: number; session: AiSession }>(
+      `/api/ai/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'PUT', body: JSON.stringify(session) },
+    ),
+
+  deleteAiSession: (sessionId: string) =>
+    requestJson<{ ok: boolean; seq: number; sessionId: string }>(
+      `/api/ai/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' },
+    ),
+
+  compressAiContext: (messages: Array<{ role: string; content: string }>, providerId?: string) =>
+    requestJson<{ ok: boolean; summary: string }>('/api/ai/compress', {
+      method: 'POST',
+      body: JSON.stringify({ messages, providerId }),
+    }),
+
+  streamAiChat: async (
+    payload: {
+      sessionId?: string;
+      sessionTitle?: string;
+      bookKey?: string;
+      scope?: string;
+      chapterTitle?: string;
+      chapterText?: string;
+      selectedText?: string;
+      selectedCfi?: string;
+      rolePrompt?: string;
+      skillPrompt?: string;
+      providerId?: string;
+      model?: string;
+      messages: Array<{ role: string; content: string }>;
+      persistMessages?: unknown[];
+    },
+    handlers: {
+      onCitations?: (citations: AiCitation[]) => void;
+      onDelta?: (chunk: string) => void;
+      onDone?: (data: { text: string; citations: AiCitation[]; model?: string }) => void;
+      onError?: (message: string) => void;
+    },
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const res = await fetch('/api/ai/chat/stream', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Anx-Client': 'web',
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      let message = `HTTP ${res.status}`;
+      try {
+        const err = (await res.json()) as { message?: string };
+        if (err.message) message = err.message;
+      } catch {
+        // ignore
+      }
+      handlers.onError?.(message);
+      throw new Error(message);
+    }
+    const reader = res.body?.getReader();
+    if (!reader) {
+      throw new Error('Streaming response body unavailable');
+    }
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let currentEvent = 'message';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.trim()) {
+          currentEvent = 'message';
+          continue;
+        }
+        if (line.startsWith('event:')) {
+          currentEvent = line.slice(6).trim();
+          continue;
+        }
+        if (line.startsWith('data:')) {
+          const raw = line.slice(5).trim();
+          if (!raw) continue;
+          try {
+            const parsed = JSON.parse(raw) as Record<string, unknown>;
+            if (currentEvent === 'citations') {
+              handlers.onCitations?.((parsed.citations as AiCitation[]) ?? []);
+            } else if (currentEvent === 'delta') {
+              handlers.onDelta?.(String(parsed.text ?? ''));
+            } else if (currentEvent === 'done') {
+              handlers.onDone?.({
+                text: String(parsed.text ?? ''),
+                citations: (parsed.citations as AiCitation[]) ?? [],
+                model: parsed.model ? String(parsed.model) : undefined,
+              });
+            } else if (currentEvent === 'error') {
+              handlers.onError?.(String(parsed.message ?? 'AI 请求失败'));
+            }
+          } catch {
+            // ignore malformed SSE chunk
+          }
+        }
+      }
+    }
+  },
+
+  listReadingData: <T = Record<string, unknown>>(kind: string) =>
+    requestJson<{ kind: string; items: Array<ReadingDataItem<T>> }>(
+      `/api/reading-data/${encodeURIComponent(kind)}`,
+    ),
+
+  upsertReadingData: <T = Record<string, unknown>>(kind: string, itemKey: string, data: T) =>
+    requestJson<{ ok: boolean; seq: number; kind: string; id: string; data: T }>(
+      `/api/reading-data/${encodeURIComponent(kind)}/${encodeURIComponent(itemKey)}`,
+      { method: 'PUT', body: JSON.stringify({ data }) },
+    ),
+
+  deleteReadingData: (kind: string, itemKey: string) =>
+    requestJson<{ ok: boolean; seq: number; kind: string; id: string }>(
+      `/api/reading-data/${encodeURIComponent(kind)}/${encodeURIComponent(itemKey)}`,
+      { method: 'DELETE' },
+    ),
+
+  // ---- M4: Translation & Online TTS Proxies ----
+  translateTexts: (payload: {
+    texts: string[];
+    bookKey?: string;
+    sourceLang?: string;
+    targetLang?: string;
+    provider?: string;
+    glossary?: Record<string, string>;
+  }) =>
+    requestJson<{
+      provider: string;
+      sourceLang: string;
+      targetLang: string;
+      cachedCount: number;
+      translatedCount: number;
+      translation: string;
+      translations: string[];
+    }>('/api/translate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  clearTranslateCache: () =>
+    requestJson<{ ok: boolean }>('/api/translate/cache', { method: 'DELETE' }),
+
+  synthesizeTts: async (payload: {
+    text: string;
+    voice?: string;
+    speed?: number;
+    format?: string;
+  }): Promise<Blob> => {
+    const res = await fetch('/api/tts/synthesize', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Anx-Client': 'web',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let code = 'tts_failed';
+      let message = `HTTP ${res.status}`;
+      try {
+        const data = (await res.json()) as { error?: string; message?: string };
+        if (data.error) code = data.error;
+        if (data.message) message = data.message;
+      } catch {
+        // ignore
+      }
+      throw new ApiError(res.status, code, message);
+    }
+    return await res.blob();
+  },
 };

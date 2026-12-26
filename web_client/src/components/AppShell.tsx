@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
+  Search,
   Settings,
   Sparkles,
   StickyNote,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useAnxTheme } from '../theme/ThemeContext';
+import { GlobalSearchModal } from './GlobalSearchModal';
 
 interface AppShellProps {
   sseConnected: boolean;
@@ -23,6 +25,18 @@ interface AppShellProps {
  */
 export function AppShell({ sseConnected }: AppShellProps) {
   const { prefs } = useAnxTheme();
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const items = [
     { to: '/', label: '书架', icon: BookOpen, end: true },
@@ -65,6 +79,20 @@ export function AppShell({ sseConnected }: AppShellProps) {
                 <WifiOff size={12} className="text-amber-500" />
               )}
             </div>
+            <button
+              type="button"
+              data-testid="global-search-btn"
+              onClick={() => setSearchOpen(true)}
+              className="mt-1 flex h-10 w-10 items-center justify-center rounded-xl border transition-opacity hover:opacity-85"
+              style={{
+                backgroundColor: 'var(--anx-surface)',
+                borderColor: 'var(--anx-outline-variant)',
+                color: 'var(--anx-on-surface)',
+              }}
+              title="全库 FTS5 检索 (Ctrl+K)"
+            >
+              <Search size={17} />
+            </button>
           </div>
 
           <div className="flex w-full flex-col items-center gap-2 px-2">
@@ -150,6 +178,8 @@ export function AppShell({ sseConnected }: AppShellProps) {
           );
         })}
       </nav>
+
+      <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
   );
 }

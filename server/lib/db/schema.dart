@@ -229,4 +229,40 @@ const List<String> cloudSchemaStatements = [
     PRIMARY KEY (kind, name)
   )
   ''',
+  '''
+  CREATE TABLE IF NOT EXISTS fts_book_status (
+    book_key      TEXT PRIMARY KEY,
+    file_sha256   TEXT NOT NULL,
+    passage_count INTEGER NOT NULL DEFAULT 0,
+    indexed_at_ms INTEGER NOT NULL
+  )
+  ''',
+  '''
+  CREATE VIRTUAL TABLE IF NOT EXISTS fts_passages USING fts5(
+    entity_type   UNINDEXED,
+    entity_key    UNINDEXED,
+    book_key      UNINDEXED,
+    title_raw     UNINDEXED,
+    chapter_raw   UNINDEXED,
+    locator       UNINDEXED,
+    body_raw      UNINDEXED,
+    section_index UNINDEXED,
+    section_total UNINDEXED,
+    search_title,
+    search_body,
+    tokenize='unicode61 remove_diacritics 2'
+  )
+  ''',
+  '''
+  CREATE TABLE IF NOT EXISTS translation_cache (
+    cache_key       TEXT PRIMARY KEY,
+    provider        TEXT NOT NULL,
+    source_lang     TEXT NOT NULL,
+    target_lang     TEXT NOT NULL,
+    source_text     TEXT NOT NULL,
+    translated_text TEXT NOT NULL,
+    created_at_ms   INTEGER NOT NULL
+  )
+  ''',
+  'CREATE INDEX IF NOT EXISTS idx_translation_cache_created ON translation_cache(created_at_ms)',
 ];

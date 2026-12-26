@@ -806,4 +806,335 @@ void main() {
     final pullData = jsonDecode(pullRes.body) as Map<String, dynamic>;
     expect((pullData['readingTimeCleared'] as List), isNotEmpty);
   });
+
+  test('M4: FTS5 CJK+EN search, secret masking, AI SSE proxy, translate cache & TTS proxy', () async {
+    final loginRes = await http.post(
+      Uri.parse('$baseUrl/api/auth/login'),
+      headers: {'content-type': 'application/json'},
+      body: jsonEncode({
+        'password': 'SuperSecretPass123!',
+        'mode': 'device',
+        'deviceName': 'M4 Test Device',
+        'platform': 'linux',
+      }),
+    );
+    expect(loginRes.statusCode, 200);
+    final token = (jsonDecode(loginRes.body) as Map)['token'] as String;
+    final authHeaders = {'authorization': 'Bearer $token'};
+
+    // Start local mock upstream for OpenAI SSE chat, custom translate, and OpenAI TTS
+    var translateUpstreamCalls = 0;
+    Map<String, dynamic>? lastTranslatePayload;
+    final mockUpstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => mockUpstream.close(force: true));
+    mockUpstream.listen((HttpRequest req) async {
+      final rawBody = await utf8.decoder.bind(req).join();
+      final body = rawBody.isNotEmpty
+          ? jsonDecode(rawBody) as Map<String, dynamic>
+          : const <String, dynamic>{};
+
+      if (req.uri.path == '/v1/chat/completions') {
+        expect(req.headers.value('authorization'), 'Bearer sk-super-secret-ai-key-9999');
+        req.response.statusCode = 200;
+        req.response.headers.contentType =
+            ContentType('text', 'event-stream', charset: 'utf-8');
+        req.response.write(
+          'data: ${jsonEncode({'choices': [{'delta': {'content': '根据引文 [1]，'}}]})}\n\n',
+        );
+        req.response.write(
+          'data: ${jsonEncode({'choices': [{'delta': {'content': '渡口回音象征旧日重逢。'}}]})}\n\n',
+        );
+        req.response.write('data: [DONE]\n\n');
+        await req.response.close();
+        return;
+      }
+
+      if (req.uri.path == '/translate') {
+        expect(req.headers.value('authorization'), 'Bearer tr-secret-7777');
+        translateUpstreamCalls++;
+        lastTranslatePayload = body;
+        final texts = (body['texts'] as List).map((e) => e.toString()).toList();
+        req.response.statusCode = 200;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({
+          'translations': texts.map((t) => '[译]$t').toList(),
+        }));
+        await req.response.close();
+        return;
+      }
+
+      if (req.uri.path == '/v1/audio/speech') {
+        expect(req.headers.value('authorization'), 'Bearer tts-secret-8888');
+        req.response.statusCode = 200;
+        req.response.headers.contentType = ContentType('audio', 'mpeg');
+        req.response.add(Uint8List.fromList([0x49, 0x44, 0x33, 0x03, 0x00, 0x00]));
+        await req.response.close();
+        return;
+      }
+
+      req.response.statusCode = 404;
+      await req.response.close();
+    });
+    final mockBase = 'http://127.0.0.1:${mockUpstream.port}';
+
+    // 1. Save service credentials and verify strict masking across ALL endpoints
+    final putCfg = await http.put(
+      Uri.parse('$baseUrl/api/services/config'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({
+        'ai': {
+          'activeProviderId': 'mock-openai',
+          'providers': [
+            {
+              'id': 'mock-openai',
+              'name': 'Local Mock LLM',
+              'protocol': 'openai',
+              'baseUrl': '$mockBase/v1',
+              'apiKey': 'sk-super-secret-ai-key-9999',
+              'model': 'mock-gpt-4o',
+            },
+          ],
+        },
+        'translate': {
+          'provider': 'custom',
+          'targetLang': 'zh-CN',
+          'baseUrl': '$mockBase/translate',
+          'apiKey': 'tr-secret-7777',
+        },
+        'tts': {
+          'engine': 'openai',
+          'baseUrl': '$mockBase/v1',
+          'apiKey': 'tts-secret-8888',
+          'voice': 'nova',
+        },
+      }),
+    );
+    expect(putCfg.statusCode, 200);
+    expect(putCfg.body.contains('sk-super-secret-ai-key-9999'), isFalse);
+    expect(putCfg.body.contains('tr-secret-7777'), isFalse);
+    expect(putCfg.body.contains('tts-secret-8888'), isFalse);
+
+    final getCfg = await http.get(
+      Uri.parse('$baseUrl/api/services/config'),
+      headers: authHeaders,
+    );
+    expect(getCfg.statusCode, 200);
+    expect(getCfg.body.contains('sk-super-secret'), isFalse);
+    final cfgJson = jsonDecode(getCfg.body) as Map<String, dynamic>;
+    final aiProv = ((cfgJson['ai'] as Map)['providers'] as List).first as Map;
+    expect(aiProv['hasApiKey'], isTrue);
+    expect(aiProv['apiKeyPreview'], 'sk-••••9999');
+
+    // Verify generic preference endpoints NEVER leak _cloud_services secrets
+    final prefsRes = await http.get(
+      Uri.parse('$baseUrl/api/preferences'),
+      headers: authHeaders,
+    );
+    expect(prefsRes.body.contains('sk-super-secret'), isFalse);
+    expect(prefsRes.body.contains('_cloud_services'), isFalse);
+
+    final allPrefsRes = await http.get(
+      Uri.parse('$baseUrl/api/preferences/all'),
+      headers: authHeaders,
+    );
+    expect(allPrefsRes.body.contains('sk-super-secret'), isFalse);
+
+    // Partial update without apiKey preserves stored server secret
+    final partialCfg = await http.put(
+      Uri.parse('$baseUrl/api/services/config'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({
+        'translate': {'targetLang': 'en-US'},
+      }),
+    );
+    expect(partialCfg.statusCode, 200);
+    expect(
+      ((jsonDecode(partialCfg.body) as Map)['config']['translate'] as Map)['hasApiKey'],
+      isTrue,
+    );
+
+    // 2. Import multi-chapter EPUB and verify FTS5 CJK & English search
+    ArchiveFile makeZipEntry(String name, String content) {
+      final b = utf8.encode(content);
+      return ArchiveFile(name, b.length, b);
+    }
+
+    final epubArchive = Archive()
+      ..addFile(makeZipEntry('mimetype', 'application/epub+zip'))
+      ..addFile(makeZipEntry(
+        'META-INF/container.xml',
+        '''<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>''',
+      ))
+      ..addFile(makeZipEntry(
+        'OEBPS/content.opf',
+        '''<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>山中来信测试</dc:title><dc:creator>林清</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="ch1"/><itemref idref="ch2"/></spine>
+</package>''',
+      ))
+      ..addFile(makeZipEntry(
+        'OEBPS/ch1.xhtml',
+        '<html><body><h1>第一章 初雪与旧信</h1><p>窗外松林冬风作响，Architecture Design 笔记记录在册。</p></body></html>',
+      ))
+      ..addFile(makeZipEntry(
+        'OEBPS/ch2.xhtml',
+        '<html><body><h1>第二章 渡口回音</h1><p>渡口的木船停在雾里，钟声从对岸传来。</p></body></html>',
+      ));
+    final epubBytes = ZipEncoder().encode(epubArchive);
+    final impRes = await http.post(
+      Uri.parse('$baseUrl/api/books/import'),
+      headers: {
+        ...authHeaders,
+        'x-filename': 'm4_fts_sample.epub',
+        'content-type': 'application/epub+zip',
+      },
+      body: epubBytes,
+    );
+    expect(impRes.statusCode, 201);
+    final bookKey = (jsonDecode(impRes.body) as Map)['bookKey'] as String;
+
+    // Explicit reindex + CJK 2-char search + English prefix search
+    final reindexRes = await http.post(
+      Uri.parse('$baseUrl/api/search/reindex'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({'force': true}),
+    );
+    expect(reindexRes.statusCode, 200);
+    expect((jsonDecode(reindexRes.body) as Map)['totalPassages'], greaterThanOrEqualTo(2));
+
+    final cjkSearch = await http.get(
+      Uri.parse('$baseUrl/api/search?q=${Uri.encodeQueryComponent('渡口')}&scope=passages'),
+      headers: authHeaders,
+    );
+    expect(cjkSearch.statusCode, 200);
+    final cjkHits = (jsonDecode(cjkSearch.body) as Map)['hits'] as List;
+    expect(cjkHits, isNotEmpty);
+    expect((cjkHits.first as Map)['locator'], 'OEBPS/ch2.xhtml');
+    expect(((cjkHits.first as Map)['snippet'] as Map)['match'], '渡口');
+
+    final enSearch = await http.get(
+      Uri.parse('$baseUrl/api/search?q=Arch&scope=passages'),
+      headers: authHeaders,
+    );
+    expect((jsonDecode(enSearch.body) as Map)['hits'] as List, isNotEmpty);
+
+    // 3. Reading-data CRUD (glossary + AI role) synced cleanly via CRDT ThoughtVersions
+    final putGloss = await http.put(
+      Uri.parse('$baseUrl/api/reading-data/glossaries/${Uri.encodeComponent(bookKey)}'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({
+        'data': {'terms': {'Ferry': '渡口'}},
+      }),
+    );
+    expect(putGloss.statusCode, 200);
+
+    final putRole = await http.put(
+      Uri.parse('$baseUrl/api/reading-data/roles/role_critic'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({
+        'data': {'name': '文学评论家', 'body': '侧重意象与叙事结构分析'},
+      }),
+    );
+    expect(putRole.statusCode, 200);
+
+    final rolesList = await http.get(
+      Uri.parse('$baseUrl/api/reading-data/roles'),
+      headers: authHeaders,
+    );
+    expect(((jsonDecode(rolesList.body) as Map)['items'] as List).length, 1);
+
+    // 4. AI SSE Streaming Proxy with FTS5 citations & automatic session persistence
+    final chatReq = http.Request(
+      'POST',
+      Uri.parse('$baseUrl/api/ai/chat/stream'),
+    )
+      ..headers.addAll({...authHeaders, 'content-type': 'application/json'})
+      ..body = jsonEncode({
+        'sessionId': 'sess_m4_e2e',
+        'bookKey': bookKey,
+        'scope': 'whole_book',
+        'messages': [
+          {'role': 'user', 'content': '渡口意味着什么？'},
+        ],
+      });
+    final chatStreamRes = await http.Client().send(chatReq);
+    expect(chatStreamRes.statusCode, 200);
+    final sseBody = await chatStreamRes.stream.bytesToString();
+    expect(sseBody, contains('event: citations'));
+    expect(sseBody, contains('OEBPS/ch2.xhtml'));
+    expect(sseBody, contains('event: delta'));
+    expect(sseBody, contains('渡口回音象征旧日重逢'));
+    expect(sseBody, contains('event: done'));
+
+    // Session persisted and visible to both Web /api/ai/sessions and Flutter /api/sync/ai-history
+    final sessionsRes = await http.get(
+      Uri.parse('$baseUrl/api/ai/sessions'),
+      headers: authHeaders,
+    );
+    final sessions = (jsonDecode(sessionsRes.body) as Map)['sessions'] as List;
+    expect(sessions.any((s) => (s as Map)['id'] == 'sess_m4_e2e'), isTrue);
+
+    final syncAiRes = await http.get(
+      Uri.parse('$baseUrl/api/sync/ai-history'),
+      headers: authHeaders,
+    );
+    expect(
+      ((jsonDecode(syncAiRes.body) as Map)['conversations'] as List)
+          .any((c) => (c as Map)['id'] == 'sess_m4_e2e'),
+      isTrue,
+    );
+
+    // 5. Translation proxy with book glossary & SQLite cache
+    final tr1 = await http.post(
+      Uri.parse('$baseUrl/api/translate'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({
+        'bookKey': bookKey,
+        'texts': ['Ferry in the mist', 'Winter pines'],
+      }),
+    );
+    expect(tr1.statusCode, 200);
+    final tr1Json = jsonDecode(tr1.body) as Map<String, dynamic>;
+    expect(tr1Json['translatedCount'], 2);
+    expect(tr1Json['cachedCount'], 0);
+    expect(tr1Json['translations'], ['[译]Ferry in the mist', '[译]Winter pines']);
+    expect((lastTranslatePayload?['glossary'] as Map?)?['Ferry'], '渡口');
+    expect(translateUpstreamCalls, 1);
+
+    // Second identical request hits SQLite translation_cache (0 upstream calls)
+    final tr2 = await http.post(
+      Uri.parse('$baseUrl/api/translate'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({
+        'bookKey': bookKey,
+        'texts': ['Ferry in the mist', 'Winter pines'],
+      }),
+    );
+    expect(tr2.statusCode, 200);
+    final tr2Json = jsonDecode(tr2.body) as Map<String, dynamic>;
+    expect(tr2Json['translatedCount'], 0);
+    expect(tr2Json['cachedCount'], 2);
+    expect(translateUpstreamCalls, 1);
+
+    // 6. Online TTS synthesis proxy returns audio bytes
+    final ttsRes = await http.post(
+      Uri.parse('$baseUrl/api/tts/synthesize'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({'text': '渡口的木船停在雾里'}),
+    );
+    expect(ttsRes.statusCode, 200);
+    expect(ttsRes.headers['content-type'], contains('audio/mpeg'));
+    expect(ttsRes.bodyBytes.take(3).toList(), [0x49, 0x44, 0x33]);
+  });
 }
+

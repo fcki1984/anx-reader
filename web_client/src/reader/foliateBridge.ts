@@ -49,6 +49,18 @@ export interface FoliateAnnotationInput {
   note?: string;
 }
 
+export type FoliateTranslationMode =
+  | 'off'
+  | 'parallel'
+  | 'bilingual'
+  | 'translation-only'
+  | 'sentence';
+
+export interface TtsDetail {
+  text?: string;
+  cfi?: string;
+}
+
 export interface FoliateEventHandlers {
   onLoadEnd?: (data: { fixedLayout?: boolean; chapterNavigation?: boolean }) => void;
   onSetToc?: (toc: TocItem[]) => void;
@@ -64,6 +76,10 @@ export interface FoliateEventHandlers {
   onKeyDown?: (data: { key: string; code: string }) => void;
   onFrameError?: (data: { message: string }) => void;
   onReplaceChapterText?: (input: unknown) => Promise<unknown> | unknown;
+  onTranslateText?: (text: string, sentences?: string[]) => Promise<unknown> | unknown;
+  onTranslateParallel?: (texts: string[]) => Promise<Array<string | null>> | Array<string | null>;
+  onParallelMenu?: () => void;
+  onParallelReturnTap?: () => void;
 }
 
 /**
@@ -109,6 +125,19 @@ export class FoliateBridge {
         };
         if (name === 'replaceChapterText' && this.handlers.onReplaceChapterText) {
           Promise.resolve(this.handlers.onReplaceChapterText(msg.data))
+            .then(respond)
+            .catch(() => respond(null));
+        } else if (name === 'translateParallel' && this.handlers.onTranslateParallel) {
+          const texts = Array.isArray(msg.data) ? msg.data.map(String) : [];
+          Promise.resolve(this.handlers.onTranslateParallel(texts))
+            .then(respond)
+            .catch(() => respond(null));
+        } else if (name === 'translateText' && this.handlers.onTranslateText) {
+          const raw = msg.data;
+          const text = Array.isArray(raw) ? String(raw[0] ?? '') : String(raw ?? '');
+          const sentences =
+            Array.isArray(raw) && Array.isArray(raw[1]) ? raw[1].map(String) : undefined;
+          Promise.resolve(this.handlers.onTranslateText(text, sentences))
             .then(respond)
             .catch(() => respond(null));
         } else {
@@ -169,6 +198,12 @@ export class FoliateBridge {
       case 'onFrameError':
         this.handlers.onFrameError?.(data as { message: string });
         break;
+      case 'parallelMenu':
+        this.handlers.onParallelMenu?.();
+        break;
+      case 'parallelReturnTap':
+        this.handlers.onParallelReturnTap?.();
+        break;
     }
   }
 
@@ -180,7 +215,7 @@ export class FoliateBridge {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Foliate call timeout: ${method}`));
-      }, 10000);
+      }, 15000);
       this.pending.set(id, {
         resolve: (v) => {
           clearTimeout(timer);
@@ -216,6 +251,33 @@ export class FoliateBridge {
   clearSearch = () => this.call('clearSearch');
   addBookmarkHere = () => this.call('addBookmarkHere');
   setReadingFocus = (enabled: boolean) => this.call('setReadingFocus', enabled, null);
+  readingFeatures = (rules: Record<string, unknown>) => this.call('readingFeatures', rules);
+
+  // M4 Bilingual / Parallel translation controls (zero-fork foliate-js parallel.js & translator.js)
+  setTranslationMode = (
+    mode: FoliateTranslationMode,
+    resetCache = false,
+    options?: { title?: string; stacked?: boolean; loading?: string; retry?: string; empty?: string },
+  ) => this.call('__anxSetTranslationMode', mode, resetCache, options);
+  clearTranslations = () => this.call('__anxClearTranslations');
+  getTranslationMode = () => this.call<FoliateTranslationMode>('__anxGetTranslationMode');
+
+  // M4 Chapter text extraction for In-Book AI Ask
+  theChapterContent = (opts?: { maxChars?: number }) =>
+    this.call<string>('theChapterContent', opts ?? {});
+  previousContent = (count = 3000) => this.call<string>('previousContent', count);
+
+  // M4 TTS narration & sentence highlighting (zero-fork foliate-js tts.js)
+  ttsHere = () => this.call<string>('ttsHere');
+  ttsFromCfi = (cfi: string) => this.call<string>('ttsFromCfi', cfi);
+  ttsNext = (highlight = true) => this.call<string>('ttsNext', highlight);
+  ttsPrev = () => this.call<string>('ttsPrev');
+  ttsStop = () => this.call<void>('ttsStop');
+  ttsCurrentDetail = () => this.call<TtsDetail | null>('ttsCurrentDetail');
+  ttsCollectDetails = (count = 2, includeCurrent = false, offset = 1) =>
+    this.call<TtsDetail[]>('ttsCollectDetails', count, includeCurrent, offset);
+  ttsHighlightByCfi = (cfi: string, highlight = true) =>
+    this.call<string>('ttsHighlightByCfi', cfi, highlight);
 
   dispose() {
     window.removeEventListener('message', this.listener);
