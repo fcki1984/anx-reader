@@ -6,6 +6,7 @@ import 'package:anx_cloud_server/db/cloud_database.dart';
 import 'package:anx_cloud_server/import/anx_dir_importer.dart';
 import 'package:anx_cloud_server/server.dart';
 import 'package:anx_cloud_server/storage/blob_store.dart';
+import 'package:anx_cloud_server/storage/comic_archive.dart';
 import 'package:anx_cloud_server/storage/epub_metadata.dart';
 import 'package:anx_sync_core/anx_sync_core.dart';
 import 'package:args/args.dart';
@@ -147,6 +148,18 @@ Future<void> main(List<String> args) async {
               meta.coverBytes!,
               kind: 'cover',
               originalFileName: 'cover${meta.coverExt ?? '.png'}',
+            );
+          }
+        } else if (format == 'cbz') {
+          final cover = ComicArchiveService().extractCover(
+            filePath: blobStore.absolutePath(blob.relPath),
+            cacheKey: blob.sha256,
+          );
+          if (cover != null && cover.bytes.isNotEmpty) {
+            coverBlob = await blobStore.putBytes(
+              cover.bytes,
+              kind: 'cover',
+              originalFileName: 'cover${cover.ext}',
             );
           }
         }

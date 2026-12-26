@@ -32,6 +32,8 @@ class TaxonomyRoutes {
     r.patch('/api/preferences/<prefGroup>', _patchPreferences);
 
     r.get('/api/statistics', _getStatistics);
+    r.patch('/api/reading-time', _patchReadingTime);
+    r.delete('/api/reading-time', _deleteReadingTime);
     return r;
   }
 
@@ -340,7 +342,130 @@ class TaxonomyRoutes {
     return jsonOk({'ok': true, 'prefGroup': group, 'seq': seq});
   }
 
-  Response _getStatistics(Request req) => jsonOk(db.getReadingStatistics());
+  Response _getStatistics(Request req) {
+    final today = req.url.queryParameters['today']?.trim();
+    final validToday =
+        (today != null && RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(today))
+            ? today
+            : null;
+    return jsonOk(db.getReadingStatistics(todayIso: validToday));
+  }
+
+  Future<Response> _patchReadingTime(Request req) async {
+    final principal = requirePrincipal(req);
+    final Map<String, dynamic> body;
+    try {
+      body = await readJsonBody(req);
+    } catch (_) {
+      return jsonError(400, 'invalid_json', 'Request body must be valid JSON.');
+    }
+    final bookKey = body['bookKey']?.toString().trim() ?? '';
+    final date = body['date']?.toString().trim() ?? '';
+    final seconds = (body['seconds'] as num?)?.toInt();
+    if (bookKey.isEmpty ||
+        !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date) ||
+        seconds == null ||
+        seconds < 0 ||
+        seconds > 86400) {
+      return jsonError(
+        400,
+        'invalid_reading_time',
+        'bookKey, YYYY-MM-DD date, and seconds in 0..86400 are required.',
+      );
+    }
+    if (db.getBook(bookKey) == null) {
+      return jsonError(404, 'book_not_found', 'Book not found.');
+    }
+    final (seq, changed, finalSeconds) = await db.writeTxn(() {
+      return db.setReadingSecondsInTxn(
+        bookKey: bookKey,
+        date: date,
+        targetSeconds: seconds,
+        sourceDevice: principal.deviceId,
+      );
+    });
+    if (changed) {
+      eventBus.publish(
+        CloudSyncEvent(
+          seq: seq,
+          sourceDevice: principal.deviceId,
+          sourceName: principal.deviceName,
+          changes: [
+            {
+              'type': 'reading_time.updated',
+              'bookKey': bookKey,
+              'date': date,
+              'seconds': finalSeconds,
+            },
+          ],
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    }
+    return jsonOk({
+      'ok': true,
+      'seq': seq,
+      'bookKey': bookKey,
+      'date': date,
+      'seconds': finalSeconds,
+    });
+  }
+
+  Future<Response> _deleteReadingTime(Request req) async {
+    final principal = requirePrincipal(req);
+    var bookKey = req.url.queryParameters['bookKey']?.trim() ?? '';
+    var date = req.url.queryParameters['date']?.trim() ?? '';
+    if (bookKey.isEmpty || date.isEmpty) {
+      try {
+        final body = await readJsonBody(req);
+        bookKey = bookKey.isEmpty ? (body['bookKey']?.toString().trim() ?? '') : bookKey;
+        date = date.isEmpty ? (body['date']?.toString().trim() ?? '') : date;
+      } catch (_) {}
+    }
+    if (bookKey.isEmpty || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date)) {
+      return jsonError(
+        400,
+        'invalid_reading_time',
+        'bookKey and YYYY-MM-DD date are required.',
+      );
+    }
+    if (db.getBook(bookKey) == null) {
+      return jsonError(404, 'book_not_found', 'Book not found.');
+    }
+    final (seq, changed, _) = await db.writeTxn(() {
+      return db.setReadingSecondsInTxn(
+        bookKey: bookKey,
+        date: date,
+        targetSeconds: 0,
+        sourceDevice: principal.deviceId,
+      );
+    });
+    if (changed) {
+      eventBus.publish(
+        CloudSyncEvent(
+          seq: seq,
+          sourceDevice: principal.deviceId,
+          sourceName: principal.deviceName,
+          changes: [
+            {
+              'type': 'reading_time.updated',
+              'bookKey': bookKey,
+              'date': date,
+              'seconds': 0,
+            },
+          ],
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    }
+    return jsonOk({
+      'ok': true,
+      'seq': seq,
+      'bookKey': bookKey,
+      'date': date,
+      'seconds': 0,
+    });
+  }
 
   void _emit(dynamic principal, int seq, String type, String key) {
     eventBus.publish(

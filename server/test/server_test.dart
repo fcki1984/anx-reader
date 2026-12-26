@@ -634,4 +634,176 @@ void main() {
     expect(b2.record.title, '旧库新推书');
     expect(b2.tagKeys.length, 1);
   });
+
+  test('M3: CBZ natural-order per-page streaming, auto cover, & CRDT reading-time editing', () async {
+    // Login as Web device & phone device
+    final loginRes = await http.post(
+      Uri.parse('$baseUrl/api/auth/login'),
+      headers: {'content-type': 'application/json'},
+      body: jsonEncode({
+        'password': 'SuperSecretPass123!',
+        'mode': 'device',
+        'deviceName': 'M3-Web',
+        'platform': 'web',
+      }),
+    );
+    expect(loginRes.statusCode, 200);
+    final token = (jsonDecode(loginRes.body) as Map)['token'] as String;
+    final authHeaders = {'authorization': 'Bearer $token'};
+
+    // Build a minimal valid PNG (1x1 pixel) and a CBZ archive with out-of-order names + junk entries
+    final png1 = Uint8List.fromList([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+      0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54,
+      0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+      0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00,
+      0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
+    final png2 = Uint8List.fromList([...png1, 0x00]); // distinct payload for page 2
+    final png10 = Uint8List.fromList([...png1, 0x00, 0x00]); // distinct payload for page 10
+
+    final cbz = Archive()
+      ..addFile(ArchiveFile('__MACOSX/._page1.png', png1.length, png1))
+      ..addFile(ArchiveFile('.hidden.png', png1.length, png1))
+      ..addFile(ArchiveFile('ch1/page10.png', png10.length, png10))
+      ..addFile(ArchiveFile('ch1/page2.png', png2.length, png2))
+      ..addFile(ArchiveFile('ch1/page1.png', png1.length, png1))
+      ..addFile(ArchiveFile('notes.txt', 5, utf8.encode('hello')));
+    final cbzBytes = Uint8List.fromList(ZipEncoder().encode(cbz));
+
+    final importRes = await http.post(
+      Uri.parse('$baseUrl/api/books/import'),
+      headers: {
+        ...authHeaders,
+        'x-filename': Uri.encodeComponent('Test Manga Vol.1.cbz'),
+        'content-type': 'application/octet-stream',
+      },
+      body: cbzBytes,
+    );
+    expect(importRes.statusCode, 201);
+    final imported = jsonDecode(importRes.body) as Map<String, dynamic>;
+    final bookKey = imported['bookKey'] as String;
+    expect(imported['format'], 'cbz');
+    expect(imported['hasCover'], isTrue); // auto-extracted from page 1!
+
+    // Cover endpoint returns auto-extracted first page PNG
+    final coverRes = await http.get(
+      Uri.parse('$baseUrl/api/books/${Uri.encodeComponent(bookKey)}/cover'),
+      headers: authHeaders,
+    );
+    expect(coverRes.statusCode, 200);
+    expect(coverRes.bodyBytes, png1);
+
+    // Manifest lists ONLY 3 valid image pages in natural order: page1, page2, page10
+    final manifestRes = await http.get(
+      Uri.parse('$baseUrl/api/comics/${Uri.encodeComponent(bookKey)}/manifest'),
+      headers: authHeaders,
+    );
+    expect(manifestRes.statusCode, 200);
+    final manifest = jsonDecode(manifestRes.body) as Map<String, dynamic>;
+    expect(manifest['pageCount'], 3);
+    final pages = (manifest['pages'] as List).cast<Map<String, dynamic>>();
+    expect(pages.map((e) => e['name']).toList(), [
+      'ch1/page1.png',
+      'ch1/page2.png',
+      'ch1/page10.png',
+    ]);
+
+    // Single-page streaming returns exact bytes + immutable ETag + 304 on re-fetch
+    final p1Res = await http.get(
+      Uri.parse('$baseUrl/api/comics/${Uri.encodeComponent(bookKey)}/page/1'),
+      headers: authHeaders,
+    );
+    expect(p1Res.statusCode, 200);
+    expect(p1Res.headers['content-type'], 'image/png');
+    expect(p1Res.bodyBytes, png2);
+    final p1Etag = p1Res.headers['etag']!;
+    final p1Cached = await http.get(
+      Uri.parse('$baseUrl/api/comics/${Uri.encodeComponent(bookKey)}/page/1'),
+      headers: {...authHeaders, 'if-none-match': p1Etag},
+    );
+    expect(p1Cached.statusCode, 304);
+
+    // Out-of-range page returns 404
+    final p99Res = await http.get(
+      Uri.parse('$baseUrl/api/comics/${Uri.encodeComponent(bookKey)}/page/99'),
+      headers: authHeaders,
+    );
+    expect(p99Res.statusCode, 404);
+
+    // Reading time statistics + CRDT-safe PATCH (increase -> decrease -> increase) & DELETE
+    final addRes = await http.post(
+      Uri.parse('$baseUrl/api/books/${Uri.encodeComponent(bookKey)}/reading-time'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({'deltaSeconds': 600, 'date': '2026-12-24'}),
+    );
+    expect(addRes.statusCode, 200);
+
+    // Decrease 600 -> 240 via PATCH /api/reading-time
+    final decRes = await http.patch(
+      Uri.parse('$baseUrl/api/reading-time'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({'bookKey': bookKey, 'date': '2026-12-24', 'seconds': 240}),
+    );
+    expect(decRes.statusCode, 200);
+    expect((jsonDecode(decRes.body) as Map)['seconds'], 240);
+
+    // Increase 240 -> 420 via PATCH /api/reading-time
+    final incRes = await http.patch(
+      Uri.parse('$baseUrl/api/reading-time'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({'bookKey': bookKey, 'date': '2026-12-24', 'seconds': 420}),
+    );
+    expect(incRes.statusCode, 200);
+    expect((jsonDecode(incRes.body) as Map)['seconds'], 420);
+
+    // Add a second day to test streak & entries breakdown
+    await http.post(
+      Uri.parse('$baseUrl/api/books/${Uri.encodeComponent(bookKey)}/reading-time'),
+      headers: {...authHeaders, 'content-type': 'application/json'},
+      body: jsonEncode({'deltaSeconds': 300, 'date': '2026-12-25'}),
+    );
+
+    final statsRes = await http.get(
+      Uri.parse('$baseUrl/api/statistics?today=2026-12-25'),
+      headers: authHeaders,
+    );
+    expect(statsRes.statusCode, 200);
+    final stats = jsonDecode(statsRes.body) as Map<String, dynamic>;
+    expect(stats['totalSeconds'], 720);
+    expect(stats['todaySeconds'], 300);
+    expect(stats['activeDays'], 2);
+    expect(stats['currentStreakDays'], 2);
+    expect(stats['longestStreakDays'], 2);
+    expect((stats['entries'] as List).length, 2);
+
+    // DELETE 2026-12-24 cleanly zeroes it via reading_time_cleared (syncs to native clients)
+    final delRes = await http.delete(
+      Uri.parse('$baseUrl/api/reading-time?bookKey=${Uri.encodeComponent(bookKey)}&date=2026-12-24'),
+      headers: authHeaders,
+    );
+    expect(delRes.statusCode, 200);
+
+    final statsAfter = jsonDecode(
+      (await http.get(
+        Uri.parse('$baseUrl/api/statistics?today=2026-12-25'),
+        headers: authHeaders,
+      ))
+          .body,
+    ) as Map<String, dynamic>;
+    expect(statsAfter['totalSeconds'], 300);
+    expect(statsAfter['currentStreakDays'], 1);
+    expect((statsAfter['entries'] as List).length, 1);
+
+    // Pull delta exposes readingTimeCleared so Android/Windows converge to 0
+    final pullRes = await http.get(
+      Uri.parse('$baseUrl/api/sync/pull?since=0'),
+      headers: authHeaders,
+    );
+    final pullData = jsonDecode(pullRes.body) as Map<String, dynamic>;
+    expect((pullData['readingTimeCleared'] as List), isNotEmpty);
+  });
 }

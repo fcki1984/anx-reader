@@ -9,12 +9,14 @@ import 'db/cloud_database.dart';
 import 'events/event_bus.dart';
 import 'routes/api_helpers.dart';
 import 'routes/auth_routes.dart';
+import 'routes/comic_routes.dart';
 import 'routes/events_routes.dart';
 import 'routes/library_routes.dart';
 import 'routes/notes_routes.dart';
 import 'routes/sync_routes.dart';
 import 'routes/taxonomy_routes.dart';
 import 'storage/blob_store.dart';
+import 'storage/comic_archive.dart';
 
 class AnxCloudApp {
   AnxCloudApp({
@@ -25,6 +27,7 @@ class AnxCloudApp {
     this.enableRequestLog = false,
   })  : db = CloudDatabase.open(dataDir),
         blobStore = BlobStore(dataDir),
+        comics = ComicArchiveService(),
         eventBus = CloudEventBus() {
     blobStore.cleanupOrphanTempFiles();
     auth = AuthService(db: db, dataDir: dataDir, secureCookie: secureCookie);
@@ -39,6 +42,7 @@ class AnxCloudApp {
 
   final CloudDatabase db;
   final BlobStore blobStore;
+  final ComicArchiveService comics;
   final CloudEventBus eventBus;
   late final AuthService auth;
 
@@ -48,6 +52,12 @@ class AnxCloudApp {
       db: db,
       blobStore: blobStore,
       eventBus: eventBus,
+      comics: comics,
+    );
+    final comicRoutes = ComicRoutes(
+      db: db,
+      blobStore: blobStore,
+      comics: comics,
     );
     final notesRoutes = NotesRoutes(db: db, eventBus: eventBus);
     final taxonomyRoutes = TaxonomyRoutes(db: db, eventBus: eventBus);
@@ -65,6 +75,7 @@ class AnxCloudApp {
     final protectedCascade = Cascade()
         .add(authRoutes.protectedRouter.call)
         .add(libraryRoutes.router.call)
+        .add(comicRoutes.router.call)
         .add(notesRoutes.router.call)
         .add(taxonomyRoutes.router.call)
         .add(syncRoutes.router.call)

@@ -76,3 +76,42 @@ body,
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* PDF.js TextLayer alignment & selection overlay */
+.anx-pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  z-index: 2;
+  user-select: text;
+}
+
+.anx-pdf-text-layer span,
+.anx-pdf-text-layer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.anx-pdf-text-layer ::selection {
+  background: rgba(20, 101, 80, 0.28);
+}
+
+.anx-pdf-text-layer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: -1;
+  cursor: default;
+  user-select: none;
+}
+
+.anx-pdf-text-layer.selecting .endOfContent {
+  top: 0;
+}

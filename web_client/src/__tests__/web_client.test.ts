@@ -1,11 +1,30 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { CloudBook, CloudNote } from '../api/types';
 import { FoliateBridge } from '../reader/foliateBridge';
+import {
+  decodePdfPageCfi,
+  decodePdfRegionAnchor,
+  decodePdfSelectionAnchor,
+  encodeComicProgress,
+  encodePdfPageCfi,
+  encodePdfRegionAnchor,
+  encodePdfSelectionAnchor,
+  extractPdfPageNumber,
+  isPdfRegionAnchor,
+  parseComicProgress,
+} from '../reader/locators';
 import {
   buildReaderFrameUrl,
   DEFAULT_READER_STYLE,
   toFoliateStylePayload,
 } from '../reader/readerStyle';
 import { READER_PALETTES, resolveThemeTokens } from '../theme/readerPalette';
+import {
+  describeNoteLocation,
+  exportNotesAsCsv,
+  exportNotesAsJson,
+  exportNotesAsMarkdown,
+} from '../utils/notesExport';
 
 describe('ReaderPalette 1:1 theme system', () => {
   it('resolves all 6 palettes for day, night, OLED, and E-Ink modes', () => {
@@ -146,3 +165,151 @@ describe('FoliateBridge & reader URL', () => {
     bridge.dispose();
   });
 });
+
+describe('Flutter-compatible PDF & CBZ locators (M3)', () => {
+  it('round-trips PDF page CFI, text selection anchors, and region rect anchors', () => {
+    expect(encodePdfPageCfi(1)).toBe('epubcfi(/6/2)');
+    expect(encodePdfPageCfi(7)).toBe('epubcfi(/6/14)');
+    expect(decodePdfPageCfi('epubcfi(/6/14)')).toBe(7);
+    expect(decodePdfPageCfi('epubcfi(/6/14)', 5)).toBe(5);
+    expect(decodePdfPageCfi('epubcfi(/6/3)')).toBeNull();
+
+    const singleSel = encodePdfSelectionAnchor({
+      startPage: 3,
+      startOffset: 12,
+      endOffset: 48,
+    });
+    expect(singleSel).toBe('pdf-sel:v1:p=3&s=12&e=48');
+    expect(decodePdfSelectionAnchor(singleSel)).toEqual({
+      startPage: 3,
+      startOffset: 12,
+      endPage: 3,
+      endOffset: 48,
+    });
+
+    const crossSel = encodePdfSelectionAnchor({
+      startPage: 4,
+      startOffset: 90,
+      endPage: 2,
+      endOffset: 10,
+    });
+    expect(crossSel).toBe('pdf-sel:v1:p=2&s=10&ep=4&e=90');
+    expect(decodePdfSelectionAnchor(crossSel)).toEqual({
+      startPage: 2,
+      startOffset: 10,
+      endPage: 4,
+      endOffset: 90,
+    });
+
+    const rect = encodePdfRegionAnchor({
+      pageNumber: 2,
+      left: 0.75,
+      top: 0.6,
+      right: 0.15,
+      bottom: 0.2,
+    });
+    expect(rect).toBe('pdf-rect:v1:p=2&r=0.1500,0.2000,0.7500,0.6000');
+    expect(isPdfRegionAnchor(rect)).toBe(true);
+    expect(decodePdfRegionAnchor(rect)).toEqual({
+      pageNumber: 2,
+      left: 0.15,
+      top: 0.2,
+      right: 0.75,
+      bottom: 0.6,
+    });
+    expect(decodePdfRegionAnchor('pdf-rect:v1:p=2&r=0.8,0.2,0.2,0.5')).toBeNull();
+
+    expect(extractPdfPageNumber(singleSel)).toBe(3);
+    expect(extractPdfPageNumber(rect)).toBe(2);
+    expect(extractPdfPageNumber('epubcfi(/6/10)')).toBe(5);
+    expect(extractPdfPageNumber('pdf-dest:p=9')).toBe(9);
+    expect(extractPdfPageNumber('pdf-page:4')).toBe(4);
+  });
+
+  it('round-trips CBZ progress matching Flutter ComicProgress format', () => {
+    const encoded = encodeComicProgress(12, 24, 0.25);
+    expect(encoded).toBe('cbz:1:12:24:250000');
+    expect(parseComicProgress(encoded)).toEqual({
+      page: 12,
+      total: 24,
+      fraction: 0.25,
+      percentage: 0.5,
+    });
+    expect(parseComicProgress('invalid')).toEqual({
+      page: 1,
+      total: 0,
+      fraction: 0,
+      percentage: 0,
+    });
+  });
+});
+
+describe('Notes Center export utilities (M3)', () => {
+  const sampleBook: CloudBook = {
+    bookKey: 'md5:pdf1',
+    title: 'Design Patterns, Vol. 1',
+    author: 'GoF',
+    format: 'pdf',
+    coverPath: '',
+    filePath: 'design_patterns.pdf',
+    rating: 5,
+    groupKey: '0',
+    createTimeIso: '2026-12-25T10:00:00.000Z',
+    metaHlc: '1766656800000:0000:web',
+    lastReadPosition: 'epubcfi(/6/4)',
+    readingPercentage: 0.5,
+    progressUpdateTimeIso: '2026-12-25T10:00:00.000Z',
+    progressHlc: '1766656800000:0000:web',
+    isDeleted: false,
+    serverSeq: 1,
+    totalReadingSeconds: 120,
+    noteCount: 2,
+    conflictNoteCount: 0,
+    tagKeys: [],
+    hasFile: true,
+    hasCover: false,
+  };
+
+  const sampleNotes: CloudNote[] = [
+    {
+      noteKey: 'n1',
+      bookKey: 'md5:pdf1',
+      content: 'Figure 2, "Architecture"\nLine 2',
+      cfi: 'pdf-rect:v1:p=2&r=0.1000,0.2000,0.8000,0.5000',
+      chapter: '第 2 页',
+      type: 'highlight',
+      color: 'FFCC00',
+      styleHlc: '1766656800000:0000:web',
+      readerNote: 'Scan diagram note',
+      readerNoteHlc: '1766656800000:0000:web',
+      isThought: true,
+      isAiThought: false,
+      hasConflict: false,
+      isDeleted: false,
+      serverSeq: 2,
+      updateTimeIso: '2026-12-25T10:05:00.000Z',
+    },
+  ];
+
+  it('describes PDF/CBZ locations and exports Markdown, JSON, and BOM-prefixed CSV', () => {
+    const bookMap = new Map([[sampleBook.bookKey, sampleBook]]);
+    expect(describeNoteLocation(sampleNotes[0], sampleBook)).toBe('第 2 页 · 区域批注');
+
+    const md = exportNotesAsMarkdown(sampleNotes, bookMap);
+    expect(md).toContain('# Anx Reader 笔记导出');
+    expect(md).toContain('## Design Patterns, Vol. 1 — GoF');
+    expect(md).toContain('区域批注 · 第 2 页 · 区域批注');
+    expect(md).toContain('Scan diagram note');
+
+    const parsedJson = JSON.parse(exportNotesAsJson(sampleNotes, bookMap));
+    expect(parsedJson.count).toBe(1);
+    expect(parsedJson.notes[0].bookTitle).toBe('Design Patterns, Vol. 1');
+    expect(parsedJson.notes[0].cfi).toBe('pdf-rect:v1:p=2&r=0.1000,0.2000,0.8000,0.5000');
+
+    const csv = exportNotesAsCsv(sampleNotes, bookMap);
+    expect(csv.startsWith('\uFEFFBook Title,Author,Type')).toBe(true);
+    expect(csv).toContain('"Design Patterns, Vol. 1"');
+    expect(csv).toContain('"Figure 2, ""Architecture""\nLine 2"');
+  });
+});
+

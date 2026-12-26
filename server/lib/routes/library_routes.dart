@@ -10,6 +10,7 @@ import 'package:shelf_router/shelf_router.dart';
 import '../db/cloud_database.dart';
 import '../events/event_bus.dart';
 import '../storage/blob_store.dart';
+import '../storage/comic_archive.dart';
 import '../storage/epub_metadata.dart';
 import 'api_helpers.dart';
 
@@ -18,11 +19,13 @@ class LibraryRoutes {
     required this.db,
     required this.blobStore,
     required this.eventBus,
-  });
+    ComicArchiveService? comics,
+  }) : comics = comics ?? ComicArchiveService();
 
   final CloudDatabase db;
   final BlobStore blobStore;
   final CloudEventBus eventBus;
+  final ComicArchiveService comics;
 
   Router get router {
     final r = Router();
@@ -136,6 +139,18 @@ class LibraryRoutes {
           meta.coverBytes!,
           kind: 'cover',
           originalFileName: 'cover${meta.coverExt ?? '.png'}',
+        );
+      }
+    } else if (format == 'cbz') {
+      final cover = comics.extractCover(
+        filePath: blobStore.absolutePath(bookBlob.relPath),
+        cacheKey: bookBlob.sha256,
+      );
+      if (cover != null && cover.bytes.isNotEmpty) {
+        coverBlob = await blobStore.putBytes(
+          cover.bytes,
+          kind: 'cover',
+          originalFileName: 'cover${cover.ext}',
         );
       }
     }

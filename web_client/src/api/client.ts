@@ -7,6 +7,7 @@ import type {
   CloudNote,
   CloudTag,
   CloudTheme,
+  ComicManifest,
   ReadingStatistics,
 } from './types';
 
@@ -61,6 +62,10 @@ export function bookFileUrl(book: CloudBook): string {
 
 export function bookCoverUrl(book: CloudBook): string {
   return `/api/books/${encodeURIComponent(book.bookKey)}/cover?v=${encodeURIComponent(book.coverSha256 ?? '')}`;
+}
+
+export function comicPageUrl(bookKey: string, index: number): string {
+  return `/api/comics/${encodeURIComponent(bookKey)}/page/${index}`;
 }
 
 export const api = {
@@ -269,7 +274,28 @@ export const api = {
 
   listThemes: () => requestJson<{ themes: CloudTheme[] }>('/api/themes'),
 
-  getStatistics: () => requestJson<ReadingStatistics>('/api/statistics'),
+  getStatistics: (today?: string) => {
+    const qs = today ? `?today=${encodeURIComponent(today)}` : '';
+    return requestJson<ReadingStatistics>(`/api/statistics${qs}`);
+  },
+
+  setReadingTime: (payload: { bookKey: string; date: string; seconds: number }) =>
+    requestJson<{ ok: boolean; seq: number; bookKey: string; date: string; seconds: number }>(
+      '/api/reading-time',
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteReadingTime: (bookKey: string, date: string) =>
+    requestJson<{ ok: boolean; seq: number; bookKey: string; date: string; seconds: number }>(
+      `/api/reading-time?bookKey=${encodeURIComponent(bookKey)}&date=${encodeURIComponent(date)}`,
+      { method: 'DELETE' },
+    ),
+
+  getComicManifest: (bookKey: string) =>
+    requestJson<ComicManifest>(`/api/comics/${encodeURIComponent(bookKey)}/manifest`),
 
   listAssets: (kind: 'font' | 'bgimg') =>
     requestJson<{ kind: string; items: CloudAssetItem[] }>(`/api/assets/${kind}`),

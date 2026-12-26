@@ -1085,6 +1085,91 @@ class CloudDatabase {
     return (seq, true);
   }
 
+  /// Sets the exact net reading duration for `(bookKey, date)` in a strictly
+  /// monotonic CRDT-compatible manner so Android/Windows clients converge to the
+  /// edited or deleted total without resurrecting old seconds.
+  (int, bool, int) setReadingSecondsInTxn({
+    required String bookKey,
+    required String date,
+    required int targetSeconds,
+    required String sourceDevice,
+  }) {
+    final safeTarget = targetSeconds < 0 ? 0 : targetSeconds;
+    final grossByDev = <String, int>{};
+    for (final r in db.select(
+      '''
+      SELECT device_id, seconds FROM reading_time_counters
+      WHERE book_key = ? AND date = ?
+      ORDER BY device_id ASC
+      ''',
+      [bookKey, date],
+    )) {
+      grossByDev[r['device_id'] as String] = r['seconds'] as int;
+    }
+    final clearedByDev = <String, int>{};
+    for (final r in db.select(
+      '''
+      SELECT writer_device_id, cleared_seconds FROM reading_time_cleared
+      WHERE book_key = ? AND date = ?
+      ''',
+      [bookKey, date],
+    )) {
+      clearedByDev[r['writer_device_id'] as String] =
+          r['cleared_seconds'] as int;
+    }
+
+    var currentNet = 0;
+    for (final entry in grossByDev.entries) {
+      final rem = entry.value - (clearedByDev[entry.key] ?? 0);
+      if (rem > 0) currentNet += rem;
+    }
+
+    if (safeTarget == currentNet) {
+      return (latestSeq, false, currentNet);
+    }
+
+    var lastSeq = latestSeq;
+    var didChange = false;
+
+    if (safeTarget > currentNet) {
+      final (seq, changed) = addReadingSecondsDeltaInTxn(
+        deviceId: sourceDevice,
+        bookKey: bookKey,
+        date: date,
+        deltaSeconds: safeTarget - currentNet,
+      );
+      lastSeq = seq;
+      didChange = changed;
+    } else {
+      var remainingToDeduct = currentNet - safeTarget;
+      for (final entry in grossByDev.entries) {
+        if (remainingToDeduct <= 0) break;
+        final dev = entry.key;
+        final gross = entry.value;
+        final cleared = clearedByDev[dev] ?? 0;
+        final available = gross - cleared;
+        if (available <= 0) continue;
+        final deduct = min<int>(available, remainingToDeduct);
+        final (seq, changed) = upsertReadingClearedInTxn(
+          ReadingTimeClearedRecord(
+            writerDeviceId: dev,
+            bookKey: bookKey,
+            date: date,
+            clearedSeconds: cleared + deduct,
+          ),
+          sourceDevice: sourceDevice,
+        );
+        if (changed) {
+          lastSeq = seq;
+          didChange = true;
+        }
+        remainingToDeduct -= deduct;
+      }
+    }
+
+    return (lastSeq, didChange, safeTarget);
+  }
+
   Map<String, int> _computeBookReadingTotals({String? bookKeyFilter}) {
     final counters = <String, Map<String, int>>{};
     final cleared = <String, Map<String, int>>{};
@@ -1134,7 +1219,7 @@ class CloudDatabase {
     return byBook;
   }
 
-  Map<String, dynamic> getReadingStatistics() {
+  Map<String, dynamic> getReadingStatistics({String? todayIso}) {
     final counters = <String, Map<String, int>>{};
     final cleared = <String, Map<String, int>>{};
     for (final r in db.select(
@@ -1161,6 +1246,7 @@ class CloudDatabase {
     );
     final byDate = <String, int>{};
     final byBook = <String, int>{};
+    final entries = <Map<String, dynamic>>[];
     var totalSeconds = 0;
     for (final e in perCell.entries) {
       if (e.value <= 0) continue;
@@ -1169,11 +1255,60 @@ class CloudDatabase {
       totalSeconds += e.value;
       byBook[parsed.$1] = (byBook[parsed.$1] ?? 0) + e.value;
       byDate[parsed.$2] = (byDate[parsed.$2] ?? 0) + e.value;
+      entries.add({
+        'bookKey': parsed.$1,
+        'date': parsed.$2,
+        'seconds': e.value,
+      });
     }
+    entries.sort((a, b) {
+      final d = (b['date'] as String).compareTo(a['date'] as String);
+      if (d != 0) return d;
+      return (b['seconds'] as int).compareTo(a['seconds'] as int);
+    });
+
+    final sortedDates = byDate.keys.toList()..sort();
+    var longestStreak = 0;
+    var run = 0;
+    DateTime? prevDate;
+    for (final iso in sortedDates) {
+      final dt = DateTime.tryParse(iso);
+      if (dt == null) continue;
+      if (prevDate != null && dt.difference(prevDate).inDays == 1) {
+        run++;
+      } else {
+        run = 1;
+      }
+      if (run > longestStreak) longestStreak = run;
+      prevDate = dt;
+    }
+
+    final today = todayIso ?? DateTime.now().toIso8601String().substring(0, 10);
+    final todayDt = DateTime.tryParse(today) ?? DateTime.now();
+    var currentStreak = 0;
+    var probe = byDate.containsKey(today)
+        ? todayDt
+        : todayDt.subtract(const Duration(days: 1));
+    while (true) {
+      final key =
+          '${probe.year.toString().padLeft(4, '0')}-${probe.month.toString().padLeft(2, '0')}-${probe.day.toString().padLeft(2, '0')}';
+      if ((byDate[key] ?? 0) > 0) {
+        currentStreak++;
+        probe = probe.subtract(const Duration(days: 1));
+      } else {
+        break;
+      }
+    }
+
     return {
       'totalSeconds': totalSeconds,
+      'todaySeconds': byDate[today] ?? 0,
+      'activeDays': byDate.length,
+      'currentStreakDays': currentStreak,
+      'longestStreakDays': longestStreak,
       'byDate': byDate,
       'byBook': byBook,
+      'entries': entries,
     };
   }
 

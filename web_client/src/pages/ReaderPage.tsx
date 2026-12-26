@@ -19,8 +19,9 @@ import {
 } from 'lucide-react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, bookFileUrl } from '../api/client';
-import type { CloudNote, CloudSyncEvent } from '../api/types';
+import type { CloudBook, CloudNote, CloudSyncEvent } from '../api/types';
 import { ExcerptShareModal } from '../components/ExcerptShareModal';
+import { ComicReaderView } from '../reader/ComicReaderView';
 import {
   FoliateBridge,
   type RelocatedPayload,
@@ -28,6 +29,7 @@ import {
   type SelectionPayload,
   type TocItem,
 } from '../reader/foliateBridge';
+import { PdfReaderView } from '../reader/PdfReaderView';
 import {
   buildReaderFrameUrl,
   HIGHLIGHT_COLORS,
@@ -59,6 +61,80 @@ export function ReaderPage({ latestRemoteEvent }: ReaderPageProps) {
   const [searchParams] = useSearchParams();
   const bookKey = rawKey ? decodeURIComponent(rawKey) : '';
   const initialCfiParam = searchParams.get('cfi');
+  const navigate = useNavigate();
+
+  const bookQuery = useQuery({
+    queryKey: ['book', bookKey],
+    queryFn: () => api.getBook(bookKey),
+    enabled: Boolean(bookKey),
+  });
+
+  if (bookQuery.isLoading) {
+    return (
+      <div className="anx-surface flex h-screen items-center justify-center text-[14px] opacity-70">
+        正在加载书籍信息…
+      </div>
+    );
+  }
+
+  const book = bookQuery.data;
+  if (!book) {
+    return (
+      <div className="anx-surface flex h-screen flex-col items-center justify-center gap-3">
+        <div className="font-semibold text-[16px]">未找到该书籍</div>
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="rounded-xl px-4 py-2 text-[13.5px] font-medium"
+          style={{
+            backgroundColor: 'var(--anx-primary)',
+            color: 'var(--anx-on-primary)',
+          }}
+        >
+          返回书架
+        </button>
+      </div>
+    );
+  }
+
+  const fmt = book.format.toLowerCase();
+  if (fmt === 'pdf') {
+    return (
+      <PdfReaderView
+        book={book}
+        initialCfiParam={initialCfiParam}
+        latestRemoteEvent={latestRemoteEvent}
+      />
+    );
+  }
+  if (fmt === 'cbz') {
+    return (
+      <ComicReaderView
+        book={book}
+        initialCfiParam={initialCfiParam}
+        latestRemoteEvent={latestRemoteEvent}
+      />
+    );
+  }
+  return (
+    <EpubReaderView
+      book={book}
+      initialCfiParam={initialCfiParam}
+      latestRemoteEvent={latestRemoteEvent}
+    />
+  );
+}
+
+function EpubReaderView({
+  book,
+  initialCfiParam,
+  latestRemoteEvent,
+}: {
+  book: CloudBook;
+  initialCfiParam: string | null;
+  latestRemoteEvent: CloudSyncEvent | null;
+}) {
+  const bookKey = book.bookKey;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { tokens, prefs } = useAnxTheme();
@@ -97,12 +173,6 @@ export function ReaderPage({ latestRemoteEvent }: ReaderPageProps) {
   const [remoteBanner, setRemoteBanner] = useState<RemoteProgressBanner | null>(null);
   const [undoCfi, setUndoCfi] = useState<string | null>(null);
 
-  const bookQuery = useQuery({
-    queryKey: ['book', bookKey],
-    queryFn: () => api.getBook(bookKey),
-    enabled: Boolean(bookKey),
-  });
-
   const notesQuery = useQuery({
     queryKey: ['bookNotes', bookKey],
     queryFn: () => api.listBookNotes(bookKey),
@@ -114,7 +184,6 @@ export function ReaderPage({ latestRemoteEvent }: ReaderPageProps) {
     queryFn: () => api.listAssets('font'),
   });
 
-  const book = bookQuery.data;
   const notes = notesQuery.data?.notes ?? [];
   const latestLocationRef = useRef<RelocatedPayload | null>(null);
   const lastSavedCfiRef = useRef<string>('');

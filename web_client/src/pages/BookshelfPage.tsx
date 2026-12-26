@@ -95,7 +95,12 @@ export function BookshelfPage() {
 
   const continueReadingBook = useMemo(() => {
     if (showTrash || query || selectedGroup || selectedTag) return null;
-    return books.find((b) => !b.isDeleted && b.hasFile && b.format === 'epub') ?? null;
+    const readable = new Set(['epub', 'pdf', 'cbz', 'fb2', 'mobi', 'azw3', 'txt']);
+    return (
+      books.find(
+        (b) => !b.isDeleted && b.hasFile && readable.has(b.format.toLowerCase()),
+      ) ?? null
+    );
   }, [books, showTrash, query, selectedGroup, selectedTag]);
 
   const handleOpenBook = (book: CloudBook) => {
@@ -104,13 +109,20 @@ export function BookshelfPage() {
       setBannerMsg(`《${book.title}》尚未上传原件到云端。`);
       return;
     }
-    if (book.format === 'epub' || book.format === 'fb2' || book.format === 'mobi') {
+    const fmt = book.format.toLowerCase();
+    if (
+      fmt === 'epub' ||
+      fmt === 'pdf' ||
+      fmt === 'cbz' ||
+      fmt === 'fb2' ||
+      fmt === 'mobi' ||
+      fmt === 'azw3' ||
+      fmt === 'txt'
+    ) {
       navigate(`/read/${encodeURIComponent(book.bookKey)}`);
       return;
     }
-    setBannerMsg(
-      `《${book.title}》为 ${book.format.toUpperCase()} 格式，网页原生阅读器将在 M3（2.1.1）交付；当前可点击详情下载原件。`,
-    );
+    setBannerMsg(`暂不支持网页直接阅读 ${book.format.toUpperCase()} 格式，可点击详情下载原件。`);
     setDetailBook(book);
   };
 

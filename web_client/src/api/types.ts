@@ -123,10 +123,38 @@ export interface CloudSyncEvent {
   timestampMs: number;
 }
 
+export interface ReadingTimeEntry {
+  bookKey: string;
+  date: string;
+  seconds: number;
+}
+
 export interface ReadingStatistics {
   totalSeconds: number;
+  todaySeconds?: number;
+  activeDays?: number;
+  currentStreakDays?: number;
+  longestStreakDays?: number;
   byDate: Record<string, number>;
   byBook: Record<string, number>;
+  entries?: ReadingTimeEntry[];
+}
+
+export interface ComicPageInfo {
+  index: number;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+}
+
+export interface ComicManifest {
+  bookKey: string;
+  title: string;
+  format: string;
+  pageCount: number;
+  etag: string;
+  pages: ComicPageInfo[];
 }
 
 export interface CloudAssetItem {
