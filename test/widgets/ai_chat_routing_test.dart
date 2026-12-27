@@ -210,6 +210,44 @@ void main() {
     });
   }
 
+  testWidgets('two messages keep the current heading and the next plain draft',
+      (tester) async {
+    final chat = _RecordingChat();
+    await _showChat(tester, chat: chat);
+    final field = find.byType(TextField);
+    final controller = tester.widget<TextField>(field).controller!;
+    await tester.enterText(field, '# A');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Show Markdown source'));
+    await tester.pump();
+    const composing = TextEditingValue(
+      text: 'A',
+      selection: TextSelection.collapsed(offset: 1),
+      composing: TextRange(start: 0, end: 1),
+    );
+    tester.testTextInput.updateEditingValue(composing);
+    await tester.pump();
+    expect(controller.value.text, '# A');
+    expect(controller.selection.extentOffset, 3);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    expect(chat.messages, ['# A']);
+    expect(controller.text, isEmpty);
+
+    // This A arrives on the same connection while the first reply is active.
+    tester.testTextInput.updateEditingValue(composing);
+    await tester.pump();
+    expect(controller.text, 'A');
+    expect(controller.value.composing, composing.composing);
+    chat.finish.complete();
+    await tester.pumpAndSettle();
+    expect(controller.text, 'A');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(chat.messages, ['# A', 'A']);
+    expect(controller.text, isEmpty);
+  });
+
   testWidgets('switching Markdown display sends the original message',
       (tester) async {
     final chat = _RecordingChat();

@@ -1,4 +1,4 @@
-"""Upgrade a signed release in place on the disposable API 34 CI emulator."""
+"""Upgrade a signed release in place on the disposable API 36 CI emulator."""
 
 import io
 import os

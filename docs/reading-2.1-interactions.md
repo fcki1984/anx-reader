@@ -11,7 +11,7 @@
 - 滚动模式用像素表示距离。首次复核发现，第四屏向下滚动过程中打开目录，原本的 1710 像素回到 0。现将动画开始的有符号偏移与方向一起保留，复测回到 1710、原句和 CFI 一致。另有一次延迟图片请求在目录退出后遮住正文，现在会放弃这次过期的图片，下一次新点击正常打开。见 `drawer/review/{scroll,image-async}.log` 和 `drawer/{scroll-1,source-2}.log`。
 - [Flutter 生命周期测试](../test/widgets/reader_drawer_test.dart)验证已按下的指针、首帧前、遮罩未退完、反向重开、取消、同帧开关和下一次独立触摸。[EPUB 页面](../test/widgets/epub_reader_motion_test.dart)重放延迟触摸、滚轮和方向键，检查连按返回仍在书内。[原生 PDF](../test/widgets/pdf_motion_test.dart)检查正常与减少动画返回顺序和搜索。`drawer/pages-2.log` 共 24 项，含两项提示测试。`drawer/reference-1.log` 验证副书目录退出、点击实际章节、双栏原位等 17 项。
 - 浏览器触摸比单纯鼠标测试多发现两条路径。按住遮罩，关闭完成才松手，主书从第二页误退一页。并排参考窗的另一份目录也有同样问题。`web/{touch-before,touch-shared,reference-touch-before,reference-touch-both}.log` 分别留有 Chromium 触摸对照。修复后检查取消、轻触、拖动、按住的同一次输入和下一次独立翻页。
-- Android API 36 使用 [阅读器集成用例](../integration_test/reader_resume.dart)与[模拟器输入脚本](../scripts/android_smoke_test.sh)。第二页测试快速、慢速、短距离取消、遮罩和再向前翻一页。核对书内实际 WebView 与原生章节、首句、定位。API 34 还要运行 [HTML 夹具](../test/epub_motion_test.html)。刻意删去任一步骤或让 adb 执行失败，主机检查均拒绝通过（`drawer/host.log`）。短滑只检查目录仍在且原句不变，组件级取消另验，不推断系统有回传某个特定事件。旧脚本会漏验这一步。
+- Android 16、17（API 36、37）使用 [阅读器集成用例](../integration_test/reader_resume.dart)与[模拟器输入脚本](../scripts/android_smoke_test.sh)。第二页测试快速、慢速、短距离取消、遮罩和再向前翻一页。核对书内实际 WebView 与原生章节、首句、定位。API 36 还要运行 [HTML 夹具](../test/epub_motion_test.html)。刻意删去任一步骤或让 adb 执行失败，主机检查均拒绝通过（`drawer/host.log`）。短滑既要收到系统手势开始回调，也要确认目录仍在且原句不变，避免把系统没有识别的触摸当成成功取消。见 `drawer/host07.log`。
 - 重新生成随应用分发的阅读脚本后，Chromium 138 和 158 分别运行源码和随包版本。滚动到第四屏、迟到插图和各种方向与翻页方式均通过。见 `drawer/bundle.log`。主书、参考窗、PDF、短提示、目录和返回的联合检查 41 项通过，见 `drawer/pages-3.log`。
 
 ## 对照原报告其余八项
@@ -49,3 +49,9 @@
 | PDF 重排中问 AI | 弹出对话原先会拆除重排页。保留列表与滚动位置，在窄分栏和放大字号下给页码、翻页和设置足够空间。关对话后仍在重排的同一位置，返回时先关闭分栏。 | `entry/reflow/README.md`、`baseline.log`、`keep_only.log`、`replay.log` 和 `isolated.log`。在合成 PDF 第二页的中段检查。只保留重排仍会在 680 × 600 分栏溢出。调整后 `verified.log` 77 项全过，含 320 × 300、1.6 倍字号。三行草稿、310 像素模拟键盘两次返回后，偏移仍为 2534.26。 |
 
 测试产生的草稿、消息和书籍均为合成数据，记录中的相对路径从 `../anx-reader-2.1-review/evidence/phase34/motion/` 算起。Windows 和 Android 的实际运行器结果由交付检查另记。
+
+## 在系统键盘和侧滑上复查
+
+- 写想法与对话第一次按返回收键盘。保留编辑焦点时也要能直接点回原光标输入一个字，再按两次返回分别关键盘和面板。测试不主动让输入框失焦。切到 Markdown 源码时只接纳仍对应旧显示内容的输入法组合区更新，保留标题前缀。真实的删除、替换、换行和光标移动仍须生效。
+- 目录打开时 Android 暂时保留导航手势，遮罩退完才由当前书恢复沉浸显示。手机快滑、慢滑和短滑取消各要求一次系统实际识别的返回手势。短滑没有触发系统回调就不能算取消成功。关目录时核对原章节、定位和可见文字，随后还要能单独翻页。
+- 通过主机检查输入及返回的实际顺序、版本不符和非手势导航的反例。分别删掉目录七步中的任何一步，或让发送滑动的命令报错，均需失败。模拟器的实际结果单独核对。

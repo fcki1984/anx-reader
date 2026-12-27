@@ -386,15 +386,19 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
     echo "Android narration sent $command to Anx Reader media session"
   }
   # The normal CI suite disables Android animation. Check the real keyboard
-  # channel on disposable API 34/36 AVDs before restoring their prior settings.
+  # channel on disposable API 36/37 AVDs before restoring their prior settings.
   motion=false
   back_gesture=false
   sdk_int="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
   echo "Android integration scope: sdk=${sdk_int}, only_tts=${ONLY_TTS}"
+  if [[ -n "${EXPECTED_SDK:-}" && "$sdk_int" != "$EXPECTED_SDK" ]]; then
+    echo "::error::Requested API $EXPECTED_SDK but found $sdk_int" >&2
+    exit 1
+  fi
   if [[ "${GITHUB_ACTIONS:-}" == true && "$DEVICE_ID" == emulator-* ]] &&
-      [[ "$sdk_int" =~ ^(34|36)$ ]]; then
+      [[ "$sdk_int" =~ ^(36|37)$ ]]; then
     motion=true
-    if [[ "$sdk_int" == "36" ]]; then back_gesture=true; fi
+    back_gesture=true
     ime_settings=(global:animator_duration_scale global:transition_animation_scale
                   global:window_animation_scale secure:show_ime_with_hard_keyboard)
     declare -A ime_before
@@ -429,7 +433,7 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
     if [[ "$back_gesture" == true ]]; then
       adb shell cmd overlay enable-exclusive com.android.internal.systemui.navbar.gestural </dev/null || true
       sleep 1
-      echo "API 36 navigation_mode=$(adb shell settings get secure navigation_mode | tr -d '\r' || true)"
+      echo "API $sdk_int navigation_mode=$(adb shell settings get secure navigation_mode | tr -d '\r' || true)"
     fi
   fi
   flutter test integration_test/pdf_e2e_test.dart -r expanded -d "${DEVICE_ID:-emulator-5554}" \
@@ -451,7 +455,9 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
     directory_steps=""
     while IFS= read -r line; do
       printf '%s\n' "$line"
-      if [[ "$motion" == true && "$line" == *ANX_PANEL_HIDE_IME* ]]; then
+      if [[ "$motion" == true && "$line" == *ANX_PANEL_TYPE_IME* ]]; then
+        adb shell input keyevent KEYCODE_X </dev/null
+      elif [[ "$motion" == true && "$line" == *ANX_PANEL_HIDE_IME* ]]; then
         adb shell input keyevent KEYCODE_BACK </dev/null
       elif [[ "$motion" == true && "$line" == *ANX_PANEL_CLOSE_SHEET* ]]; then
         adb shell input keyevent KEYCODE_BACK </dev/null
@@ -475,23 +481,34 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
         x2="${BASH_REMATCH[3]}"
         y2="${BASH_REMATCH[4]}"
         stage="${BASH_REMATCH[5]}"
-        echo "=== API 36 top window before back ($stage) ==="
-        adb shell dumpsys window windows </dev/null | grep -E 'mCurrentFocus=|mFocusedApp=' || true
+        echo "=== API $sdk_int top window before back ($stage) ==="
+        adb shell dumpsys window </dev/null | grep -E 'mCurrentFocus=|mFocusedApp=|mNavBarControlTarget=|mInputMethodTarget=' | head -8 || true
         nav_mode="$(adb shell settings get secure navigation_mode </dev/null | tr -d '\r' || true)"
         if [[ "$nav_mode" != "2" ]]; then
-          echo "::error::API 36 navigation_mode=$nav_mode (expected gestural mode 2 for predictive back check)"
+          echo "::error::API $sdk_int navigation_mode=$nav_mode (expected gestural mode 2 for predictive back check)"
           exit 1
         fi
         case "$stage" in
           fast) swipe_ms=105 ;;
-          slow|cancel) swipe_ms=760 ;;
+          slow) swipe_ms=760 ;;
+          # Cross gesture slop before the system long-press timeout while
+          # keeping the short drag below the release velocity of a fling.
+          cancel) swipe_ms=600 ;;
           *) swipe_ms=240 ;;
         esac
+        if [[ "$stage" =~ ^(fast|slow|cancel)$ ]]; then
+          adb exec-out screencap -p </dev/null > "android-directory-$stage-before.png"
+        fi
         adb shell input swipe "$x1" "$y1" "$x2" "$y2" "$swipe_ms" </dev/null
         case "$stage" in fast|slow|cancel) directory_steps+=" $stage" ;; esac
-        echo "API 36 sent real edge back swipe ($x1,$y1 -> $x2,$y2) for $stage"
+        echo "API $sdk_int sent real edge back swipe ($x1,$y1 -> $x2,$y2) for $stage"
         sleep 0.5
-        adb logcat -d -t 200 -s CoreBackPreview WindowOnBackDispatcher </dev/null | tail -10 || true
+        adb logcat -d -s CoreBackPreview WindowOnBackDispatcher </dev/null | tail -8 || true
+        if [[ "$stage" =~ ^(fast|slow|cancel)$ ]]; then
+          adb exec-out screencap -p </dev/null > "android-directory-$stage-after.png"
+        fi
+      elif [[ "$motion" == true && "$line" == *"Missing native IME callback"* ]]; then
+        adb logcat -d -s ImeTracker InputMethodManager InsetsController </dev/null | grep -E 'show\(|hide\(|onRequest|onFailed|onShown|onHidden|onCancelled' | tail -16 || true
       elif [[ "$motion" == true && "$line" == *ANX_PANEL_IME_DONE* ]]; then
         restore_ime_settings
       elif [[ "$line" == *ANX_TTS_RELEASED* ]]; then
@@ -592,12 +609,12 @@ if [[ "$RUN_PDF_E2E" == "--run-pdf-e2e" || "$RUN_PDF_E2E" == "--tts-only" ]]; th
         adb exec-out screencap -p </dev/null > android-reading-settings.png
       fi
     done
-    if [[ "$back_gesture" == true && "$ONLY_TTS" == true ]]; then
+    if [[ "$back_gesture" == true ]]; then
       if [[ "$directory_steps" != " begin fast slow cancel page pass done" ]]; then
-        echo "::error::API 36 incomplete directory checks:$directory_steps" >&2
+        echo "::error::API $sdk_int incomplete directory checks:$directory_steps" >&2
         exit 1
       fi
-      echo "API 36 directory checks:$directory_steps"
+      echo "API $sdk_int directory checks:$directory_steps"
     fi
   }
   if [[ "$ONLY_TTS" == true ]]; then

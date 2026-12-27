@@ -422,6 +422,80 @@ void main() {
     expect(t.takeException(), isNull);
   }, skip: !Platform.isLinux);
 
+  testWidgets('Immersive EPUB keeps Android Back available through the drawer exit', (t) async {
+    final bars = <String>[];
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform,
+        (call) async {
+      if (call.method == 'SystemChrome.setEnabledSystemUIOverlays') {
+        bars.add((call.arguments as List).isEmpty ? 'hidden' : 'shown');
+      } else if (call.method == 'SystemChrome.setEnabledSystemUIMode') {
+        bars.add(call.arguments as String);
+      }
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+    await mount(t);
+    final reader = readingPageKey.currentState!;
+    final rect = t.getRect(find.byType(EpubWebView));
+    const visible = 'SystemUiMode.edgeToEdge';
+    expect(bars.last, 'hidden');
+    final channel = SystemChannels.backGesture;
+    Future<void> gesture(String name) async {
+      await t.binding.defaultBinaryMessenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeMethodCall(MethodCall(name, {
+            'touchOffset': [5.0, 180.0], 'progress': .36, 'swipeEdge': 0,
+          })),
+          null);
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    for (final fromChrome in [false, true]) {
+      if (fromChrome) {
+        reader.showBottomBar();
+        await t.pumpAndSettle();
+        expect(bars.last, visible);
+      }
+      final previous = bars.length;
+      await reader.tocHandler();
+      await t.pumpAndSettle();
+      expect(bars.last, visible);
+      expect(bars.skip(previous), isNot(contains('hidden')));
+      expect(t.getRect(find.byType(EpubWebView)), rect);
+      final notes = ProviderScope.containerOf(t.element(find.byType(TocWidget)), listen:false);
+      for (var i = 0; i < 80 && notes.read(bookNotesControllerProvider(book)).isLoading; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 8)));
+        await t.pump();
+      }
+      await gesture('startBackGesture');
+      await gesture('cancelBackGesture');
+      await t.pumpAndSettle();
+      expect(reader.directoryOpen, isTrue);
+      expect(bars.last, visible);
+      await gesture('startBackGesture');
+      await gesture('commitBackGesture');
+      await t.pump(const Duration(milliseconds: 40));
+      expect(reader.directoryOpen, isTrue);
+      expect(bars.last, visible);
+      await t.pumpAndSettle();
+      expect(reader.directoryOpen, isFalse);
+      expect(bars.last, 'hidden');
+      expect(t.getRect(find.byType(EpubWebView)), rect);
+    }
+    Prefs().saveHideStatusBar(false);
+    reader.showBottomBar();
+    await t.pumpAndSettle();
+    await reader.tocHandler();
+    await t.pumpAndSettle();
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(bars.last, visible);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('shelf'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  }, skip: !Platform.isLinux);
+
   testWidgets('EPUB blocks pending wheel, bridge clicks and keys through drawer exit', (t) async {
     await mount(t);
     final page = readingPageKey.currentState!;

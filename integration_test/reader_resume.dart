@@ -36,13 +36,18 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart' as provider;
 
-Future<Book> _epub({bool longChapter = false}) async {
+Future<Book> _epub({bool longChapter = false, bool drawer = false}) async {
+  final (title, name) = switch ((drawer, longChapter)) {
+    (true, _) => ('Directory fixture', 'drawer'),
+    (_, true) => ('Paging fixture', 'paging'),
+    _ => ('Footnote and resume', 'citation'),
+  };
   final book = Book.mock().copyWith(
       id: -1,
-      title: longChapter ? 'Paging fixture' : 'Footnote and resume',
+      title: title,
       lastReadPosition: '',
       readingPercentage: longChapter ? .979 : 0,
-      filePath: longChapter ? 'file/ci-paging.epub' : 'file/ci-citation.epub');
+      filePath: 'file/ci-$name.epub');
   final zip = Archive();
   for (final entry in {
     'mimetype': 'application/epub+zip',
@@ -68,6 +73,16 @@ Future<Book> _epub({bool longChapter = false}) async {
 // Record Android's navigation notification without handling it. A system
 // overlay can otherwise consume Back before the activity sees it.
 class _BackProbe with WidgetsBindingObserver {
+  int gestures = 0;
+  @override
+  bool handleStartBackGesture(PredictiveBackEvent backEvent) {
+    if (!backEvent.isButtonEvent) gestures++;
+    debugPrint('Android reader: system back #$gestures started, '
+        'edge=${backEvent.swipeEdge} button=${backEvent.isButtonEvent}');
+    // Never claim or complete Back on behalf of the production page.
+    return false;
+  }
+
   @override
   Future<bool> didPopRoute() async {
     debugPrint('Android reader received platform Back');
@@ -94,7 +109,10 @@ void registerReaderDrawerTest() {
     debugPrint('ANX_DIRECTORY_BEGIN');
     await t.pump(const Duration(seconds: 2));
     Prefs().pageTurnStyle = PageTurn.noAnimation;
-    final book = await _epub(longChapter: true);
+    final probe = _BackProbe();
+    t.binding.addObserver(probe);
+    addTearDown(() => t.binding.removeObserver(probe));
+    final book = await _epub(longChapter: true, drawer: true);
     final shelf = await _mount(t);
     await shelf.open(book);
     final reader = epubPlayerKey.currentState!;
@@ -138,15 +156,22 @@ void registerReaderDrawerTest() {
       await t.pump(const Duration(milliseconds: 450));
       await check('before $stage', open: true);
       final x = stage == 'cancel' ? (width * .065).round() : right;
+      final before = probe.gestures;
+      debugPrint('Android reader: stage=$stage nav=${t.view.viewPadding.bottom} '
+          'insets=${t.view.viewInsets.bottom} '
+          'history=${ModalRoute.of(page.context)?.willHandlePopInternally}');
       debugPrint('ANX_BACK_SWIPE $left $y $x $y $stage');
       if (stage == 'cancel') {
-        // A short, slow movement cannot commit a system back.
-        await t.pump(const Duration(milliseconds: 2800));
+        // An unrecognized edge touch is not a cancelled system gesture.
+        await shelf.wait('Android began the cancellable edge gesture',
+            () => probe.gestures > before);
+        await t.pump(const Duration(milliseconds: 1900));
         await check('cancel', open: true);
         final logical = t.view.physicalSize / t.view.devicePixelRatio;
         await t.tapAt(Offset(logical.width * .94, logical.height * .54));
       }
       await shelf.wait('$stage directory closed', () => !page.directoryOpen);
+      expect(probe.gestures, before + 1, reason: 'One system gesture: $stage');
       await t.pump(const Duration(milliseconds: 440));
       await check(stage == 'cancel' ? 'scrim' : stage, open: false);
     }

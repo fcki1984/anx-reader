@@ -108,6 +108,29 @@ function Find-ReaderColor($App, [string]$Color, [switch]$Center) {
     throw "Synthetic cover or page $Color was not rendered in the foreground reader"
 }
 
+function Start-Reader([string]$Exe) {
+    # Keep the original process handle. A process looked up by PID can finish
+    # and satisfy WaitForExit while its ExitCode is no longer available.
+    $start = [Diagnostics.ProcessStartInfo]::new($Exe)
+    $start.UseShellExecute = $false
+    $start.WorkingDirectory = Split-Path -Parent $Exe
+    $start.Environment['TMP'] = $browser
+    $start.Environment['TEMP'] = $browser
+    $start.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--disable-background-networking --disable-component-update --disable-sync --proxy-server=http://127.0.0.1:9 --proxy-bypass-list=localhost;127.0.0.1'
+    return [Diagnostics.Process]::Start($start)
+}
+
+function Close-Reader($App, [string]$Stage) {
+    $App.Refresh()
+    if ($App.HasExited) { throw "$Stage exited before close (code $($App.ExitCode))" }
+    if (!$App.CloseMainWindow()) { throw "$Stage rejected the main window close request" }
+    if (!$App.WaitForExit(30000)) { throw "$Stage did not exit within 30 seconds" }
+    $code = $App.ExitCode
+    if ($null -eq $code) { throw "$Stage exited without an available exit code" }
+    if ($code -ne 0) { throw ("$Stage exited with code {0} (0x{0:X8})" -f $code) }
+    Write-Host "PASS $Stage closed with exit code 0"
+}
+
 function Test-Reader([string]$Dir, [string]$Expected, [string]$PageColor, [switch]$Turn) {
     $exe = Join-Path $Dir 'anx_reader.exe'
     Test-UnsignedReader $exe
@@ -118,11 +141,10 @@ function Test-Reader([string]$Dir, [string]$Expected, [string]$PageColor, [switc
     }
     $manifest = Get-Content (Join-Path $Dir 'data\flutter_assets\pubspec.yaml')
     if ($manifest -notcontains "version: $Expected") { throw "Wrong bundled version at $Dir" }
-    $app = Start-Process $exe -WorkingDirectory $Dir -PassThru -Environment @{
-        TMP = $browser
-        TEMP = $browser
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--disable-background-networking --disable-component-update --disable-sync --proxy-server=http://127.0.0.1:9 --proxy-bypass-list=localhost;127.0.0.1'
-    }
+    $action = if (!$PageColor) { 'empty library' } elseif ($Turn) { 'page turn' } else { "resume $PageColor" }
+    $stage = "$Expected $(Split-Path -Leaf $Dir) $action"
+    Write-Host "Starting reader $stage"
+    $app = Start-Reader $exe
     try {
         if (!$PageColor) {
             $until = [DateTime]::UtcNow.AddSeconds(60)
@@ -148,11 +170,19 @@ function Test-Reader([string]$Dir, [string]$Expected, [string]$PageColor, [switc
             Start-Sleep -Seconds 2
             Write-Host "PASS opened local comic at $Expected in $Dir"
         }
-        if (!$app.CloseMainWindow() -or !$app.WaitForExit(30000) -or $app.ExitCode -ne 0) {
-            throw 'Windows reader failed to exit cleanly'
+        Close-Reader $app $stage
+    } catch {
+        # Both versions log bounded shutdown steps. Only surface the known
+        # step and result, never complete log lines, paths or profile data.
+        foreach ($line in (Get-Content -LiteralPath "$profileDir\anx_reader.log" -Tail 80 -ErrorAction SilentlyContinue)) {
+            if ($line -match '\[onWindowClose: (forcing exit|(?:save window bounds|hide window|save reading progress|stop local server|dispose webview environment|close database|destroy window) (?:done in|failed or timed out after) \d+ms)') {
+                Write-Host "Reader shutdown: $($Matches[1])"
+            }
         }
+        throw
     } finally {
         if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+        $app.Dispose()
     }
 }
 

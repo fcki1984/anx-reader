@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 void hideStatusBar() {
@@ -40,6 +41,30 @@ abstract final class ReaderSystemBars {
       hideStatusBar();
     } else {
       showStatusBarWithoutResize();
+    }
+  }
+
+  static void hideChrome(Object owner, {required bool openingDirectory}) {
+    if (!identical(_owner, owner)) return;
+    if (openingDirectory && defaultTargetPlatform == TargetPlatform.android) {
+      return;
+    }
+    hideStatusBar();
+  }
+
+  /// Android may use the first edge gesture just to reveal an immersive
+  /// navigation bar. Keep the system's Back gesture available for the
+  /// lifetime of the directory, without resizing the page behind it.
+  static void directory(Object owner,
+      {required bool open, required bool immersive}) {
+    if (!identical(_owner, owner) ||
+        defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
+    if (open || !immersive) {
+      showStatusBarWithoutResize();
+    } else {
+      hideStatusBar();
     }
   }
 

@@ -15,7 +15,7 @@ class _ImeFrames with WidgetsBindingObserver {
   void didChangeMetrics() => observe();
 }
 
-/// Uses the system keyboard on disposable API 34/36 AVDs. Run first, while
+/// Uses the system keyboard on disposable Android AVDs. Run first, while
 /// android_smoke_test.sh has system animations enabled.
 void registerReaderMotionTest() {
   testWidgets('Reader panel follows the Android IME, reversal and recovery',
@@ -49,36 +49,54 @@ void registerReaderMotionTest() {
     addTearDown(input.dispose);
     final nav = Navigator.of(context);
     var closes = 0;
+    var taps = 0;
     showReaderSheet<void>(
-            context: context,
-            isScrollControlled: true,
-            useSafeArea: true,
-            enableDrag: false,
-            builder: (_) => ReaderPanel(
-                child: Align(
-                    alignment: Alignment.bottomCenter,
-                    child: TextField(controller: input, maxLines: 3))))
-        .then((_) => closes++);
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        enableDrag: false,
+        builder: (_) => ReaderPanel(
+            child: Align(
+                alignment: Alignment.bottomCenter,
+                child: TextField(
+                    controller: input,
+                    maxLines: 3,
+                    onTapAlwaysCalled: true,
+                    onTap: () => taps++)))).then((_) => closes++);
     await t.pumpAndSettle();
     final grip = find.byKey(const ValueKey('reader-panel-grip'));
     final top = t.getTopLeft(grip).dy;
     final field = find.byType(TextField);
     final view = View.of(t.element(field));
     final editorState = t.state(field);
+    final focus = t.widget<EditableText>(find.byType(EditableText)).focusNode;
     expect(view.viewInsets.bottom, 0);
-    expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus,
-        isFalse);
+    expect(focus.hasFocus, isFalse);
+    // The portrait AVDs have room for a half-height sheet below the status bar.
+    final halfway = (view.physicalSize.height + view.padding.top) /
+        (2 * view.devicePixelRatio);
+    expect(top, closeTo(halfway, 2));
 
-    void checkRestored() {
+    Future<void> tapEditor(String phase) async {
+      final before = taps;
+      final wasFocused = focus.hasPrimaryFocus;
+      expect(field.hitTestable(), findsOneWidget);
+      await t.tap(field);
+      expect(taps, before + 1, reason: 'Editor did not receive tap: $phase');
+      debugPrint('ANX IME tap=$phase count=$taps focusedBefore=$wasFocused '
+          'focusedAfter=${focus.hasPrimaryFocus} inset=${view.viewInsets.bottom}');
+    }
+
+    void checkRestored([String expectedDraft = draft]) {
       expect(field, findsOneWidget);
       expect(t.state(field), same(editorState));
-      expect(input.text, draft);
+      expect(input.text, expectedDraft);
       expect(closes, 0);
       expect(t.getTopLeft(grip).dy, closeTo(top, 2));
       expect(t.getRect(find.text('Book')), book);
     }
 
-    Future<void> waitForIme(bool visible) async {
+    Future<void> waitForIme(bool visible, {List<double>? samples}) async {
       for (var i = 0; i < 160; i++) {
         await t.pump(const Duration(milliseconds: 50));
         if (events.isNotEmpty &&
@@ -87,18 +105,22 @@ void registerReaderMotionTest() {
           break;
         }
       }
+      final state = 'taps=$taps focused=${focus.hasPrimaryFocus} '
+          'inset=${view.viewInsets.bottom} motion=${ReaderKeyboard.motion.value} '
+          'events=$events samples=$samples closes=$closes';
       expect(events.any((e) => e.visible == null && e.upper > 0), isTrue,
-          reason: 'Missing native IME callback. Events $events');
-      expect(events.last.visible, visible, reason: 'Events $events');
+          reason: 'Missing native IME callback. $state');
+      expect(events.last.visible, visible, reason: state);
       await t.pump();
       expect(field, findsOneWidget);
-      expect(view.viewInsets.bottom > 0, visible);
+      expect(view.viewInsets.bottom > 0, visible, reason: state);
+      if (visible) expect(focus.hasPrimaryFocus, isTrue, reason: state);
       debugPrint('ANX IME visible=$visible bounds=${events.last.upper} '
           'Flutter=${view.viewInsets.bottom} top=${t.getTopLeft(grip).dy}');
     }
 
     // 1. Open IME cleanly, confirm panel expansion and editor alignment.
-    await t.tap(field);
+    await tapEditor('initial');
     await waitForIme(true);
     final expanded = t.getTopLeft(grip).dy;
     expect(expanded, lessThan(top));
@@ -115,12 +137,14 @@ void registerReaderMotionTest() {
 
     // Reverse the real IME while 0 < inset < upper. Exercise both an IME
     // request and the path where Android delivers Back to Flutter itself.
+    // A real Back can leave the connection attached or close it. Tap the
+    // same editor in either case. Forcing unfocus here sends a second
+    // clearClient/hide just as Android is about to show the keyboard again.
     for (final viaBack in [false, true]) {
-      FocusManager.instance.primaryFocus?.unfocus();
-      await t.pumpAndSettle();
       events.clear();
       Future<bool>? back;
       Future<void>? hide;
+      bool? focusedAtReversal;
       final samples = <double>[];
       void observe() {
         final height = view.viewInsets.bottom;
@@ -134,6 +158,7 @@ void registerReaderMotionTest() {
             height >= motion.upper) {
           return;
         }
+        focusedAtReversal = focus.hasPrimaryFocus;
         debugPrint('ANX IME reverse viaBack=$viaBack partial=$height '
             'upper=${motion.upper}');
         // Platform callbacks can run outside the tester's active pump zone.
@@ -149,10 +174,11 @@ void registerReaderMotionTest() {
       t.binding.addObserver(frames);
       ReaderKeyboard.motion.addListener(observe);
       try {
-        await t.tap(field);
-        await waitForIme(false);
+        await tapEditor(viaBack ? 'reverseBack' : 'reverseHide');
+        await waitForIme(false, samples: samples);
         expect(back ?? hide, isNotNull,
             reason: 'No intermediate Android IME frame: $samples, $events');
+        expect(focusedAtReversal, isTrue);
         if (viaBack) {
           expect(await back, isTrue,
               reason: 'Back must be handled by the panel');
@@ -170,10 +196,8 @@ void registerReaderMotionTest() {
     }
 
     // Recover by opening IME again and hiding cleanly.
-    FocusManager.instance.primaryFocus?.unfocus();
-    await t.pumpAndSettle();
     events.clear();
-    await t.tap(field);
+    await tapEditor('recovery');
     await waitForIme(true);
     expect(t.getTopLeft(grip).dy, closeTo(expanded, 2));
     expect(
@@ -182,10 +206,32 @@ void registerReaderMotionTest() {
             (view.physicalSize.height - view.viewInsets.bottom) /
                 view.devicePixelRatio,
             2));
+    expect(input.text, draft);
+    var restoredDraft = draft;
+    if (const bool.fromEnvironment('TEST_READER_MOTION')) {
+      // The AVD sends KEYCODE_X to the active editor. Verify the actual
+      // insertion point and both untouched sides of the multiline draft.
+      final cursor = input.selection;
+      expect(cursor.isValid && cursor.isCollapsed, isTrue);
+      final before = cursor.textBefore(draft);
+      final after = cursor.textAfter(draft);
+      debugPrint('ANX_PANEL_TYPE_IME');
+      for (var i = 0; i < 160 && input.text == draft; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(input.text, anyOf('${before}x$after', '${before}X$after'),
+          reason: 'Android input must arrive at offset ${cursor.start}');
+      expect(input.selection.isCollapsed, isTrue);
+      expect(input.selection.extentOffset, cursor.start + 1);
+      restoredDraft = input.text;
+      expect(focus.hasPrimaryFocus, isTrue);
+      expect(view.viewInsets.bottom, greaterThan(0));
+      debugPrint('ANX IME input restored at offset=${cursor.start}');
+    }
     events.clear();
     debugPrint('ANX_PANEL_HIDE_IME');
     await waitForIme(false);
-    checkRestored();
+    checkRestored(restoredDraft);
 
     // The following, distinct system Back must close exactly the panel.
     debugPrint('ANX_PANEL_CLOSE_SHEET');
@@ -198,7 +244,7 @@ void registerReaderMotionTest() {
     expect(nav.canPop(), isFalse);
     expect(t.getRect(find.text('Book')), book);
 
-    // 3. On API 36, verify real system back gestures close only the topmost
+    // 3. In gesture mode, verify real system back gestures close only the topmost
     // window/layer (TopDialog -> Layer -> Book) while logging window focus.
     if (const bool.fromEnvironment('TEST_BACK_GESTURE')) {
       nav.push(MaterialPageRoute<void>(
@@ -237,7 +283,7 @@ void registerReaderMotionTest() {
       await waitUntilGone(find.text('Layer'), 'Layer');
       await t.pumpAndSettle();
       expect(find.text('Book'), findsOneWidget);
-      debugPrint('ANX API36 back gesture top-layer stack: PASS');
+      debugPrint('ANX Android back gesture top-layer stack: PASS');
     }
 
     debugPrint('ANX_PANEL_IME_DONE');

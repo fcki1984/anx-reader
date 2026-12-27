@@ -1,14 +1,20 @@
 // Run from the repository root. SafariDriver is part of macOS. No browser download.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { createServer as vite } from '../web_client/node_modules/vite/dist/node/index.js';
-import { makeEpub } from './cloud_browser_epub_fixture.mjs';
+import {
+  crossing,
+  comic,
+  readingLocation,
+  passage,
+  comicVisible,
+  until,
+} from './cloud_browser_reader_fixture.mjs';
 
 const host = '127.0.0.1';
 async function freePort() {
@@ -18,16 +24,6 @@ async function freePort() {
   socket.close();
   await once(socket, 'close');
   return port;
-}
-
-async function until(label, check, ms = 25000) {
-  const end = Date.now() + ms;
-  do {
-    const value = await check();
-    if (value) return value;
-    await delay(200);
-  } while (Date.now() < end);
-  throw Error('Timed out waiting for ' + label);
 }
 
 function child(cmd, args, cwd) {
@@ -42,26 +38,6 @@ function stop(proc) {
       if (e.code !== 'ESRCH') throw e;
     }
   }
-}
-
-// Two distinct PNGs, generated in memory without system fonts or image tools.
-function comic() {
-  return execFileSync('python3', [
-    '-c',
-    `
-import io, struct, sys, zipfile, zlib
-def chunk(tag, data):
-    return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data))
-buf=io.BytesIO()
-with zipfile.ZipFile(buf,'w') as archive:
-    for i, width in enumerate((320, 400), 1):
-        header=struct.pack('>IIBBBBB',width,480,8,2,0,0,0)
-        rows=b''.join(b'\\0'+bytes((80*i, y//2, 200)) * width for y in range(480))
-        png=b'\\x89PNG\\r\\n\\x1a\\n'+chunk(b'IHDR',header)+chunk(b'IDAT',zlib.compress(rows))+chunk(b'IEND',b'')
-        archive.writestr(str(i)+'.png',png)
-sys.stdout.buffer.write(buf.getvalue())
-`,
-  ]);
 }
 
 // The only endpoints are loopback processes created for this invocation.
@@ -243,48 +219,17 @@ export async function checkSafari(port, evidence) {
         name,
         type,
       );
-    const key = await upload(
-      makeEpub('渡口潮声。夕阳映着木船，船头站着一只白鹭。海风吹过，远处的灯塔亮了。'),
-      'Progress.epub',
-      'application/epub+zip',
-    );
+    const key = await upload(crossing(), 'Progress.epub', 'application/epub+zip');
     const cbz = await upload(comic(), '画册.cbz', 'application/zip');
     await go(base);
     await input('[aria-label="打开Progress"]');
-    const location = () =>
-      run(() => {
-        const view = document.querySelector('iframe')?.contentWindow.reader?.view;
-        if (view?.renderer?.getContents().some((c) => c.doc.body.innerText.includes('渡口潮声')))
-          return view.lastLocation?.cfi;
-      });
+    const location = () => run(readingLocation);
     // A visible CFI can precede onLoadEnd and the reader's event listeners.
     await find('[title="并排阅读"]:enabled');
     const before = await until('Chinese EPUB', location);
     // Measure the text only. Let Safari focus the nested chapter, create
     // the selection and deliver the mouse release to Foliate itself.
-    const { left, right, y, cfi } = await until('visible first passage', () =>
-      run(async () => {
-        const frame = document.querySelector('iframe');
-        const view = frame.contentWindow.reader.view;
-        const { doc, index } = view.renderer.getContents()[0];
-        await doc.fonts.ready;
-        const text = doc.querySelector('p').firstChild;
-        const start = text.data.indexOf('渡口潮声');
-        const range = doc.createRange();
-        range.setStart(text, start);
-        range.setEnd(text, start + 4);
-        const rect = range.getBoundingClientRect();
-        const chapter = doc.defaultView.frameElement.getBoundingClientRect();
-        const outer = frame.getBoundingClientRect();
-        const x = outer.left + chapter.left;
-        const y = Math.round(outer.top + chapter.top + rect.top + rect.height / 2);
-        // Keep both ends just inside their glyphs, away from caret boundaries.
-        const left = Math.round(x + rect.left + 2);
-        const right = Math.round(x + rect.right - 2);
-        if (right > left && document.elementFromPoint(left, y) === frame)
-          return { left, right, y, cfi: view.getCFI(index, range) };
-      }),
-    );
+    const { left, right, y, cfi } = await until('visible first passage', () => run(passage));
     // Observe the synthetic book only. Do not invoke reader callbacks or
     // change the selection. Keep the trace available even if a step times out.
     const traceDrag = (left, right, y) => {
@@ -485,21 +430,7 @@ export async function checkSafari(port, evidence) {
     console.log('PASS interrupted progress queued, reopened, acknowledged and visible', before, after);
 
     await go(base + '/read/' + encodeURIComponent(cbz));
-    const image = (n, width) =>
-      until('decoded comic page ' + n, () =>
-        run(
-          (n, width) => {
-            const image = document.querySelector('[data-comic-page="' + n + '"] img');
-            return (
-              image?.naturalWidth === width &&
-              getComputedStyle(image).visibility === 'visible' &&
-              document.querySelector('[aria-label="漫画页码进度条"]')?.value === String(n)
-            );
-          },
-          n,
-          width,
-        ),
-      );
+    const image = (n, width) => until('decoded comic page ' + n, () => run(comicVisible, [n, width]));
     await image(1, 320);
     await input('[title="下一页"]');
     await image(2, 400);

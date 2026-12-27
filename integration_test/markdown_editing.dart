@@ -145,68 +145,106 @@ void registerMarkdownTest(Book Function() testBook) {
             as MarkdownInputController;
         final editable = tester.widget<EditableText>(find.byType(EditableText));
         expect(editable.focusNode.hasFocus, isTrue);
+        final keyboard = HardwareKeyboard.instance;
+        final view = View.of(tester.element(field));
+        final toggle = find.byType(MarkdownSourceButton);
+        const requireIme = bool.fromEnvironment('TEST_READER_MOTION');
+        String editorState() =>
+            'draft=${input.sourceValue}, value=${input.value}, '
+            'source=${input.source}, focus=${editable.focusNode.hasFocus}, '
+            'keys=${keyboard.logicalKeysPressed}, inset=${view.viewInsets.bottom}';
+
+        // Gboard can keep the final word marked for suggestions indefinitely.
+        // In these one-letter headings its range must be exactly the label,
+        // in both the raw Markdown and the displayed text.
+        bool matches(TextEditingValue value, String expected) =>
+            value.text == expected &&
+            value.selection.isCollapsed &&
+            value.selection.extentOffset == expected.length &&
+            (value.composing.isCollapsed ||
+                value.composing ==
+                    TextRange(
+                        start: expected.length - 1, end: expected.length));
+
+        Future<void> waitForHeading(String raw, String label,
+            {required bool source}) async {
+          (TextEditingValue, Rect, double)? previous;
+          await _waitFor(tester, () {
+            final visible = input.value;
+            final inset = view.viewInsets.bottom;
+            if (input.source != source ||
+                !matches(input.sourceValue, raw) ||
+                !matches(visible, source ? raw : label) ||
+                input.sourceValue.composing.isCollapsed !=
+                    visible.composing.isCollapsed ||
+                !editable.focusNode.hasFocus ||
+                keyboard.logicalKeysPressed.isNotEmpty ||
+                (requireIme && inset <= 0) ||
+                toggle.hitTestable().evaluate().isEmpty) {
+              previous = null;
+              return false;
+            }
+            // Key-down, key-up, IME updates and keyboard layout need not
+            // arrive on the same frame. Check the actual tap position too.
+            final current = (visible, tester.getRect(toggle), inset);
+            final stable = previous == current;
+            previous = current;
+            return stable;
+          }, '$entry $mode heading $raw (source=$source)', detail: editorState);
+          debugPrint('Android Markdown $entry $mode $raw source=$source '
+              'composing=${input.value.composing} inset=${view.viewInsets.bottom}');
+        }
+
+        expect(input.text, isEmpty);
+        expect(input.source, isFalse);
+        if (requireIme) {
+          await _waitFor(tester, () => view.viewInsets.bottom > 0,
+              '$entry $mode Android keyboard',
+              detail: editorState);
+        }
         // android_smoke_test.sh sends three separate Android key events.
         debugPrint('ANX_MARKDOWN_TYPE');
-        await _waitFor(tester, () => input.text == '# A', 'Android keys # A');
+        await waitForHeading('# A', 'A', source: false);
         final h1 = _headingSize(tester, 'A');
-        expect(find.byType(MarkdownSourceButton), findsOneWidget);
+        expect(toggle, findsOneWidget);
         expect(find.byIcon(Icons.preview_outlined), findsNothing);
         if (mode != 'formatted') {
-          await tester.tap(find.byType(MarkdownSourceButton));
-          await tester.pump();
-          expect(input.value.text, '# A');
-          expect(editable.focusNode.hasFocus, isTrue);
+          await tester.tap(toggle);
+          await waitForHeading('# A', 'A', source: true);
+          final sourceSpan = tester
+              .state<EditableTextState>(find.byType(EditableText))
+              .buildTextSpan();
+          expect(sourceSpan.toPlainText(), '# A');
         }
         if (mode == 'edited') {
-          // Keep the Android IME in sync with edits. WidgetTester.enterText
-          // only updates Flutter and can leave stale platform text behind.
-          Future<void> replace(
-              String action, String expected, String visible) async {
-            input.selection = TextSelection(
+          // Select in the current view, then send real Android key events
+          // only after the selection has reached the text input plugin.
+          Future<void> replace(String action, String raw, String label,
+              {required bool source}) async {
+            final selection = TextSelection(
                 baseOffset: 0, extentOffset: input.value.text.length);
+            input.selection = selection;
             await tester.pumpAndSettle();
-            // Let Android's TextInputPlugin finish syncing the selection to
-            // the IME before adb injects replacement key events.
             await tester.pump(const Duration(milliseconds: 150));
+            expect(input.selection, selection, reason: editorState());
             debugPrint('ANX_MARKDOWN_REPLACE_$action');
-            // Seeing the character on key-down is not a commitment from the
-            // Android editor. Wait for key-up and a stable, committed selection
-            // before switching views or tapping Send on the same connection.
-            final keyboard = HardwareKeyboard.instance;
-            var readyOnLastFrame = false;
-            await _waitFor(
-              tester,
-              () {
-                final value = input.value;
-                final committed = input.text == expected &&
-                    value.text == visible &&
-                    value.selection.isCollapsed &&
-                    value.selection.extentOffset == visible.length &&
-                    value.composing.isCollapsed &&
-                    editable.focusNode.hasFocus &&
-                    keyboard.logicalKeysPressed.isEmpty;
-                final ready = committed && readyOnLastFrame;
-                readyOnLastFrame = committed;
-                return ready;
-              },
-              'committed $expected',
-              detail: () =>
-                  'text=${input.text}, value=${input.value}, source=${input.source}, focus=${editable.focusNode.hasFocus}, keys=${keyboard.logicalKeysPressed}',
-            );
+            await waitForHeading(raw, label, source: source);
           }
 
-          await replace('SOURCE', '## B', '## B');
-          await tester.tap(find.byType(MarkdownSourceButton));
-          await tester.pump();
-          expect(_headingSize(tester, 'B'), lessThan(h1));
-          expect(editable.focusNode.hasFocus, isTrue);
-          await replace('FORMATTED', '## C', 'C');
+          await replace('SOURCE', '## B', 'B', source: true);
+          await tester.tap(toggle);
+          await waitForHeading('## B', 'B', source: false);
+          final h2 = _headingSize(tester, 'B');
+          expect(h2, lessThan(h1));
+          await replace('FORMATTED', '## C', 'C', source: false);
+          expect(_headingSize(tester, 'C'), h2);
         }
         final raw = mode == 'edited' ? '## C' : '# A';
         final shown = mode == 'edited' ? 'C' : 'A';
-        expect(input.text, raw);
-        expect(input.value.text, mode == 'source' ? raw : shown);
         if (mode != 'edited') await _capture(tester, '$entry-$mode');
+        expect(input.text, raw, reason: editorState());
+        expect(input.value.text, mode == 'source' ? raw : shown,
+            reason: editorState());
         expect(editable.focusNode.hasFocus, isTrue);
         if (mode == 'source') {
           expect(editable.textInputAction, TextInputAction.send);
@@ -216,7 +254,8 @@ void registerMarkdownTest(Book Function() testBook) {
           if (mode == 'formatted') {
             debugPrint('ANX_MARKDOWN_NEWLINE');
             await _waitFor(
-                tester, () => input.text == '# A\n', 'Enter adds a line');
+                tester, () => input.text == '# A\n', 'Enter adds a line',
+                detail: editorState);
             expect(chat.sent, isEmpty);
           }
           await tester.tap(

@@ -1,0 +1,274 @@
+// node scripts/cloud_browser_webkit.mjs <extracted /app directory>
+// The only data directory, origin, accounts and browser profiles are created here.
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  crossing,
+  comic,
+  readingLocation,
+  passage,
+  comicVisible,
+  until,
+} from './cloud_browser_reader_fixture.mjs';
+
+assert.equal(
+  process.argv.length,
+  3,
+  'Usage: node scripts/cloud_browser_webkit.mjs <extracted /app directory>',
+);
+const { webkit } = await import(process.env.PLAYWRIGHT || 'playwright-core');
+const app = resolve(process.argv[2]);
+const binary = join(app, 'anx_cloud_server');
+const evidence = process.env.EVIDENCE;
+if (evidence) await mkdir(evidence, { recursive: true });
+for (const name of [
+  'anx_cloud_server',
+  'web/index.html',
+  'web/reader-frame.html',
+  'foliate-js/src/book.js',
+]) {
+  console.log(
+    'SHA256',
+    name,
+    createHash('sha256')
+      .update(await readFile(join(app, name)))
+      .digest('hex'),
+  );
+}
+const dir = await mkdtemp(join(tmpdir(), 'anx-webkit-'));
+// Playwright can leave a profile behind if its executable fails to launch.
+process.env.TMPDIR = dir;
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('ANX_')));
+const data = ['--data-dir', join(dir, 'library')];
+const cli = (...args) => {
+  const r = spawnSync(binary, [...data, ...args], { env, cwd: dir, encoding: 'utf8', timeout: 60000 });
+  if (r.error) throw r.error;
+  if (r.status !== 0) throw Error('Temporary CLI failed: ' + args[0] + ' ' + r.stderr);
+  return r.stdout;
+};
+async function add(name, bytes) {
+  const path = join(dir, name);
+  await writeFile(path, bytes);
+  const added = JSON.parse(cli('import-file', '--file', path));
+  assert(added.ok && added.added && added.bookKey && !added.deleted);
+  return encodeURIComponent(added.bookKey);
+}
+let browser,
+  server,
+  closed,
+  page,
+  offline = false,
+  interrupted,
+  authenticated = false;
+const shot = async (name) => {
+  if (evidence) await page.screenshot({ path: join(evidence, name + '.png') });
+};
+try {
+  const password = cli('init-auth').match(/Generated password .*: ([A-Za-z0-9_-]{32})\s*$/)?.[1];
+  assert(password, 'No temporary library password');
+  const key = await add('Progress.epub', crossing());
+  const cbz = await add('画册.cbz', comic());
+  server = spawn(
+    binary,
+    [
+      ...data,
+      'serve',
+      '--host',
+      '127.0.0.1',
+      '--port',
+      '0',
+      '--web-dir',
+      join(app, 'web'),
+      '--foliate-dir',
+      join(app, 'foliate-js'),
+    ],
+    { cwd: dir, env, stdio: ['ignore', 'pipe', 'inherit'] },
+  );
+  closed = once(server, 'close');
+  const timeout = setTimeout(() => server.kill('SIGKILL'), 30000);
+  const [line] = await Promise.race([
+    once(createInterface({ input: server.stdout }), 'line'),
+    closed.then(() => ['']),
+  ]).finally(() => clearTimeout(timeout));
+  const base = line.match(/listening on (http:\/\/127\.0\.0\.1:\d+) /)?.[1];
+  assert(base, 'No temporary loopback server');
+  browser = await webkit.launch({ executablePath: process.env.WEBKIT });
+  console.log('Playwright WebKit', browser.version(), process.platform, 'AOT loopback');
+  const book = '/api/books/' + key;
+  const read = '/read/' + key;
+  let headers, prefix;
+  async function get(url) {
+    const response = await page.request.get(url, { headers, maxRedirects: 0 });
+    assert.equal(response.status(), 200, url);
+    return response.json();
+  }
+  async function login() {
+    authenticated = false;
+    const context = await browser.newContext({
+      baseURL: base,
+      viewport: { width: 1324, height: 968 },
+      serviceWorkers: 'block',
+    });
+    await context.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== base) return route.abort();
+      if (offline && url.pathname.startsWith('/api/')) {
+        if (url.pathname === book + '/progress' && route.request().method() === 'PATCH') {
+          interrupted = route.request().postDataJSON().lastReadPosition;
+        }
+        return route.abort('internetdisconnected');
+      }
+      return route.continue();
+    });
+    page = await context.newPage();
+    await page.goto('/');
+    await page
+      .locator('input[type=password]')
+      .fill(password)
+      .catch(() => {
+        throw Error('Temporary login failed');
+      });
+    await page.locator('button[type=submit]').click();
+    await page.locator('nav[aria-label="主导航"]').waitFor();
+    authenticated = true;
+    headers = undefined;
+    const { libraryId, generation } = await get('/api/auth/me');
+    assert(libraryId && generation);
+    headers = { 'X-Anx-Library': libraryId, 'X-Anx-Generation': String(generation) };
+    prefix = JSON.stringify(['reading.outbox.v1', libraryId, generation]) + ':';
+  }
+  const pending = () =>
+    page.evaluate(
+      ([prefix, key]) =>
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith(prefix))
+          .map((k) => JSON.parse(localStorage.getItem(k)))
+          .filter((p) => p.kind === 'progress' && p.key === key)
+          .map((p) => p.body.lastReadPosition),
+      [prefix, decodeURIComponent(key)],
+    );
+  const ready = async () => {
+    await page.locator('[title="并排阅读"]:enabled').waitFor();
+    return until('Chinese EPUB', () => page.evaluate(readingLocation));
+  };
+  await login();
+  await page.locator('[aria-label="打开Progress"]').click();
+  const before = await ready();
+  assert(before.startsWith('epubcfi('));
+  console.log('PASS login and rendered Chinese EPUB', before);
+  const { left, right, y, cfi } = await until('first passage', () => page.evaluate(passage));
+  assert(cfi.startsWith('epubcfi('));
+  await page.mouse.move(left, y);
+  await page.mouse.down();
+  await page.mouse.move(right, y, { steps: 10 });
+  await page.mouse.up();
+  const selected = await page.evaluate(() =>
+    document
+      .querySelector('iframe')
+      .contentWindow.reader.view.renderer.getContents()[0]
+      .doc.getSelection()
+      .toString(),
+  );
+  assert.equal(selected, '渡口潮声');
+  const write = page.locator('[aria-label="选文操作"] [aria-label="写想法"]');
+  await write.waitFor();
+  await shot('01-selection');
+  await write.click();
+  await page.locator('aside form textarea').fill('渡口的想法');
+  await page.locator('[aria-label="发送想法"]:not(:disabled)').click();
+  const saved = async () => {
+    const { notes } = await get(book + '/notes');
+    return (
+      notes.length === 1 &&
+      notes[0].cfi === cfi &&
+      notes[0].content === selected &&
+      notes[0].readerNote === '渡口的想法'
+    );
+  };
+  await until('one persisted thought', saved);
+  await shot('01-thought');
+  console.log('PASS real drag and one saved thought', selected, cfi);
+  await page.locator('[aria-label="关闭想法面板"]').click();
+  await until(
+    'original page after closing the panel',
+    async () => (await page.evaluate(readingLocation)) === before,
+  );
+  offline = true;
+  await page.locator('[title="下一页 (→)"]').click();
+  const after = await until('interrupted turn and durable queue', async () => {
+    const cfi = await page.evaluate(readingLocation);
+    return cfi && cfi !== before && interrupted === cfi && (await pending()).includes(cfi) && cfi;
+  });
+  // The direct API read is independent of the page's offline route and cache.
+  assert.notEqual((await get(book)).lastReadPosition, after);
+  console.log('Offline PATCH interrupted, same CFI pending locally and absent from server', after);
+  await shot('02-pending');
+  const context = page.context();
+  await page.close();
+  offline = false;
+  page = await context.newPage();
+  await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.url() === base + book + '/progress' &&
+        r.ok() &&
+        r.request().method() === 'PATCH' &&
+        r.request().postDataJSON().lastReadPosition === after,
+    ),
+    page.goto(read),
+  ]);
+  await ready();
+  const visible = () =>
+    page.evaluate(
+      async (cfi) => (await document.querySelector('iframe').contentWindow.__anxBookmark([cfi])) === cfi,
+      after,
+    );
+  await until(
+    'queue drained and server position visible',
+    async () =>
+      !(await pending()).length && (await get(book)).lastReadPosition === after && (await visible()),
+  );
+  await shot('03-restored');
+  await context.close();
+  await login();
+  await page.locator('[aria-label="打开Progress"]').click();
+  await ready();
+  await until('position visible from a fresh login', visible);
+  assert(await saved(), 'Reopening must preserve the unique anchored thought');
+  await shot('04-fresh-login');
+  console.log('PASS interrupted progress, reopened, acknowledged and visible after fresh login', after);
+  await page.goto('/read/' + cbz);
+  await page.waitForFunction(comicVisible, [1, 320]);
+  await page.locator('[title="下一页"]').click();
+  await page.waitForFunction(comicVisible, [2, 400]);
+  await until(
+    'comic page 2 saved',
+    async () => (await get('/api/books/' + cbz)).lastReadPosition === 'cbz:1:2:2:0',
+  );
+  await page.reload();
+  await page.waitForFunction(comicVisible, [2, 400]);
+  await shot('05-comic');
+  console.log('PASS CBZ decoded, paged, saved and restored');
+} catch (error) {
+  if (authenticated && !page?.isClosed()) await shot('failure').catch(() => {});
+  throw error;
+} finally {
+  await browser?.close().catch(() => {});
+  try {
+    if (server) {
+      server.kill();
+      await Promise.race([closed, delay(5000, undefined, { ref: false })]);
+      if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL');
+      await closed;
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

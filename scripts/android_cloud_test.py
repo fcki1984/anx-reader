@@ -1,4 +1,4 @@
-"""API 34 signed APK check, immediately after the disposable 2.0.17 upgrade."""
+"""API 36 signed APK check, immediately after the disposable 2.0.17 upgrade."""
 
 from contextlib import closing, contextmanager
 import os
@@ -39,8 +39,8 @@ def require_ci():
             os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or
             not re.fullmatch(r"emulator-\d+", serial) or
             adb("get-serialno").decode().strip() != serial or
-            adb("shell", "getprop", "ro.build.version.sdk").strip() != b"34"):
-        raise RuntimeError("Requires the disposable GitHub-hosted API 34 emulator")
+            adb("shell", "getprop", "ro.build.version.sdk").strip() != b"36"):
+        raise RuntimeError("Requires the disposable GitHub-hosted API 36 emulator")
 
 
 def labels(raw):
@@ -297,7 +297,7 @@ def main():
     require_ci()
     REPORT.write_text("", encoding="utf-8")
     local = original_title(Path("android-upgrade-stable2017-reopen.xml").read_bytes())
-    with tempfile.TemporaryDirectory(prefix="anx-api34-") as temp:
+    with tempfile.TemporaryDirectory(prefix="anx-api36-") as temp:
         work = Path(temp)
         report("Preparing empty loopback service and a separate synthetic comic")
         comic = make_comic(work)

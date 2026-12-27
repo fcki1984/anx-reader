@@ -11,6 +11,7 @@ class MarkdownInputController extends TextEditingController {
   bool _source = false;
   bool get source => _source;
   _Document _doc = _Document('');
+  _Document? _viewBeforeToggle;
 
   @override
   String get text => _doc.raw;
@@ -21,9 +22,13 @@ class MarkdownInputController extends TextEditingController {
   TextEditingValue _draft = TextEditingValue.empty;
   TextEditingValue get sourceValue => _draft;
 
-  set sourceValue(TextEditingValue draft) {
+  set sourceValue(TextEditingValue draft) => _showDraft(draft);
+
+  void _showDraft(TextEditingValue draft, {_Document? previousView}) {
     _draft = draft;
     _doc = _Document(draft.text, source: source, composing: draft.composing);
+    _viewBeforeToggle =
+        previousView?.visible == _doc.visible ? null : previousView;
     super.value = _Snapshot(_doc.toView(draft), text, source);
   }
 
@@ -41,6 +46,22 @@ class MarkdownInputController extends TextEditingController {
   @override
   set value(TextEditingValue edit) {
     if (edit == value) return;
+    final oldView = _viewBeforeToggle;
+    _viewBeforeToggle = null;
+    // An IME may finish or mark the word it saw *before* a view switch.
+    // Map only a composing update at that exact caret. A new selection,
+    // draft or actual edit must let the reader remove Markdown normally.
+    if (oldView != null &&
+        edit is! _Snapshot &&
+        edit.text == oldView.visible &&
+        edit.selection.isCollapsed &&
+        edit.selection.isValid &&
+        edit.selection == oldView.toView(_draft).selection &&
+        (!edit.composing.isCollapsed || !_draft.composing.isCollapsed)) {
+      final composing = oldView.fromView(edit).composing;
+      _showDraft(_draft.copyWith(composing: composing), previousView: oldView);
+      return;
+    }
     final previous = text;
     if (edit is _Snapshot && (edit.markdown != text || edit.source != source)) {
       // Flutter's UndoHistory restores an earlier view and its exact draft.
@@ -62,9 +83,8 @@ class MarkdownInputController extends TextEditingController {
   }
 
   void toggleSource() {
-    final draft = sourceValue;
     _source = !_source;
-    sourceValue = draft;
+    _showDraft(_draft, previousView: _doc);
   }
 
   @override

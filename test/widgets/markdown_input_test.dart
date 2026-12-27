@@ -188,6 +188,130 @@ void main() {
     expect(format(tester, 'B')?.fontWeight, FontWeight.bold);
   });
 
+  testWidgets('a late formatting-view IME update keeps the source and caret',
+      (tester) async {
+    await open(tester);
+    await tester.showKeyboard(find.byType(TextField));
+    await type(tester, '# A');
+    final drafts = <String>[];
+    controller.onMarkdownChanged = drafts.add;
+    await tester.tap(find.byTooltip('Show Markdown source'));
+    await tester.pump();
+    expect(controller.value.text, '# A');
+
+    // The IME started suggesting words for A while it was still displayed
+    // without the prefix. Its offsets belong to that previous view.
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+      text: 'A',
+      selection: TextSelection.collapsed(offset: 1),
+      composing: TextRange(start: 0, end: 1),
+    ));
+    await tester.pump();
+    expect(controller.text, '# A');
+    expect(controller.value.text, '# A');
+    expect(controller.selection.extentOffset, 3);
+    expect(controller.value.composing, const TextRange(start: 2, end: 3));
+    expect(tester.testTextInput.editingState?['text'], '# A');
+    tester.testTextInput.enterText('A');
+    await tester.pump();
+    expect(controller.text, '# A');
+    expect(controller.value.composing.isCollapsed, isTrue);
+    expect(drafts, isEmpty);
+  });
+
+  testWidgets('a late source IME commit keeps one formatted heading',
+      (tester) async {
+    await open(tester);
+    await tester.showKeyboard(find.byType(TextField));
+    await type(tester, '# A');
+    await tester.tap(find.byTooltip('Show Markdown source'));
+    await tester.pump();
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+      text: '## B',
+      selection: TextSelection.collapsed(offset: 4),
+      composing: TextRange(start: 3, end: 4),
+    ));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Show Markdown formatting'));
+    await tester.pump();
+    expect(controller.value.composing, const TextRange(start: 0, end: 1));
+    tester.testTextInput.enterText('## B');
+    await tester.pump();
+    expect(controller.text, '## B');
+    expect(controller.value.text, 'B');
+    expect(controller.selection.extentOffset, 1);
+    expect(controller.value.composing.isCollapsed, isTrue);
+    expect(tester.testTextInput.editingState?['text'], 'B');
+    controller.selection = const TextSelection(baseOffset: 0, extentOffset: 1);
+    await type(tester, 'C');
+    expect(controller.text, '## C');
+    expect(format(tester, 'C')!.fontWeight, FontWeight.bold);
+  });
+
+  testWidgets('a new selection or draft can replace a heading with its label',
+      (tester) async {
+    await open(tester);
+    await tester.showKeyboard(find.byType(TextField));
+    for (final newDraft in [false, true]) {
+      controller.text = '# A';
+      controller.selection = const TextSelection.collapsed(offset: 1);
+      await tester.pump();
+      await tester.tap(find.byTooltip('Show Markdown source'));
+      await tester.pump();
+      if (newDraft) {
+        controller.clear();
+      } else {
+        controller.selection =
+            const TextSelection(baseOffset: 0, extentOffset: 3);
+      }
+      tester.testTextInput.updateEditingValue(const TextEditingValue(
+        text: 'A',
+        selection: TextSelection.collapsed(offset: 1),
+        composing: TextRange(start: 0, end: 1),
+      ));
+      await tester.pump();
+      expect(controller.text, 'A');
+      expect(controller.value.composing, const TextRange(start: 0, end: 1));
+      controller.toggleSource();
+      await tester.pump();
+    }
+  });
+
+  testWidgets('an ordinary update may remove the prefix without composing',
+      (tester) async {
+    await open(tester);
+    await tester.showKeyboard(find.byType(TextField));
+    await type(tester, '# A');
+    await tester.tap(find.byTooltip('Show Markdown source'));
+    await tester.pump();
+    final drafts = <String>[];
+    controller.onMarkdownChanged = drafts.add;
+    tester.testTextInput.enterText('A');
+    await tester.pump();
+    expect(controller.text, 'A');
+    expect(controller.selection.extentOffset, 1);
+    expect(drafts, ['A']);
+  });
+
+  testWidgets('a composing edit at a different caret can remove the prefix',
+      (tester) async {
+    await open(tester);
+    await tester.showKeyboard(find.byType(TextField));
+    await type(tester, '# 甲乙');
+    await tester.tap(find.byTooltip('Show Markdown source'));
+    await tester.pump();
+    expect(controller.selection.extentOffset, 4);
+    const changed = TextEditingValue(
+      text: '甲乙',
+      selection: TextSelection.collapsed(offset: 1),
+      composing: TextRange(start: 0, end: 1),
+    );
+    tester.testTextInput.updateEditingValue(changed);
+    await tester.pump();
+    expect(controller.text, '甲乙');
+    expect(controller.sourceValue, changed);
+  });
+
   testWidgets('Chinese composition, selection and keyboard survive toggling',
       (tester) async {
     await open(tester);

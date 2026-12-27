@@ -34,6 +34,6 @@
 - [阅读和阅读中操作](reading-2.1-acceptance-reader.md) · [原文定位](reading-2.1-phase4-epub-progress.md) · [并排读](reading-2.1-epub-reference.md) · [PDF](reading-2.1-phase4-pdf.md) · [朗读与漫画](reading-2.1-phase4-media.md) · [跨设备冲突](reading-2.1-phase4-progress.md)。真实副本上完成 EPUB、PDF、MOBI 的浏览器抽查。修复浏览器切换时同章节偏移后复验原文首字。书签已走通网页和两套原生目录的创建、修改和回读，旧的未知 EPUB 百分比不猜写。
 - [书架、统计、笔记和导出](reading-2.1-acceptance-library.md) · [书架操作](reading-2.1-phase4-shelf.md) · [全库查找](reading-2.1-phase4-search.md)。真实副本中一份扫描件整本无文字，另一份仅一页有文字。现按页提示，未识别页允许预览，不自动识别。合成书页的校正、查找和进度已回归，正式镜像还要复查真实扫描件。
 - [会话与设置](reading-2.1-acceptance-ai.md) · [草稿](reading-2.1-phase4-drafts.md) · [输入](reading-2.1-phase4-composer.md) · [引用](reading-2.1-phase4-chat-references.md) · [交互回复](reading-2.1-phase4-visual.md) · [书库工具](reading-2.1-phase4-library-tools.md)。直接读取和工具读取均需本轮允许才能带入私人讨论。验证标题与标签、追问建议、编辑与重新生成、旧图片版本失效和新回复分支。模型相关测试全用本地假服务，无付费调用。
-- [浏览器](reading-2.1-phase4-webkit.md) · [Safari 验证路径](reading-2.1-phase4-safari.md) · [安装与升级](reading-2.1-ci.md)。两个版本 Chromium 与 Linux WebKit 已覆盖合成交互。macOS Safari、Windows 安装包、Android 模拟器和隔离镜像测试安排在核对后执行。
+- [浏览器](reading-2.1-phase4-webkit.md) · [本地 WebKit 验证](reading-2.1-phase4-safari.md) · [安装与升级](reading-2.1-ci.md)。Android 16 与 17 之外不再设常规及专项系统版本检查。Windows、Chromium、本地 WebKit、隔离镜像、恢复与认证维持必测，系统 Safari 仅作可选诊断。
 
 [编译前逐项复核](reading-2.1-prebuild.md)以本次实现、回归记录与已确认的范围为准。正式切换前旧容器保持运行，发布前另查实际提交和生成的文件。

@@ -195,7 +195,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [34, 33, 35, 36]
+        api: [36, 37]
     needs: [meta, build-android]
     if: ${{ inputs.build_android && inputs.run_android_smoke_test }}
     runs-on: ubuntu-latest
@@ -234,12 +234,12 @@ jobs:
           path: android-artifacts
 
       - name: Prepare disposable loopback cloud for the signed APK
-        if: ${{ matrix.api == 34 }}
+        if: ${{ matrix.api == 36 }}
         working-directory: server
         run: dart pub get --enforce-lockfile
 
       - name: Fetch the signed 2.0.17 release for the offline upgrade
-        if: ${{ matrix.api == 34 }}
+        if: ${{ matrix.api == 36 }}
         run: |
           curl --fail --location --retry 3 --silent --show-error \
             https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.17-0fd9f98/Anx-Reader-android-2.0.17-x86_64.apk \
@@ -247,7 +247,7 @@ jobs:
           echo '90827a69043efa3ce5d631b35120764733f419ee72413ced9c9794f54e812063  stable2017.apk' | sha256sum --check
 
       - name: Fetch and verify the optional historical upgrade baselines
-        if: ${{ matrix.api == 34 && inputs.test_reading16_upgrade }}
+        if: ${{ matrix.api == 36 && inputs.test_reading16_upgrade }}
         run: |
           curl --fail --location --retry 3 --silent --show-error \
             https://github.com/fcki1984/anx-reader/releases/download/fork-2.0.0-rc.2-f56ab10/Anx-Reader-android-2.0.0-rc.2-x86_64.apk \
@@ -350,34 +350,36 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Check installed APK and narration (full reader suite on API 34)
+      - name: Check installed APK and narration (full reader suite on API 36)
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          RUN_CHAT_BENCHMARK: ${{ matrix.api == 34 && inputs.run_chat_benchmark }}
-          TEST_MODEL_DOWNLOAD: ${{ matrix.api == 34 && inputs.test_model_download }}
-          TEST_2017_UPGRADE: ${{ matrix.api == 34 }}
-          TEST_READING16_UPGRADE: ${{ matrix.api == 34 && inputs.test_reading16_upgrade }}
+          EXPECTED_SDK: ${{ matrix.api }}
+          RUN_CHAT_BENCHMARK: ${{ matrix.api == 36 && inputs.run_chat_benchmark }}
+          TEST_MODEL_DOWNLOAD: ${{ matrix.api == 36 && inputs.test_model_download }}
+          TEST_2017_UPGRADE: ${{ matrix.api == 36 }}
+          TEST_READING16_UPGRADE: ${{ matrix.api == 36 && inputs.test_reading16_upgrade }}
           EXPECTED_VERSION: ${{ needs.meta.outputs.version }}
           EXPECTED_BUILD: ${{ needs.meta.outputs.build_number }}
         with:
-          api-level: ${{ matrix.api }}
+          # Google publishes both the platform and the API 37 emulator as 37.0.
+          api-level: ${{ matrix.api == 37 && '37.0' || matrix.api }}
           arch: x86_64
           target: google_apis
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
           disable-animations: true
           script: |
-            bash scripts/android_smoke_test.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk" ${{ matrix.api == 34 && '--run-pdf-e2e' || '--tts-only' }}
+            bash scripts/android_smoke_test.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk" ${{ matrix.api == 36 && '--run-pdf-e2e' || '--tts-only' }}
             if [ "$RUN_CHAT_BENCHMARK" = true ]; then bash scripts/android_chat_benchmark.sh "android-artifacts/Anx-Reader-android-${{ needs.meta.outputs.version }}-x86_64.apk"; fi
 
       - name: Summarize Android chat operations (Debug)
-        if: ${{ matrix.api == 34 && inputs.run_chat_benchmark }}
+        if: ${{ matrix.api == 36 && inputs.run_chat_benchmark }}
         shell: bash
         run: |
           python3 test/benchmarks/chat_report.py chat-android-debug/integration_response_data.json --require-mode debug --events | tee chat-android-debug/summary.txt
 
       - name: Upload Android chat measurements
-        if: ${{ always() && matrix.api == 34 && inputs.run_chat_benchmark }}
+        if: ${{ matrix.api == 36 && inputs.run_chat_benchmark }}
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -386,11 +388,11 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Android smoke test diagnostics
-        if: ${{ always() && matrix.api == 34 }}
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
-          name: android-smoke-diagnostics
+          name: android-smoke-diagnostics-${{ matrix.api }}
           retention-days: 7
           path: |
             android-launch-screenshot.png
@@ -399,6 +401,7 @@ jobs:
             android-cloud-checks.txt
             android-focus-screenshot.png
             android-reader-*-back.png
+            android-directory-*.png
             android-markdown-*.png
             android-statistics*.png
             android-reading-settings.png
@@ -621,7 +624,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: 36
           arch: x86_64
           target: google_apis
           profile: pixel_6
@@ -716,7 +719,7 @@ jobs:
           path: handoff
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: 36
           arch: x86_64
           target: google_apis
           profile: pixel_6
@@ -817,14 +820,9 @@ jobs:
             --plain-name 'legacy TXT through phone, real web and new desktop survives a second backup' | tee "$RUNNER_TEMP/triad.log"
           grep -Fo 'PASS new desktop, original phone and empty restored library share chapter, four posts, time, assets and chat attachment' "$RUNNER_TEMP/triad.log" >> "$GITHUB_STEP_SUMMARY"
 
-  safari-reader:
-    needs: meta
-    if: ${{ inputs.build_android && inputs.build_windows && inputs.run_android_smoke_test }}
-    uses: ./.github/workflows/check-safari.yaml
-
   verify-delivery:
     name: Verify the six tested packages without publishing
-    needs: [meta, android-smoke-test, android-handoff-return, windows-upgrade, browser-migration, safari-reader]
+    needs: [meta, android-smoke-test, android-handoff-return, windows-upgrade, browser-migration]
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:

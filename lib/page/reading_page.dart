@@ -263,6 +263,8 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   Timer? _awakeTimer;
   late final _directory = ReaderDrawerGuard(onBlockedChanged: (blocked) {
     if (!mounted) return;
+    ReaderSystemBars.directory(this,
+        open: blocked, immersive: bottomBarOffstage && Prefs().hideStatusBar);
     epubPlayerKey.currentState?.setDrawerOpen(blocked);
     _referenceKey.currentState?.setDrawerOpen(blocked);
   });
@@ -601,7 +603,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     });
   }
 
-  void hideBottomBar() {
+  void hideBottomBar({bool openingDirectory = false}) {
     if (bottomBarOffstage || !mounted) return;
     _panelRevision++;
     setState(() {
@@ -614,7 +616,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
         _chrome.reverse();
       }
       if (Prefs().hideStatusBar) {
-        hideStatusBar();
+        ReaderSystemBars.hideChrome(this, openingDirectory: openingDirectory);
       }
       requestReaderFocus();
     });
@@ -629,7 +631,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   }
 
   Future<void> tocHandler() async {
-    hideBottomBar();
+    hideBottomBar(openingDirectory: true);
     if (!_reduced) {
       final scaffold = _scaffoldKey.currentState;
       if (scaffold != null) _directory.open(scaffold.openDrawer);

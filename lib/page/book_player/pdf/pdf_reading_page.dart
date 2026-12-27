@@ -161,7 +161,11 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
 
   // UI chrome state
   bool _chromeHidden = true;
-  final _directory = ReaderDrawerGuard();
+  late final _directory = ReaderDrawerGuard(onBlockedChanged: (blocked) {
+    if (!mounted) return;
+    ReaderSystemBars.directory(this,
+        open: blocked, immersive: _chromeHidden && Prefs().hideStatusBar);
+  });
   bool get _drawerOpen => _directory.blocked;
   bool _hasSelection = false;
   _PdfBottomPanelType _activePanel = _PdfBottomPanelType.none;
@@ -1606,13 +1610,15 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
     return true;
   }
 
-  void _toggleChrome(bool show) {
+  void _toggleChrome(bool show, {bool openingDirectory = false}) {
     _overlayRequest++;
     setState(() {
       _chromeHidden = !show;
       if (!show) {
         _activePanel = _PdfBottomPanelType.none;
-        if (Prefs().hideStatusBar) hideStatusBar();
+        if (Prefs().hideStatusBar) {
+          ReaderSystemBars.hideChrome(this, openingDirectory: openingDirectory);
+        }
         _readerFocusNode.requestFocus();
       } else {
         showStatusBarWithoutResize();
@@ -3031,7 +3037,7 @@ class PdfReadingPageState extends ConsumerState<PdfReadingPage>
   }
 
   void _openDrawer({bool search = false}) {
-    _toggleChrome(false);
+    _toggleChrome(false, openingDirectory: true);
     _drawerFocusSearchToken = search ? _drawerFocusSearchToken + 1 : 0;
     if (!_reduceMotion) {
       final scaffold = _scaffoldKey.currentState;

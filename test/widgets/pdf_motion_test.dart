@@ -151,6 +151,18 @@ void main() {
   testWidgets(
       'PDF only closes the top layer and keeps the rendered page and narration controls',
       (t) async {
+    final bars = <String>[];
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform,
+        (call) async {
+      if (call.method == 'SystemChrome.setEnabledSystemUIOverlays') {
+        bars.add((call.arguments as List).isEmpty ? 'hidden' : 'shown');
+      } else if (call.method == 'SystemChrome.setEnabledSystemUIMode') {
+        bars.add(call.arguments as String);
+      }
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
     final reduced = await fixture.mountReader(t, const Size(800, 500));
     final book = fixture.book;
     Prefs().savePdfConfigForBook(
@@ -296,8 +308,10 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 350));
     expect(find.byType(PdfDrawer), findsOneWidget);
+    expect(bars.last, 'SystemUiMode.edgeToEdge');
     await back(predictive: true);
     expect(find.byType(PdfDrawer), findsNothing);
+    expect(bars.last, 'hidden');
     reduced.value = true;
     await t.pump();
     await chrome();
@@ -310,6 +324,7 @@ void main() {
     await t.tap(find.byIcon(Icons.toc));
     await t.pump();
     expect(find.byType(PdfDrawer), findsOneWidget);
+    expect(bars.last, 'SystemUiMode.edgeToEdge');
     final search = t.widget<PdfDrawer>(find.byType(PdfDrawer));
     search.onStartSearch('E2E_SEARCH_TOKEN');
     await waitForPdf(

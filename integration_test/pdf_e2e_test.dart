@@ -452,5 +452,8 @@ void main() {
   if (const bool.fromEnvironment('TEST_TTS_BACKGROUND')) {
     registerTtsPlaybackTest();
     registerReaderResumeTest(() => testBook);
+    if (const bool.fromEnvironment('TEST_BACK_GESTURE')) {
+      registerReaderDrawerTest();
+    }
   }
 }
