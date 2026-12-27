@@ -9,6 +9,7 @@ import 'package:anx_cloud_server/routes/upload_body.dart';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf;
 import 'package:test/test.dart';
@@ -385,14 +386,37 @@ void main() {
       'startup cleans abandoned converter and blob scratch, not unrelated data',
       () async {
     final tmpRoot = Directory(app.blobStore.tmpRoot);
-    final conversion = tmpRoot.createTempSync('anx-convert-');
-    File('${conversion.path}/part').writeAsStringSync('unfinished');
-    File('${conversion.path}.epub').writeAsStringSync('unfinished');
-    File('${tmpRoot.path}/.blob-lost.part').writeAsStringSync('unfinished');
-    final unrelated = File('${tmpRoot.path}/unrelated')
+    final conversions = [
+      tmpRoot.createTempSync('anx-convert-'),
+      Directory(p.join(tmpRoot.path, 'anx-convert-aBC123'))..createSync(),
+      Directory(p.join(tmpRoot.path, 'anx-convert-2f980891'))..createSync(),
+    ];
+    for (final conversion in conversions) {
+      File(p.join(conversion.path, 'part')).writeAsStringSync('unfinished');
+      File('${conversion.path}.epub').writeAsStringSync('unfinished');
+    }
+    File(p.join(tmpRoot.path, '.blob-lost.part'))
+        .writeAsStringSync('unfinished');
+    final unrelated = [
+      for (final name in [
+        'unrelated',
+        'anx-convert-2f980891.epub.bak',
+        'anx-convert-nothexzz.epub'
+      ])
+        File(p.join(tmpRoot.path, name))..writeAsStringSync('keep')
+    ];
+    final otherDir = Directory(p.join(tmpRoot.path, 'anx-convert-2f980891-old'))
+      ..createSync();
+    final nested = File(p.join(otherDir.path, 'part'))
       ..writeAsStringSync('keep');
     app.blobStore.cleanupOrphanTempFiles();
-    expect(tmpRoot.listSync().map((f) => f.path), [unrelated.path]);
+    expect(
+        tmpRoot.listSync().map((f) => f.path),
+        unorderedEquals(
+            [...unrelated.map((file) => file.path), otherDir.path]));
+    for (final file in [...unrelated, nested]) {
+      expect(file.readAsStringSync(), 'keep');
+    }
   });
 
   test(

@@ -447,6 +447,24 @@ jobs:
         shell: pwsh
         run: ./scripts/build_windows.ps1
 
+      - name: Prepare Poppler for the disposable cloud server on Windows
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'anx-poppler.zip'
+          $folder = Join-Path $env:RUNNER_TEMP 'anx-poppler'
+          curl.exe --fail --location --retry 3 --silent --show-error https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip --output $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne '7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0') {
+            throw 'Unexpected Poppler release digest'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $folder
+          $bin = Join-Path $folder 'poppler-26.09.0/Library/bin'
+          foreach ($tool in 'pdftoppm','pdftotext','pdftohtml','pdfinfo') {
+            & (Join-Path $bin "$tool.exe") -v
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $bin >> $env:GITHUB_PATH
+
       - name: Check cloud server, migration fixtures, workspace isolation and conversation handoff
         shell: pwsh
         run: |
@@ -545,6 +563,7 @@ jobs:
       # The installer and portable ZIP are already archived. The driver
       # builds a separate Profile runner and never repackages the Release app.
       - name: Measure Windows chat operations and frame timings (Profile)
+        id: windows-profile
         if: ${{ inputs.run_chat_benchmark }}
         timeout-minutes: 25
         env:
@@ -557,7 +576,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows chat measurements
-        if: ${{ always() && inputs.run_chat_benchmark }}
+        if: ${{ always() && inputs.run_chat_benchmark && steps.windows-profile.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -756,6 +775,20 @@ jobs:
           dart run build_runner build --delete-conflicting-outputs
           (cd server && dart pub get --enforce-lockfile)
           pnpm --dir web_client install --frozen-lockfile
+      - name: Exercise the Linux cloud server with the PDF, OCR and MOBI tools
+        shell: bash
+        working-directory: server
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev poppler-utils poppler-data fonts-noto-cjk libmobi-tools util-linux tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim tesseract-ocr-chi-tra
+          for tool in pdfinfo pdftohtml pdftoppm pdftotext tesseract prlimit mobitool; do
+            command -v "$tool"
+          done
+          dart analyze
+          dart test -r expanded -j 3 | tee "$RUNNER_TEMP/server-tests.log"
+          if grep -Ei 'skip:.*(poppler|pdfto|mobitool|libmobi|tesseract)' "$RUNNER_TEMP/server-tests.log"; then
+            exit 1
+          fi
       - name: Verify web tests and the deployed Vite reader assets
         shell: bash
         run: |

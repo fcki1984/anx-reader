@@ -60,6 +60,40 @@ void main() {
     expect(preview['generation'], app.db.generation);
   });
 
+  test('a slightly oversized login split over HTTP chunks returns an error',
+      () async {
+    final client = http.Client();
+    addTearDown(client.close);
+    final request = http.StreamedRequest('POST', url('auth/login'))
+      ..headers['content-type'] = 'application/json';
+    final response = client.send(request).then(http.Response.fromStream);
+    // Keep the last chunk separate so a cancelled body closes the socket
+    // before Shelf can send the 400 on both Windows and Linux.
+    final sent = Future<void>(() async {
+      request.sink.add(utf8.encode('{"password":"${'a' * 17000}'));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      request.sink.add(utf8.encode('"}'));
+      await request.sink.close();
+    });
+    final result = await response;
+    await sent;
+    expect(result.statusCode, 400);
+    expect(jsonDecode(result.body)['error'], 'invalid_json');
+    expect((await client.get(url('health'))).statusCode, 200);
+  });
+
+  test('login checks the exact byte limit including UTF-8 characters',
+      () async {
+    final body =
+        jsonEncode({'mode': 'preview', 'password': pw, 'comment': '文字'});
+    final size = utf8.encode(body).length;
+    Future<http.Response> send(int n) => http.post(url('auth/login'),
+        headers: {'content-type': 'application/json'},
+        body: utf8.encode(body.padRight(body.length + n - size)));
+    expect((await send(16384)).statusCode, 200);
+    expect((await send(16385)).statusCode, 400);
+  });
+
   test('only the configured Nginx peer can supply a client address', () async {
     for (var i = 0; i < 5; i++) {
       expect(

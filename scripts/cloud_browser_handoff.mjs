@@ -95,7 +95,17 @@ export async function handoff(a, waitFor, screenshot, network) {
   await a.run(`document.querySelector('[aria-label="发送想法"]').click()`);
   await waitFor(() => api(`outbox.pending().some(r=>r.kind==='notes')`));
   await enter('保留我的草稿');
-  await delay(5400);
+  // A new CDP target may still be behind Chrome's startup tab. The reader
+  // counts only a visible, focused visit, measured on the browser's clock.
+  await a.send('Page.bringToFront');
+  await a.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  let started;
+  await waitFor(async () => {
+    const now = await a.run('!document.hidden && document.hasFocus() ? performance.now() : null');
+    if (now === null) started = undefined;
+    else started ??= now;
+    return now !== null && now - started >= 5400;
+  });
   await a.run('window.dispatchEvent(new Event("pagehide"))');
   const pending = await api('outbox.pending()');
   assert.deepEqual(new Set(pending.map((r) => r.kind)), new Set(['notes', 'progress', 'reading-time']));
@@ -103,6 +113,7 @@ export async function handoff(a, waitFor, screenshot, network) {
     .filter((r) => r.kind === 'reading-time')
     .reduce((n, r) => n + r.body.deltaSeconds, 0);
   assert(seconds >= 5);
+  console.log('PASS offline foreground reading saved', seconds, 'seconds before reload');
   await waitFor(async () => (await a.text()).includes('条待同步'));
   await waitFor(async () => (await a.text()).includes('3 条待同步'));
   assert(
@@ -114,7 +125,10 @@ export async function handoff(a, waitFor, screenshot, network) {
   await button('3 条待同步');
   await screenshot(a, 'cloud-queue');
   await offline(false);
+  // Page.reload can acknowledge before the old reader iframe is detached.
+  const previous = await a.run('performance.timeOrigin');
   await a.send('Page.reload', { ignoreCache: true });
+  await waitFor(async () => (await a.run('performance.timeOrigin')) > previous);
   await waitFor(() => visible('网页新想法'));
   await select();
   assert.equal(await a.run('document.querySelector("form textarea").value'), '保留我的草稿');

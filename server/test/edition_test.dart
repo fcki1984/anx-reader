@@ -228,7 +228,9 @@ void main() {
             '<FictionBook><body><section><p>合成</p></section></body></FictionBook>')
       )
     ]) {
-      final rejected = data(await inspect(bytes, name: name));
+      final preview = await inspect(bytes, name: name);
+      expect(preview.statusCode, 200, reason: '$name: ${preview.body}');
+      final rejected = data(preview);
       expect(rejected['compatible'], false, reason: rejected.toString());
       expect((await finish(rejected, notes: true, progress: true)).statusCode,
           400);

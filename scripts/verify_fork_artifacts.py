@@ -23,14 +23,22 @@ def check_version(archive, prefix, version, build):
     require(expected in contents.splitlines(), f"{archive.filename} missing {expected}")
 
 
+def check_signer(apk, info):
+    lines = info.splitlines()
+    require("Verified using v2 scheme (APK Signature Scheme v2): true" in lines,
+            f"{apk} lacks a verified APK v2 signature")
+    require("Number of signers: 1" in lines, f"{apk} needs exactly one signer")
+    # Build Tools 37 names the scheme instead of numbering the v2 signer.
+    prefixes = ("Signer #1 certificate SHA-256 digest: ", "V2 Signer: certificate SHA-256 digest: ")
+    digests = [line[len(prefix):] for line in lines for prefix in prefixes if line.startswith(prefix)]
+    require(digests == [CERTIFICATE], f"{apk} lacks a unique match for the 2.0.17 certificate")
+
+
 def verify_apk(apk, abi, version, build, sdk):
     info = subprocess.check_output(
         [sdk / "apksigner", "verify", "--verbose", "--print-certs", apk], text=True
     )
-    require("Verified using v2 scheme (APK Signature Scheme v2): true" in info.splitlines()
-            and "Number of signers: 1" in info.splitlines()
-            and f"Signer #1 certificate SHA-256 digest: {CERTIFICATE}" in info.splitlines(),
-            f"{apk} must be signed with the 2.0.17 release certificate")
+    check_signer(apk, info)
     badging = subprocess.check_output([sdk / "aapt2", "dump", "badging", apk], text=True)
     package = dict(re.findall(r"(\w+)='([^']*)'", badging.splitlines()[0]))
     require(package.get("name") == "com.anxcye.anx_reader"

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:shelf/shelf.dart';
 
@@ -72,20 +73,25 @@ Response jsonError(
   );
 }
 
-Future<Map<String, dynamic>> readJsonBody(Request req, {int? maxBytes}) async {
+Future<String> _readBoundedBody(Request req, int limit) async {
+  final bytes = BytesBuilder(copy: false);
   var length = 0;
+  await for (final chunk in req.read()) {
+    length += chunk.length;
+    // Cancelling an unfinished HttpRequest can close the socket before
+    // Shelf replies. Discard a short excess without retaining or decoding it.
+    if (length > limit + (64 << 10))
+      throw const FormatException('Body too large');
+    if (length <= limit) bytes.add(chunk);
+  }
+  if (length > limit) throw const FormatException('Body too large');
+  return utf8.decode(bytes.takeBytes());
+}
+
+Future<Map<String, dynamic>> readJsonBody(Request req, {int? maxBytes}) async {
   final raw = maxBytes == null
       ? await req.readAsString()
-      : await req
-          .read()
-          .map((chunk) {
-            length += chunk.length;
-            if (length > maxBytes)
-              throw const FormatException('Body too large');
-            return chunk;
-          })
-          .transform(utf8.decoder)
-          .join();
+      : await _readBoundedBody(req, maxBytes);
   if (raw.trim().isEmpty) return <String, dynamic>{};
   final decoded = jsonDecode(raw);
   if (decoded is! Map) {

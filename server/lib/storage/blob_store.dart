@@ -46,7 +46,10 @@ class BlobStore {
   void cleanupOrphanTempFiles() {
     final dir = Directory(tmpRoot);
     if (!dir.existsSync()) return;
-    final conversion = RegExp(r'^anx-convert-[A-Za-z0-9]{6}$');
+    // Directory.createTemp uses six alphanumeric characters on POSIX and
+    // eight hex digits on Windows. Leave other similarly named files alone.
+    final conversion =
+        RegExp(r'^anx-convert-(?:[A-Za-z0-9]{6}|[0-9a-fA-F]{8})$');
     for (final entity in dir.listSync(followLinks: false)) {
       final name = p.basename(entity.path);
       if (entity is File &&

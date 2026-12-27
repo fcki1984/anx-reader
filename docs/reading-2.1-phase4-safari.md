@@ -2,7 +2,7 @@
 
 ## 问题界定
 
-[Linux WebKit 检查](reading-2.1-phase4-webkit.md)已覆盖登录、中文 PDF、漫画、EPUB 及离线重开，也曾复现受保护字体请求失败。Linux WPE 使用的浏览器标识也可能含有 Safari 字样。确认系统 Safari 需要核对 macOS 运行环境、系统驱动和实际会话。**当前只有 Linux 模拟结果，尚未运行 macOS Safari。**
+[Linux WebKit 检查](reading-2.1-phase4-webkit.md)已覆盖登录、中文 PDF、漫画、EPUB 及离线重开，也曾复现受保护字体请求失败。Linux WPE 使用的浏览器标识也可能含有 Safari 字样。确认系统 Safari 需要核对 macOS 运行环境、系统驱动和实际会话。**第一轮 macOS arm64 运行器容量不足，未启动系统 Safari。改用 GitHub 标准 macOS 15 Intel 运行器复测。**
 
 [独立工作流](../.github/workflows/check-safari.yaml)使用 GitHub 托管的标准 `macos-15` 运行器和系统自带的 `/usr/bin/safaridriver`。它只需要仓库内容读取权限，无需签名、发布权限、外部书库、API 密钥或浏览器安装。测试临时启动 Vite 和 Dart 服务，只监听回环地址，用随机口令创建合成库。工作流安装项目依赖，不制作发布包，不运行模型。结束时删除浏览器会话并清理临时库。
 
