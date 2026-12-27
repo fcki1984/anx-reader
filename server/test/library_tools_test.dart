@@ -573,6 +573,26 @@ void main() {
     expect(none['currentLocation']['percentage'], 0.5);
   }, skip: _hasPoppler() ? false : 'Install poppler-utils');
 
+  test(
+      'a zero-width PDF bookmark falls back to the page, preserving visible titles',
+      () async {
+    // Poppler 26 represents an empty title as U+200B. Keep meaningful
+    // word boundaries inside nonempty titles.
+    await replaceCurrent(_outlinePdf(second: '<FEFF200B>'), 'pdf');
+    final toc = grant({'current_book_toc'}, '目录',
+        cfi: 'epubcfi(/6/4)')['current_book_toc']!;
+    final result = await toc.invoke({});
+    expect(result['toc'].first['children'].last['title'], '');
+    expect(result['currentLocation']['title'], 'Page 2');
+
+    await replaceCurrent(_outlinePdf(second: '<FEFF540C200B540D>'), 'pdf');
+    final next = await grant({'current_book_toc'}, '目录',
+            cfi: 'epubcfi(/6/4)')['current_book_toc']!
+        .invoke({});
+    expect(next['toc'].first['children'].last['title'], '同\u200b名');
+    expect(next['currentLocation']['title'], '同\u200b名');
+  }, skip: _hasPoppler() ? false : 'Install poppler-utils');
+
   test('arithmetic is bounded and clock uses the browser offset', () async {
     final tools = grant({'calculator', 'current_time'}, '计算，现在几点');
     final calc = tools['calculator']!;
@@ -597,7 +617,7 @@ bool _hasPoppler() {
   }
 }
 
-Uint8List _outlinePdf({bool empty = false}) {
+Uint8List _outlinePdf({bool empty = false, String second = '()'}) {
   final objects = [
     '<< /Type /Catalog /Pages 2 0 R ${empty ? "" : "/Outlines 5 0 R"} >>',
     '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 500] >>',
@@ -607,7 +627,7 @@ Uint8List _outlinePdf({bool empty = false}) {
       '<< /Type /Outlines /First 6 0 R /Last 9 0 R /Count 4 >>',
       '<< /Title (Volume) /Parent 5 0 R /First 7 0 R /Last 8 0 R /Count 2 /Next 9 0 R >>',
       '<< /Title <FEFF540C540D> /Parent 6 0 R /Dest [3 0 R /Fit] /Next 8 0 R >>',
-      '<< /Title () /Parent 6 0 R /Dest [4 0 R /Fit] /Prev 7 0 R >>',
+      '<< /Title $second /Parent 6 0 R /Dest [4 0 R /Fit] /Prev 7 0 R >>',
       '<< /Title <FEFF540C540D> /Parent 5 0 R /Dest [3 0 R /Fit] /Prev 6 0 R >>',
     ],
   ];

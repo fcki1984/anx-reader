@@ -30,6 +30,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/service/sync/cloud/library_workspace.dart';
 import 'package:anx_reader/service/sync/cloud/library_copy.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
+import 'package:anx_reader/utils/load_default_font.dart';
 import 'package:anx_reader/utils/get_path/get_cache_dir.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
@@ -2666,6 +2667,16 @@ void main() {
     }
 
     await start(devA);
+    // HomePage materializes this font even in an empty library. It is also
+    // bundled with the web client and should not create a cloud asset.
+    const bundledName = 'SourceHanSerifSC-Regular.otf';
+    await getFontDir().create(recursive: true);
+    await loadDefaultFont();
+    final stock = File(p.join(documentPath, 'font', bundledName));
+    final bundled = await stock.readAsBytes();
+    expect(bundled, await File('assets/fonts/$bundledName').readAsBytes());
+    await sync(devA);
+    expect(await devA.client.downloadAsset('font', bundledName), isNull);
     const font = '松 墨%20.ttf';
     const day = '本地.jpg', night = '本地_night.jpg';
     final files = {
@@ -2730,6 +2741,13 @@ void main() {
     expect(await dayFile.exists(), isFalse);
     expect(await devA.client.downloadAsset('font', font), isNull);
     expect(await localFont.readAsString(), 'font A');
+    await start(devA);
+    // A user replacement can have the same size and name as the stock font.
+    bundled.last ^= 1;
+    await stock.writeAsBytes(bundled);
+    await loadDefaultFont();
+    await sync(devA);
+    expect(await devA.client.downloadAsset('font', bundledName), bundled);
   });
   test('two devices import different editions with matching paths and covers',
       () async {

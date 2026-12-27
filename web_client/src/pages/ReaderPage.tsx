@@ -46,7 +46,7 @@ import { captureReadingPage } from '../reader/pageCapture';
 import { ReferencePane, ReferencePicker } from '../reader/ReferencePane';
 import { availableEpub } from '../reader/referencePosition';
 import { outlineTree, type Outline } from '../reader/epubOutline';
-import { api, bookFileUrl, libraryStorageKey, libraryUrl } from '../api/client';
+import { api, bookFileUrl, libraryStorageKey } from '../api/client';
 import type { CloudBook, CloudNote, CloudSyncEvent } from '../api/types';
 import { ExcerptShareModal } from '../components/ExcerptShareModal';
 import { ComicReaderView } from '../reader/ComicReaderView';
@@ -504,7 +504,7 @@ function EpubReaderView({
   // WebKit can omit the session cookie on @font-face requests from blob
   // chapters. Fetch once in the signed-in page, then share a scoped blob URL.
   const fontRequest = styleCfg.fontPath
-    ? libraryUrl('/api/assets/font/' + encodeURIComponent(styleCfg.fontName))
+    ? style.fontOptions.find((f) => f.name === styleCfg.fontName)?.url ?? ''
     : '';
   const [font, setFont] = useState<{ request: string; url: string }>();
   useEffect(() => {

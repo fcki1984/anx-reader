@@ -1,7 +1,7 @@
 import { readingInfo } from './readingPreferences';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../api/client';
+import { api, libraryUrl } from '../api/client';
 import { useAnxTheme } from '../theme/ThemeContext';
 import { useSharedPreferences } from '../theme/sharedPreferences';
 import { resolveThemeTokens } from '../theme/readerPalette';
@@ -17,6 +17,27 @@ export async function digest(text: string, algorithm = 'SHA-256') {
   if (!crypto.subtle) throw Error('请使用 HTTPS 或本机地址来匹配资源和书籍。');
   const bytes = await crypto.subtle.digest(algorithm, new TextEncoder().encode(text));
   return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const sourceHan = 'SourceHanSerifSC-Regular.otf';
+
+// Keep the bundled option local to the reader. Settings uses the original
+// asset list so only files actually stored by the library can be removed.
+export function readerFonts(items?: readonly { name: string }[]) {
+  // Wait for the list before choosing a source for a same-named cloud font.
+  if (!items) return [];
+  const fonts = items.map(({ name }) => ({
+    name,
+    label: name,
+    url: libraryUrl('/api/assets/font/' + encodeURIComponent(name)),
+  }));
+  if (!fonts.some((f) => f.name === sourceHan))
+    fonts.unshift({
+      name: sourceHan,
+      label: '思源宋体',
+      url: '/excerpt-card/' + sourceHan,
+    });
+  return fonts;
 }
 
 type Fields = Record<string, unknown>;
@@ -195,6 +216,7 @@ export function useEpubStyle() {
   const { tokens, prefs } = useAnxTheme();
   const { values, ready, failed, save } = useSharedPreferences('reading');
   const fonts = useQuery({ queryKey: ['assets', 'font'], queryFn: () => api.listAssets('font') });
+  const fontOptions = useMemo(() => readerFonts(fonts.data?.items), [fonts.data]);
   const images = useQuery({ queryKey: ['assets', 'bgimg'], queryFn: () => api.listAssets('bgimg') });
   const [base, setBase] = useState(loadReaderStyle);
   const [error, setError] = useState('');
@@ -211,7 +233,7 @@ export function useEpubStyle() {
     let live = true;
     void cloudStyle(
       JSON.parse(snapshot),
-      fonts.data?.items.map((f) => f.name) ?? [],
+      fontOptions.map((f) => f.name),
       images.data?.items.map((f) => f.name) ?? [],
     ).then((part) => {
       if (!live) return;
@@ -225,7 +247,7 @@ export function useEpubStyle() {
     return () => {
       live = false;
     };
-  }, [snapshot, ready, fonts.data, images.data]);
+  }, [snapshot, ready, fontOptions, images.data]);
 
   const flush = async () => {
     window.clearTimeout(timer.current);
@@ -291,7 +313,8 @@ export function useEpubStyle() {
     cfg,
     unknownPair: !base.paper && base.autoAdjustReadingTheme && !factoryPair,
     change,
-    fonts,
+    fontOptions,
+    fontError: fonts.isError,
     images,
     loaded: loaded && ready,
     error: failed ? '读取云端排版失败，已保留本机排版。' : error,

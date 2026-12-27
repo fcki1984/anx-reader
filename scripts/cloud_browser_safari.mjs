@@ -100,8 +100,10 @@ export async function checkSafari(port, evidence) {
   const screenshot = async (name) =>
     writeFile(join(out, name + '.png'), Buffer.from(await wd('/screenshot'), 'base64'));
   async function input(value, text) {
-    const using = value.startsWith('//') ? 'xpath' : 'css selector';
-    const element = await until(value, async () => (await wd('/elements', { using, value }))[0]);
+    const element = await until(
+      value,
+      async () => (await wd('/elements', { using: 'css selector', value }))[0],
+    );
     const id = element['element-6066-11e4-a52e-4f735466cecf'];
     await wd(`/element/${id}/${text ? 'value' : 'click'}`, text ? { text } : {});
   }
@@ -193,43 +195,89 @@ export async function checkSafari(port, evidence) {
         if (view?.renderer?.getContents().some((c) => c.doc.body.innerText.includes('渡口潮声')))
           return view.lastLocation?.cfi;
       });
-    await until('Chinese EPUB', location);
-    await run(() => {
-      const w = document.querySelector('iframe').contentWindow;
-      const d = w.reader.view.renderer.getContents()[0].doc;
-      const text = d.querySelector('p').firstChild;
-      const start = text.data.indexOf('渡口潮声');
-      const r = d.createRange();
-      r.setStart(text, start);
-      r.setEnd(text, start + 4);
-      const selection = d.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(r);
-      d.dispatchEvent(new w.PointerEvent('pointerup', { bubbles: true }));
+    const before = await until('Chinese EPUB', location);
+    // Measure the text only. Let Safari focus the nested chapter, create
+    // the selection and deliver the mouse release to Foliate itself.
+    const { left, right, y, cfi } = await until('visible first passage', () =>
+      run(async () => {
+        const frame = document.querySelector('iframe');
+        const view = frame.contentWindow.reader.view;
+        const { doc, index } = view.renderer.getContents()[0];
+        await doc.fonts.ready;
+        const text = doc.querySelector('p').firstChild;
+        const start = text.data.indexOf('渡口潮声');
+        const range = doc.createRange();
+        range.setStart(text, start);
+        range.setEnd(text, start + 4);
+        const rect = range.getBoundingClientRect();
+        const chapter = doc.defaultView.frameElement.getBoundingClientRect();
+        const outer = frame.getBoundingClientRect();
+        const x = outer.left + chapter.left;
+        const y = Math.round(outer.top + chapter.top + rect.top + rect.height / 2);
+        // Keep both ends just inside their glyphs, away from caret boundaries.
+        const left = Math.round(x + rect.left + 2);
+        const right = Math.round(x + rect.right - 2);
+        if (right > left && document.elementFromPoint(left, y) === frame)
+          return { left, right, y, cfi: view.getCFI(index, range) };
+      }),
+    );
+    const move = (x) => ({ type: 'pointerMove', origin: 'viewport', x, y, duration: 60 });
+    await wd('/actions', {
+      actions: [
+        {
+          type: 'pointer',
+          id: 'reader',
+          parameters: { pointerType: 'mouse' },
+          actions: [
+            move(left),
+            { type: 'pointerDown', button: 0 },
+            move(Math.round((left + right) / 2)),
+            move(right),
+            { type: 'pointerUp', button: 0 },
+          ],
+        },
+      ],
     });
-    await input('//button[normalize-space(.)="写想法"]');
+    const selected = await run(() => {
+      const view = document.querySelector('iframe').contentWindow.reader.view;
+      return view.renderer.getContents()[0].doc.getSelection().toString();
+    });
+    console.log('EPUB mouse drag', { left, right, y, selected, cfi });
+    assert.ok(cfi?.startsWith('epubcfi('));
+    assert.equal(selected, '渡口潮声');
+    await input('[aria-label="选文操作"] button[aria-label="写想法"]');
     await input('aside form textarea', '渡口的想法');
     await input('[aria-label="发送想法"]:not(:disabled)');
     await until('saved thought', () =>
-      run(async (key) => {
-        const { api } = await import('/src/api/client.ts');
-        const { notes } = await api.listBookNotes(key);
-        return (
-          notes.filter((n) => n.readerNote === '渡口的想法' && n.content === '渡口潮声' && n.cfi).length === 1
-        );
-      }, key),
+      run(
+        async (key, cfi) => {
+          const { api } = await import('/src/api/client.ts');
+          const { notes } = await api.listBookNotes(key);
+          return (
+            notes.length === 1 &&
+            notes[0].readerNote === '渡口的想法' &&
+            notes[0].content === '渡口潮声' &&
+            notes[0].cfi === cfi
+          );
+        },
+        key,
+        cfi,
+      ),
     );
     await screenshot('01-thought');
     await input('[aria-label="关闭想法面板"]');
     console.log('PASS login, Chinese EPUB and persisted selection note');
 
-    const before = await until('initial position', location);
+    // The thought panel narrows the chapter on desktop. Closing it changes
+    // the visible CFI too, but this reflow must not count as our page turn.
+    await until('original page after closing the panel', async () => (await location()) === before);
     offline = true;
     await input('[title="下一页 (→)"]');
     const after = await until('new page', async () => {
       const cfi = await location();
       return cfi !== before && cfi;
     });
+    console.log('EPUB turn', before, after);
     await until(
       'failed request and queued page',
       () =>

@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:anx_reader/service/font.dart';
 import 'package:anx_reader/service/sync/v2/sync_meta_store.dart';
+import 'package:anx_reader/utils/load_default_font.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:path/path.dart' as p;
 
 import 'cloud_sync_client.dart';
@@ -116,6 +118,13 @@ class ReadingAssets {
         } else if (asset == null) {
           if (seen[name] != null) continue;
           final bytes = await file.readAsBytes();
+          // HomePage installs this in every library, even before a user
+          // imports anything. Skip only the exact copy shipped on all clients.
+          if (kind == 'font' &&
+              name == defaultFontName &&
+              listEquals(bytes, await defaultFontBytes())) {
+            continue;
+          }
           check();
           await client.uploadAsset(kind, name, bytes, createOnly: true);
           seen[name] = sha256.convert(bytes).toString();
@@ -135,7 +144,8 @@ class ReadingAssets {
       if (encoded != old) await store.setKv(key, encoded);
     }
     // Never resolve the same filename to two different editions of an asset.
-    if (collision)
+    if (collision) {
       throw const FormatException('Conflicting reading asset names');
+    }
   }
 }

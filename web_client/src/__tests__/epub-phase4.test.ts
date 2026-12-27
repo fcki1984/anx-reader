@@ -1,7 +1,7 @@
 import { restoredTranslation } from '../reader/useBookTranslation';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { webcrypto } from 'node:crypto';
-import { cloudStyle, stylePatch } from '../reader/useEpubStyle';
+import { cloudStyle, readerFonts, stylePatch } from '../reader/useEpubStyle';
 import { DEFAULT_READER_STYLE, safeCss, toFoliateStylePayload } from '../reader/readerStyle';
 import { outlineTree, presets } from '../reader/epubOutline';
 import { FoliateBridge } from '../reader/foliateBridge';
@@ -40,6 +40,29 @@ describe('EPUB browser preferences', () => {
       fontName: 'paper.otf',
       fontPath: fontUrl,
     });
+  });
+  it('resolves the native Source Han choice without a cloud file or a deletable asset', async () => {
+    vi.stubGlobal('crypto', webcrypto);
+    const name = 'SourceHanSerifSC-Regular.otf';
+    const native = { font: JSON.stringify({ name: 'anxFont_431a23c09480' }) };
+    const empty = Object.freeze([]);
+    expect(readerFonts(undefined)).toEqual([]);
+    const options = readerFonts(empty);
+    expect(options).toEqual([{ name, label: '思源宋体', url: '/excerpt-card/' + name }]);
+    expect(empty).toHaveLength(0);
+    const style = await cloudStyle(native, options.map((f) => f.name), []);
+    expect(style).toEqual({ fontName: name, fontPath: name });
+    const cfg = { ...DEFAULT_READER_STYLE, ...style };
+    expect(await stylePatch({}, cfg, { fontName: name }, '#fff', '#111')).toEqual(native);
+    expect(await stylePatch(native, cfg, {}, '#fff', '#111')).toEqual({});
+  });
+  it('uses the cloud copy exactly once when its name matches the bundled face', () => {
+    const name = 'SourceHanSerifSC-Regular.otf';
+    const options = readerFonts([{ name }, { name: '自用.ttf' }]);
+    expect(options.map((f) => f.name)).toEqual([name, '自用.ttf']);
+    expect(options[0].url).toMatch(/^\/api\/assets\/font\/SourceHanSerifSC-Regular\.otf\?/);
+    expect(options[1].url).toContain('/api/assets/font/' + encodeURIComponent('自用.ttf'));
+    expect(readerFonts([]).some((f) => f.name === '自用.ttf')).toBe(false);
   });
   it('patches typography without erasing unedited native values or echoing initial defaults', async () => {
     const values = { readStyle: JSON.stringify({ wordSpacing: 3, fontFamily: 'test', fontSize: 1.55 }) };

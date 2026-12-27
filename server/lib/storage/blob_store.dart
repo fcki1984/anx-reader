@@ -43,6 +43,34 @@ class BlobStore {
   final String tmpRoot;
   static const _uuid = Uuid();
 
+  // The uploads themselves can run in parallel. Serialize the final
+  // check-and-rename for a single destination: Windows can refuse a second
+  // rename while the first copy is being opened by a reader or another retry.
+  final _promotions = <String, Future<void>>{};
+
+  Future<bool> _installIfNeeded(String relPath, String digest,
+      Future<void> Function(File) install) async {
+    final previous = _promotions[relPath];
+    final done = Completer<void>();
+    _promotions[relPath] = done.future;
+    try {
+      if (previous != null) await previous;
+      final target = File(absolutePath(relPath));
+      await target.parent.create(recursive: true);
+      if (await target.exists() &&
+          (await sha256.bind(target.openRead()).first).toString() == digest) {
+        return false;
+      }
+      await install(target);
+      return true;
+    } finally {
+      if (identical(_promotions[relPath], done.future)) {
+        _promotions.remove(relPath);
+      }
+      done.complete();
+    }
+  }
+
   void cleanupOrphanTempFiles() {
     final dir = Directory(tmpRoot);
     if (!dir.existsSync()) return;
@@ -165,15 +193,10 @@ class BlobStore {
 
       if (beforePromote != null) await beforePromote(tmpFile, md5Hex);
       final relPath = _buildRelPath(kind, shaHex, ext);
-      final target = File(absolutePath(relPath));
-      await target.parent.create(recursive: true);
-
-      if (await target.exists() &&
-          (await sha256.bind(target.openRead()).first).toString() == shaHex) {
-        await tmpFile.delete();
-      } else {
+      final installed = await _installIfNeeded(relPath, shaHex, (target) async {
         await tmpFile.rename(target.path);
-      }
+      });
+      if (!installed) await tmpFile.delete();
 
       return StoredBlob(
         sha256: shaHex,
@@ -181,8 +204,9 @@ class BlobStore {
         kind: kind,
         ext: ext,
         sizeBytes: size,
-        mimeType:
-            kind == 'cover' ? await coverType(target) : _resolveMime(ext, kind),
+        mimeType: kind == 'cover'
+            ? await coverType(File(absolutePath(relPath)))
+            : _resolveMime(ext, kind),
         relPath: relPath,
       );
     } catch (_) {
@@ -233,31 +257,26 @@ class BlobStore {
       relPath: relPath,
     );
     if (inspectOnly) return info;
-    final target = File(absolutePath(relPath));
-    await target.parent.create(recursive: true);
-
-    if (await target.exists() &&
-        (await sha256.bind(target.openRead()).first).toString() == shaHex) {
-      return info;
-    }
-    // A retry can find a damaged or incomplete file from an earlier copy.
-    // Replace the directory entry atomically, never write through a hard link.
-    final tmp = File(p.join(tmpRoot, '.blob-${_uuid.v4()}.copy'));
-    try {
-      var linked = false;
-      if (hardlink && (Platform.isLinux || Platform.isMacOS)) {
-        final res =
-            await Process.run('ln', [sourceFile.absolute.path, tmp.path]);
-        linked = res.exitCode == 0 && await tmp.exists();
+    await _installIfNeeded(relPath, shaHex, (target) async {
+      // A retry can find a damaged or incomplete file from an earlier copy.
+      // Replace the directory entry atomically, never write through a hard link.
+      final tmp = File(p.join(tmpRoot, '.blob-${_uuid.v4()}.copy'));
+      try {
+        var linked = false;
+        if (hardlink && (Platform.isLinux || Platform.isMacOS)) {
+          final res =
+              await Process.run('ln', [sourceFile.absolute.path, tmp.path]);
+          linked = res.exitCode == 0 && await tmp.exists();
+        }
+        if (!linked) await sourceFile.copy(tmp.path);
+        if ((await sha256.bind(tmp.openRead()).first).toString() != shaHex) {
+          throw const FormatException('File changed during copy');
+        }
+        await tmp.rename(target.path);
+      } finally {
+        if (await tmp.exists()) await tmp.delete();
       }
-      if (!linked) await sourceFile.copy(tmp.path);
-      if ((await sha256.bind(tmp.openRead()).first).toString() != shaHex) {
-        throw const FormatException('File changed during copy');
-      }
-      await tmp.rename(target.path);
-    } finally {
-      if (await tmp.exists()) await tmp.delete();
-    }
+    });
     return info;
   }
 

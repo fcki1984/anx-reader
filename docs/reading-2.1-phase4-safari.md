@@ -38,6 +38,8 @@ node scripts/cloud_browser_safari.mjs
 
 ## 本地验证和局限
 
-本轮仅做 Linux 本地核对。Node 语法检查和 actionlint 1.7.7 通过。Linux 直接执行真实入口会明确失败。另用临时 WebDriver 适配器把同一脚本的命令转给 Playwright WPE WebKit 27.2，验证临时库、实际页面、网络中断、队列、重开与服务端断言。1440 × 900 下三项流程通过，记录和截图在审查目录 `evidence/phase34/safari/`，见 `static.log`、`linux-webkit.log` 和 `sim.sh`。未触发 GitHub Actions。
+编译前完成 Linux 本地核对。Node 语法检查和 actionlint 1.7.7 通过。Linux 直接执行真实入口会明确失败。另用临时 WebDriver 适配器把同一脚本的命令转给 Playwright WPE WebKit 27.2，验证临时库、实际页面、网络中断、队列、重开与服务端断言。1440 × 900 下三项流程通过，记录和截图在审查目录 `evidence/phase34/safari/`，见 `static.log`、`linux-webkit.log` 和 `sim.sh`。该次 Linux 验证未触发 GitHub Actions。
 
-中文选文由 DOM Range 和指针事件生成。断线模拟的是书库 API 不可达，系统网络状态保持不变。此入口未验证物理拖选、系统输入法、整机断网、iOS Safari、PDF、系统字体、朗读、后台回收或正式部署资源。真实 Safari 的驱动、原生点击和文本输入仍待 macOS 实跑。
+第二轮 macOS 15 Intel 实际启动了系统 Safari 27.2。截图中四字选中，但 DOM Range 加合成事件未能打开选文菜单。脚本现用章节字形矩形计算屏幕坐标，发出 W3C WebDriver 鼠标拖选。必须出现真实选区，打开选文菜单，且云端唯一一条笔记对应精确 CFI。想法侧栏收起后等原页恢复再测离线翻页，以免把重排识别成翻页。同尺寸的 Linux WebKit 27.2、Chromium 158 均通过三项检查并保存四张截图，见 `candidate/safari-3/`。实际 macOS 结果以修正后对应提交的托管运行记录为准。
+
+断线模拟的是书库 API 不可达，系统网络状态保持不变。此入口未验证物理输入设备、系统输入法、整机断网、iOS Safari、PDF、系统字体、朗读、后台回收或正式部署资源。

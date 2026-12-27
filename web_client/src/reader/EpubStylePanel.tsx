@@ -103,7 +103,7 @@ export function StyleControls({
   style: ReturnType<typeof useEpubStyle>;
   onClose?: () => void;
 }) {
-  const { cfg, change, fonts, images, error, loaded, flush } = style;
+  const { cfg, change, fontOptions, fontError, images, error, loaded, flush } = style;
   const { tokens, prefs } = useAnxTheme();
   const client = useQueryClient();
   const [message, setMessage] = useState('');
@@ -325,15 +325,15 @@ export function StyleControls({
             >
               <option value="system">跟随系统字体</option>
               <option value="book">书籍原带字体</option>
-              {fonts.data?.items.map((f) => (
+              {fontOptions.map((f) => (
                 <option key={f.name} value={f.name}>
-                  {f.name}
+                  {f.label}
                 </option>
               ))}
             </select>
             {upload('font')}
           </div>
-          {fonts.isError && <p>读取字体失败。</p>}
+          {fontError && <p>读取字体失败。</p>}
           <label className="flex items-center gap-2">
             <input
               type="checkbox"

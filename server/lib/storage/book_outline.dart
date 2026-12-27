@@ -97,8 +97,11 @@ class BookOutline {
             throw const FormatException('PDF outline too large');
           final dest = int.tryParse(child.getAttribute('page') ?? '');
           final page = dest != null && dest > 0 && dest <= pages ? dest : null;
+          // Poppler 26 emits a zero-width space for an empty PDF title.
+          // Preserve embedded separators where the title has visible text.
+          final title = child.innerText;
           items.add(OutlineEntry(
-            _title(child.innerText),
+            title.replaceAll('\u200b', '').trim().isEmpty ? '' : _title(title),
             page == null ? '' : 'epubcfi(/6/${page * 2})',
             depth,
             page == null ? 0 : (page - 1) / pages,

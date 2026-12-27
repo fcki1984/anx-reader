@@ -14,6 +14,50 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf;
 import 'package:test/test.dart';
 
+// Hold the destination check open to reproduce two writers both seeing a
+// missing file, without depending on the host's scheduling or rename rules.
+final class _DeliveryProbe extends IOOverrides {
+  _DeliveryProbe(this.contentPath);
+  final String contentPath;
+  final entered = Completer<void>();
+  final resume = Completer<void>();
+  int checks = 0;
+
+  @override
+  File createFile(String path) {
+    final real = super.createFile(path);
+    return path == contentPath ? _Destination(real, this) : real;
+  }
+}
+
+class _Destination implements File {
+  _Destination(this.file, this.probe);
+  final File file;
+  final _DeliveryProbe probe;
+  @override
+  String get path => file.path;
+  @override
+  Directory get parent => file.parent;
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) =>
+      file.open(mode: mode);
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) =>
+      file.openRead(start, end);
+  @override
+  Future<bool> exists() async {
+    final result = await file.exists();
+    if (++probe.checks == 1) {
+      probe.entered.complete();
+      await probe.resume.future;
+    }
+    return result;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   late Directory root;
   late AnxCloudApp app;
@@ -301,6 +345,43 @@ void main() {
     final retry = await http.put(url(blob), headers: headers, body: payload);
     expect(retry.statusCode, 201);
     expect(await blobs().single.readAsBytes(), payload);
+    expect(tmp(), isEmpty);
+  });
+
+  test('only one writer checks a blob at a time, other books stay independent',
+      () async {
+    final store = app.blobStore;
+    final path =
+        p.join(store.blobsRoot, 'book', sha.substring(0, 2), '$sha.fb2');
+    final probe = _DeliveryProbe(path);
+    final input = File(p.join(root.path, 'input.fb2'))
+      ..writeAsBytesSync(payload);
+    await IOOverrides.runWithIOOverrides(() async {
+      final first = store.putStream(Stream.value(payload),
+          kind: 'book', originalFileName: 'a.fb2');
+      await probe.entered.future;
+      final again = store.ingestLocalFile(input, kind: 'book');
+      final ready = Completer<void>();
+      final third = store.putStream(Stream.value(payload),
+          kind: 'book',
+          originalFileName: 'b.fb2',
+          beforePromote: (_, __) => ready.complete());
+      await ready.future;
+      try {
+        // A write to a different target must finish while the first
+        // destination check is outstanding.
+        final other = await store.putBytes(Uint8List(128 << 10),
+            kind: 'book', originalFileName: 'z.fb2');
+        expect(other.sha256, isNot(sha));
+        expect(probe.checks, 1);
+      } finally {
+        probe.resume.complete();
+        final all = await Future.wait([first, again, third]);
+        expect(all.map((b) => b.sha256), everyElement(sha));
+      }
+    }, probe);
+    expect(await File(path).readAsBytes(), payload);
+    expect(blobs(), hasLength(2));
     expect(tmp(), isEmpty);
   });
 
