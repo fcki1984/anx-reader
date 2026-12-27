@@ -34,6 +34,12 @@ RUN python3 -m venv /opt/anx \
     && /opt/anx/bin/pip install --no-cache-dir --disable-pip-version-check --only-binary=:all: -r /app/requirements-semantic.txt \
     && /opt/anx/bin/python -c 'import numpy, onnxruntime, tokenizers'
 COPY server/tool/semantic_search.py /app/
+# Dart sqlite3 opens the unversioned name. Debian's runtime package ships
+# the ABI soname only. Keep the loader's architecture-specific directory.
+RUN set -eu; \
+    sqlite="$(ldconfig -p | awk '$1 == "libsqlite3.so.0" { print $NF; exit }')"; \
+    test -f "$sqlite"; \
+    ln -s "$sqlite" /usr/lib/libsqlite3.so
 COPY --from=server_build /app/anx_cloud_server /app/anx_cloud_server
 COPY --from=web_build /src/web_client/dist /app/web
 COPY assets/foliate-js/src /app/foliate-js/src
@@ -47,9 +53,16 @@ ENV ANX_DATA_DIR=/data \
     ANX_LOCAL_WORKER=/app/semantic_search.py \
     ANX_LOCAL_PYTHON=/opt/anx/bin/python \
     HOME=/tmp LANG=C.UTF-8
+USER 65532:65532
+# Exercise the packaged AOT executable and FTS database as the runtime user.
+# No password or test database is emitted into build logs or image layers.
+RUN set -eu; \
+    probe="$(mktemp -d)"; \
+    /app/anx_cloud_server --data-dir "$probe" init-auth >/dev/null; \
+    test -s "$probe/db/anx_cloud.db"; \
+    rm -rf "$probe"
 ARG REVISION=unknown
 LABEL org.opencontainers.image.revision=$REVISION
-USER 65532:65532
 EXPOSE 8080
 VOLUME ["/data"]
 ENTRYPOINT ["/app/anx_cloud_server"]
